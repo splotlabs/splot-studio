@@ -51,6 +51,7 @@ use studio_domain::task::MAX_TASK_REPORT_BYTES;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
+use crate::compare::semantic::Selection;
 use crate::experiment::{Experiment, Trial, TrialOutcome};
 use crate::journal::{JournalOrigin, JournalView};
 use crate::metrics::SavedMetrics;
@@ -75,8 +76,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// and measurements to Compare and experiments. Format 10 adds external
 /// reference inputs. Format 11 adds first-difference results and bookmarks.
 /// Format 12 adds VMAF quality policies, runtime identities and pooled scores.
+/// Format 13 adds a semantic selection with the saved pair.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = VMAF_METRICS_VERSION;
+pub const VERSION: u32 = 13;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -202,6 +204,8 @@ struct InvestigationFile {
     view: JournalView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_difference: Option<Box<ScanResult>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    semantic: Option<Selection>,
 }
 
 /// What a save writes.
@@ -213,6 +217,8 @@ pub struct Snapshot {
     pub codec_revision: Option<String>,
     /// The first-difference result and its comparison policy.
     pub first_difference: Option<Box<ScanResult>>,
+    /// A selection to replay only after verification of the saved pair.
+    pub semantic: Option<Selection>,
 }
 
 /// An opened investigation file.
@@ -225,6 +231,8 @@ pub struct Loaded {
     pub codec_revision: Option<String>,
     /// The first-difference result and its comparison policy.
     pub first_difference: Option<Box<ScanResult>>,
+    /// A selection to replay only after verification of the saved pair.
+    pub semantic: Option<Selection>,
     /// The documents and comparisons left out by the path policy.
     pub refused: usize,
     /// The files found under the folder of the investigation file.
@@ -253,6 +261,7 @@ pub fn save(
         mut view,
         codec_revision,
         first_difference,
+        semantic,
     } = snapshot;
     let shown = view
         .documents
@@ -272,7 +281,9 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.has_vmaf_metrics() {
+        version: if semantic.is_some() {
+            VERSION
+        } else if view.has_vmaf_metrics() {
             VMAF_METRICS_VERSION
         } else if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
             FIRST_DIFFERENCE_VERSION
@@ -286,6 +297,7 @@ pub fn save(
         root: WirePath::from_path(root),
         view,
         first_difference,
+        semantic,
     };
     // The same limits as an open, so a saved file always opens.
     check(&file)?;
@@ -560,6 +572,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         relocated: places.relocated,
         view: recovery::view(&file.view),
         first_difference: file.first_difference,
+        semantic: file.semantic.filter(|_| file.view.comparison.is_some()),
         codec_revision: file
             .codec_revision
             .map(|revision| clean(&revision, MAX_REVISION, false)),
@@ -634,6 +647,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     {
         return Err(FileError::Limit(
             "a first-difference result or bookmark in a format that has none",
+        ));
+    }
+    if version < 13 && file.semantic.is_some() {
+        return Err(FileError::Limit(
+            "a semantic selection in a format that has none",
         ));
     }
     if version < VMAF_METRICS_VERSION && file.view.has_vmaf_metrics() {
@@ -738,6 +756,19 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     };
     if !view.external_references().all(layout_fits) {
         return Err(FileError::Limit("a raw reference layout that is too long"));
+    }
+    if let Some(selection) = file.semantic
+        && (!selection.valid()
+            || !view.comparison.as_ref().is_some_and(|pair| {
+                pair.position == Some(selection.position)
+                    && matches!(pair.setup.a, Reference::Stream(_))
+                    && pair
+                        .identity
+                        .as_ref()
+                        .is_some_and(|id| id.a.digest.is_some() && id.b.digest.is_some())
+            }))
+    {
+        return Err(FileError::Limit("an invalid semantic selection"));
     }
     if let Some(result) = &file.first_difference {
         if view.comparison.is_none() {

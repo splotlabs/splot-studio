@@ -97,7 +97,7 @@ impl Session {
     }
 
     pub(crate) const fn can_return_to_comparison(&self) -> bool {
-        self.difference.return_from_side.is_some()
+        self.difference.return_from_side.is_some() || self.semantic.returning.is_some()
     }
 
     pub(crate) const fn mismatch_analysis_side(&self) -> Option<Side> {
@@ -488,6 +488,7 @@ impl Session {
     }
 
     pub(super) fn leave_mismatch_analysis(&mut self) {
+        self.semantic.returning = None;
         self.difference.sample = None;
         self.difference.jump = None;
         self.difference.return_from_side = None;

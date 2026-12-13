@@ -4,8 +4,9 @@
 //! c07-header-diff. The fixture recipe is in inspect/fixtures/README.md.
 
 use std::error::Error;
+#[cfg(unix)]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::headers::{
@@ -92,27 +93,9 @@ pub(super) fn compare(
     }
 }
 
-fn reset_pair(dir: &Path, depth: u8) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
-    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "../../tests/fixtures/c01-reference-layout/c01-reference-layout-{depth}bit.ivf"
-    ));
-    let mut b = fs::read(original)?;
-    let size = if depth == 8 { 218 } else { 441 };
-    let mut a = b[..32 + size].to_vec();
-    a[24..28].copy_from_slice(&5_u32.to_le_bytes());
-    let mut at = 32;
-    for tick in 1_u64..=4 {
-        let len = u32::from_le_bytes(b[at..at + 4].try_into()?);
-        b[at + 4..at + 12].copy_from_slice(&tick.to_le_bytes());
-        at += 12 + usize::try_from(len)?;
-    }
-    assert_eq!(at, b.len());
-    a.extend_from_slice(&b[32..]);
-    let paths = (dir.join("reset.ivf"), dir.join("original.ivf"));
-    fs::write(&paths.0, a)?;
-    fs::write(&paths.1, b)?;
-    Ok(paths)
-}
+#[path = "../../../../tests/fixtures/c01-reference-layout/reset.rs"]
+mod reset;
+use reset::reset_pair;
 
 #[test]
 fn reset_matches_the_active_sequence_by_output_time_at_both_depths() -> TestResult {

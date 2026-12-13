@@ -184,6 +184,7 @@ impl Report {
         analysis: &Analysis,
         preview: &Preview,
         codec: Option<&str>,
+        mut locator: Option<Locator>,
     ) -> Result<Self, FileError> {
         let notes = redact_notes(&record.notes);
         if record.notes.chars().count() > MAX_NOTES || notes.chars().count() > MAX_NOTES {
@@ -194,8 +195,9 @@ impl Report {
             "\nOffline report schema {SCHEMA}. Studio build {}.",
             crate::BUILD_COMMIT.unwrap_or("unknown")
         );
-        let mut locator = None;
-        if let Some(doc) = analysis.shown() {
+        if locator.is_none()
+            && let Some(doc) = analysis.shown()
+        {
             let _ = writeln!(
                 text,
                 "Selected stream SHA-256: {}",
@@ -609,6 +611,7 @@ mod tests {
             &Analysis::new(),
             &Preview::new(),
             None,
+            None,
         )?;
         assert!(!report.html_fits);
         report.text = "&".repeat(200_000);
@@ -638,6 +641,7 @@ mod tests {
             &Record::default(),
             &Analysis::new(),
             &Preview::new(),
+            None,
             None,
         )?;
         let path = dir.path("method.html");

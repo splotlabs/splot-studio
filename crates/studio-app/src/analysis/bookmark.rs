@@ -131,6 +131,7 @@ pub struct OutputTarget {
     pub digest: Option<SourceDigest>,
     /// Studio started the timeline build for this target.
     pub(super) building: bool,
+    syntax_byte: Option<u64>,
     sample_view: Option<(GrainPolicy, PictureSurface)>,
 }
 
@@ -140,7 +141,7 @@ impl OutputTarget {
     fn read_in(&self, summary: &DocumentSummary) -> bool {
         match (&self.digest, whole_digest(summary)) {
             (Some(then), Some(now)) => then == now,
-            _ if self.sample_view.is_some() => false,
+            _ if self.sample_view.is_some() || self.syntax_byte.is_some() => false,
             _ => same_file(self.fingerprint, summary.fingerprint),
         }
     }
@@ -160,8 +161,13 @@ impl OutputTarget {
             fingerprint,
             digest,
             building: false,
+            syntax_byte: None,
             sample_view: None,
         }
+    }
+
+    pub(crate) fn set_syntax_byte(&mut self, offset: u64) {
+        self.syntax_byte = Some(offset);
     }
 
     pub(crate) fn set_sample_view(&mut self, grain: GrainPolicy, surface: PictureSurface) {
@@ -227,7 +233,23 @@ impl Analysis {
             }
         };
         let matches = target.read_in(summary);
-        if target.sample_view.is_some() && !matches && summary.outcome == ScanOutcome::Scanning {
+        if (target.sample_view.is_some() || target.syntax_byte.is_some())
+            && !matches
+            && summary.outcome == ScanOutcome::Scanning
+        {
+            return;
+        }
+        if matches && let Some(offset) = target.syntax_byte {
+            doc.output_target = None;
+            if offset >= summary.fingerprint.len {
+                doc.notice = Some("The selected byte is outside this file.".into());
+                return;
+            }
+            doc.bytes.shown = true;
+            self.cancel_pending_selection(at);
+            self.apply_evidence_tab(at, 1, true, out);
+            self.select_byte_at(at, offset, out);
+            self.dirty = true;
             return;
         }
         if matches && let Some((grain, surface)) = target.sample_view {

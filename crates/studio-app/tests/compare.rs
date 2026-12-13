@@ -59,6 +59,8 @@ use studio_domain::protocol::{BuildIdentity, Event};
 
 #[path = "compare/reference.rs"]
 mod reference;
+#[path = "compare/semantic.rs"]
+mod semantic;
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -1486,6 +1488,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
 
     operating_points(&mut rig, &scratch);
     reference::external_reference(&mut rig, &scratch, &first_ivf);
+    semantic::exercise(&mut rig, &scratch).unwrap_or_else(|e| unreachable!("{e}"));
 }
 
 /// The accessible `property` of the control that has the keyboard focus.

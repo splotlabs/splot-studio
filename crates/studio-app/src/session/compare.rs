@@ -68,6 +68,7 @@ impl Session {
                     None => outcome,
                 };
             }
+            Input::Semantic(action) => return self.semantic_input(action, now),
             Input::Analyze(side) => return self.analyze_compared(side, now),
             Input::CloneSettings(side) => {
                 return self.reuse_compared(side, RelatedAction::CloneSettings, now);

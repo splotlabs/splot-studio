@@ -415,13 +415,17 @@ const fn plane(surface: PictureSurface) -> SamplePlane {
 }
 
 /// The visible size of `surface` in samples.
-fn surface_size(domain: SampleDomain, surface: PictureSurface) -> Option<(u32, u32)> {
-    let (sx, sy) = match (plane(surface), domain.chroma) {
+pub(crate) fn sample_scale(domain: SampleDomain, plane: SamplePlane) -> Option<(u32, u32)> {
+    Some(match (plane, domain.chroma) {
         (SamplePlane::Y, _) | (_, ChromaLayout::Yuv444) => (1, 1),
         (_, ChromaLayout::Yuv420) => (2, 2),
         (_, ChromaLayout::Yuv422) => (2, 1),
         (_, ChromaLayout::Monochrome) => return None,
-    };
+    })
+}
+
+fn surface_size(domain: SampleDomain, surface: PictureSurface) -> Option<(u32, u32)> {
+    let (sx, sy) = sample_scale(domain, plane(surface))?;
     Some((domain.width.div_ceil(sx), domain.height.div_ceil(sy)))
 }
 
@@ -1221,6 +1225,17 @@ impl Pictures {
             }
             None => (false, Vec::new()),
         }
+    }
+
+    pub(crate) fn inspection_point(&self) -> SamplePoint {
+        self.sample.as_ref().map_or(
+            SamplePoint {
+                plane: plane(self.surface),
+                x: 0,
+                y: 0,
+            },
+            |s| s.point,
+        )
     }
 
     /// Select one row and native sample before requesting a new picture.

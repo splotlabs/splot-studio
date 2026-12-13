@@ -8,6 +8,7 @@
 
 import { CheckBox, ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
 import { ActionButton, Caption, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
+import { Semantic, SemanticPanel } from "semantic.slint";
 import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
 import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
@@ -541,6 +542,8 @@ export component CompareView inherits ScrollView {
                 }
             }
         }
+
+        if !root.focus-active && Comparison.state == CompareState.ready && Semantic.view.streams: SemanticPanel { }
 
         HorizontalLayout {
             visible: !root.focus-active;

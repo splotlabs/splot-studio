@@ -291,6 +291,7 @@ impl Session {
             view: self.view(),
             codec_revision: self.codec_revision().map(str::to_owned),
             first_difference: self.first_difference().cloned().map(Box::new),
+            semantic: self.semantic_evidence().map(|(selection, _)| selection),
         }
     }
 
@@ -321,7 +322,7 @@ impl Session {
     /// The report of the investigation as this session knows it.
     #[must_use]
     pub fn investigation_report(&self) -> String {
-        report(
+        let mut text = report(
             self.investigation.record(),
             &self.analysis,
             &self.decisions,
@@ -335,22 +336,48 @@ impl Session {
                 app_version: env!("CARGO_PKG_VERSION"),
                 codec_revision: self.codec_revision(),
             },
-        )
+        );
+        crate::render::semantic::append(&mut text, self);
+        text
     }
 
-    /// Freeze the current report and the selection of the shown Analyze document.
+    /// Freeze the current report and the evidence selected in Compare or Analyze.
     ///
     /// # Errors
     /// Returns an error if the evidence exceeds the portable format limits.
     pub fn offline_report(
         &self,
     ) -> Result<crate::investigation::offline::Report, crate::investigation::FileError> {
+        use studio_domain::compare::Side;
+        let mut text = self.investigation_report();
+        let mut locator = None;
+        if self.state.workspace() == Workspace::Compare
+            && let Some((selection, evidence)) = self.semantic_evidence()
+        {
+            let (side, index) = if selection.position.a.is_some() {
+                (Side::A, 0)
+            } else {
+                (Side::B, 1)
+            };
+            if let Some(offset) = evidence.byte(side, selection.row as usize) {
+                use std::fmt::Write as _;
+                let _ = writeln!(text, "Report link · Side {side} · File byte {offset}");
+                locator = Some(crate::investigation::offline::Locator {
+                    source: evidence.headers.sources[index].digest.clone(),
+                    codec: evidence.headers.codec_revision.clone(),
+                    offset: Some(offset),
+                    finding: None,
+                    sample: None,
+                });
+            }
+        }
         crate::investigation::offline::Report::capture(
-            self.investigation_report(),
+            text,
             self.investigation.record(),
             &self.analysis,
             &self.preview,
             self.codec_revision(),
+            locator,
         )
     }
 
@@ -414,6 +441,7 @@ impl Session {
             mut view,
             codec_revision,
             first_difference,
+            semantic,
             refused,
             relocated,
         } = loaded;
@@ -457,6 +485,7 @@ impl Session {
         self.compare_dialog = None;
         let effects = self.analysis.replace(view);
         self.send_inspect(effects);
+        self.restore_semantic(semantic, comparison.as_ref());
         self.compare_pictures.restore(comparison.as_ref());
         let effects = self.compare.replace(comparison);
         self.restore_first_difference(first_difference.map(|result| *result));
