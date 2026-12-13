@@ -2205,14 +2205,21 @@ fn jobs_panel_rescues_focus_when_focused_action_disappears(
             unreachable!("rescued focus on Jobs Close must keep keyboard FocusRing visible")
         });
     assert!(
-        close_ring.1 > 64,
+        close_ring.1 > 120,
         "rescued FocusRing must be inside the Jobs popup on Close, got {close_ring:?}"
     );
     // Return activates Close cleanly without triggering stale Cancel or newly added Remove.
     press(window, Key::Return);
     assert_eq!((cancel_hits.get(), remove_hits.get()), (0, 0));
     let after_close = pixels(platform, window);
-    let body_start = 64 * SIZE.0 as usize;
+    // Skip the top chrome bar (and in-window MenuBar on Linux/Windows) where
+    // the Jobs button label updates from "Jobs · 1" to "Jobs".
+    let body_start = 120 * SIZE.0 as usize;
+    assert_ne!(
+        try_spot_in(&after_close, SIZE.0 as usize, RING),
+        Some(close_ring),
+        "Return on rescued Jobs Close button must dismiss the Jobs popup and move focus out"
+    );
     assert!(
         after_close[body_start..] == closed_frame[body_start..],
         "Return on rescued Jobs Close button must dismiss the Jobs popup"
