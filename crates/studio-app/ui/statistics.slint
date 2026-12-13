@@ -49,8 +49,8 @@ export global StatisticsUi {
 
 export component StatisticsPane inherits PanelCard {
     VerticalLayout {
-        padding: Tokens.space-3;
-        spacing: Tokens.space-2;
+        padding: root.width < 600px ? Tokens.space-2 : Tokens.space-3;
+        spacing: root.width < 600px ? Tokens.space-1 : Tokens.space-2;
 
         HorizontalLayout {
             spacing: Tokens.space-2;
@@ -155,7 +155,7 @@ export component StatisticsPane inherits PanelCard {
         }
         ScrollView {
             vertical-stretch: 1;
-            min-height: 96px;
+            min-height: 2 * Tokens.dense-row-height;
             horizontal-scrollbar-policy: always-off;
             content-width: self.visible-width;
             content-height: rows.preferred-height;
@@ -164,6 +164,7 @@ export component StatisticsPane inherits PanelCard {
                 height: self.preferred-height;
                 spacing: Tokens.space-2;
                 padding: Tokens.space-1;
+                padding-right: Tokens.space-4;
                 if StatisticsUi.bytes != "": Label { text: "File bytes"; }
                 if StatisticsUi.bytes != "": Caption { text: StatisticsUi.bytes; }
                 if StatisticsUi.usage != "": Label { text: "Observed coding decisions"; }
