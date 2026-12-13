@@ -76,10 +76,21 @@ fn host_target() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn create_private_dir_in(parent: &Path, label: &str) -> Result<PathBuf, String> {
-    let mut builder = DirBuilder::new();
+fn private_dir_builder() -> DirBuilder {
     #[cfg(unix)]
-    builder.mode(0o700);
+    {
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    }
+    #[cfg(not(unix))]
+    {
+        DirBuilder::new()
+    }
+}
+
+fn create_private_dir_in(parent: &Path, label: &str) -> Result<PathBuf, String> {
+    let builder = private_dir_builder();
 
     let pid = std::process::id();
     for attempt in 0..64_u32 {
