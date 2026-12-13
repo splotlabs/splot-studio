@@ -1,6 +1,8 @@
 # Repository instructions
 
-Read [AGENTS.md](../AGENTS.md); it is the canonical policy.
+Read [AGENTS.md](../AGENTS.md); it is the canonical policy. For any user-visible
+UX or UI change (including Rust state, copy, assets, OS integrations, and `.slint`),
+follow the design review workflow in [AGENTS.md](../AGENTS.md) and [DESIGN.md](../DESIGN.md).
 
 Splot Studio is a Rust/Slint desktop app. Keep codec and FFmpeg work outside the UI
 thread and isolated in the engine. Reuse pinned Splot APIs; no copied codec logic.
