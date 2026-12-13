@@ -30,7 +30,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
     cargo xtask ci            full gate: fmt, repo checks, clippy, all tests, doc tests
-    cargo xtask ci --fast     fmt, repo/UI checks, clippy, unit tests + fast UI behavioral tests
+    cargo xtask ci --fast     fmt, repo/UI checks, clippy, unit tests + fast UI behavioral & visual regression tests
     cargo xtask doctor        check the toolchain and native build prerequisites
     cargo xtask run           build the app and its engine together, then start the app
     cargo xtask run --release the same, optimized (encoding is far faster)
@@ -129,9 +129,10 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
     Some((dir, smoke))
 }
 
-/// The CI gate. `fast` runs unit tests plus fast headless UI behavioral tests
-/// (`gallery`, `sheet`, `shell`) while skipping engine-process and doc tests;
-/// it does not skip or soften any other step.
+/// The CI gate. `fast` runs unit tests plus fast headless UI behavioral and
+/// visual regression tests (`gallery`, `sheet`, `shell`, `visual_regression`)
+/// while skipping the remaining integration, process and doc tests; it does not
+/// skip or soften any other step.
 fn ci(fast: bool) -> Result<(), String> {
     run::cargo(&["fmt", "--all", "--", "--check"])?;
     checks::headers()?;
@@ -149,6 +150,15 @@ fn ci(fast: bool) -> Result<(), String> {
         "-D",
         "warnings",
     ])?;
+    run::cargo(&["build", "--locked", "-p", "studio-engine"])?;
+    run::cargo(&[
+        "build",
+        "--locked",
+        "-p",
+        "studio-app",
+        "--example",
+        "snapshot",
+    ])?;
     if fast {
         run::cargo(&["test", "--workspace", "--lib", "--bins", "--locked"])?;
         run::cargo(&[
@@ -162,6 +172,8 @@ fn ci(fast: bool) -> Result<(), String> {
             "sheet",
             "--test",
             "shell",
+            "--test",
+            "visual_regression",
         ])?;
     } else {
         run::cargo(&["test", "--workspace", "--all-targets", "--locked"])?;
