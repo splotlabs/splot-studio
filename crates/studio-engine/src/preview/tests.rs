@@ -1693,6 +1693,66 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
     Ok(())
 }
 
+fn check_playback_flush(state: &mut State) -> Result<(), Box<dyn std::error::Error>> {
+    let mut pairs = Vec::new();
+    for row in [5, 9] {
+        let Some(Item::Pair(11, header, pixels)) = state.queue.pop_front() else {
+            return Err(format!("Missing row {row}").into());
+        };
+        assert_eq!(header.generation, 10);
+        assert_eq!(header.row, Some(row));
+        assert_eq!(header.a.as_ref().map(|h| h.frame), Some(row));
+        pairs.push((11, header, pixels));
+    }
+    assert!(matches!(
+        state.queue.pop_front(),
+        Some(Item::Event(Envelope {
+            request_id: 11,
+            body: Event::ComparePlaybackEnded {
+                generation: 10,
+                row: Some(9),
+                reason: PairPlaybackEndReason::EndOfMapping,
+                displayed: 2,
+                ..
+            },
+            ..
+        }))
+    ));
+    assert_eq!(state.queue.len(), 0);
+
+    check_pending_pair_writes(pairs)
+}
+
+fn check_pending_pair_writes(mut pairs: Vec<PairAnswer>) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::protocol::read_event;
+
+    let shared = Shared::default();
+    {
+        let mut state = shared.lock();
+        state.pair = pairs.pop();
+        state.first_pair = pairs.pop();
+    }
+    shared.finish();
+    let mut wire = Vec::new();
+    shared.write_all(&mut wire)?;
+    let mut reader = wire.as_slice();
+    for row in [5, 9] {
+        let Some((envelope, Some(bytes))) = read_event(&mut reader)? else {
+            return Err(format!("Missing picture data for row {row}").into());
+        };
+        let Event::ComparePictures { pictures } = envelope.body else {
+            return Err(format!("Expected pictures for row {row}").into());
+        };
+        assert_eq!(envelope.request_id, 11);
+        assert_eq!(pictures.row, Some(row));
+        assert_eq!(pictures.a.as_ref().map(|h| h.frame), Some(row));
+        assert_eq!(pictures.b.as_ref().map(|h| h.frame), Some(row));
+        assert_eq!(bytes.len(), 2 * 64 * 48 * 3);
+    }
+    assert_eq!(reader.len(), 0);
+    Ok(())
+}
+
 /// Keep the writer idle until playback ends. The worker must send the seek
 /// target first and retain only the latest of the following rows.
 #[test]
@@ -1771,30 +1831,7 @@ fn c05_slow_writer_keeps_the_seek_target_and_the_last_pair()
             assert_eq!(state.queue.len(), 0);
             continue;
         }
-        for row in [5, 9] {
-            let Some(Item::Pair(11, header, _)) = state.queue.pop_front() else {
-                return Err(format!("Missing row {row}").into());
-            };
-            assert_eq!(header.generation, 10);
-            assert_eq!(header.row, Some(row));
-            assert_eq!(header.a.as_ref().map(|h| h.frame), Some(row));
-            assert_eq!(header.b.as_ref().map(|h| h.frame), Some(row));
-        }
-        assert!(matches!(
-            state.queue.pop_front(),
-            Some(Item::Event(Envelope {
-                request_id: 11,
-                body: Event::ComparePlaybackEnded {
-                    generation: 10,
-                    row: Some(9),
-                    reason: PairPlaybackEndReason::EndOfMapping,
-                    displayed: 2,
-                    ..
-                },
-                ..
-            }))
-        ));
-        assert_eq!(state.queue.len(), 0);
+        check_playback_flush(&mut state)?;
     }
     Ok(())
 }
