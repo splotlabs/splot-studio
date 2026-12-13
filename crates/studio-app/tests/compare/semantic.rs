@@ -97,12 +97,15 @@ fn headers(rig: &mut Rig, scratch: &Scratch, depth: u8, shift: u64) -> Result {
     Ok(())
 }
 
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-engine/tests/inspect/fixtures")
+        .join(name)
+}
+
 fn stream(scratch: &Scratch, name: &str) -> Result<PathBuf> {
     let file = scratch.media(name);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-engine/tests/inspect/fixtures")
-        .join(name);
-    fs::copy(path, &file)?;
+    fs::copy(fixture(name), &file)?;
     Ok(file)
 }
 
@@ -110,7 +113,9 @@ const LOSSLESS: &str = "syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf";
 
 fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Result {
     let whole = stream(scratch, name)?;
-    let split = stream(scratch, "syn-hrect-intra-64x64-q120.ivf")?;
+    // The previous pair can still hold its changed B stream open on Windows.
+    let split = scratch.media(&format!("split-{byte}.ivf"));
+    fs::copy(fixture("syn-hrect-intra-64x64-q120.ivf"), &split)?;
     pick(rig, whole, split.clone());
     rig.global().invoke_edit_offset(0);
     rig.pictured("block comparison", &[]);
