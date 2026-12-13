@@ -49,6 +49,10 @@ const ENV_FONT_OVERRIDE: &str = "SPLOT_STUDIO_VISUAL_FONT";
 const ENV_CHILD_TIMEOUT_SECS: &str = "SPLOT_VISUAL_TIMEOUT_SECS";
 /// Supervisor-owned unpublished staging directory passed to the pinned child.
 pub const ENV_STAGING_DIR: &str = "SPLOT_VISUAL_STAGING_DIR";
+/// One-time ownership token verifying a supervisor-created staging handoff.
+pub const ENV_STAGING_TOKEN: &str = "SPLOT_VISUAL_STAGING_TOKEN";
+/// Marker file inside a supervisor-created staging directory holding the token.
+pub const STAGING_OWNER_FILE: &str = ".splot-staging-owner";
 const DEFAULT_CHILD_TIMEOUT_SECS: u64 = 115;
 const ANALYZE_BLOCKS_8BIT_FIXTURE: &str =
     "crates/studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf";
@@ -381,6 +385,79 @@ pub fn prepare_candidate_staging(out_dir: &Path) -> Result<TempDirGuard, String>
     Ok(TempDirGuard::new(staging))
 }
 
+/// Validates a supervisor-created staging handoff (`ENV_STAGING_DIR` +
+/// `ENV_STAGING_TOKEN`) without taking recursive cleanup ownership.
+///
+/// Requires `staging_dir` to be a real non-symlink directory outside
+/// `visual_baselines` whose sole entry is [`STAGING_OWNER_FILE`] containing the
+/// exact handoff token.
+pub fn validate_inherited_staging(
+    staging_dir: &Path,
+    expected_token: &str,
+    out_dir: &Path,
+) -> Result<(), String> {
+    if expected_token.is_empty() {
+        return Err(format!("{ENV_STAGING_TOKEN} must not be empty"));
+    }
+    reject_baseline_dir(out_dir)?;
+    reject_baseline_dir(staging_dir)?;
+    match fs::symlink_metadata(out_dir) {
+        Ok(_) => {
+            return Err(format!(
+                "refusing to overwrite existing candidate destination {}: pass a new directory path outside visual_baselines so publication is atomic",
+                out_dir.display()
+            ));
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!("cannot inspect {}: {err}", out_dir.display()));
+        }
+    }
+    let meta = fs::symlink_metadata(staging_dir)
+        .map_err(|e| format!("cannot inspect {}: {e}", staging_dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "{ENV_STAGING_DIR} must point to a real staging directory, got {}",
+            staging_dir.display()
+        ));
+    }
+    let owner_path = staging_dir.join(STAGING_OWNER_FILE);
+    let owner_meta = fs::symlink_metadata(&owner_path).map_err(|_| {
+        format!(
+            "refusing unowned {ENV_STAGING_DIR} {}: missing {STAGING_OWNER_FILE} handoff marker",
+            staging_dir.display()
+        )
+    })?;
+    if owner_meta.file_type().is_symlink() || !owner_meta.is_file() {
+        return Err(format!(
+            "refusing {ENV_STAGING_DIR} {}: invalid {STAGING_OWNER_FILE} marker",
+            staging_dir.display()
+        ));
+    }
+    let actual_token = fs::read_to_string(&owner_path)
+        .map_err(|e| format!("cannot read {}: {e}", owner_path.display()))?;
+    if actual_token != expected_token {
+        return Err(format!(
+            "refusing unowned {ENV_STAGING_DIR} {}: {ENV_STAGING_TOKEN} mismatch",
+            staging_dir.display()
+        ));
+    }
+    for entry in fs::read_dir(staging_dir)
+        .map_err(|e| format!("cannot read {}: {e}", staging_dir.display()))?
+    {
+        let entry =
+            entry.map_err(|e| format!("dir entry error in {}: {e}", staging_dir.display()))?;
+        if entry.file_name() != OsStr::new(STAGING_OWNER_FILE) {
+            return Err(format!(
+                "refusing populated {ENV_STAGING_DIR} {}: found unexpected entry {}",
+                staging_dir.display(),
+                entry.file_name().to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Ensures the process runs with pinned font, isolated fontconfig, `LC_ALL=C`,
 /// `LANG=C`, `TZ=UTC`, and no ambient desktop overrides. Uses safe child
 /// re-execution so `unsafe { std::env::set_var }` is never needed.
@@ -394,8 +471,17 @@ pub fn ensure_pinned_env_or_reexec(candidate_out_dir: Option<&Path>) -> Result<P
         return Ok(PinnedEnv::Active);
     }
 
-    let staging_cleanup = match candidate_out_dir {
-        Some(out_dir) => Some(prepare_candidate_staging(out_dir)?),
+    let staging_handoff = match candidate_out_dir {
+        Some(out_dir) => {
+            let guard = prepare_candidate_staging(out_dir)?;
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let token = format!("{}-{seq}-{nanos}", std::process::id());
+            write_new_file(&guard.path().join(STAGING_OWNER_FILE), token.as_bytes())?;
+            Some((guard, token))
+        }
         None => None,
     };
 
@@ -439,10 +525,12 @@ pub fn ensure_pinned_env_or_reexec(candidate_out_dir: Option<&Path>) -> Result<P
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .env("TZ", "UTC");
-    if let Some(staging) = staging_cleanup.as_ref() {
-        cmd.env(ENV_STAGING_DIR, staging.path());
+    if let Some((staging, token)) = staging_handoff.as_ref() {
+        cmd.env(ENV_STAGING_DIR, staging.path())
+            .env(ENV_STAGING_TOKEN, token);
     } else {
-        cmd.env_remove(ENV_STAGING_DIR);
+        cmd.env_remove(ENV_STAGING_DIR)
+            .env_remove(ENV_STAGING_TOKEN);
     }
     for key in AMBIENT_DESKTOP_VARS {
         cmd.env_remove(key);

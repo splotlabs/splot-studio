@@ -64,9 +64,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use headless::{
-    CANONICAL_CASES, ENV_STAGING_DIR, HeadlessRuntime, ManifestCase, PinnedEnv, TempDirGuard,
-    ensure_pinned_env_or_reexec, prepare_candidate_staging, reject_baseline_dir, write_image,
-    write_manifest,
+    CANONICAL_CASES, ENV_STAGING_DIR, ENV_STAGING_TOKEN, HeadlessRuntime, ManifestCase, PinnedEnv,
+    STAGING_OWNER_FILE, ensure_pinned_env_or_reexec, prepare_candidate_staging,
+    reject_baseline_dir, validate_inherited_staging, write_image, write_manifest,
 };
 use png_codec::{RgbImage, sha256_hex, write_png, write_png_exclusive};
 use slint::{ComponentHandle, LogicalSize, Model, Rgba8Pixel, SharedPixelBuffer};
@@ -1212,22 +1212,25 @@ fn render_headless_case(
 }
 
 fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let mut staging = if let Some(raw) = std::env::var_os(ENV_STAGING_DIR) {
+    // Only the process that exclusively created the staging directory owns recursive cleanup.
+    let (mut owned_guard, inherited_dir) = if let Some(raw) = std::env::var_os(ENV_STAGING_DIR) {
         let path = PathBuf::from(raw);
-        reject_baseline_dir(out_dir)?;
-        reject_baseline_dir(&path)?;
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(format!(
-                "{ENV_STAGING_DIR} must point to a real staging directory, got {}",
+        let token = std::env::var(ENV_STAGING_TOKEN).map_err(|_| {
+            format!(
+                "refusing unowned {ENV_STAGING_DIR} {}: {ENV_STAGING_TOKEN} is not set",
                 path.display()
             )
-            .into());
-        }
-        TempDirGuard::new(path)
+        })?;
+        validate_inherited_staging(&path, &token, out_dir)?;
+        (None, Some(path))
     } else {
-        prepare_candidate_staging(out_dir)?
+        (Some(prepare_candidate_staging(out_dir)?), None)
     };
+    let staging_path = owned_guard
+        .as_ref()
+        .map(|g| g.path().to_path_buf())
+        .or_else(|| inherited_dir.clone())
+        .ok_or("missing candidate staging directory")?;
 
     let runtime = HeadlessRuntime::install()?;
     let mut entries = Vec::with_capacity(CANONICAL_CASES.len());
@@ -1243,7 +1246,7 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             .into());
         }
         let file = format!("{}.png", case.id);
-        let bytes = write_png_exclusive(&staging.path().join(&file), &image)?;
+        let bytes = write_png_exclusive(&staging_path.join(&file), &image)?;
         entries.push(ManifestCase {
             id: case.id,
             file,
@@ -1257,12 +1260,32 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         });
     }
 
-    write_manifest(staging.path(), entries)?;
+    write_manifest(&staging_path, entries)?;
 
-    // Re-check baseline guard right before atomic directory publication.
+    if inherited_dir.is_some() {
+        // Remove the supervisor handoff marker right before atomic publication.
+        std::fs::remove_file(staging_path.join(STAGING_OWNER_FILE))?;
+    }
+
+    // Re-check baseline guard and destination non-existence right before atomic directory publication.
     reject_baseline_dir(out_dir)?;
-    std::fs::rename(staging.path(), out_dir)?;
-    let _ = staging.disarm();
+    match std::fs::symlink_metadata(out_dir) {
+        Ok(_) => {
+            return Err(format!(
+                "refusing to overwrite existing candidate destination {}: pass a new directory path outside visual_baselines so publication is atomic",
+                out_dir.display()
+            )
+            .into());
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!("cannot inspect {}: {err}", out_dir.display()).into());
+        }
+    }
+    std::fs::rename(&staging_path, out_dir)?;
+    if let Some(guard) = owned_guard.as_mut() {
+        let _ = guard.disarm();
+    }
     Ok(())
 }
 
