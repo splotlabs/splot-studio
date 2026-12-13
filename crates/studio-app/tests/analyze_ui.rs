@@ -523,12 +523,8 @@ fn check_pointer_and_keyboard_evidence_and_return_restore(
     );
 }
 
-fn check_reference_follow_and_back_focus_restore(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-) {
+fn wire_reference_follow_history(window: &AppWindow) -> Rc<RefCell<i32>> {
     let analysis = window.global::<Analysis>();
-    // Follow reference via keyboard AND pointer, then Return on Back restores prior position.
     analysis.set_task(0);
     analysis.set_inspector_open(true);
     analysis.set_inspect_detail(4);
@@ -557,6 +553,8 @@ fn check_reference_follow_and_back_focus_restore(
             *cur.borrow_mut() = 1;
             if let Some(w) = weak.upgrade() {
                 w.global::<Analysis>().set_can_back(true);
+                w.global::<References>()
+                    .set_frame("Coded frame 1 (byte 32)".into());
             }
         }
     });
@@ -571,12 +569,23 @@ fn check_reference_follow_and_back_focus_restore(
                 if let Some(w) = weak.upgrade() {
                     w.global::<Analysis>()
                         .set_can_back(!hist.borrow().is_empty());
+                    w.global::<References>()
+                        .set_frame("Coded frame 4 (byte 128)".into());
                 }
             }
         }
     });
+    current_frame
+}
 
-    // Keyboard Follow -> automatically focuses Back -> Return restores frame 4.
+fn check_reference_follow_and_back_focus_restore(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let current_frame = wire_reference_follow_history(window);
+
+    // Keyboard Follow -> focuses Back WITH focus ring -> Return restores frame 4 AND returns
+    // focus (with ring) to the originating Follow button.
     let mut follow_box = None;
     for _ in 0..48 {
         press(window, Key::Tab);
@@ -589,15 +598,35 @@ fn check_reference_follow_and_back_focus_restore(
     }
     let follow_rect =
         follow_box.unwrap_or_else(|| unreachable!("Tab+Return did not activate Follow"));
-    render_once(platform, window);
+    assert!(
+        ring_box(platform, window).is_some(),
+        "keyboard Follow must focus Back with a visible focus ring"
+    );
     press(window, Key::Return);
     assert_eq!(
         *current_frame.borrow(),
         4,
         "pressing Return after keyboard Follow must activate focused Back and restore frame 4"
     );
+    let restored_ring = ring_box(platform, window).unwrap_or_else(|| {
+        unreachable!("Back after keyboard Follow must restore focus with a visible ring")
+    });
+    assert!(
+        restored_ring.0.abs_diff(follow_rect.0) <= 4
+            && restored_ring.1.abs_diff(follow_rect.1) <= 4,
+        "Back must restore focus to the originating Follow button: expected {follow_rect:?}, got {restored_ring:?}"
+    );
+    press(window, Key::Return);
+    assert_eq!(
+        *current_frame.borrow(),
+        1,
+        "restored Follow button must activate directly on Return without re-tabbing"
+    );
+    render_once(platform, window);
+    press(window, Key::Return);
+    assert_eq!(*current_frame.borrow(), 4);
 
-    // Pointer click on Follow -> also focuses Back -> Return restores frame 4.
+    // Pointer click on Follow -> focuses Back WITHOUT a keyboard focus ring -> Return restores frame 4.
     render_once(platform, window);
     click(
         window,
@@ -605,13 +634,123 @@ fn check_reference_follow_and_back_focus_restore(
         usize::midpoint(follow_rect.1, follow_rect.3),
     );
     assert_eq!(*current_frame.borrow(), 1);
-    render_once(platform, window);
+    assert!(
+        ring_box(platform, window).is_none(),
+        "pointer Follow must not draw a keyboard focus ring on Back"
+    );
     press(window, Key::Return);
     assert_eq!(
         *current_frame.borrow(),
         4,
         "pressing Return after pointer Follow must activate focused Back and restore frame 4"
     );
+}
+
+fn has_sample_picture(platform: &MinimalSoftwareWindow, window: &AppWindow) -> bool {
+    let target = Rgb8Pixel::new(0x18, 0x8C, 0x5A);
+    pixels(platform, window).into_iter().any(|p| p == target)
+}
+
+fn check_compact_dock_graph_tab_persists_across_pane_switches(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let analysis = window.global::<Analysis>();
+    analysis.set_state(AnalysisState::Open);
+    analysis.set_task(0);
+    analysis.set_focus_viewer(false);
+    let mut distinct = SharedPixelBuffer::<Rgb8Pixel>::new(64, 36);
+    for px in distinct.make_mut_slice() {
+        *px = Rgb8Pixel::new(0x18, 0x8C, 0x5A);
+    }
+    window
+        .global::<Playback>()
+        .set_image(Image::from_rgb8(distinct));
+    let timeline = window.global::<TimelineUi>();
+    timeline.set_available(true);
+    timeline.set_built(false);
+    timeline.set_can_build(true);
+    let builds = Rc::new(RefCell::new(0_usize));
+    timeline.on_build({
+        let builds = builds.clone();
+        move || *builds.borrow_mut() += 1
+    });
+
+    // At 460x540 (compact + short), switch Inspect pane to Dock, pick Graph, switch back to
+    // Picture, then return to Dock and confirm Graph stays selected ("Build Timeline" mounted).
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    render_once(platform, window);
+    assert!(
+        has_sample_picture(platform, window),
+        "compact Inspect must start on the Picture pane"
+    );
+
+    // Tab one stop at a time until End switches the compact "Inspect pane" tabs from Picture
+    // to Dock (unmounting ViewerPane and its sample picture).
+    let mut pane_tabs_rect = None;
+    for _ in 0..32 {
+        press(window, Key::Tab);
+        let box_now = ring_box(platform, window);
+        press(window, Key::End);
+        if !has_sample_picture(platform, window) {
+            pane_tabs_rect = box_now;
+            break;
+        }
+    }
+    let pane_rect = pane_tabs_rect
+        .unwrap_or_else(|| unreachable!("could not switch compact Inspect pane to Dock"));
+
+    // Next Tab focuses NavigationDock's ["Thumbnails", "Graph"] tabs; switch to Graph and
+    // confirm "Build Timeline" activates.
+    press(window, Key::Tab);
+    press(window, Key::RightArrow);
+    render_once(platform, window);
+    for _ in 0..8 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        if *builds.borrow() > 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        *builds.borrow(),
+        1,
+        "selecting Graph inside compact Dock must mount Build Timeline"
+    );
+
+    // Click Picture (leftmost quarter of Inspect pane tabs), then Dock (rightmost quarter).
+    let tab_y = usize::midpoint(pane_rect.1, pane_rect.3);
+    let tab_w = pane_rect.2 - pane_rect.0;
+    click(window, pane_rect.0 + tab_w / 8, tab_y);
+    assert!(
+        has_sample_picture(platform, window),
+        "clicking Picture in Inspect pane tabs must remount ViewerPane"
+    );
+    click(window, pane_rect.0 + (tab_w * 7) / 8, tab_y);
+    assert!(
+        !has_sample_picture(platform, window),
+        "clicking Dock in Inspect pane tabs must remount NavigationDock"
+    );
+
+    // Without touching NavigationDock's Thumbnails/Graph tabs again, "Build Timeline" in the
+    // Graph sub-tab must still be mounted and reachable by Tab + Return.
+    let before = *builds.borrow();
+    for _ in 0..16 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        if *builds.borrow() > before {
+            break;
+        }
+    }
+    assert!(
+        *builds.borrow() > before,
+        "compact Dock must preserve the Graph sub-tab when switching away to Picture and back"
+    );
+    click(window, pane_rect.0 + tab_w / 8, tab_y);
+    render_once(platform, window);
+    timeline.set_built(true);
+    timeline.set_can_build(false);
 }
 
 fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, window: &AppWindow) {
@@ -776,6 +915,7 @@ fn check_real_engine_in_flight_responsiveness(
 
     loop {
         let busy = session.analysis().waiting()
+            || session.preview().waiting()
             || session.preview().view().state != PreviewStageState::Picture;
         let step_start = Instant::now();
         let compact = in_flight_renders % 2 == 1;
@@ -817,10 +957,14 @@ fn check_real_engine_in_flight_responsiveness(
         let (route, delivery) = rx
             .recv_timeout(left)
             .unwrap_or_else(|e| unreachable!("real engine did not finish Analyze work: {e}"));
+        let delivery_start = Instant::now();
         let _ = session.deliver(route, delivery, Instant::now());
+        max_ui_step = max_ui_step.max(delivery_start.elapsed());
     }
     while let Ok((route, delivery)) = rx.try_recv() {
+        let delivery_start = Instant::now();
         let _ = session.deliver(route, delivery, Instant::now());
+        max_ui_step = max_ui_step.max(delivery_start.elapsed());
     }
 
     eprintln!(
@@ -869,15 +1013,13 @@ fn settle_session(
     }
 }
 
-fn check_real_distant_block_evidence_and_return(
+fn check_real_live_session_resize(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
     session: &mut Session,
     rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
     deadline: Instant,
-    dense_path: &std::path::Path,
 ) {
-    // Live-session resize across 1320x840 <-> 460x540 must preserve selected frame ordinal 1.
     let expected_output = session.preview().view().output;
     assert!(
         expected_output.is_some(),
@@ -894,7 +1036,9 @@ fn check_real_distant_block_evidence_and_return(
             thumb: PictureBox::clamped(64, 36),
         });
         settle_session(session, rx, deadline, |s| {
-            !s.analysis().waiting() && s.preview().view().state == PreviewStageState::Picture
+            !s.analysis().waiting()
+                && !s.preview().waiting()
+                && s.preview().view().state == PreviewStageState::Picture
         });
         assert_eq!(
             session.preview().view().output,
@@ -911,6 +1055,17 @@ fn check_real_distant_block_evidence_and_return(
             "filmstrip ordinal 1 must stay committed after resizing to {w}x{h}"
         );
     }
+}
+
+fn check_real_distant_block_evidence_and_return(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    deadline: Instant,
+    dense_path: &std::path::Path,
+) {
+    check_real_live_session_resize(platform, window, session, rx, deadline);
 
     // Complete real picture journey on dense 512x256 stream: select distant far-corner
     // block -> zoom/inspect -> follow linked coded-frame byte evidence -> return.
@@ -961,13 +1116,30 @@ fn check_real_distant_block_evidence_and_return(
         "zoomed viewport must center on the distant far-corner block, got ({x}, {y})"
     );
 
-    // Follow linked byte evidence for the inspected frame, then return to Inspect.
+    // Follow linked Coded Frame byte evidence (link 1) and verify the target document + byte cursor.
+    let expected_coded = session
+        .preview()
+        .output_byte(1)
+        .unwrap_or_else(|| unreachable!("expected Coded Frame byte link for inspected frame"));
+    let seq_link = session.preview().output_byte(3);
+    assert_ne!(
+        Some(expected_coded),
+        seq_link,
+        "Coded Frame link must target a distinct byte offset from Sequence Header"
+    );
     let _ = session.preview_show_bytes(1);
     settle_session(session, rx, deadline, |s| !s.analysis().waiting());
     render_session_window(platform, window, session);
-    let followed_sel = session.analysis().shown().and_then(|d| d.selected());
+    let doc = session.analysis().shown().unwrap_or_else(|| {
+        unreachable!("expected shown document after following Coded Frame link")
+    });
+    assert_eq!(
+        (doc.id(), doc.bytes().cursor),
+        expected_coded,
+        "following linked Coded Frame evidence must jump to the exact frame byte offset"
+    );
     assert!(
-        followed_sel.is_some(),
+        doc.selected().is_some(),
         "following linked Coded Frame evidence must select the frame OBU"
     );
     let _ = session.analysis_input(AnalysisInput::ChooseTask(1));
@@ -1002,6 +1174,7 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_cmd_c_copy_across_analyze_tables(&platform, &window, &clipboard);
     check_pointer_and_keyboard_evidence_and_return_restore(&platform, &window);
     check_reference_follow_and_back_focus_restore(&platform, &window);
+    check_compact_dock_graph_tab_persists_across_pane_switches(&platform, &window);
     check_slow_analyze_work_responsiveness(&platform, &window);
     check_real_engine_in_flight_responsiveness(&platform, &window);
 }

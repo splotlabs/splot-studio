@@ -859,6 +859,7 @@ export component AnalyzeView inherits VerticalLayout {
         : max(120, min(280, floor((root.window-height - 120px) * 0.38 / 1px)));
     property <int> effective-dock-height: clamp(Analysis.dock-height, 120, root.dock-max);
     property <int> compact-pane: 0;
+    property <int> dock-narrow-tab: 0;
     property <bool> restore-focus-btn: false;
     property <bool> show-nav: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.navigator-open && !root.compact-inspect;
     property <bool> show-inspector: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.inspector-open && !root.compact-inspect;
@@ -867,6 +868,12 @@ export component AnalyzeView inherits VerticalLayout {
     property <int> inspector-max: max(260, min(520, floor(root.width * (root.width < 1040px ? 0.36 : 0.42) / 1px)));
     property <int> bitstream-nav-max: max(220, min(420, floor(root.width * 0.44 / 1px)));
     property <int> focus-back-seq: 0;
+    property <bool> focus-back-ring: false;
+    property <bool> follow-restore-pending: false;
+    property <int> follow-origin-kind: 0;
+    property <int> follow-origin-index: -1;
+    property <string> follow-origin-scope: "";
+    property <bool> follow-origin-ring: false;
 
     changed compact-dock-tab => {
         if !root.compact-dock-tab && root.compact-pane == 3 {
@@ -1005,7 +1012,11 @@ export component AnalyzeView inherits VerticalLayout {
                     spacing: Tokens.space-1;
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        header-back.focus();
+                        if root.focus-back-ring {
+                            header-back.focus-visible();
+                        } else {
+                            header-back.focus();
+                        }
                     }
 
                     header-back := IconButton {
@@ -1013,7 +1024,14 @@ export component AnalyzeView inherits VerticalLayout {
                         description: "The previous selection";
                         enabled: Analysis.can-back;
                         icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                        clicked => { Analysis.back(); }
+                        clicked => {
+                            let from-key = self.ring;
+                            Analysis.back();
+                            if root.follow-origin-kind != 0 {
+                                root.follow-origin-ring = from-key;
+                                root.follow-restore-pending = true;
+                            }
+                        }
                     }
 
                     IconButton {
@@ -1093,13 +1111,24 @@ export component AnalyzeView inherits VerticalLayout {
                 if Analysis.task == 0: IconButton {
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        self.focus();
+                        if root.focus-back-ring {
+                            self.focus-visible();
+                        } else {
+                            self.focus();
+                        }
                     }
                     label: "Back";
                     description: "The previous selection";
                     enabled: Analysis.can-back;
                     icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                    clicked => { Analysis.back(); }
+                    clicked => {
+                        let from-key = self.ring;
+                        Analysis.back();
+                        if root.follow-origin-kind != 0 {
+                            root.follow-origin-ring = from-key;
+                            root.follow-restore-pending = true;
+                        }
+                    }
                 }
 
                 if Analysis.task == 0: IconButton {
@@ -1296,8 +1325,25 @@ export component AnalyzeView inherits VerticalLayout {
                 width: clamp(Analysis.inspector-width, 260, root.inspector-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
+                restore-follow-pending: root.follow-restore-pending;
+                restore-follow-kind: root.follow-origin-kind;
+                restore-follow-index: root.follow-origin-index;
+                restore-follow-scope: root.follow-origin-scope;
+                restore-follow-ring: root.follow-origin-ring;
                 copy(text) => { root.copy(text); }
-                focus-history-back => { root.focus-back-seq += 1; }
+                focus-history-back(kind, idx, scope, from-key) => {
+                    root.follow-origin-kind = kind;
+                    root.follow-origin-index = idx;
+                    root.follow-origin-scope = scope;
+                    root.follow-origin-ring = from-key;
+                    root.follow-restore-pending = false;
+                    root.focus-back-ring = from-key;
+                    root.focus-back-seq += 1;
+                }
+                consume-follow-restore => {
+                    root.follow-restore-pending = false;
+                    root.follow-origin-kind = 0;
+                }
             }
         }
 
@@ -1314,8 +1360,25 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 1: InspectInspectorPane {
             vertical-stretch: 1;
+            restore-follow-pending: root.follow-restore-pending;
+            restore-follow-kind: root.follow-origin-kind;
+            restore-follow-index: root.follow-origin-index;
+            restore-follow-scope: root.follow-origin-scope;
+            restore-follow-ring: root.follow-origin-ring;
             copy(text) => { root.copy(text); }
-            focus-history-back => { root.focus-back-seq += 1; }
+            focus-history-back(kind, idx, scope, from-key) => {
+                root.follow-origin-kind = kind;
+                root.follow-origin-index = idx;
+                root.follow-origin-scope = scope;
+                root.follow-origin-ring = from-key;
+                root.follow-restore-pending = false;
+                root.focus-back-ring = from-key;
+                root.focus-back-seq += 1;
+            }
+            consume-follow-restore => {
+                root.follow-restore-pending = false;
+                root.follow-origin-kind = 0;
+            }
         }
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 2: NavigatorPane {
@@ -1325,6 +1388,7 @@ export component AnalyzeView inherits VerticalLayout {
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-dock-tab && root.compact-pane == 3: NavigationDock {
             vertical-stretch: 1;
             compact-dock: false;
+            narrow-tab <=> root.dock-narrow-tab;
             active: root.visible && root.timeline-active;
         }
 
@@ -1342,6 +1406,7 @@ export component AnalyzeView inherits VerticalLayout {
             vertical-stretch: 0;
             height: root.effective-dock-height * 1px;
             compact-dock: root.effective-dock-height < 148;
+            narrow-tab <=> root.dock-narrow-tab;
             active: root.visible && root.timeline-active;
         }
     }

@@ -39,7 +39,12 @@ component CellText inherits Caption {
 }
 
 export component ReferencePane inherits VerticalLayout {
-    callback followed();
+    in property <bool> restore-pending: false;
+    in property <int> restore-index: -1;
+    in property <string> restore-scope: "";
+    in property <bool> restore-ring: false;
+    callback followed(int, string, bool);
+    callback consume-restore();
     spacing: Tokens.space-2;
 
     if References.status != "" || References.busy: HorizontalLayout {
@@ -103,12 +108,33 @@ export component ReferencePane inherits VerticalLayout {
                             Caption { text: link.detail; wrap: word-wrap; }
                         }
                         if link.available: ActionButton {
+                            property <bool> pending: root.restore-pending;
+                            property <string> scope-now: References.frame;
+                            function try-restore() {
+                                if root.restore-pending
+                                    && root.restore-index == index
+                                    && (root.restore-scope == "" || References.frame == root.restore-scope)
+                                {
+                                    let show-ring = root.restore-ring;
+                                    root.consume-restore();
+                                    if show-ring {
+                                        self.focus-visible();
+                                    } else {
+                                        self.focus();
+                                    }
+                                }
+                            }
+                            init => { self.try-restore(); }
+                            changed pending => { self.try-restore(); }
+                            changed scope-now => { self.try-restore(); }
                             compact: true;
                             text: "Follow";
                             description: "Follow reference. " + link.label + ". " + link.detail;
                             clicked => {
+                                let from-key = self.ring;
+                                let scope = References.frame;
                                 References.follow(index);
-                                root.followed();
+                                root.followed(index, scope, from-key);
                             }
                         }
                     }

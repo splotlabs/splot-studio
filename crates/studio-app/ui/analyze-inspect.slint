@@ -322,8 +322,14 @@ export component ViewerPane inherits PanelCard {
 // overlay details, parent partition, geometry) plus 1-click drill-downs for
 // Layers, References, Blocks, Stages, and Entropy, and inline ByteView when opened.
 export component InspectInspectorPane inherits VerticalLayout {
+    in property <bool> restore-follow-pending: false;
+    in property <int> restore-follow-kind: 0;
+    in property <int> restore-follow-index: -1;
+    in property <string> restore-follow-scope: "";
+    in property <bool> restore-follow-ring: false;
     callback copy(string);
-    callback focus-history-back();
+    callback focus-history-back(int, int, string, bool);
+    callback consume-follow-restore();
 
     public function focus-bytes() {
         inspect-bytes.focus-bytes();
@@ -610,8 +616,14 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
 
                         BlockOverlayPanel {
+                            current-scope: Playback.frame-text;
+                            restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
+                            restore-index: root.restore-follow-index;
+                            restore-scope: root.restore-follow-scope;
+                            restore-ring: root.restore-follow-ring;
                             copy(text) => { root.copy(text); }
-                            followed => { root.focus-history-back(); }
+                            followed(idx, scope, from-key) => { root.focus-history-back(2, idx, scope, from-key); }
+                            consume-restore => { root.consume-follow-restore(); }
                         }
                     }
 
@@ -711,7 +723,12 @@ export component InspectInspectorPane inherits VerticalLayout {
             if Analysis.inspect-detail == 4: ReferencePane {
                 vertical-stretch: 1;
                 preferred-height: 96px;
-                followed => { root.focus-history-back(); }
+                restore-pending: root.restore-follow-pending && root.restore-follow-kind == 1;
+                restore-index: root.restore-follow-index;
+                restore-scope: root.restore-follow-scope;
+                restore-ring: root.restore-follow-ring;
+                followed(idx, scope, from-key) => { root.focus-history-back(1, idx, scope, from-key); }
+                consume-restore => { root.consume-follow-restore(); }
             }
             if Analysis.inspect-detail == 5: BlockPane {
                 vertical-stretch: 1;
@@ -789,7 +806,7 @@ export component InspectInspectorPane inherits VerticalLayout {
 export component NavigationDock inherits PanelCard {
     in property <bool> active: true;
     in property <bool> compact-dock: false;
-    property <int> narrow-tab: 0;
+    in-out property <int> narrow-tab: 0;
     property <bool> split-mode: root.width >= 960px && FilmstripUi.available && TimelineUi.available;
 
     background: Tokens.raised;
