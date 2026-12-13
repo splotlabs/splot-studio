@@ -431,6 +431,7 @@ component FileList inherits PressFocus {
             ring: root.ring && i == root.selected;
             actions-enabled: root.actions-enabled;
             select(x, y) => {
+                root.pointer-used();
                 root.focus-at(x, y);
                 root.row-selected(i);
             }

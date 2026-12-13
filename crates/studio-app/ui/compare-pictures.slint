@@ -465,6 +465,7 @@ component PictureArea inherits PressFocus {
                 root.drag-x = self.mouse-x;
                 root.drag-y = self.mouse-y;
                 root.dragged = false;
+                root.pointer-used();
                 root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 if event.button == PointerEventButton.middle {
                     root.middle-down = true;

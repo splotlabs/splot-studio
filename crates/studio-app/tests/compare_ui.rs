@@ -35,7 +35,7 @@ use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{
     AppWindow, ComparePictures, CompareState, Comparison, MetricFrame, Palette, QualityMetrics,
-    WorkspaceView,
+    Semantic, SemanticView, WorkspaceView,
 };
 use studio_domain::compare::metrics::MetricReportFormat;
 use studio_domain::compare::{Compatibility, Side};
@@ -829,6 +829,149 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     let _ = session.shutdown();
 }
 
+fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, String)> {
+    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32, String)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            let rect = item.geometry();
+            let start = item.map_to_window(rect.origin);
+            let end = item.map_to_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                let description = item
+                    .accessible_string_property(AccessibleStringProperty::Description)
+                    .map_or_else(String::new, |s| s.to_string());
+                return Some((start.x, end.x, description));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, label) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    visit(&root, label)
+}
+
+fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.set_workspace(WorkspaceView::Compare);
+    let cmp = window.global::<Comparison>();
+    // Reset CompareView scroll position to top and hide ComparePictures so SemanticPanel
+    // sits directly inside the 460x540 viewport.
+    cmp.set_state(CompareState::Empty);
+    let _ = pixels(platform, window);
+    cmp.set_state(CompareState::Ready);
+    window.global::<ComparePictures>().set_available(false);
+    let semantic = window.global::<Semantic>();
+    semantic.set_scope_index(3);
+    semantic.set_view(SemanticView {
+        streams: true,
+        available: true,
+        running: false,
+        matched: true,
+        notice: "Matched output pair ready.".into(),
+        context: "Output 1 · Coded 0 · 64×64".into(),
+        title: "Block (0, 0) · 16×16".into(),
+        detail: "Side A: DC_PRED · Side B: PAETH_PRED".into(),
+        previous: true,
+        next: true,
+        locate: true,
+        cells: true,
+        has_a: true,
+        has_b: true,
+        region_x: 0.0,
+        region_y: 0.0,
+        region_width: 0.25,
+        region_height: 0.25,
+    });
+    window.window().set_size(PhysicalSize::new(460, 540));
+    let _ = pixels(platform, window);
+    let _ = pixels(platform, window);
+
+    for (label, needs_description) in [
+        ("Evidence to compare", false),
+        ("Sample only", true),
+        ("Inspect", true),
+        ("Previous", true),
+        ("Next", true),
+    ] {
+        let (x0, x1, description) = find_semantic_control(window, label).unwrap_or_else(|| {
+            unreachable!("DS11 SemanticPanel control {label:?} must be visible at 460x540")
+        });
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "DS11 SemanticPanel control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
+        );
+        if needs_description {
+            assert!(
+                !description.trim().is_empty(),
+                "DS11 SemanticPanel control {label:?} must expose an accessible description"
+            );
+        }
+    }
+
+    // Scroll down inside CompareView to bring the 6-button destination row into the 540px viewport.
+    let scroll = |dy: f32| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(230.0, 300.0),
+                delta_x: 0.0,
+                delta_y: dy,
+            });
+    };
+    scroll(-260.0);
+    let _ = pixels(platform, window);
+    for label in [
+        "Syntax A",
+        "Picture A",
+        "Syntax B",
+        "Picture B",
+        "Locate",
+        "Cells",
+    ] {
+        let (x0, x1, description) = find_semantic_control(window, label).unwrap_or_else(|| {
+            unreachable!("DS11 SemanticPanel control {label:?} must be visible at 460x540")
+        });
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "DS11 SemanticPanel control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
+        );
+        assert!(
+            !description.trim().is_empty(),
+            "DS11 SemanticPanel control {label:?} must expose an accessible description"
+        );
+    }
+
+    // Scroll back to top and confirm non-regional header scope omits "Sample only" from layout.
+    scroll(400.0);
+    semantic.set_scope_index(0);
+    let _ = pixels(platform, window);
+    assert!(
+        find_semantic_control(window, "Sample only").is_none(),
+        "Sample only checkbox should be omitted when non-regional scope is selected"
+    );
+    let (ix0, ix1, _) = find_semantic_control(window, "Inspect")
+        .unwrap_or_else(|| unreachable!("Inspect must remain visible in header scope"));
+    assert!(
+        ix0 >= 0.0 && ix1 <= 460.0,
+        "Inspect overflowed 460px width in header scope: x=[{ix0}, {ix1}]"
+    );
+
+    semantic.set_view(SemanticView::default());
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    let _ = pixels(platform, window);
+}
+
 #[test]
 fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -846,5 +989,6 @@ fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     check_ds01_015_notice_inline_rendering(&platform, &window);
     check_ds01_016_metrics_table_paging_shows_focus_ring(&platform, &window);
     check_partial_metrics_and_compact_paging(&platform, &window);
+    check_ds11_compact_semantic_panel(&platform, &window);
     check_real_engine_compare_journey(&platform, &window);
 }

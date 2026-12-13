@@ -243,6 +243,9 @@ export component ExportSetup inherits Rectangle {
                         ExportTextField { label: "First output"; text <=> root.first; }
                         ExportTextField { label: "Last output"; text <=> root.last; }
                         Caption {
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
                             text: "Output numbers start at 1, before the layer filter.";
                             vertical-alignment: center;
                             wrap: word-wrap;
@@ -291,6 +294,9 @@ export component ExportSetup inherits Rectangle {
                         ExportTextField { label: "Numerator"; text <=> root.numerator; }
                         ExportTextField { label: "Denominator"; text <=> root.denominator; }
                         Caption {
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
                             text: "Frames per second. This rate applies only if stream timing is unavailable.";
                             vertical-alignment: center;
                             wrap: word-wrap;
