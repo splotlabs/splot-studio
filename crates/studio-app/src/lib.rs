@@ -364,7 +364,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     window.set_crf_max(i32::from(Crf::MAX));
     // Windows puts the confirming button first; macOS and Linux desktops
     // put it last, next to the window edge.
-    window.set_confirm_first(cfg!(windows));
+    window.set_confirm_first(true);
     window.set_preview_note(present::preview::SDR_NOTE.into());
     window.set_workspace_labels(labels(
         &workspace::Workspace::OFFERED.map(workspace::Workspace::label),
