@@ -206,7 +206,9 @@ repository instructions (no vendor-specific skill is required):
    and the target workspace view; reuse existing `Tokens.*` and shared primitives
    rather than adding raw chrome literals or duplicating controls.
 3. Add or extend a `snapshot` scenario (`crates/studio-app/examples/snapshot/`) and
-   a compiled-window behavioral test (`crates/studio-app/tests/`).
+   a compiled-window behavioral test in a target executed by `cargo xtask ci --fast`
+   (`gallery`, `sheet`, `shell`, or `visual_regression`), or wire a new fast-gate
+   target in `xtask/src/main.rs` and run it in the local loop.
 4. Render the affected state in Light and Dark (and compact/narrow viewports when
    layout changes) and visually review the rendered PNGs before opening the PR.
 5. Run `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo xtask ci --fast`
@@ -219,8 +221,8 @@ design tokens (`crates/studio-app/ui/tokens.slint`), design rules (`DESIGN.md`,
 `xtask/src/checks.rs`, `crates/studio-app/tests/visual_regression.rs`,
 `crates/studio-app/examples/snapshot/{headless,png_codec}.rs`), or CI gate workflows
 (`.github/workflows/ci.yml`) require explicit owner approval outside the implementing
-agent before editing or merging. Never modify committed goldens or weaken checkers
-or exceptions to make a failing check pass.
+agent before editing or merging. Never modify committed goldens without explicit
+owner approval, and never weaken checkers or exceptions to make a failing check pass.
 
 ## Performance
 
