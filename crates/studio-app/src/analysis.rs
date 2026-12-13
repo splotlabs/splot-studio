@@ -1981,9 +1981,14 @@ impl Analysis {
         doc.selected = Some(Selected { row, position });
         let from_query = doc.timeline.statistics.following;
         doc.remember_selection();
-        if from_query && let Some(place) = doc.history.get_mut(doc.at) {
+        if from_query {
+            let offset = doc.selected_coded_offset();
+            let place = &mut doc.history[doc.at];
             place.statistics = Some(statistics::History::Inspect(self.workbench.inspect_detail));
-            place.block = self.overlay.selected;
+            place.block = self
+                .overlay
+                .selected
+                .filter(|block| Some(block.frame.coded_offset) == offset);
         }
         if let Position::Row(position) = position {
             self.reveal(at, position);

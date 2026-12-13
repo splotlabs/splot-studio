@@ -80,8 +80,47 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("Forward to the matching timeline bucket");
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    replace_pending_jumps(rig);
     check_symbols(rig, scratch);
     repeated(rig, scratch);
+}
+
+fn replace_pending_jumps(rig: &mut Rig) {
+    use studio_domain::statistics::{BlockFilter, CapturePolicy};
+
+    let before = rig.selected();
+    let Some((_, super::Position::Row(position))) = before else {
+        unreachable!("the second coded frame has a navigator row");
+    };
+    let Some(doc) = rig.session.analysis().shown() else {
+        unreachable!("the document is open");
+    };
+    let slot = i32::try_from(position - doc.top()).unwrap_or_else(|_| unreachable!());
+    // Replace both jumps before the session can receive a locate reply.
+    for action in [
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(0),
+        StatisticsInput::Timeline,
+        StatisticsInput::Toggle,
+        StatisticsInput::Read(CapturePolicy::default(), BlockFilter::default()),
+    ] {
+        rig.session.analysis_input(Input::Statistics(action));
+    }
+    rig.idle("the replacement capture");
+    assert_eq!(rig.selected(), before);
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<StatisticsUi>().get_retained(), 3);
+
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Inspect(
+            studio_app::analysis::InspectDetail::Summary,
+        )));
+    rig.session.analysis_input(Input::RowClicked(slot));
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back after a click on the same row");
+    assert_eq!(rig.selected(), before);
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
 }
 
 fn check_symbols(rig: &mut Rig, scratch: &Scratch) {

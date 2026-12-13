@@ -103,11 +103,16 @@ impl Analysis {
                 key.policy = policy;
                 key.filter = Some(filter);
                 let key = key.clone();
+                let following = view.following;
                 let query = Box::new(StatisticsQuery {
                     key: key.clone(),
                     path: WirePath::from_path(doc.path()),
                 });
                 let document = doc.id;
+                if following {
+                    self.cancel_pending_selection(at);
+                    self.documents[at].locating = None;
+                }
                 let id = self.send(document, Asked::Statistics, out, |_| Command::Statistics {
                     query,
                 });

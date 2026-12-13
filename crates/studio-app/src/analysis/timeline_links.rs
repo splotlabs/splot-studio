@@ -268,9 +268,6 @@ impl Analysis {
                 | Input::TimelineStep(_)
         );
         if selects {
-            if !matches!(input, Input::Back) {
-                self.documents[at].timeline.statistics.following = false;
-            }
             self.cancel_pending_selection(at);
         } else if matches!(input, Input::TimelineCancel) {
             self.documents[at].output_target = None;
