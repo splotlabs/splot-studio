@@ -64,8 +64,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use headless::{
-    CANONICAL_CASES, HeadlessRuntime, ManifestCase, PinnedEnv, TempDirGuard,
-    create_private_temp_dir_in, ensure_pinned_env_or_reexec, reject_baseline_dir, write_image,
+    CANONICAL_CASES, ENV_STAGING_DIR, HeadlessRuntime, ManifestCase, PinnedEnv, TempDirGuard,
+    ensure_pinned_env_or_reexec, prepare_candidate_staging, reject_baseline_dir, write_image,
     write_manifest,
 };
 use png_codec::{RgbImage, sha256_hex, write_png, write_png_exclusive};
@@ -1212,33 +1212,22 @@ fn render_headless_case(
 }
 
 fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    reject_baseline_dir(out_dir)?;
-
-    match std::fs::symlink_metadata(out_dir) {
-        Ok(_) => {
+    let mut staging = if let Some(raw) = std::env::var_os(ENV_STAGING_DIR) {
+        let path = PathBuf::from(raw);
+        reject_baseline_dir(out_dir)?;
+        reject_baseline_dir(&path)?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(format!(
-                "refusing to overwrite existing candidate destination {}: pass a new directory path outside visual_baselines so publication is atomic",
-                out_dir.display()
+                "{ENV_STAGING_DIR} must point to a real staging directory, got {}",
+                path.display()
             )
             .into());
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(format!("cannot inspect {}: {err}", out_dir.display()).into());
-        }
-    }
-
-    let parent = match out_dir.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
+        TempDirGuard::new(path)
+    } else {
+        prepare_candidate_staging(out_dir)?
     };
-    std::fs::create_dir_all(&parent)?;
-    reject_baseline_dir(out_dir)?;
-
-    let mut staging = TempDirGuard::new(create_private_temp_dir_in(
-        &parent,
-        ".splot-candidates-staging",
-    )?);
 
     let runtime = HeadlessRuntime::install()?;
     let mut entries = Vec::with_capacity(CANONICAL_CASES.len());
@@ -1283,7 +1272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let [flag, out_dir] = args.as_slice()
         && flag == "--generate-candidates"
     {
-        match ensure_pinned_env_or_reexec()? {
+        match ensure_pinned_env_or_reexec(Some(Path::new(out_dir)))? {
             PinnedEnv::Active => return generate_candidates(Path::new(out_dir)),
             PinnedEnv::ReexecExited(status) => {
                 if status.success() {
@@ -1296,7 +1285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some((first, tail)) = args.split_first()
         && first == "--headless"
     {
-        match ensure_pinned_env_or_reexec()? {
+        match ensure_pinned_env_or_reexec(None)? {
             PinnedEnv::Active => {
                 let [out, scheme, rest @ ..] = tail else {
                     return Err(

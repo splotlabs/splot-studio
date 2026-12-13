@@ -67,7 +67,7 @@ const EXPECTED_CASES: &[(&str, u32, u32)] = &[
     ("analyze-blocks-8bit-dark", 1320, 840),
 ];
 
-const REPRODUCE_CMD: &str = "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p studio-engine && CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked -p studio-app --example snapshot -- --generate-candidates target/visual-regression-candidates";
+const REPRODUCE_CMD: &str = "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p studio-engine && CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked -p studio-app --example snapshot -- --generate-candidates \"target/visual-regression-candidates-$(date +%s)\"";
 const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);

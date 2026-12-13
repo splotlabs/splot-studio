@@ -47,6 +47,8 @@ pub const VIRTUAL_CLOCK_SETTLE_MS: u64 = 250;
 const ENV_PINNED_MARKER: &str = "SPLOT_VISUAL_ENV_PINNED";
 const ENV_FONT_OVERRIDE: &str = "SPLOT_STUDIO_VISUAL_FONT";
 const ENV_CHILD_TIMEOUT_SECS: &str = "SPLOT_VISUAL_TIMEOUT_SECS";
+/// Supervisor-owned unpublished staging directory passed to the pinned child.
+pub const ENV_STAGING_DIR: &str = "SPLOT_VISUAL_STAGING_DIR";
 const DEFAULT_CHILD_TIMEOUT_SECS: u64 = 115;
 const ANALYZE_BLOCKS_8BIT_FIXTURE: &str =
     "crates/studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf";
@@ -352,14 +354,50 @@ fn validate_active_pinned_env() -> Result<(), String> {
     Ok(())
 }
 
+/// Validates `out_dir` (refusing `visual_baselines` and any pre-existing path)
+/// and creates a private sibling staging directory guarded by [`TempDirGuard`].
+pub fn prepare_candidate_staging(out_dir: &Path) -> Result<TempDirGuard, String> {
+    reject_baseline_dir(out_dir)?;
+    match fs::symlink_metadata(out_dir) {
+        Ok(_) => {
+            return Err(format!(
+                "refusing to overwrite existing candidate destination {}: pass a new directory path outside visual_baselines so publication is atomic",
+                out_dir.display()
+            ));
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!("cannot inspect {}: {err}", out_dir.display()));
+        }
+    }
+    let parent = match out_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&parent)
+        .map_err(|e| format!("cannot create parent directory {}: {e}", parent.display()))?;
+    reject_baseline_dir(out_dir)?;
+    let staging = create_private_temp_dir_in(&parent, ".splot-candidates-staging")?;
+    Ok(TempDirGuard::new(staging))
+}
+
 /// Ensures the process runs with pinned font, isolated fontconfig, `LC_ALL=C`,
 /// `LANG=C`, `TZ=UTC`, and no ambient desktop overrides. Uses safe child
 /// re-execution so `unsafe { std::env::set_var }` is never needed.
-pub fn ensure_pinned_env_or_reexec() -> Result<PinnedEnv, String> {
+///
+/// When `candidate_out_dir` is `Some`, the supervisor owns the unpublished
+/// staging directory so timeout `kill()` cleanup removes partial staging data
+/// after the child is reaped.
+pub fn ensure_pinned_env_or_reexec(candidate_out_dir: Option<&Path>) -> Result<PinnedEnv, String> {
     if std::env::var_os(ENV_PINNED_MARKER).as_deref() == Some(OsStr::new("1")) {
         validate_active_pinned_env()?;
         return Ok(PinnedEnv::Active);
     }
+
+    let staging_cleanup = match candidate_out_dir {
+        Some(out_dir) => Some(prepare_candidate_staging(out_dir)?),
+        None => None,
+    };
 
     let source_font = locate_pinned_font()?;
     let font_bytes = verify_pinned_font(&source_font)?;
@@ -401,6 +439,11 @@ pub fn ensure_pinned_env_or_reexec() -> Result<PinnedEnv, String> {
         .env("LC_ALL", "C")
         .env("LANG", "C")
         .env("TZ", "UTC");
+    if let Some(staging) = staging_cleanup.as_ref() {
+        cmd.env(ENV_STAGING_DIR, staging.path());
+    } else {
+        cmd.env_remove(ENV_STAGING_DIR);
+    }
     for key in AMBIENT_DESKTOP_VARS {
         cmd.env_remove(key);
     }
