@@ -97,6 +97,7 @@ fn input_changed(session: &mut Session, id: u64) {
                 code: AnalysisFailure::SourceChanged,
                 message: "Side B: The document changed.".into(),
             },
+            vmaf_runtime: None,
         },
     );
 }
@@ -369,6 +370,7 @@ fn end_measurement(session: &mut Session, id: u64, rows: u64, end: MetricEnd) {
             files,
             measured: rows,
             end,
+            vmaf_runtime: None,
         },
     );
 }

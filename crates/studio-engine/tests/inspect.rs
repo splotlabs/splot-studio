@@ -13,14 +13,20 @@ mod cli;
 mod common;
 #[path = "inspect/compare.rs"]
 mod compare;
+#[path = "inspect/headers.rs"]
+mod headers;
 #[path = "inspect/layers.rs"]
 mod layers;
 #[path = "inspect/metrics.rs"]
 mod metrics;
+#[path = "inspect/regions.rs"]
+mod regions;
 #[path = "inspect/scan.rs"]
 mod scan;
 #[path = "inspect/stages.rs"]
 mod stages;
+#[path = "inspect/statistics.rs"]
+mod statistics;
 #[cfg(unix)]
 #[path = "common/task_process.rs"]
 mod task_process;

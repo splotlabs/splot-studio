@@ -33,6 +33,8 @@ mod tests;
 /// What the investigation file picker opened.
 #[derive(Debug)]
 pub enum OpenFile {
+    /// A read-only offline report.
+    Offline(Box<super::offline::Opened>),
     /// An investigation document.
     Investigation(Box<Loaded>),
     /// Read-only CLI evidence.
@@ -59,8 +61,8 @@ struct TaskFile<T> {
     notes: Option<String>,
 }
 
-/// Open an investigation or a CLI result. For a CLI result, only the artifact
-/// selected by the user is read.
+/// Open an investigation, an offline HTML report or a CLI result.
+/// Reading a report opens only the selected artifact. It never follows links.
 ///
 /// # Errors
 /// Returns an error if the file is unreadable, malformed or unsupported.
@@ -73,6 +75,11 @@ pub(crate) fn read_open_with_cancel(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<OpenFile, FileError> {
     let bytes = read_open_bytes(path, cancelled)?;
+    if super::offline::is_report(&bytes) {
+        let opened = super::offline::parse(&bytes)?;
+        check_cancelled(cancelled)?;
+        return Ok(OpenFile::Offline(Box::new(opened)));
+    }
     let header = read_header(&bytes, cancelled)?;
     let Some(schema) = header.schema else {
         let path = std::path::absolute(path)?;
@@ -164,7 +171,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     Ok(imported)
 }
 
-fn valid_revision(text: &str) -> bool {
+pub(super) fn valid_revision(text: &str) -> bool {
     text.len() == 40
         && text
             .bytes()
@@ -279,7 +286,9 @@ impl Imported {
         format!("{command} · {status}")
     }
 
-    pub(crate) fn summary(&self) -> &str {
+    /// The rendered summary text of the imported CLI evidence.
+    #[must_use]
+    pub fn summary(&self) -> &str {
         &self.summary
     }
 
@@ -752,7 +761,7 @@ fn valid_findings(
     got.into_iter().zip(counts).all(|(got, count)| got <= count)
 }
 
-fn show_finding(finding: &Finding) -> (String, String) {
+pub(super) fn show_finding(finding: &Finding) -> (String, String) {
     use std::fmt::Write as _;
     let heading = format!(
         "{:?} · {}",

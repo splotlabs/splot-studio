@@ -64,19 +64,39 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 Pair a converted file with its verified source (**Compare with Source**), or open any two AV2 streams side by side at a chosen operating point. Studio verifies sample-domain compatibility, frame alignment and recorded setting differences without hidden scaling, cropping, bit-depth changes or color conversion.
 
 - **Independent reference** — choose **Import Reference…** on side A and an AV2 stream on side B. Select Y4M or raw planes and declare whether the reference contains film grain. For raw planes, paste the layout supplied by the producer. These examples show the [8-bit layout](tests/fixtures/c01-reference-layout/layout-8bit.json) and the [10-bit little-endian layout](tests/fixtures/c01-reference-layout/layout-10bit.json). Y4M provides exact timestamps when its stream header declares a positive frame rate. A missing `F` tag or `F0:0` leaves timestamps unavailable. Studio accepts metadata tags such as `XNOTE` in stream headers and frame headers in progressive Y4M files. Each frame must use the timing and sample layout declared in the stream header. For raw planes without timing, set `frame_rate` to `null` in the layout. Choose **Assumed index offset** when you know how the outputs correspond.
-- **Synchronized views** — step through aligned frames as A, B, side by side, interactive wipe, or amplified plane-level sample differences with shared zoom, pan and exact sample values.
+- **Synchronized views** — play or step through aligned outputs as A or B, side by side, with a wipe or as native-plane differences. All views share the same position, zoom and sample selection.
 - **Verified scan in the engine** — scan two AV2 streams, an AV2 stream and an imported YUV or Y4M reference, or an encode and its native Y4M source. Compare and measure also work with container encode sources. Import a YUV or Y4M reference to use the verified scan with an encode from a container source.
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
 - **SSIM and MS-SSIM** measure structural similarity on native 8-bit or 10-bit planes. Select a metric before you measure. The graph links each point to the aligned outputs. JSON and CSV reports include the metric policy, coverage and per-plane scores. Each plane needs at least 11 × 11 samples for SSIM or 176 × 176 for five-scale MS-SSIM.
+- **AV2 evidence** — pause on a comparison row. Choose a sequence, coded or showing header and select **Inspect**. Use **Previous** and **Next** to read the observed fields. A moved field has the same value and provenance at a different location. Partial evidence cannot establish equality.
+- **Blocks and transforms** — choose a sample in the picture and select **Blocks** or **Transforms**. Inspect up to 64 × 64 luma samples from that point. Select **Sample only** if the record limit stops the capture. The picture outlines the selected overlap. **Locate** selects its first sample. **Cells** reads a compatible pair of transforms on demand. A reference slot belongs to its own frame.
+- **Follow evidence** — select **Syntax A** or **Syntax B** to open the field byte or OBU header. Use **Picture A** or **Picture B** to open the actual output. **Back to Compare** keeps the selected row. Save an investigation to repeat the inspection after Studio verifies both streams. A report from Compare includes the selected observation and links to the byte on A, or B for an output on B only. Export from Analyze to include a selected finding or sample and its optional crop.
 - **First difference** — select **Find First Difference** to scan the matched outputs. Studio shows the first differing native sample and the coverage. Select **Open B in Analyze** to inspect the owning block when block evidence is available. Use **Back to Compare** to return to the same view. Save the verified result with an investigation or export it in the investigation report.
 - **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
 
 For raw planes exported by Studio, copy the `compare_layout` object from the end of the JSON report into **Raw layout (JSON)**. Select the film grain variant recorded in the report's `grain` field. Studio includes the object when one layout can describe all exported outputs. If the object has no clock, use **Assumed index offset** when you know how the outputs correspond.
 
+Select **Play** or press **P** with the picture in focus. Press **P** again to pause and inspect exact samples.
+Use Left or Right to step. Use the scrubber to seek. In A or B view, **Space** switches sides.
+In the other views, **Space** plays or pauses.
+
+Studio waits for both mapped outputs. If a pair is late, Studio can skip both outputs together.
+With an unmatched output, the side views show only the available picture. Difference stops before the gap.
+Studio shows when it assumes 30 fps for missing timing. This affects playback only.
+Playback skips do not change native measurements or indicate decoder throughput.
+
 ## Experiment. And keep notes.
 
 - **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Choose PSNR, SSIM or MS-SSIM before you queue the trials. Studio checks free space, encodes one trial at a time, and plots size against quality for complete, comparable results.
-- **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state into a lightweight reference file that never embeds media, or export a standalone text report.
+- **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state in a reference file. The file contains no media.
+
+### Share evidence offline
+
+1. Select **Investigation → Report**. Check file names, hashes, notes and evidence in the preview. Studio omits media paths. In notes, a slash or backslash can hide the rest of the line. Check for other private text.
+2. Select **Save Text** or **Save HTML**. Both omit pictures by default. To include one picture region, pause a picture in Analyze and read a sample before you open Report. Select the crop for this HTML export only. The crop shows up to 32 × 32 rendered RGB8 pixels. The report lists the native value, display policy and crop hash separately.
+3. To return to evidence, select **Investigation → Open** and choose the HTML file. Select **Relink** to choose a local stream if necessary. For a finding, run **Validate** in Analyze. Select **Element**, **Finding** or **Sample** in Investigation. Studio checks the source length, SHA-256 and codec revision before navigation. It reads samples again. Report notes stay separate from your notes.
+
+Only the selected Analyze stream can supply navigation links. A checksum detects accidental changes. It cannot prove who made the report. Open untrusted reports in Studio. Studio does not display HTML or fetch media from a report.
 
 ## Automate. From the terminal.
 
@@ -176,7 +196,7 @@ and [#33](https://github.com/splotlabs/splot-studio/issues/33) for the workbench
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
 - **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
-- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, VMAF, target file size, mid-encode pause, and background conversion after closing the window.
+- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), VMAF, target file size, mid-encode pause, and background conversion after closing the window.
 
 The [stable release procedure](./docs/release/PUBLISHING.md) covers managed
 installers and updates. Studio processes local media offline. Managed builds

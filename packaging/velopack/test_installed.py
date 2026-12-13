@@ -212,7 +212,9 @@ def fixture_builds(scratch, feed, lane, target, channel):
     run("git", "clone", "--shared", ROOT, source, timeout=120)
     revision = run("git", "rev-parse", "HEAD", capture=True).decode().strip()
     run("git", "checkout", "--detach", revision, cwd=source)
-    shutil.copytree(ROOT / "native/ffmpeg/out" / lane, source / "native/ffmpeg/out" / lane)
+    for component in ("ffmpeg", "vmaf"):
+        native = Path("native") / component / "out" / lane
+        shutil.copytree(ROOT / native, source / native)
     key, public = public_key(scratch)
     environment = {
         **os.environ,
@@ -885,6 +887,54 @@ def interrupt_windows_switch(install, helper, package, cache):
                 process.wait(timeout=15)
 
 
+def verified_windows_helper(scratch, cache, name, next_build):
+    package = cache / name
+    if sha(package) != next_build["artifacts"][name]:
+        raise ValueError("The verified switch package does not match the finalized artifact.")
+    helper = scratch / "switch-helper.exe"
+    with ZipFile(package) as archive:
+        helper.write_bytes(archive.read("lib/app/Squirrel.exe"))
+    if sha(helper) != next_build["payload_files"]["Squirrel.exe"]:
+        raise ValueError("The switch helper does not match the verified package.")
+    return helper, package
+
+
+def test_windows_public_upgrade(scratch, source, feed, channel, suffix):
+    # The published app trusts production feeds only. Exercise the same native
+    # apply operation with a local candidate. Never change the app's trust keys.
+    version = "0.2.0"
+    digest = "afc327784e650e5e43846c77b2b31cc34b27b05bcc0fd78c91e049aa45db668e"
+    install = Installation(scratch, scratch, channel, suffix, expand_pkg=False)
+    url = f"https://github.com{RELEASES}/download/v{version}/{install.artifact.name}"
+    cached = Path(os.environ["RUNNER_TEMP"]) / f"studio-v{version}" / install.artifact.name
+    if not cached.is_file() or sha(cached) != digest:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        run("curl.exe", "--fail", "--location", "--proto", "=https", "--retry", "3",
+            "--output", cached, url)
+    shutil.copyfile(cached, install.artifact)
+    if sha(install.artifact) != digest:
+        raise ValueError(f"Check the public v{version} Windows installer digest.")
+    update = feed.scratch / VERSIONS[1] / "artifacts"
+    manifest = update / "BUILD.json"
+    build = json.loads(manifest.read_bytes())
+    if build["vmaf"]["available"] is not True:
+        raise ValueError("Build the Windows candidate with libvmaf.")
+    cache = scratch / "packages"
+    cache.mkdir()
+    name = f"{APP_ID}-{VERSIONS[1]}-{channel}-full.nupkg"
+    shutil.copyfile(update / name, cache / name)
+    helper, package = verified_windows_helper(scratch, cache, name, build)
+    with install:
+        if f"splot-studio {version}\n" not in install.command("--version").decode():
+            raise ValueError(f"Install the public v{version} build before the upgrade.")
+        run(helper, "apply", "--package", package, "--silent", "--norestart",
+            "--root", install.place, "--packageDir", cache, cwd=scratch, env=install.env)
+        install.verify(source, manifest, "upgraded")
+    verify_removal(install, {})
+    return {"old": version, "setup_sha256": digest, "new": build["version"],
+            "new_commit": build["commit"], "package_sha256": build["artifacts"][name]}
+
+
 def test_windows_switch_repair(scratch, source, feed, channel, suffix):
     initial = feed.scratch / VERSIONS[0] / "artifacts"
     update = feed.scratch / VERSIONS[1] / "artifacts"
@@ -897,14 +947,7 @@ def test_windows_switch_repair(scratch, source, feed, channel, suffix):
         cache = install.data / "verified-update-packages"
         name = f"{APP_ID}-{VERSIONS[1]}-{channel}-full.nupkg"
         install.service("ready")
-        package = cache / name
-        if sha(package) != next_build["artifacts"][name]:
-            raise ValueError("The verified switch package does not match the finalized artifact.")
-        helper = scratch / "switch-helper.exe"
-        with ZipFile(package) as archive:
-            helper.write_bytes(archive.read("lib/app/Squirrel.exe"))
-        if sha(helper) != next_build["payload_files"]["Squirrel.exe"]:
-            raise ValueError("The switch helper does not match the verified package.")
+        helper, package = verified_windows_helper(scratch, cache, name, next_build)
         backup = interrupt_windows_switch(install, helper, package, cache)
         if install.bin.exists():
             raise ValueError("The stopped update left an unexpected current directory.")
@@ -1063,6 +1106,10 @@ def main():
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
         ]
+        windows_public = (
+            test_windows_public_upgrade(scratch / "install-public", source, feed, channel, suffix)
+            if sys.platform == "win32" else None
+        )
         windows_switch = (
             test_windows_switch_repair(scratch / "install-switch", source, feed, channel, suffix)
             if sys.platform == "win32" else None
@@ -1094,6 +1141,7 @@ def main():
         "pkg_expanded_without_installer": expand_pkg,
         "macos_privileged_override": macos_override,
         "windows_switch_repair": windows_switch,
+        "windows_public_upgrade": windows_public,
         "linux_replacement_interruption": linux_replacement_interruption,
         "linux_cross_filesystem_repair": linux_cross_filesystem_repair,
         "upgrades": evidence,

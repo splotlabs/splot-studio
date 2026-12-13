@@ -223,6 +223,7 @@ fn serve<'scope>(
             | Command::Play { .. }
             | Command::PictureSample { .. }
             | Command::ComparePictures { .. }
+            | Command::ComparePlay { .. }
             | Command::CompareSample { .. }
             | Command::StopPlayback
             | Command::CloseDocumentPlayback { .. } => {
@@ -259,6 +260,11 @@ fn serve<'scope>(
             | Command::BatchExport { .. }
             | Command::BatchForget { .. }
             | Command::CompareDescribe { .. }
+            | Command::StatisticsPage { .. }
+            | Command::Statistics { .. }
+            | Command::StatisticsCancel { .. }
+            | Command::CompareHeaders { .. }
+            | Command::CompareHeadersCancel { .. }
             | Command::CompareScan { .. }
             | Command::CompareScanCancel { .. }
             | Command::CompareMeasure { .. }

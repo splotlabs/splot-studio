@@ -293,6 +293,8 @@ impl Activity {
             | Event::PictureSample { .. }
             | Event::ComparePictures { .. }
             | Event::CompareSample { .. }
+            | Event::ComparePlaybackStatus { .. }
+            | Event::ComparePlaybackEnded { .. }
             | Event::PlaybackEnded { .. }
             | Event::AnalysisOpened { .. }
             | Event::AnalysisChanged { .. }
@@ -331,6 +333,11 @@ impl Activity {
             | Event::CompareDescribed { .. }
             | Event::CompareProgress { .. }
             | Event::CompareFailed { .. }
+            | Event::StatisticsPage { .. }
+            | Event::StatisticsProgress { .. }
+            | Event::StatisticsReady { .. }
+            | Event::HeadersCompared { .. }
+            | Event::HeaderComparisonFailed { .. }
             | Event::CompareScanProgress { .. }
             | Event::CompareScanned { .. }
             | Event::CompareMetricRows { .. }

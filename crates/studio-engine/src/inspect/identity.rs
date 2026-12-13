@@ -135,6 +135,8 @@ struct State {
     continuation: Table,
     output: Table,
     timeline: TimelineIndex,
+    prefix_bytes: u64,
+    header_bytes: u64,
     fingerprint: SourceFingerprint,
     grain: GrainPolicy,
     selection: LayerDecodeSelection,
@@ -209,6 +211,8 @@ impl IdentityIndex {
             coded: Table::new().map_err(|error| storage(&error))?,
             continuation: Table::new().map_err(|error| storage(&error))?,
             output: Table::new().map_err(|error| storage(&error))?,
+            prefix_bytes: 0,
+            header_bytes: 0,
             timeline: TimelineIndex::new().map_err(|error| storage(&error))?,
             fingerprint,
             grain,
@@ -227,6 +231,11 @@ impl IdentityIndex {
 
     pub(super) fn summary(&self) -> IdentitySummary {
         self.state().summary()
+    }
+
+    pub(super) fn obu_overhead(&self) -> (u64, u64) {
+        let state = self.state();
+        (state.prefix_bytes, state.header_bytes)
     }
 
     pub(super) fn page(
@@ -420,6 +429,9 @@ impl IdentityIndex {
             if delimiter {
                 state.append(IdentityKind::Temporal, [offset, 0, 0, 0]);
             }
+            // The cursor reports the header offset after the length prefix.
+            state.prefix_bytes += offset - unit.offset.get() - prefix as u64;
+            state.header_bytes += u64::from(obu.header.header_size_bytes);
             let result = state.timeline.obu(offset, bytes, pts, ambiguous, marked);
             state.timeline_result(result);
             prefix = end;

@@ -26,10 +26,13 @@ use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
 };
 use crate::blocks::{BlockEvidence, BlockQuery};
-use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
+use crate::compare::metrics::{
+    MetricEnd, MetricReportFormat, MetricRequest, MetricRow, VmafCapability, VmafRuntimeIdentity,
+};
 use crate::compare::scan::{ScanEnd, ScanRequest};
 use crate::compare::{
-    DescribeInput, PairContent, PairHeader, PairedOutput, Side, SideFacts, SideFiles,
+    ComparePlayRequest, DescribeInput, PairContent, PairHeader, PairPlaybackEndReason,
+    PairPlaybackState, PairedOutput, Side, SideFacts, SideFiles,
 };
 use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
@@ -55,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 48;
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -122,6 +125,9 @@ pub struct Capabilities {
     pub analysis_evidence: Option<AnalysisEvidenceIdentity>,
     /// The encoder option schema available from the job worker.
     pub options: Option<OptionsIdentity>,
+    /// VMAF runtime and verified local model availability from the inspect process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<Box<VmafCapability>>,
 }
 
 /// Identifies the inspect process's syntax and validation evidence.
@@ -366,6 +372,19 @@ pub enum Command {
         view: PictureView,
         /// The largest size of each picture.
         size: PictureBox,
+    },
+    /// Preview process only. Plays compatible comparison rows continuously
+    /// from `request.from` along the verified `request.mapping` using one
+    /// presentation clock. Emits [`Event::ComparePictures`] for each displayed
+    /// row (carrying `row: Some(index)`), coalesced
+    /// [`Event::ComparePlaybackStatus`] updates while buffering or dropping
+    /// late pairs, and ends with [`Event::ComparePlaybackEnded`] or
+    /// [`Event::PictureUnavailable`]. Any newer request or
+    /// [`Command::StopPlayback`] ends playback and still reports
+    /// [`Event::ComparePlaybackEnded`] with this generation.
+    ComparePlay {
+        /// The paired playback request.
+        request: Box<ComparePlayRequest>,
     },
     /// Preview process only. Reads the exact sample of each named side at
     /// one coordinate. Answered by one [`Event::CompareSample`] or
@@ -681,6 +700,40 @@ pub enum Command {
         /// The file and the selected track or layers.
         input: DescribeInput,
     },
+    /// Inspect process only. Aggregate a range in a verified coded index.
+    /// Use a strictly increasing request ID for each statistics job in this process.
+    Statistics {
+        /// Selection and budgets.
+        query: Box<crate::statistics::StatisticsQuery>,
+    },
+    /// Read a bounded page of matching coding leaves without decoder replay.
+    StatisticsPage {
+        /// Document generation.
+        document: u64,
+        /// Completed statistics request ID.
+        job: u64,
+        /// First match, starting at zero.
+        first: u64,
+        /// Maximum locators to return.
+        count: u32,
+    },
+    /// Stop a statistics request and return its verified prefix.
+    StatisticsCancel {
+        /// Document generation.
+        document: u64,
+        /// Request ID of the job.
+        job: u64,
+    },
+    /// Inspect process only. Match one output across verified AV2 identity scans.
+    CompareHeaders {
+        /// The streams, alignment policy and field page.
+        query: Box<crate::compare::headers::HeaderQuery>,
+    },
+    /// Stop a pending header comparison.
+    CompareHeadersCancel {
+        /// The request ID of [`Command::CompareHeaders`].
+        comparison: u64,
+    },
     /// Inspect process only. Scans native sample values in mapping order.
     CompareScan {
         /// The resolved comparison and its expected mapping.
@@ -951,6 +1004,33 @@ pub enum Event {
         /// The last frame that was sent, if any was.
         frame: Option<u64>,
     },
+    /// Buffering or drop-policy status during [`Command::ComparePlay`].
+    /// Coalesced in the preview writer so it never builds a backlog.
+    ComparePlaybackStatus {
+        /// The generation of the `ComparePlay` request.
+        generation: u64,
+        /// The row being scheduled.
+        row: u64,
+        /// Current scheduling state (`Playing` or `Buffering`).
+        state: PairPlaybackState,
+        /// Cumulative rows displayed in this run.
+        displayed: u64,
+        /// Cumulative rows dropped as late under the drop policy in this run.
+        dropped: u64,
+    },
+    /// Paired playback stopped, at EOF, an unmatched tail, a side refusal, or on request.
+    ComparePlaybackEnded {
+        /// The generation of the `ComparePlay` request.
+        generation: u64,
+        /// The last row index that was sent, if any was.
+        row: Option<u64>,
+        /// Why paired playback ended.
+        reason: PairPlaybackEndReason,
+        /// Cumulative rows displayed in this run.
+        displayed: u64,
+        /// Cumulative rows dropped as late under the drop policy in this run.
+        dropped: u64,
+    },
     /// Terminal: the verified file is at its destination.
     Completed {
         /// What was produced and checked.
@@ -1199,6 +1279,37 @@ pub enum Event {
         /// The request ID of the report the worker removed.
         validation: u64,
     },
+    /// Interim counts only. The final file check can still invalidate the job.
+    StatisticsProgress {
+        /// Coded frames visited.
+        frames: u32,
+        /// Selected frames in this range.
+        selected: u32,
+        /// Entropy pages read.
+        pages: u32,
+    },
+    /// Locators and coverage of a filtered statistics request.
+    StatisticsPage {
+        /// Verified page for the requested job.
+        page: Box<crate::statistics::HitPage>,
+    },
+    /// Verified statistics for the requested range.
+    StatisticsReady {
+        /// Scope, actual bytes, observations and coverage.
+        report: Box<crate::statistics::Statistics>,
+    },
+    /// The terminal result of [`Command::CompareHeaders`].
+    HeadersCompared {
+        /// The matched observations or the reason no match was possible.
+        report: Box<crate::compare::headers::HeaderReport>,
+    },
+    /// A [`Command::CompareHeaders`] failed or stopped.
+    HeaderComparisonFailed {
+        /// Reason for refusal.
+        code: AnalysisFailure,
+        /// Explanation for the user.
+        message: String,
+    },
     /// Answers [`Command::CompareDescribe`].
     CompareDescribed {
         /// The full Git revision of Splot in this engine.
@@ -1268,6 +1379,9 @@ pub enum Event {
         /// names no file.
         #[serde(default, skip_serializing_if = "no_files")]
         files: SideFiles,
+        /// Exact runtime and verified model identity when VMAF ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vmaf_runtime: Option<Box<VmafRuntimeIdentity>>,
     },
     /// A metric report has a temporary file in the destination directory.
     /// The process writes nothing to the file before
@@ -1730,6 +1844,7 @@ mod tests {
         let side = |size: Option<(u16, u16)>| size.map(|(w, h)| Box::new(picture(w, h)));
         PairHeader {
             generation: 3,
+            row: None,
             a: side(a),
             b: side(b),
             difference: difference.map(|gain| DifferenceHeader {
@@ -1767,6 +1882,101 @@ mod tests {
             Ok(Some((ref envelope, Some(ref got))))
                 if *got == [9; 6]
                     && envelope.body == Event::ComparePictures { pictures: header.clone() }
+        ));
+    }
+
+    #[test]
+    fn compare_play_messages_round_trip_with_row_tag() {
+        use crate::compare::{
+            ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, PairPlaybackPolicy, WaitingSide,
+            align_by_offset,
+        };
+        use crate::job::SourceFingerprint;
+
+        let target = PictureTarget::Source {
+            source: crate::preview::SourceRef {
+                path: WirePath::Utf8("/media/a.y4m".into()),
+                fingerprint: SourceFingerprint {
+                    len: 128,
+                    modified: None,
+                },
+                video_stream: 0,
+            },
+        };
+        let command = Envelope::new(
+            11,
+            Command::ComparePlay {
+                request: Box::new(ComparePlayRequest {
+                    generation: 11,
+                    a: target.clone(),
+                    b: target,
+                    mapping: align_by_offset(10, 8, 0),
+                    clock_a: Clock::constant(ASSUMED_PLAYBACK_RATE),
+                    clock_b: Clock::Absent,
+                    basis: AlignmentBasis::AssumedOffset { offset: 0 },
+                    assumed_rate: ASSUMED_PLAYBACK_RATE,
+                    policy: PairPlaybackPolicy::default(),
+                    from: 2,
+                    grain: GrainPolicy::Apply,
+                    surface: PictureSurface::Rgb,
+                    content: PairContent::Sides,
+                    view: PictureView::Fit,
+                    size: PictureBox::clamped(64, 48),
+                }),
+            },
+        );
+        let bytes = framed(&command);
+        let decoded = read_frame(&mut bytes.as_slice())
+            .ok()
+            .flatten()
+            .and_then(|frame| decode::<Command>(&frame).ok());
+        assert_eq!(decoded, Some(command));
+
+        let header = PairHeader {
+            row: Some(4),
+            ..pair(Some((2, 1)), Some((2, 1)), None)
+        };
+        let mut out = Vec::new();
+        assert!(write_compare_pictures(&mut out, 11, header.clone(), &[5; 12]).is_ok());
+        let status = Envelope::new(
+            11,
+            Event::ComparePlaybackStatus {
+                generation: 11,
+                row: 5,
+                state: PairPlaybackState::Buffering {
+                    waiting_for: WaitingSide::SideB,
+                },
+                displayed: 3,
+                dropped: 1,
+            },
+        );
+        assert!(write_message(&mut out, &status).is_ok());
+        let ended = Envelope::new(
+            11,
+            Event::ComparePlaybackEnded {
+                generation: 11,
+                row: Some(7),
+                reason: PairPlaybackEndReason::UnmatchedTail,
+                displayed: 6,
+                dropped: 1,
+            },
+        );
+        assert!(write_message(&mut out, &ended).is_ok());
+
+        let mut reader = OneByte(&out);
+        assert!(matches!(
+            read_event(&mut reader),
+            Ok(Some((ref env, Some(ref got))))
+                if *got == [5; 12]
+                    && env.body == Event::ComparePictures { pictures: header.clone() }
+        ));
+        assert!(matches!(
+            read_event(&mut reader),
+            Ok(Some((ref env, None))) if *env == status
+        ));
+        assert!(matches!(
+            read_event(&mut reader),
+            Ok(Some((ref env, None))) if *env == ended
         ));
     }
 
@@ -2010,6 +2220,7 @@ mod tests {
                 measured: 0,
                 end: MetricEnd::Complete,
                 files: [None, None],
+                vmaf_runtime: None,
             },
             Event::PictureUnavailable {
                 generation: 1,

@@ -14,6 +14,8 @@
 
 #[path = "metrics/structural.rs"]
 mod structural;
+#[path = "metrics/vmaf.rs"]
+mod vmaf;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -857,6 +859,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     );
 
     structural::check(&mut rig, &scratch);
+    vmaf::check(&mut rig, &scratch);
 
     rig.inputs
         .borrow_mut()

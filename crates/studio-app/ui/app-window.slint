@@ -43,6 +43,7 @@ export { CoefficientRow, CoefficientView } from "coefficients.slint";
 export { BlockMotionView, MotionGlyph, MotionRegion, PredictionFact, PredictorRow } from "block-motion.slint";
 export { ReferenceLinkRow, ReferenceSlotRow, References } from "references.slint";
 export { Analysis, AnalysisState, ByteCell, ByteLine, ByteRegion, EvidenceRow, Legend, NavRow, NavStep, Property } from "analyze.slint";
+export { Semantic, SemanticAction, SemanticView } from "semantic.slint";
 export { CompareActions, CompareSetting, CompareSide, CompareState, Comparison } from "compare.slint";
 export { DifferenceDetails, FirstDifference } from "difference.slint";
 export { MetricFrame, MetricValue, QualityMetrics } from "metrics.slint";
@@ -413,6 +414,9 @@ export component AppWindow inherits Window {
 
     public function show-investigation() {
         root.transient-invoker = TransientInvoker.none;
+        if Investigation.preview-text != "" {
+            Investigation.preview-report(false);
+        }
         investigation-popup.show();
     }
 

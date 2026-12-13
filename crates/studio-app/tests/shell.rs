@@ -398,6 +398,7 @@ fn transients_dismiss_on_escape_and_restore_invoker(
             analysis_framings: Vec::new(),
             analysis_evidence: None,
             options: None,
+            vmaf: None,
         })),
         now,
     );
@@ -741,6 +742,7 @@ fn disabled_convert_cannot_invoke(window: &AppWindow) {
             analysis_framings: Vec::new(),
             analysis_evidence: None,
             options: None,
+            vmaf: None,
         })),
         now,
     );
@@ -808,6 +810,7 @@ fn start_first_encode_job(now: Instant) -> (AppState, u64) {
             analysis_framings: Vec::new(),
             analysis_evidence: None,
             options: None,
+            vmaf: None,
         })),
         now,
     );

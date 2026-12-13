@@ -22,7 +22,8 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
     Coverage, METRICS_IMPLEMENTATION, MetricEnd, MetricPolicy, MetricRange, MetricReportFormat,
     MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores, StructuralPolicy,
-    StructuralScore, StructuralScores, plane_names, policy, scope,
+    StructuralScore, StructuralScores, VmafPolicy, VmafPooledScores, VmafRuntimeIdentity,
+    VmafScore, plane_names, policy, scope,
 };
 use studio_domain::compare::{
     AlignmentBasis, DescribeInput, InputIdentity, ReferenceFormat, SampleDomain,
@@ -38,6 +39,7 @@ use crate::output;
 /// The version of the report layout.
 pub(super) const REPORT_SCHEMA: u16 = 1;
 const STRUCTURAL_REPORT_SCHEMA: u16 = 2;
+const VMAF_REPORT_SCHEMA: u16 = 3;
 const REPORT_NAME: &str = "splot-studio-quality-metrics";
 const NONFINITE: &str = "psnr_db is null when it has no finite value. With identical true, the samples are equal and PSNR is infinite. With mse null, no sample was measured. CSV writes inf for an infinite PSNR.";
 
@@ -47,6 +49,7 @@ pub(super) struct Report<'a> {
     pub rows: &'a [MetricRow],
     pub end: &'a MetricEnd,
     pub inputs_verified: bool,
+    pub vmaf_runtime: Option<&'a VmafRuntimeIdentity>,
 }
 
 #[derive(Serialize)]
@@ -54,7 +57,7 @@ struct Metadata<'a> {
     report: &'static str,
     schema: u16,
     engine_version: &'static str,
-    metric: Metric,
+    metric: Metric<'a>,
     comparison: Comparison<'a>,
     format: Format,
     range: MetricRange,
@@ -63,13 +66,17 @@ struct Metadata<'a> {
 }
 
 #[derive(Serialize)]
-struct Metric {
+struct Metric<'a> {
     implementation: &'static str,
     schema: u32,
     policy: MetricPolicy,
     nonfinite: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     structural: Option<StructuralPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vmaf: Option<VmafPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vmaf_runtime: Option<&'a VmafRuntimeIdentity>,
 }
 
 #[derive(Serialize)]
@@ -228,6 +235,8 @@ struct Values {
     planes: Planes<Value4>,
     #[serde(skip_serializing_if = "Option::is_none")]
     structural: Option<Planes<Option<StructuralScore>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vmaf: Option<VmafPooledScores>,
 }
 
 impl Values {
@@ -242,6 +251,7 @@ impl Values {
                 value(&scores.all),
             ),
             structural: None,
+            vmaf: None,
         }
     }
 }
@@ -254,6 +264,8 @@ struct Frame {
     planes: Planes<Value4>,
     #[serde(skip_serializing_if = "Option::is_none")]
     structural: Option<Planes<Option<StructuralScore>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vmaf: Option<VmafScore>,
 }
 
 fn structural(
@@ -339,7 +351,9 @@ impl<'a> Metadata<'a> {
         };
         Self {
             report: REPORT_NAME,
-            schema: if request.structural.is_some() {
+            schema: if request.vmaf.is_some() {
+                VMAF_REPORT_SCHEMA
+            } else if request.structural.is_some() {
                 STRUCTURAL_REPORT_SCHEMA
             } else {
                 REPORT_SCHEMA
@@ -351,18 +365,27 @@ impl<'a> Metadata<'a> {
                 policy: policy(format),
                 nonfinite: NONFINITE,
                 structural: request.structural.map(|metric| metric.policy(format)),
+                vmaf: request.vmaf.map(|vmaf_req| {
+                    let threads = report
+                        .vmaf_runtime
+                        .map_or(vmaf_req.threads, |runtime| runtime.threads);
+                    vmaf_req.model.policy(format, vmaf_req.cpumask, threads)
+                }),
+                vmaf_runtime: report.vmaf_runtime,
             },
             comparison: Comparison {
                 schema: identity.schema,
                 codec_revision: &identity.codec_revision,
                 film_grain: identity.grain,
-                film_grain_policy: request.structural.map(|_| {
-                    "The film_grain field selects whether the decoder applies signaled film grain to measured outputs."
-                }),
+                film_grain_policy: (request.structural.is_some() || request.vmaf.is_some()).then_some(
+                    "The film_grain field selects whether the decoder applies signaled film grain to measured outputs.",
+                ),
                 alignment: identity.basis,
                 side_a: input(&identity.a),
                 side_b: input(&identity.b),
-                native_domains: request.native_domains.map(|domains| domains.map(NativeDomain::from)),
+                native_domains: request
+                    .native_domains
+                    .map(|domains| domains.map(NativeDomain::from)),
             },
             format: Format {
                 width: format.width,
@@ -389,6 +412,7 @@ impl<'a> Metadata<'a> {
                 structural: request.structural.map(|metric| {
                     structural(StructuralScores::of(metric, report.rows, format), format)
                 }),
+                vmaf: request.vmaf.and_then(|_| VmafPooledScores::of(report.rows)),
                 ..Values::of(report.rows, format)
             },
         }
@@ -456,6 +480,7 @@ fn frame(row: &MetricRow, format: &PictureFormat) -> Frame {
         structural: row
             .structural
             .map(|scores| structural(Some(scores), format)),
+        vmaf: row.vmaf,
     }
 }
 
@@ -553,6 +578,9 @@ fn csv(
             let _ = write!(header, ",structural_{plane}");
         }
     }
+    if report.request.vmaf.is_some() {
+        header.push_str(",vmaf");
+    }
     writeln!(writer, "{header}").map_err(write_failed)?;
     for row in report.rows {
         check_cancelled(cancelled)?;
@@ -585,6 +613,9 @@ fn csv(
             for value in values {
                 let _ = write!(line, ",{}", number(value.map(StructuralScore::value)));
             }
+        }
+        if report.request.vmaf.is_some() {
+            let _ = write!(line, ",{}", number(row.vmaf.map(VmafScore::value)));
         }
         writeln!(writer, "{line}").map_err(write_failed)?;
     }

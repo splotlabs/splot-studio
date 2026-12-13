@@ -33,22 +33,35 @@ fn sent(rig: &Rig) -> Vec<Sent> {
 }
 
 fn keyboard_choose(rig: &mut Rig, metric: StructuralMetric) {
+    let target = match metric {
+        StructuralMetric::SsimWang2004Gaussian11V1 => 1,
+        StructuralMetric::MsSsimWang2003Gaussian11V1 => 2,
+    };
     for _ in 0..64 {
-        // Only the metric selector emits a ChooseStructural input.
-        rig.press(Key::Home);
-        let at_selector =
-            rig.inputs.borrow().as_slice() == [Sent::Metrics(Input::ChooseStructural(None))];
+        // Only the metric ComboBox emits ChooseIndex on DownArrow / UpArrow.
+        let before = rig.metrics().get_metric_choice();
+        let probe_key = if before == 0 {
+            Key::DownArrow
+        } else {
+            Key::UpArrow
+        };
+        rig.press(probe_key);
+        let at_selector = matches!(
+            rig.inputs.borrow().as_slice(),
+            [Sent::Metrics(Input::ChooseIndex(_))]
+        );
         if at_selector {
-            rig.settle("the first metric choice", ANSWER_TIMEOUT, |_| true);
-            match metric {
-                StructuralMetric::SsimWang2004Gaussian11V1 => rig.press(Key::RightArrow),
-                StructuralMetric::MsSsimWang2003Gaussian11V1 => rig.press(Key::End),
+            rig.settle("the metric probe", ANSWER_TIMEOUT, |_| true);
+            while rig.metrics().get_metric_choice() != target {
+                let current = rig.metrics().get_metric_choice();
+                rig.press(if current < target {
+                    Key::DownArrow
+                } else {
+                    Key::UpArrow
+                });
+                rig.settle("the metric step", ANSWER_TIMEOUT, |_| true);
             }
-            assert_eq!(
-                rig.inputs.borrow().as_slice(),
-                [Sent::Metrics(Input::ChooseStructural(Some(metric)))]
-            );
-            rig.settle("the metric choice", ANSWER_TIMEOUT, |_| true);
+            assert_eq!(rig.session.metrics().structural(), Some(metric));
             return;
         }
         rig.inputs.borrow_mut().clear();

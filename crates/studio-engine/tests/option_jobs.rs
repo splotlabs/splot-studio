@@ -160,6 +160,62 @@ fn typed_rate_modes_execute_with_the_requested_codec_settings() -> TestResult {
     Ok(())
 }
 
+/// Each option keeps one picture of the source size per frame, so the job
+/// verifies and publishes its output at both depths.
+#[test]
+fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
+    let cbr = r#"{"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300}"#;
+    let cases: [(&str, &[(&str, &str)]); 9] = [
+        ("denoise", &[("denoise_noise_level", "10")]),
+        (
+            "grain_block",
+            &[("film_grain", "true"), ("film_grain_block_size", r#""32""#)],
+        ),
+        (
+            "grain_overlap",
+            &[("film_grain", "true"), ("film_grain_overlap", "true")],
+        ),
+        (
+            "grain_update",
+            &[("film_grain", "true"), ("film_grain_update", "true")],
+        ),
+        (
+            "decoder_model",
+            &[
+                ("rate_control", cbr),
+                ("level", "0"),
+                ("content", r#"{"timing_info":true}"#),
+                ("decoder_model", "true"),
+            ],
+        ),
+        ("extended_layer", &[("extended_layer", "1")]),
+        ("atlas", &[("atlas", "true")]),
+        ("bru", &[("preset.mini_gop_size", "1"), ("bru", "true")]),
+        ("layer_records", &[("preset.layer_records", "2")]),
+    ];
+    let dir = tempfile::tempdir()?;
+    for format in ["420", "420p10"] {
+        let input = dir.path().join(format!("{format}.y4m"));
+        Clip::new(64, 32, format, 6).write(&input)?;
+        for (name, values) in cases {
+            let output = dir.path().join(format!("{name}-{format}.ivf"));
+            let mut job = spec(&input, &output, OutputKind::Ivf);
+            job.identity = Some(job::options_identity());
+            for (key, value) in values {
+                job.settings
+                    .values
+                    .insert((*key).into(), serde_json::from_str(value)?);
+            }
+            let (_, end, _) = run_announced(job, |_, _| {});
+            assert!(
+                matches!(end, Event::Completed { .. }),
+                "{name} {format}: {end:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn cli_options_reach_the_encoder_and_change_the_output() -> TestResult {
     let dir = tempfile::tempdir()?;

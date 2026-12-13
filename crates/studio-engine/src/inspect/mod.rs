@@ -20,11 +20,13 @@ mod batch;
 pub(crate) mod blocks;
 pub(crate) mod compare;
 pub mod document;
+mod headers;
 mod identity;
 mod layers;
 mod metrics;
 mod references;
 pub(crate) mod report;
+mod statistics;
 mod syntax;
 mod trace;
 pub(crate) mod validation;
@@ -138,6 +140,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Headers(Box<studio_domain::compare::headers::HeaderQuery>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
     TraceRead(TraceQuery),
@@ -148,6 +151,11 @@ enum Request {
 /// Reads the selected document on the work thread.
 #[derive(Debug, Clone, Copy)]
 enum Query {
+    Hits {
+        job: u64,
+        first: u64,
+        count: u32,
+    },
     Page {
         filter: RowFilter,
         first: u64,
@@ -208,6 +216,7 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 
 #[derive(Debug)]
 enum EvidenceRequest {
+    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
     Validate(ValidationSettings),
@@ -224,6 +233,7 @@ enum EvidenceRequest {
 impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
+            Self::Statistics(_) => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -246,6 +256,7 @@ impl EvidenceRequest {
 
     fn prepare(self, doc: &mut Document, id: u64) -> Result<EvidenceTask, Refusal> {
         Ok(match self {
+            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
             }
@@ -292,6 +303,7 @@ impl EvidenceRequest {
 }
 
 enum EvidenceTask {
+    Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
     References {
@@ -314,9 +326,10 @@ enum EvidenceTask {
 }
 
 impl EvidenceTask {
-    fn run(self, cancellation: Cancellation) -> EvidenceResult {
+    fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
+            Self::Statistics(task) => EvidenceResult::Statistics(task.run(&cancellation, progress)),
             Self::Validate(mut file, settings) => EvidenceResult::Validation(Box::new(
                 validation::validate(&mut file, &settings, cancelled),
             )),
@@ -350,6 +363,7 @@ impl EvidenceTask {
 
 #[derive(Debug)]
 enum EvidenceResult {
+    Statistics(statistics::Outcome),
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
     Layers(Box<Result<layers::Report, Refusal>>),
@@ -359,8 +373,14 @@ enum EvidenceResult {
 }
 
 impl EvidenceResult {
-    fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
-        match self {
+    fn finish(
+        self,
+        doc: &mut Document,
+        document: u64,
+        id: u64,
+    ) -> Result<(Event, Option<statistics::Index>), Refusal> {
+        let event = match self {
+            Self::Statistics(outcome) => return outcome.finish(doc, id),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -407,7 +427,8 @@ impl EvidenceResult {
                     "The evidence thread stopped.",
                 ))
             }
-        }
+        }?;
+        Ok((event, None))
     }
 }
 
@@ -434,6 +455,8 @@ enum Pending {
     BatchValidation(u64),
     Metrics(u64),
     CompareScan(u64),
+    Headers(u64),
+    Statistics { document: u64, job: u64 },
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -444,7 +467,8 @@ enum Pending {
 impl Pending {
     fn belongs_to(self, member: u64) -> bool {
         match self {
-            Self::Validation { document, .. }
+            Self::Statistics { document, .. }
+            | Self::Validation { document, .. }
             | Self::Identity { document, .. }
             | Self::Layers { document, .. }
             | Self::References { document, .. }
@@ -459,6 +483,7 @@ impl Pending {
 struct Ledger {
     /// The newest document id an open was queued for.
     newest: u64,
+    newest_statistics: Option<u64>,
     /// At most the queued requests and active scans and evidence pass.
     pending: Vec<(Pending, Arc<AtomicBool>)>,
     /// The temporary report file that the work thread announced and the
@@ -739,6 +764,8 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::StatisticsCancel { document, job } => Pending::Statistics { document, job },
+        Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
     })
@@ -844,7 +871,7 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         Command::TraceRead { query } => {
             queue_trace(shared, requests, id, Request::TraceRead(query));
         }
-        command => queue_query(shared, requests, id, &command),
+        command => queue_query(shared, requests, id, command),
     }
 }
 
@@ -863,6 +890,12 @@ fn queue_trace<W: Write>(
     }
 }
 
+/// Reports VMAF runtime and verified local model availability.
+#[must_use]
+pub fn vmaf_capability() -> studio_domain::compare::metrics::VmafCapability {
+    metrics::vmaf::capability()
+}
+
 fn analysis_hello() -> Event {
     Event::Hello {
         engine: build_identity(),
@@ -877,17 +910,64 @@ fn analysis_hello() -> Event {
     }
 }
 
+fn queue_comparison<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+    operation: Option<Pending>,
+) {
+    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let queued = (id, 0, request);
+    if let Some(operation) = operation {
+        let mut ledger = shared.ledger();
+        if ledger.contains(operation) {
+            drop(ledger);
+            shared.send(
+                id,
+                refusal(
+                    ErrorCode::WrongState,
+                    "This comparison operation is already pending.",
+                ),
+            );
+        } else if requests.try_send(queued).is_ok() {
+            ledger.queue(operation);
+        } else {
+            drop(ledger);
+            shared.send(id, busy());
+        }
+    } else if requests.try_send(queued).is_err() {
+        shared.send(id, busy());
+    }
+}
+
 fn queue_query<W: Write>(
     shared: &Shared<W>,
     requests: &SyncSender<Queued>,
     id: u64,
-    command: &Command,
+    command: Command,
 ) {
-    if let Some(request) = batch::Request::from_command(command) {
+    if let Command::Statistics { query } = command {
+        queue_evidence(
+            shared,
+            requests,
+            id,
+            query.key.document,
+            EvidenceRequest::Statistics(query),
+        );
+    } else if let Command::CompareHeaders { query } = command {
+        queue_comparison(
+            shared,
+            requests,
+            id,
+            Request::Headers(query),
+            Some(Pending::Headers(id)),
+        );
+    } else if let Some(request) = batch::Request::from_command(&command) {
         batch::queue(shared, requests, id, request);
-    } else if let Some(request) = metrics::Request::from_command(command) {
+    } else if let Some(request) = metrics::Request::from_command(&command) {
         metrics::queue(shared, requests, id, request);
-    } else if let Some((document, request)) = queued_request(command) {
+    } else if let Some((document, request)) = queued_request(&command) {
         if requests.try_send((id, document, request)).is_err() {
             busy(shared, id, document);
         }
@@ -904,6 +984,15 @@ fn queue_query<W: Write>(
 
 fn queued_request(command: &Command) -> Option<(u64, Request)> {
     Some(match *command {
+        Command::StatisticsPage {
+            document,
+            job,
+            first,
+            count,
+        } => (
+            document,
+            Request::Inspect(Query::Hits { job, first, count }),
+        ),
         Command::AnalysisPage {
             document,
             filter,
@@ -1074,16 +1163,21 @@ fn queue_evidence<W: Write>(
 ) {
     let operation = request.pending(document, id);
     let mut ledger = shared.ledger();
-    if ledger.contains(operation) {
+    let statistics = matches!(operation, Pending::Statistics { .. });
+    if ledger.contains(operation)
+        || (statistics && ledger.newest_statistics.is_some_and(|last| id <= last))
+    {
         drop(ledger);
+        let message = if statistics {
+            "Use a statistics request ID greater than the last one."
+        } else {
+            "This request ID is already pending."
+        };
         shared.send(
             id,
             failed(
                 document,
-                Refusal::new(
-                    AnalysisFailure::InvalidRequest,
-                    "This request ID is already pending.",
-                ),
+                Refusal::new(AnalysisFailure::InvalidRequest, message),
                 None,
             ),
         );
@@ -1091,6 +1185,9 @@ fn queue_evidence<W: Write>(
         .try_send((id, document, Request::Evidence(request)))
         .is_ok()
     {
+        if statistics {
+            ledger.newest_statistics = Some(id);
+        }
         ledger.queue(operation);
     } else {
         drop(ledger);
@@ -1208,6 +1305,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.batch.work(shared, id, request);
                 return;
             }
+            Request::Headers(query) => {
+                self.compare_headers(id, &query);
+                return;
+            }
             Request::Metrics(request) => {
                 self.metrics.work(shared, id, request);
                 return;
@@ -1240,7 +1341,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 let operation = request.pending(document, id);
                 if let Err(error) = self.begin_evidence(id, document, request) {
                     let answer = self.fail_document(document, error);
-                    settle_evidence(shared, id, operation, answer);
+                    settle_evidence(shared, id, operation, answer, None);
                 }
                 return;
             }
@@ -1459,13 +1560,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             requested,
         };
         let replies = self.replies;
+        let shared = self.shared;
         let job = thread::Builder::new()
             .name("studio-inspect-evidence".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(self.scope, move || {
                 // Always wake the scheduler, even if the codec unwinds.
-                let result = catch_unwind(AssertUnwindSafe(|| task.run(cancellation)))
-                    .unwrap_or(EvidenceResult::Aborted(operation));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    task.run(cancellation, |event| shared.send(id, event))
+                }))
+                .unwrap_or(EvidenceResult::Aborted(operation));
                 let _ = replies.send((id, document, Request::EvidenceDone(result)));
             })
             .map_err(|error| {
@@ -1486,12 +1590,21 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             return;
         };
         let _ = job.join();
-        let answer = self
+        let result = self
             .document_index(document)
             .ok_or_else(|| unknown_document(document))
-            .and_then(|at| result.finish(self.documents[at].1.document_mut(), document, id))
-            .unwrap_or_else(|error| self.fail_document(document, error));
-        settle_evidence(self.shared, id, operation, answer);
+            .and_then(|at| {
+                let doc = self.documents[at].1.document_mut();
+                let (event, index) = result.finish(doc, document, id)?;
+                Ok((event, index.map(|index| (doc, index))))
+            });
+        match result {
+            Ok((answer, pending)) => settle_evidence(self.shared, id, operation, answer, pending),
+            Err(error) => {
+                let answer = self.fail_document(document, error);
+                settle_evidence(self.shared, id, operation, answer, None);
+            }
+        }
     }
 
     fn fail_document(&mut self, document: u64, error: Refusal) -> Event {
@@ -1527,8 +1640,28 @@ fn unknown_document(document: u64) -> Refusal {
     )
 }
 
-fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, answer: Event) {
+fn settle_evidence<W: Write>(
+    shared: &Shared<W>,
+    id: u64,
+    operation: Pending,
+    mut answer: Event,
+    pending: Option<(&mut Document, statistics::Index)>,
+) {
     let mut ledger = shared.ledger();
+    // Publish the index and settle the job under the same lock as cancellation.
+    // A late stop preserves the observations and the previously selected index.
+    if let Some((doc, index)) = pending {
+        if ledger.is_cancelled(operation) {
+            if let Event::StatisticsReady { report } = &mut answer
+                && let Some(hits) = &mut report.hits
+            {
+                hits.retained = 0;
+                hits.indexed = false;
+            }
+        } else {
+            doc.keep_hits(index);
+        }
+    }
     ledger.settle(operation);
     shared.send(id, answer);
     drop(ledger);
@@ -1541,6 +1674,9 @@ fn serve_document(
     query: Query,
 ) -> Result<Event, Refusal> {
     Ok(match query {
+        Query::Hits { job, first, count } => Event::StatisticsPage {
+            page: Box::new(doc.hit_page(job, first, count)?),
+        },
         Query::Page {
             filter,
             first,

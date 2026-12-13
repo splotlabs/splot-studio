@@ -139,6 +139,20 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ));
 }
 
+/// The same scope, coverage, units and selected symbol as the inspector.
+pub(crate) fn report_selection(analysis: &Analysis) -> Option<String> {
+    let state = analysis.entropy_for(analysis.entropy_selection()?)?;
+    let report = state.evidence.as_deref()?;
+    let Some(capture) = report.entropy.as_ref() else {
+        return Some(report_status(report, false));
+    };
+    let mut text = copy_header(report, capture, None);
+    if let Some(symbol) = state.filtered().get(state.selected) {
+        text.push_str(&symbol_tsv(symbol));
+    }
+    Some(text)
+}
+
 fn report_status(report: &BlockEvidence, nothing_shown: bool) -> String {
     let entropy = report.entropy.as_ref();
     let count = entropy.map_or(0, |entropy| entropy.symbols.len());

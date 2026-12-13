@@ -48,7 +48,7 @@ use studio_app::{
     WorkspaceView,
 };
 use studio_app::{journal, present};
-use studio_domain::compare::metrics::{MetricRange, MetricRequest, StructuralMetric};
+use studio_domain::compare::metrics::{MetricRange, MetricRequest};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
     DomainProperty, RawReferenceLayout, ReferenceEndianness, ReferencePlane, Side,
@@ -59,6 +59,8 @@ use studio_domain::protocol::{BuildIdentity, Event};
 
 #[path = "compare/reference.rs"]
 mod reference;
+#[path = "compare/semantic.rs"]
+mod semantic;
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -828,13 +830,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(Key::Return), []);
     assert_eq!(*metric_inputs.borrow(), [MetricInput::Measure]);
     metric_inputs.borrow_mut().clear();
-    assert_eq!(rig.back(Key::RightArrow), []);
-    assert_eq!(
-        *metric_inputs.borrow(),
-        [MetricInput::ChooseStructural(Some(
-            StructuralMetric::SsimWang2004Gaussian11V1
-        ))]
-    );
+    assert_eq!(rig.back(Key::DownArrow), []);
+    assert_eq!(*metric_inputs.borrow(), [MetricInput::ChooseIndex(1)]);
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
     // Further back: the actions of side B and its Choose File. Side A is the
@@ -882,7 +879,9 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         [PictureInput::Seek(2)]
     );
     assert_eq!(rig.area().get_row(), 1);
-    // The picture: rows, the side, the momentary other side and the sample.
+    // The Play/Pause transport button sits before the scrubber in Tab order.
+    assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::PlayPause]);
+    // The picture: rows, playback, the side, the momentary other side and the sample.
     assert_eq!(
         rig.back_to_pictures(Key::RightArrow),
         [PictureInput::Step(1)]
@@ -895,6 +894,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         (Key::PageDown.into(), vec![PictureInput::Step(10)]),
         (Key::Home.into(), vec![PictureInput::Seek(0)]),
         (Key::End.into(), vec![PictureInput::Seek(4)]),
+        ("p".into(), vec![PictureInput::PlayPause]),
         (" ".into(), vec![PictureInput::Show(Side::A)]),
         (
             "o".into(),
@@ -1488,6 +1488,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
 
     operating_points(&mut rig, &scratch);
     reference::external_reference(&mut rig, &scratch, &first_ivf);
+    semantic::exercise(&mut rig, &scratch).unwrap_or_else(|e| unreachable!("{e}"));
 }
 
 /// The accessible `property` of the control that has the keyboard focus.

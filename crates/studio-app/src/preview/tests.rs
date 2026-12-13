@@ -796,6 +796,7 @@ fn the_scene_follows_the_file_from_source_to_live_to_result() {
             analysis_framings: Vec::new(),
             analysis_evidence: None,
             options: None,
+            vmaf: None,
         })),
     );
     let effects = apply(&mut state, Intent::FilesOpened(vec![abs("/videos/a.y4m")]));

@@ -48,7 +48,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use studio_domain::compare::{PairContent, PairHeader, Side, SideFiles};
+use studio_domain::compare::{
+    ComparePlayRequest, PairContent, PairHeader, PairPlaybackEndReason, PairPlaybackState, Side,
+    SideFiles,
+};
 use studio_domain::preview::{
     ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
     MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
@@ -198,12 +201,12 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 grain,
                 point,
             },
-            command @ (Command::ComparePictures { .. } | Command::CompareSample { .. }) => {
-                match compare::request(command) {
-                    Some(request) => request,
-                    None => continue,
-                }
-            }
+            command @ (Command::ComparePictures { .. }
+            | Command::ComparePlay { .. }
+            | Command::CompareSample { .. }) => match compare::request(command) {
+                Some(request) => request,
+                None => continue,
+            },
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);
@@ -260,6 +263,10 @@ enum Request {
         content: PairContent,
         display: Display,
     },
+    /// Continuous paired playback over a verified mapping.
+    PairPlay {
+        request: Box<ComparePlayRequest>,
+    },
     /// The exact samples of one comparison row.
     PairSample {
         generation: u64,
@@ -286,29 +293,34 @@ impl Request {
                         .and_then(|side| crate::source::resolve(side.target.path_mut()))
                 })
             }
+            Self::PairPlay { request } => [
+                crate::source::resolve(request.a.path_mut()),
+                crate::source::resolve(request.b.path_mut()),
+            ],
             Self::Stop => [None, None],
         }
     }
 
-    /// The document whose close drops this request. A comparison row names
-    /// the first document of its sides. The other one closes after the row.
-    fn document(&self) -> Option<u64> {
-        let target = match self {
-            Self::Picture { target, .. }
-            | Self::Play { target, .. }
-            | Self::Sample { target, .. } => target,
-            Self::Pair { sides, .. } | Self::PairSample { sides, .. } => {
-                return sides.iter().flatten().find_map(|side| match side.target {
-                    PictureTarget::Document { document, .. } => Some(document),
-                    _ => None,
-                });
-            }
-            Self::Stop => return None,
-        };
-        match target {
+    /// The document IDs that this request reads (up to two for paired requests).
+    fn documents(&self) -> [Option<u64>; 2] {
+        let single = |target: &PictureTarget| match target {
             PictureTarget::Document { document, .. } => Some(*document),
             _ => None,
+        };
+        match self {
+            Self::Picture { target, .. }
+            | Self::Play { target, .. }
+            | Self::Sample { target, .. } => [single(target), None],
+            Self::Pair { sides, .. } | Self::PairSample { sides, .. } => sides
+                .each_ref()
+                .map(|side| side.as_ref().and_then(|s| single(&s.target))),
+            Self::PairPlay { request } => [single(&request.a), single(&request.b)],
+            Self::Stop => [None, None],
         }
+    }
+
+    fn uses_document(&self, document: u64) -> bool {
+        self.documents().contains(&Some(document))
     }
 }
 
@@ -390,6 +402,8 @@ enum Item {
     Event(Envelope<Event>),
     /// A picture with its `request_id`.
     Picture(u64, PictureHeader, Vec<u8>),
+    /// The pictures of one comparison row with their `request_id`.
+    Pair(u64, PairHeader, Vec<u8>),
 }
 
 /// The pictures of one comparison row with their `request_id`.
@@ -404,11 +418,15 @@ struct State {
     picture: Option<(u64, PictureHeader, Vec<u8>)>,
     /// The newest comparison row, not yet written. A newer request drops it.
     pair: Option<PairAnswer>,
+    /// Generation and row of the last comparison pair actually queued or written.
+    pair_sent: Option<(u64, Option<u64>)>,
+    /// Generation and count of comparison pairs overwritten or discarded before writing.
+    pair_overwritten: Option<(u64, u64)>,
     /// The newest progress event. It never enters the control backlog.
     progress: Option<Envelope<Event>>,
     /// Release requests must run even when a newer picture replaces the request.
     close_documents: VecDeque<u64>,
-    active_document: Option<u64>,
+    active_documents: [Option<u64>; 2],
     open_documents: Vec<u64>,
     /// The newest request not yet taken by the work thread.
     request: Option<(u64, u64, Request)>,
@@ -448,9 +466,31 @@ impl Shared {
     /// Replaces the request slot and supersedes running work.
     fn submit(&self, request_id: u64, request: Request) {
         let mut state = self.lock();
+        let replaced_play = matches!(state.request, Some((_, _, Request::PairPlay { .. })));
+        if replaced_play {
+            while state.queue.len() >= REPLY_BACKLOG && !state.broken {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
         let serial = self.serial.fetch_add(1, Ordering::SeqCst) + 1;
-        state.request = Some((serial, request_id, request));
-        state.pair = None;
+        if let Some((_, old_id, Request::PairPlay { request: dropped })) =
+            state.request.replace((serial, request_id, request))
+        {
+            state.push(Envelope::new(
+                old_id,
+                Event::ComparePlaybackEnded {
+                    generation: dropped.generation,
+                    row: None,
+                    reason: PairPlaybackEndReason::Stopped,
+                    displayed: 0,
+                    dropped: 0,
+                },
+            ));
+        }
+        state.discard_pair();
         state.discard_document_update();
         if let Some(killer) = state.abort.take() {
             killer.kill();
@@ -460,19 +500,46 @@ impl Shared {
 
     fn close_document(&self, document: u64) {
         let mut state = self.lock();
+        let drops_queued_play = matches!(
+            &state.request,
+            Some((_, _, req @ Request::PairPlay { .. })) if req.uses_document(document)
+        );
+        if drops_queued_play {
+            while state.queue.len() >= REPLY_BACKLOG && !state.broken {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
         if state
             .request
             .as_ref()
-            .is_some_and(|(_, _, request)| request.document() == Some(document))
+            .is_some_and(|(_, _, request)| request.uses_document(document))
+            && let Some((_, old_id, Request::PairPlay { request: dropped })) = state.request.take()
         {
-            state.request = None;
+            state.push(Envelope::new(
+                old_id,
+                Event::ComparePlaybackEnded {
+                    generation: dropped.generation,
+                    row: None,
+                    reason: PairPlaybackEndReason::Stopped,
+                    displayed: 0,
+                    dropped: 0,
+                },
+            ));
         }
-        if state.active_document == Some(document) && state.request.is_none() {
+        let active_matches = state.active_documents.contains(&Some(document));
+        if active_matches && state.request.is_none() {
             self.serial.fetch_add(1, Ordering::SeqCst);
+            state.discard_pair();
             state.discard_document_update();
+            if let Some(killer) = state.abort.take() {
+                killer.kill();
+            }
         }
         // At most the open targets and the active request can need closure.
-        if (state.active_document == Some(document) || state.open_documents.contains(&document))
+        if (active_matches || state.open_documents.contains(&document))
             && !state.close_documents.contains(&document)
         {
             state.close_documents.push_back(document);
@@ -497,10 +564,37 @@ impl Shared {
         self.notify(state);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn compare_status(
+        &self,
+        serial: u64,
+        request_id: u64,
+        generation: u64,
+        row: u64,
+        state: PairPlaybackState,
+        displayed: u64,
+        dropped: u64,
+    ) {
+        let mut mailbox = self.lock();
+        if !mailbox.broken && self.serial.load(Ordering::SeqCst) == serial {
+            mailbox.progress = Some(Envelope::new(
+                request_id,
+                Event::ComparePlaybackStatus {
+                    generation,
+                    row,
+                    state,
+                    displayed,
+                    dropped,
+                },
+            ));
+        }
+        self.notify(mailbox);
+    }
+
     /// The next request, or `None` once the input ended.
     fn take(&self, targets: &[Entry]) -> Option<Work> {
         let mut state = self.lock();
-        state.active_document = None;
+        state.active_documents = [None, None];
         state.open_documents.clear();
         state
             .open_documents
@@ -517,7 +611,7 @@ impl Shared {
                 return Some(Work::CloseDocument(document));
             }
             if let Some((serial, id, request)) = state.request.take() {
-                state.active_document = request.document();
+                state.active_documents = request.documents();
                 return Some(Work::Request(serial, id, request));
             }
             state = self
@@ -538,11 +632,15 @@ impl Shared {
                     Item::Picture(id, header, pixels) => {
                         write_picture(&mut output, id, header, &pixels)
                     }
+                    Item::Pair(id, header, pixels) => {
+                        write_compare_pictures(&mut output, id, header, &pixels)
+                    }
                 }
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
                 write_picture(&mut output, id, header, &pixels)
             } else if let Some((id, header, pixels)) = state.pair.take() {
+                state.pair_sent = Some((header.generation, header.row));
                 self.notify(state);
                 write_compare_pictures(&mut output, id, header, &pixels)
             } else if let Some(envelope) = state.progress.take() {
@@ -575,6 +673,21 @@ impl Shared {
 }
 
 impl State {
+    fn discard_pair(&mut self) {
+        if let Some((_, prev, _)) = self.pair.take()
+            && prev.row.is_some()
+        {
+            self.note_pair_overwritten(prev.generation);
+        }
+    }
+
+    fn note_pair_overwritten(&mut self, generation: u64) {
+        self.pair_overwritten = match self.pair_overwritten {
+            Some((g, count)) if g == generation => Some((g, count.saturating_add(1))),
+            _ => Some((generation, 1)),
+        };
+    }
+
     fn discard_document_update(&mut self) {
         self.progress = None;
         if self
@@ -592,10 +705,14 @@ impl State {
         }
     }
 
-    /// Queues a waiting picture, so that what follows stays behind it.
-    fn flush_picture(&mut self) {
+    /// Queues a waiting picture or comparison row, so that what follows stays behind it.
+    fn flush_pending(&mut self) {
         if let Some((id, header, pixels)) = self.picture.take() {
             self.queue.push_back(Item::Picture(id, header, pixels));
+        }
+        if let Some((id, header, pixels)) = self.pair.take() {
+            self.pair_sent = Some((header.generation, header.row));
+            self.queue.push_back(Item::Pair(id, header, pixels));
         }
     }
 }
@@ -731,19 +848,47 @@ impl Context<'_> {
         let mut state = self.shared.lock();
         if !state.broken && !self.superseded() {
             state.progress = None;
-            state.pair = Some((self.request_id, header, pixels));
+            if let Some((_, prev, _)) = state.pair.replace((self.request_id, header, pixels))
+                && prev.row.is_some()
+            {
+                state.note_pair_overwritten(prev.generation);
+            }
         }
         self.shared.notify(state);
     }
 
+    /// Offers a coalesced paired-playback status update in the advisory progress slot.
+    fn compare_status(&self, row: u64, state: PairPlaybackState, displayed: u64, dropped: u64) {
+        self.shared.compare_status(
+            self.serial,
+            self.request_id,
+            self.generation,
+            row,
+            state,
+            displayed,
+            dropped,
+        );
+    }
+
     /// Queues an event behind any picture already offered. `false` when a
     /// newer request, the end of input or a failed output dropped it.
-    fn event(&self, event: Event) -> bool {
-        let playback_end = matches!(event, Event::PlaybackEnded { .. });
+    fn event(&self, mut event: Event) -> bool {
+        let playback_end = matches!(
+            event,
+            Event::PlaybackEnded { .. } | Event::ComparePlaybackEnded { .. }
+        );
         let current = || playback_end || !self.superseded();
         let mut state = self.shared.lock();
-        while state.queue.len() >= REPLY_BACKLOG - 1 && !state.closed && !state.broken && current()
-        {
+        loop {
+            let needed =
+                1 + usize::from(state.picture.is_some()) + usize::from(state.pair.is_some());
+            if state.queue.len() + needed <= REPLY_BACKLOG
+                || state.closed
+                || state.broken
+                || !current()
+            {
+                break;
+            }
             state = self
                 .shared
                 .changed
@@ -753,7 +898,24 @@ impl Context<'_> {
         let queued = !state.closed && !state.broken && current();
         if queued {
             state.progress = None;
-            state.flush_picture();
+            state.flush_pending();
+            if let Event::ComparePlaybackEnded {
+                generation,
+                row,
+                displayed,
+                ..
+            } = &mut event
+            {
+                *row = state
+                    .pair_sent
+                    .filter(|(g, _)| *g == *generation)
+                    .and_then(|(_, sent_row)| sent_row);
+                let overwritten = state
+                    .pair_overwritten
+                    .filter(|(g, _)| *g == *generation)
+                    .map_or(0, |(_, count)| count);
+                *displayed = displayed.saturating_sub(overwritten);
+            }
             state.push(Envelope::new(self.request_id, event));
         }
         self.shared.notify(state);
@@ -797,6 +959,7 @@ fn work(shared: &Shared) {
             | Request::Sample { generation, .. }
             | Request::Pair { generation, .. }
             | Request::PairSample { generation, .. } => *generation,
+            Request::PairPlay { request } => request.generation,
             Request::Stop => continue,
         };
         let context = Context {
@@ -1199,6 +1362,7 @@ fn open_for<'a>(
 
 impl Previews {
     /// Serves one request and sends its refusal, if it has one.
+    #[allow(clippy::too_many_lines)]
     fn serve(&mut self, context: &Context<'_>, mut request: Request) {
         let files = request.resolve();
         self.changed_side = None;
@@ -1218,6 +1382,7 @@ impl Previews {
         };
         // The last frame shown, for a playback request.
         let mut played = None;
+        let mut played_pair: Option<compare::PlaySummary> = None;
         let answer = match request {
             Request::Picture {
                 target,
@@ -1247,6 +1412,10 @@ impl Previews {
                 display,
                 ..
             } => self.pair_pictures(context, &sides, content, display),
+            Request::PairPlay { request } => {
+                let summary = played_pair.insert(compare::PlaySummary::default());
+                self.pair_play(context, &request, summary)
+            }
             Request::PairSample {
                 sides,
                 grain,
@@ -1292,8 +1461,18 @@ impl Previews {
         });
         // A newer request drops the refusal. The playback that it replaced
         // still ends, also when the refusal and the request arrive together.
-        if let (false, Some(frame)) = (refused, played) {
-            context.event(Event::PlaybackEnded { generation, frame });
+        if !refused {
+            if let Some(frame) = played {
+                context.event(Event::PlaybackEnded { generation, frame });
+            } else if let Some(summary) = played_pair {
+                context.event(Event::ComparePlaybackEnded {
+                    generation,
+                    row: summary.last_row,
+                    reason: PairPlaybackEndReason::Stopped,
+                    displayed: summary.displayed,
+                    dropped: summary.dropped,
+                });
+            }
         }
     }
 

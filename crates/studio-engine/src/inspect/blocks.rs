@@ -29,6 +29,8 @@ use studio_domain::stages::StageScope;
 
 mod entropy;
 mod prediction;
+mod range;
+pub(super) use range::walk;
 mod stages;
 
 use super::Cancellation;
@@ -68,6 +70,7 @@ pub(super) fn replay(
         input,
         &reader_cancellation,
         &mut progress,
+        || Ok(()),
     );
     drop(decoder);
     let report = capture.take().ok_or_else(|| {
@@ -129,14 +132,8 @@ fn capture_request(
     )
 }
 
-fn assemble(
-    query: BlockQuery,
-    report: BlockEvidenceReport,
-    progress: ReplayProgress,
-    stage_scope: Option<StageScope>,
-    cancellation: &Cancellation,
-) -> Result<BlockEvidence, Refusal> {
-    let mut coverage = match report.status {
+fn metadata(report: &BlockEvidenceReport) -> Result<(Option<BlockFrame>, BlockCoverage), Refusal> {
+    let coverage = match report.status {
         BlockEvidenceStatus::Complete => BlockCoverage::Complete,
         BlockEvidenceStatus::Truncated => BlockCoverage::Truncated,
         BlockEvidenceStatus::Cancelled => BlockCoverage::Cancelled,
@@ -164,6 +161,17 @@ fn assemble(
             })
         })
         .transpose()?;
+    Ok((frame, coverage))
+}
+
+fn assemble(
+    query: BlockQuery,
+    report: BlockEvidenceReport,
+    progress: ReplayProgress,
+    stage_scope: Option<StageScope>,
+    cancellation: &Cancellation,
+) -> Result<BlockEvidence, Refusal> {
+    let (frame, mut coverage) = metadata(&report)?;
     let records = report
         .records
         .iter()
@@ -249,6 +257,7 @@ fn feed(
     input: impl Read,
     cancellation: &Cancellation,
     progress: &mut ReplayProgress,
+    mut collect: impl FnMut() -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let cancelled = || cancellation.is_set();
     let mut reader = TemporalUnitReader::with_max_unit_bytes(
@@ -296,6 +305,7 @@ fn feed(
             };
             progress.observe(picture);
         }
+        collect()?;
         if progress.target < end {
             break;
         }
@@ -312,7 +322,7 @@ fn feed(
             progress.observe(picture);
         }
     }
-    Ok(())
+    collect()
 }
 
 fn native_rect(rect: BlockRect) -> Result<PlaneRect, Refusal> {

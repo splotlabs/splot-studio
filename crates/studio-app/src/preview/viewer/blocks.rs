@@ -49,6 +49,8 @@ impl Preview {
                 .is_some_and(|(header, document, _)| {
                     document == id
                         && header.output.map_or(header.frame, |event| event.ordinal) == output
+                        && point.x < header.frame_width
+                        && point.y < header.frame_height
                         && plane(header.options.surface) == point.plane
                         && header.options.grain == grain
                 })

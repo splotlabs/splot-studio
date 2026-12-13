@@ -122,6 +122,10 @@ impl SideRefusal {
 pub struct PairHeader {
     /// The generation of the request this answers.
     pub generation: u64,
+    /// For paired playback, the row index in the verified [`super::Mapping`].
+    /// `None` for single-row requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u64>,
     /// The picture of side A.
     pub a: Option<Box<PictureHeader>>,
     /// The picture of side B.

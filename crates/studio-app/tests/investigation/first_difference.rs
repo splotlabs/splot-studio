@@ -17,6 +17,7 @@ use studio_app::analysis::BlockOverlayInput;
 use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
+use studio_app::investigation::offline::{Format, Visit};
 use studio_app::jobs::{State, Work};
 use studio_app::preview::{Dirty, FilmstripInput, Input as PreviewInput};
 use studio_app::session::Route;
@@ -481,11 +482,174 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     check_narrow_toolbar(rig);
     analyze_owning_block(rig, inputs, vector);
     snapshot(rig, vector, "analyze");
+    report_round_trip(rig, vector);
 
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     assert_eq!(rig.session.compare_pictures().saved_view(), view);
     selected_sample(rig, vector);
+}
+
+/// c06-evidence-report. Run the same file actions synchronously with a chosen destination.
+fn report_round_trip(rig: &mut Rig, vector: &Vector) {
+    use studio_app::investigation::read_open;
+
+    let doc = rig
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!());
+    let source = doc.path().to_owned();
+    let plain = source.with_file_name("plain.html");
+    let illustrated = source.with_file_name("crop.html");
+    rig.window.invoke_show_investigation();
+    let approval = Rc::new(Cell::new(None));
+    let choice = approval.clone();
+    let visit = Rc::new(Cell::new(None));
+    let requested = visit.clone();
+    studio_app::bind_report_files(
+        &rig.window,
+        move |format| choice.set(Some(format)),
+        move |action| requested.set(Some(action)),
+    );
+    let preview = |rig: &mut Rig| {
+        activate(rig, "Export Investigation Report");
+        rig.settle("the report preview", ANSWER_TIMEOUT, |s| {
+            s.investigation().report_preview().is_some()
+        });
+        assert!(rig.global().get_preview_text().contains(&format!(
+            "Native {}-bit sample. Output 2, Y (17, 9) = {}",
+            vector.depth,
+            vector.a + 1
+        )));
+    };
+    preview(rig);
+    rig.press(Key::Escape);
+    rig.settle("the cancelled preview", ANSWER_TIMEOUT, |s| {
+        s.investigation().report_preview().is_none()
+    });
+    preview(rig);
+    approve_crop(rig, vector, &approval, &illustrated);
+    rig.render();
+    preview(rig);
+    activate(rig, "Save HTML…");
+    let format = approval.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(format, Format::Html { crop: false });
+    let report = rig
+        .session
+        .take_report_preview()
+        .unwrap_or_else(|| unreachable!());
+    ok(format.save(&report, &plain, None));
+    rig.render();
+    let html = ok(fs::read_to_string(&plain));
+    assert!(!html.contains("<svg") && !html.contains("<img") && !html.contains("RGB8 crop"));
+    assert!(!html.contains(source.to_string_lossy().as_ref()));
+    rig.session.preview_input(PreviewInput::ReadSample {
+        x: Some(0),
+        y: Some(0),
+    });
+    rig.settle("another sample", ANSWER_TIMEOUT, |s| {
+        s.preview()
+            .view()
+            .viewer
+            .sample_point
+            .is_some_and(|p| p.x == 0 && p.y == 0)
+    });
+    rig.session
+        .investigation_file_opened(ok(read_open(&illustrated)), Instant::now());
+    rig.render();
+    assert!(rig.global().get_has_report_sample());
+    activate(rig, "Sample");
+    let action = visit.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(action, Visit::Sample);
+    assert!(
+        ok(rig.session.prepare_report_visit(action, None))
+            .run(&|| true)
+            .is_err()
+    );
+    let checked = ok(ok(rig.session.prepare_report_visit(action, None)).run(&|| false));
+    rig.session.visit_report(checked, Instant::now());
+    rig.settle(
+        "the native sample from the offline report",
+        ANSWER_TIMEOUT,
+        |s| {
+            let viewer = s.preview().view().viewer;
+            viewer.sample_point == Some(COORDINATE)
+                && viewer.sample_copy == (vector.a + 1).to_string()
+        },
+    );
+    rig.press(Key::Escape);
+}
+
+fn approve_crop(
+    rig: &mut Rig,
+    vector: &Vector,
+    approval: &Cell<Option<Format>>,
+    illustrated: &Path,
+) {
+    let include = "Include the rendered crop in this HTML file";
+    let checkbox = accessible_button(rig, include);
+    WindowInner::from_pub(rig.window.window()).set_focus_item(
+        &checkbox,
+        true,
+        FocusReason::TabNavigation,
+    );
+    rig.press(" ");
+    let label = rig.global().get_crop_caption();
+    assert!(
+        label.contains("Rendered RGB8 crop") && label.contains("32 × 32 px at (1, 0)"),
+        "{label}"
+    );
+    assert!(label.contains("SHA-256") && label.contains("No difference gain"));
+    let size = rig.global().get_crop_picture().size();
+    assert_eq!((size.width, size.height), (32, 32));
+    let (scheme, scale, name) = if vector.depth == 8 {
+        (ColorScheme::Light, 1.0, "report-light.ppm")
+    } else {
+        (ColorScheme::Dark, 2.0, "report-dark.ppm")
+    };
+    rig.snapshot_at(scheme, scale, slint::LogicalSize::new(960.0, 680.0), name);
+    activate(rig, "Save HTML…");
+    let format = approval.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(format, Format::Html { crop: true });
+    let report = rig
+        .session
+        .take_report_preview()
+        .unwrap_or_else(|| unreachable!());
+    ok(format.save(&report, illustrated, None));
+    let html = ok(fs::read_to_string(illustrated));
+    assert_eq!(html.matches("<rect ").count(), 1024);
+    assert_eq!(html.matches("fill=\"#").count(), 1024);
+    // Compare the entire export against rows of the accepted display surface.
+    let picture = rig
+        .session
+        .preview()
+        .view()
+        .picture
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!((picture.header.width, picture.header.height), (64, 48));
+    let bytes: Vec<_> = picture
+        .pixels
+        .as_bytes()
+        .as_chunks::<192>()
+        .0
+        .iter()
+        .take(32)
+        .flat_map(|row| row[3..99].iter().copied())
+        .collect();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let mut expected = String::new();
+    for byte in hash.as_ref() {
+        use std::fmt::Write as _;
+        ok(write!(expected, "{byte:02x}"));
+    }
+    assert!(label.ends_with(&expected));
+    for (rect, pixel) in html.split("fill=\"#").skip(1).zip(bytes.as_chunks::<3>().0) {
+        assert!(rect.starts_with(&format!("{:02x}{:02x}{:02x}", pixel[0], pixel[1], pixel[2])));
+    }
+    assert!(html.contains(label.as_str()));
+    assert!(format.save(&report, illustrated, None).is_err());
+    assert_eq!(ok(fs::read_to_string(illustrated)), html);
 }
 
 /// The handoff to Analyze moved the keyboard focus to Back to Compare, and

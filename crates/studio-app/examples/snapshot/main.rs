@@ -159,6 +159,7 @@ fn capabilities(tool: bool) -> Capabilities {
         analysis_framings: Vec::new(),
         analysis_evidence: None,
         options: None,
+        vmaf: None,
     }
 }
 
