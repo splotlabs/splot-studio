@@ -131,6 +131,7 @@ pub struct OutputTarget {
     pub digest: Option<SourceDigest>,
     /// Studio started the timeline build for this target.
     pub(super) building: bool,
+    pub(crate) refresh_path: bool,
     syntax_byte: Option<u64>,
     sample_view: Option<(GrainPolicy, PictureSurface)>,
 }
@@ -161,6 +162,7 @@ impl OutputTarget {
             fingerprint,
             digest,
             building: false,
+            refresh_path: false,
             syntax_byte: None,
             sample_view: None,
         }
@@ -193,6 +195,9 @@ impl Analysis {
         let mut out = Vec::new();
         self.dirty = true;
         self.cancel_timeline_location(self.shown);
+        // The previous digest belongs to the held document. Resolve the requested
+        // path again for a semantic link, including a retargeted alias.
+        let refresh = target.refresh_path && self.document_of(path).is_some();
         self.open(path.to_path_buf(), origin, &mut out);
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.document_of(path) {
@@ -202,7 +207,7 @@ impl Analysis {
                     && (summary.outcome != ScanOutcome::Scanning
                         || !same_file(target.fingerprint, summary.fingerprint)));
             doc.output_target = Some(target);
-            if older {
+            if older || refresh {
                 doc.notice = None;
                 self.read_again(at, &mut out);
                 // The output of Compare replaces the view of the older read.

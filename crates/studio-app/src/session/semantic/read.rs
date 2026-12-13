@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! One short-lived inspect process per request. Request IDs are local to
-//! this worker. No scan or document ID can outlive the worker.
+//! One inspect process per selection, shared by its header pages.
+//! Non-progressive opens and queued evidence requests use the inspect
+//! scheduler's FIFO order. Scan and document IDs are local to this process.
 
 use studio_domain::analysis::{AnalysisFailure, ExpectedFile};
 use studio_domain::compare::headers::{
@@ -11,6 +12,7 @@ use studio_domain::compare::headers::{
 use studio_domain::compare::regions::{RegionKind, RegionRequest};
 use studio_domain::compare::{ComparisonSession, Reference, Side};
 use studio_domain::identity::{IDENTITY_SCHEMA, IdentityCompletion};
+use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Envelope, Event, PROTOCOL_VERSION};
 use studio_domain::syntax::SYNTAX_SCHEMA;
 
@@ -18,7 +20,7 @@ use super::{Evidence, Selection};
 use crate::engine::Worker;
 
 pub(super) enum Failure {
-    Changed(Option<Side>),
+    Changed(Option<Side>, Option<WirePath>),
     Failed(String),
 }
 
@@ -107,6 +109,22 @@ impl Reader {
         })
     }
 
+    fn request_headers(&self, worker: &mut Worker) -> Result<(), String> {
+        send(
+            worker,
+            self.next,
+            Command::CompareHeaders {
+                query: Box::new(self.query.clone()),
+            },
+        )
+    }
+
+    pub fn page(&mut self, worker: &mut Worker, selection: Selection) -> Result<(), String> {
+        self.selection = selection;
+        self.query.first = selection.first;
+        self.request_headers(worker)
+    }
+
     fn header(&self, report: &HeaderReport) -> bool {
         let q = &self.query;
         let pos = self.selection.position;
@@ -166,25 +184,28 @@ impl Reader {
         };
         let stream = if side == Side::A { a } else { &pair.setup.b };
         match event.body {
-            Event::AnalysisChanged { .. }
+            Event::AnalysisChanged { file, .. }
             | Event::AnalysisFailed {
                 code: AnalysisFailure::SourceChanged | AnalysisFailure::Missing,
+                file,
                 ..
             } => {
-                return Err(Failure::Changed(Some(side)));
+                return Err(Failure::Changed(Some(side), file));
             }
             Event::HeaderComparisonFailed {
                 code: AnalysisFailure::SourceChanged,
                 ..
-            } => return Err(Failure::Changed(None)),
+            } => return Err(Failure::Changed(None, None)),
             Event::AnalysisFailed { message, .. }
             | Event::HeaderComparisonFailed { message, .. }
             | Event::Error { message, .. } => return Err(message.into()),
             Event::AnalysisOpened {
-                document, summary, ..
+                document,
+                summary,
+                file,
             } if id <= 2 && document == src.document => {
                 if summary.digest.as_deref() != Some(&src.digest) {
-                    return Err(Failure::Changed(Some(side)));
+                    return Err(Failure::Changed(Some(side), file));
                 }
                 send(
                     worker,
@@ -208,24 +229,33 @@ impl Reader {
                     );
                 }
                 if summary.digest.as_ref() != Some(&src.digest) {
-                    return Err(Failure::Changed(Some(side)));
+                    return Err(Failure::Changed(Some(side), None));
                 }
                 if id == 4 {
-                    send(
-                        worker,
-                        5,
-                        Command::CompareHeaders {
-                            query: Box::new(q.clone()),
-                        },
-                    )?;
+                    self.request_headers(worker)?;
                 }
             }
-            Event::HeadersCompared { report } if id == 5 && self.header(&report) => {
+            Event::HeadersCompared { report }
+                if (id == 5
+                    || (id > 5 && self.selection.area.is_none())
+                    || id == if self.selection.cells { 10 } else { 8 })
+                    && self.header(&report) =>
+            {
+                if let Some(result) = self.evidence.take() {
+                    if result.headers != *report || result.regions.is_none() {
+                        return Err(INVALID.to_owned().into());
+                    }
+                    return Ok(Some(result));
+                }
                 return self.read_regions(worker, pair, *report);
             }
-            Event::AnalysisBlocksReady { .. } if matches!(id, 6 | 8) => self.left = Some(event),
+            Event::AnalysisBlocksReady { .. }
+                if self.selection.area.is_some() && matches!(id, 6 | 8) =>
+            {
+                self.left = Some(event);
+            }
             Event::AnalysisBlocksReady { .. } if matches!(id, 7 | 9) => {
-                return self.finish(worker, event).map_err(Into::into);
+                self.finish(worker, event)?;
             }
             _ => return Err(INVALID.to_owned().into()),
         }
@@ -268,11 +298,7 @@ impl Reader {
         Ok(None)
     }
 
-    fn finish(
-        &mut self,
-        worker: &mut Worker,
-        event: Envelope<Event>,
-    ) -> Result<Option<Evidence>, String> {
+    fn finish(&mut self, worker: &mut Worker, event: Envelope<Event>) -> Result<(), String> {
         let mut result = self.evidence.take().ok_or(INVALID)?;
         let events = [self.left.take().ok_or(INVALID)?, event];
         let sources = &result.headers.sources;
@@ -295,10 +321,13 @@ impl Reader {
                 send(worker, 9, b)?;
                 result.regions = Some(map);
                 self.evidence = Some(result);
-                return Ok(None);
+                return Ok(());
             }
             result.regions = Some(map);
         }
-        Ok(Some(result))
+        // The block requests check the held documents. Repeat the bounded
+        // header query to also verify both original paths after the last read.
+        self.evidence = Some(result);
+        self.request_headers(worker)
     }
 }

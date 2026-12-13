@@ -37,6 +37,7 @@ pub(crate) struct Area {
     pub rect: BlockRect,
     pub plane: SamplePlane,
     pub transforms: bool,
+    pub point_only: bool,
 }
 
 /// Selection in one comparison, valid only with its saved identity and position.
@@ -76,6 +77,7 @@ impl Selection {
                         && self.first == 0
                         && self.position.is_matched()
                         && area.rect.is_valid()
+                        && (!area.point_only || (area.rect.width == 1 && area.rect.height == 1))
                         && area.rect.width <= 64
                         && area.rect.height <= 64
                         && (!self.cells || area.transforms)

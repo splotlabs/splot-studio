@@ -1827,7 +1827,7 @@ impl Session {
             || self.compare_worker.is_some()
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
-            || self.semantic_worker.is_some()
+            || self.semantic_worker().is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -1866,6 +1866,7 @@ impl Session {
             self.trace_worker.as_mut(),
             self.batch_worker.as_mut(),
             self.metrics_worker.as_mut(),
+            self.semantic_worker.as_mut(),
         ]
         .into_iter()
         .flatten()

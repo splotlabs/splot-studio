@@ -83,6 +83,9 @@ fn headers(rig: &mut Rig, scratch: &Scratch, depth: u8, shift: u64) -> Result {
             .session
             .analysis_input(studio_app::analysis::Input::Close);
     }
+    if depth == 8 {
+        previous_page(rig, scratch)?;
+    }
     let unmatched = Position {
         a: Some(0),
         b: None,
@@ -103,8 +106,10 @@ fn stream(scratch: &Scratch, name: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
-fn block_handoff(rig: &mut Rig, scratch: &Scratch) -> Result {
-    let whole = stream(scratch, "syn-output-ci-2frame-64x64.ivf")?;
+const LOSSLESS: &str = "syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf";
+
+fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Result {
+    let whole = stream(scratch, name)?;
     let split = stream(scratch, "syn-hrect-intra-64x64-q120.ivf")?;
     pick(rig, whole, split.clone());
     rig.global().invoke_edit_offset(0);
@@ -126,21 +131,47 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch) -> Result {
     assert!(next.title.contains("(0, 32) 64×32"));
     assert!(next.detail.contains("Geometry Changed"));
     assert!(next.detail.contains("overlaps 2 B records"));
-    assert!(next.detail.contains("OBU byte 83") && next.detail.contains("OBU byte 60"));
+    assert!(
+        next.detail
+            .contains(&format!("A · Output 0 · OBU byte {byte}"))
+    );
+    assert!(next.detail.contains("B · Output 0 · OBU byte 60"));
     inspect(rig, Action::Locate);
-    rig.pictured("selected region", &[]);
-    for action in [Action::PictureA, Action::PictureB] {
+    rig.settle("selected region", ANSWER_TIMEOUT, |s| {
+        !pictures::view(s.compare_pictures()).sample_copy.is_empty()
+    });
+    let selected = pictures::view(rig.session.compare_pictures());
+    assert_eq!(selected.sample_lines[0], "Y luma (0, 32)");
+    for (side, action) in [(Side::A, Action::PictureA), (Side::B, Action::PictureB)] {
+        let expected = rig
+            .session()
+            .facts(side)
+            .digest
+            .clone()
+            .ok_or("Missing source")?;
         inspect(rig, action);
         rig.settle("verified output", ANSWER_TIMEOUT, |s| {
             s.analysis().shown().is_some_and(|d| {
                 d.timeline().selection().and_then(|at| at.output_ordinal) == Some(0)
             })
         });
+        let opened = rig.session.analysis().shown().ok_or("Missing document")?;
+        assert_eq!(opened.digest(), Some(&expected));
         back(rig, pos);
         let _ = rig
             .session
             .analysis_input(studio_app::analysis::Input::Close);
     }
+    verify_handoff(rig, scratch, &next, &split, byte)
+}
+
+fn verify_handoff(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    next: &SemanticView,
+    split: &Path,
+    byte: u64,
+) -> Result {
     let report = rig.session.offline_report()?;
     assert!(report.text().contains(next.title.as_str()));
     for side in [Side::A, Side::B] {
@@ -155,7 +186,7 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch) -> Result {
             )
         );
     }
-    let html = scratch.media("semantic.html");
+    let html = scratch.media(&format!("semantic-{byte}.html"));
     report.save(&html, None)?;
     let source = rig.session().a.digest.as_ref();
     let opened = investigation::offline::load(&html)?;
@@ -163,18 +194,31 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch) -> Result {
         opened
             .for_source(source, Some(&rig.session().codec_revision))?
             .offset,
-        Some(83)
+        Some(byte)
     );
     let text = fs::read_to_string(html)?;
     assert!(
         text.contains("Geometry Changed")
             && !text.contains(&scratch.0.to_string_lossy().to_string())
     );
-    let file = scratch.media("semantic.json");
+    let file = scratch.media(&format!("semantic-{byte}.json"));
     investigation::save(&file, rig.session.investigation_snapshot(), None)?;
-    let saved = investigation::load(&file)?;
-    assert!(saved.semantic.is_some());
+    let mut saved = investigation::load(&file)?;
+    let selection = saved.semantic.ok_or("Missing saved region")?;
+    saved.view.workspace = Workspace::Analyze;
     let _ = rig.session.investigation_opened(saved, Instant::now());
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    let pending = rig.session.investigation_snapshot();
+    assert_eq!(pending.semantic, Some(selection));
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Selected AV2 evidence")
+    );
+    let copy = scratch.media(&format!("pending-{byte}.json"));
+    investigation::save(&copy, pending, None)?;
+    assert_eq!(investigation::load(&copy)?.semantic, Some(selection));
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
     rig.settle("replay saved region", ANSWER_TIMEOUT, |s| {
         !s.comparing() && s.semantic_worker().is_none()
     });
@@ -184,13 +228,30 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch) -> Result {
     assert_eq!(rig.window.global::<Semantic>().get_scope_index(), 3);
     rig.global().invoke_close();
     rig.settle("release media", ANSWER_TIMEOUT, |s| !s.comparing_pictures());
-    fs::write(split, [1, 8])?;
+    // Change the IVF timestamp. The stream remains valid and has the same length.
+    let mut after = fs::read(split)?;
+    after[36] ^= 1;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    while let Err(error) = fs::write(split, &after) {
+        if Instant::now() >= deadline {
+            return Err(error.into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let _ = rig
         .session
         .investigation_opened(investigation::load(&file)?, Instant::now());
     rig.settle("changed source", ANSWER_TIMEOUT, |s| {
         !s.comparing() && s.semantic_worker().is_none()
     });
+    assert_eq!(rig.global().get_state(), CompareState::Ready);
+    assert!(
+        rig.session
+            .compare()
+            .notice()
+            .is_some_and(|s| s.contains("changed"))
+    );
+    assert!(rig.window.global::<Semantic>().get_view().title.is_empty());
     assert!(
         !rig.session
             .investigation_report()
@@ -203,7 +264,8 @@ pub(super) fn exercise(rig: &mut Rig, scratch: &Scratch) -> Result {
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
     headers(rig, scratch, 8, 218)?;
     headers(rig, scratch, 10, 441)?;
-    block_handoff(rig, scratch)?;
+    block_handoff(rig, scratch, "syn-output-ci-2frame-64x64.ivf", 83)?;
+    block_handoff(rig, scratch, LOSSLESS, 60)?;
     let tiled = stream(scratch, "syn-2tile-zone1-edge-128x64-q192.ivf")?;
     pick(rig, tiled.clone(), tiled);
     rig.global().invoke_edit_offset(0);
@@ -218,41 +280,23 @@ pub(super) fn exercise(rig: &mut Rig, scratch: &Scratch) -> Result {
     pick(rig, path.clone(), path);
     rig.global().invoke_edit_offset(0);
     rig.pictured("dense frame", &[]);
-    rig.window
-        .global::<Semantic>()
-        .invoke_request(Action::Blocks);
-    let input = rig.inputs.borrow_mut().pop().ok_or("Missing action")?;
-    let _ = rig.session.compare_input(input, Instant::now());
-    let old = rig.session.semantic_worker().ok_or("Missing worker")?;
-    let start = Instant::now();
-    rig.window.global::<Semantic>().invoke_request(Action::Stop);
-    let stop = rig.inputs.borrow_mut().pop().ok_or("Missing stop")?;
-    let _ = rig.session.compare_input(stop, Instant::now());
-    assert_eq!(rig.session.semantic_worker(), None);
-    eprintln!("Dense cancellation took {:?}", start.elapsed());
-    let _ = rig.session.deliver(
-        Route::Semantic(old),
-        Delivery::Event(studio_domain::protocol::Envelope::new(
-            1,
-            Event::CancelRequested,
-        )),
-        Instant::now(),
-    );
-    assert!(
-        !rig.session
-            .investigation_report()
-            .contains("Selected AV2 evidence")
-    );
-    let dense = inspect(rig, Action::Blocks);
+    delayed_reply(rig)?;
+    rig.settle("dense retry", ANSWER_TIMEOUT, |s| {
+        s.semantic_worker().is_none()
+    });
+    let dense = rig.window.global::<Semantic>().get_view();
     assert!(dense.detail.contains("Complete capture"));
     assert!(dense.title.contains("(0, 0) 16×32"));
-    let lossless = stream(
-        scratch,
-        "syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf",
-    )?;
+    #[cfg(unix)]
+    retarget(rig, scratch)?;
+    let lossless = scratch.media(LOSSLESS);
     pick(rig, lossless.clone(), lossless);
     rig.global().invoke_edit_offset(0);
-    rig.pictured("lossless pair", &[]);
+    rig.pictured("last sample", &[PictureInput::Sample(Some(63), Some(63))]);
+    let corner = inspect(rig, Action::Blocks);
+    assert!(corner.context.contains("63, 63) 1×1"), "{}", corner.context);
+    assert!(!rig.window.global::<Semantic>().get_single());
+    rig.pictured("lossless pair", &[PictureInput::Sample(Some(0), Some(0))]);
     let view = inspect(rig, Action::Transforms);
     assert!(
         view.detail.contains("Partial") && view.title.contains("Unknown"),
@@ -277,5 +321,126 @@ pub(super) fn exercise(rig: &mut Rig, scratch: &Scratch) -> Result {
         740.0,
         "semantic-dark.ppm",
     );
+    Ok(())
+}
+
+fn delayed_reply(rig: &mut Rig) -> Result {
+    rig.window
+        .global::<Semantic>()
+        .invoke_request(Action::Blocks);
+    let input = rig.inputs.borrow_mut().pop().ok_or("Missing action")?;
+    let _ = rig.session.compare_input(input, Instant::now());
+    let old = rig.session.semantic_worker().ok_or("Missing worker")?;
+    let (route, reply) = loop {
+        let (route, delivery) = rig.rx.recv_timeout(ANSWER_TIMEOUT)?;
+        if matches!(route, Route::Semantic(generation) if generation == old)
+            && matches!(&delivery, Delivery::Event(event)
+                if event.request_id == 7 && matches!(event.body, Event::AnalysisBlocksReady { .. }))
+        {
+            break (route, delivery);
+        }
+        rig.session.deliver(route, delivery, Instant::now());
+        assert_eq!(rig.session.semantic_worker(), Some(old));
+    };
+    let start = Instant::now();
+    rig.window.global::<Semantic>().invoke_request(Action::Stop);
+    let stop = rig.inputs.borrow_mut().pop().ok_or("Missing stop")?;
+    let _ = rig.session.compare_input(stop, Instant::now());
+    assert_eq!(rig.session.semantic_worker(), None);
+    eprintln!("Dense cancellation took {:?}", start.elapsed());
+    rig.window
+        .global::<Semantic>()
+        .invoke_request(Action::Blocks);
+    let input = rig.inputs.borrow_mut().pop().ok_or("Missing retry")?;
+    let _ = rig.session.compare_input(input, Instant::now());
+    let new = rig.session.semantic_worker().ok_or("Missing new worker")?;
+    assert_ne!(old, new);
+    let pending = rig.session.investigation_snapshot().semantic;
+    let _ = rig.session.deliver(route, reply, Instant::now());
+    assert_eq!(rig.session.semantic_worker(), Some(new));
+    assert_eq!(rig.session.investigation_snapshot().semantic, pending);
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Selected AV2 evidence")
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn retarget(rig: &mut Rig, scratch: &Scratch) -> Result {
+    use std::os::unix::fs::symlink;
+    let original = scratch.media(LOSSLESS);
+    let alias = scratch.media("alias.ivf");
+    symlink(&original, &alias)?;
+    pick(rig, alias.clone(), original);
+    rig.global().invoke_edit_offset(0);
+    rig.pictured("alias", &[]);
+    let position = rig.session.compare_position().ok_or("Missing position")?;
+    let view = inspect(rig, Action::Coded);
+    assert!(view.has_a);
+    inspect(rig, Action::SyntaxA);
+    rig.settle("alias syntax", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting() && s.analysis().shown().is_some_and(|doc| doc.tab() == 1)
+    });
+    let old = rig.session.analysis().shown().ok_or("Missing source")?.id();
+    back(rig, position);
+    fs::remove_file(&alias)?;
+    symlink(scratch.media("syn-output-ci-2frame-64x64.ivf"), &alias)?;
+    inspect(rig, Action::SyntaxA);
+    rig.settle("retargeted source", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
+    let doc = rig.session.analysis().shown().ok_or("Missing source")?;
+    assert_ne!(doc.id(), old);
+    assert!(doc.source_changed(), "{:?}", doc.phase());
+    assert!(doc.digest().is_none());
+    assert!(rig.session.investigation_snapshot().semantic.is_none());
+    back(rig, position);
+    let _ = rig
+        .session
+        .analysis_input(studio_app::analysis::Input::Close);
+    Ok(())
+}
+
+// A saved header window can start at any field. Jump across its left edge
+// without asking for fresh documents and identity scans.
+fn previous_page(rig: &mut Rig, scratch: &Scratch) -> Result {
+    let path = scratch.media("window.json");
+    investigation::save(&path, rig.session.investigation_snapshot(), None)?;
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+    json["semantic"]["first"] = 1.into();
+    json["semantic"]["row"] = 0.into();
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+    let _ = rig
+        .session
+        .investigation_opened(investigation::load(&path)?, Instant::now());
+    rig.settle("saved header window", ANSWER_TIMEOUT, |s| {
+        !s.comparing() && s.semantic_worker().is_none()
+    });
+    let panel = rig.window.global::<Semantic>();
+    assert!(panel.get_view().title.starts_with("2 of "));
+    panel.invoke_request(Action::Previous);
+    let input = rig
+        .inputs
+        .borrow_mut()
+        .pop()
+        .ok_or("Missing page request")?;
+    let _ = rig.session.compare_input(input, Instant::now());
+    let generation = rig.session.semantic_worker().ok_or("Missing page worker")?;
+    loop {
+        let (route, delivery) = rig.rx.recv_timeout(ANSWER_TIMEOUT)?;
+        let current = matches!(route, Route::Semantic(id) if id == generation);
+        if current {
+            assert!(matches!(&delivery, Delivery::Event(event)
+                if event.request_id == 6 && matches!(event.body, Event::HeadersCompared { .. })));
+        }
+        rig.session.deliver(route, delivery, Instant::now());
+        if current {
+            break;
+        }
+    }
+    assert!(rig.session.investigation_report().contains("1 of "));
+    assert!(rig.session.semantic_worker().is_none());
     Ok(())
 }

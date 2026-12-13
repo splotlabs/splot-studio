@@ -86,6 +86,7 @@ fn block_text(map: &RegionReport, side: Side, row: usize) -> String {
 
 fn overlaps(map: &RegionReport, left: usize, right: usize, detail: &mut String) {
     // Count distinct partners. The same two records can span several adjacent strips.
+    const _: () = assert!(studio_domain::blocks::MAX_BLOCK_RECORDS <= u64::BITS);
     let mut a = 0_u64;
     let mut b = 0_u64;
     for item in map.regions() {
@@ -335,11 +336,7 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
                     HeaderRole::Showing => 2,
                 },
             });
-            panel.set_single(
-                selection
-                    .area
-                    .is_some_and(|area| area.rect.width == 1 && area.rect.height == 1),
-            );
+            panel.set_single(selection.area.is_some_and(|area| area.point_only));
         }
         view.context = context.into();
         view.title = title.into();

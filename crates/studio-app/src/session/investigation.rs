@@ -287,11 +287,12 @@ impl Session {
     /// What a save writes: the view as the journal records it.
     #[must_use]
     pub fn investigation_snapshot(&self) -> Snapshot {
+        let view = self.view();
         Snapshot {
-            view: self.view(),
+            semantic: self.saved_semantic(view.comparison.as_ref()),
+            view,
             codec_revision: self.codec_revision().map(str::to_owned),
             first_difference: self.first_difference().cloned().map(Box::new),
-            semantic: self.semantic_evidence().map(|(selection, _)| selection),
         }
     }
 

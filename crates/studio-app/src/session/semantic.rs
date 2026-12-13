@@ -86,7 +86,10 @@ impl Session {
     /// The generation of the active semantic inspector, if any.
     #[must_use]
     pub fn semantic_worker(&self) -> Option<u64> {
-        self.semantic_worker.as_ref().map(|(id, _)| *id)
+        self.semantic_worker
+            .as_ref()
+            .filter(|_| self.semantic.result.is_none())
+            .map(|(id, _)| *id)
     }
 
     pub(crate) fn semantic_available(&self) -> bool {
@@ -112,6 +115,18 @@ impl Session {
             return None;
         }
         Some((selection, self.semantic.result.as_ref()?))
+    }
+
+    pub(super) fn saved_semantic(&self, pair: Option<&SavedComparison>) -> Option<Selection> {
+        let pair = pair?;
+        let (identity, selection) = match &self.semantic.restored {
+            Some((id, selection)) => (id, *selection),
+            None => (self.semantic.identity.as_ref()?, self.semantic.selection?),
+        };
+        (pair.identity.as_ref() == Some(identity)
+            && pair.position == Some(selection.position)
+            && !self.shown_pair_changed())
+        .then_some(selection)
     }
 
     pub(crate) const fn semantic_return(&self) -> Option<Side> {
@@ -165,9 +180,16 @@ impl Session {
             && (!self.semantic_available()
                 || self.compare_position() != Some(selection.position)
                 || !matches!(self.compare.status(),Status::Ready(pair) if pair.identity()==self.semantic.identity)
-                || (self.semantic_worker.is_some() && self.state.workspace() != Workspace::Compare))
+                || (self.semantic_worker().is_some()
+                    && self.state.workspace() != Workspace::Compare))
         {
+            let returning = self.semantic.returning.filter(|_| {
+                self.state.workspace() == Workspace::Analyze
+                    && self.compare_position() == Some(selection.position)
+                    && matches!(self.compare.status(), Status::Ready(pair) if pair.identity() == self.semantic.identity)
+            });
             self.clear_semantic("The view changed. Inspect the selected output again.".into());
+            self.semantic.returning = returning;
             return true;
         }
         false
@@ -207,7 +229,14 @@ impl Session {
     }
 
     pub(super) fn deliver_semantic(&mut self, generation: u64, delivery: Delivery) -> Outcome {
-        if self.semantic_worker() != Some(generation) {
+        if self.semantic_worker.as_ref().map(|(id, _)| *id) != Some(generation) {
+            return Outcome::nothing();
+        }
+        if self.semantic.result.is_some() {
+            if matches!(delivery, Delivery::Ended(_)) {
+                self.semantic_worker = None;
+                self.semantic.reader = None;
+            }
             return Outcome::nothing();
         }
         if self.sync_semantic() {
@@ -238,20 +267,28 @@ impl Session {
                         "The saved selection is unavailable. Inspect the output again.".into(),
                     );
                 } else {
-                    self.semantic_worker = None;
-                    self.semantic.reader = None;
+                    if evidence.regions.is_some()
+                        || evidence.fields().len() >= evidence.total() as usize
+                    {
+                        self.semantic_worker = None;
+                        self.semantic.reader = None;
+                    }
                     self.semantic.result = Some(evidence);
                     self.semantic.notice.clear();
                 }
             }
-            Err(Failure::Changed(side)) => {
+            Err(Failure::Changed(side, observed)) => {
                 for current in [Side::A, Side::B] {
                     if side.is_none_or(|value| value == current)
                         && let Ok(input) = pair.setup.describe(current)
                     {
                         let file = pair.facts(current).file.as_ref();
-                        self.changed_files
-                            .observe(input.path(), file, file, self.semantic.since);
+                        self.changed_files.observe(
+                            input.path(),
+                            observed.as_ref(),
+                            file,
+                            self.semantic.since,
+                        );
                     }
                 }
                 self.clear_semantic("The source changed. Read the comparison again.".into());
@@ -281,17 +318,18 @@ impl Session {
             rect,
             plane: point.plane,
             transforms: kind == RegionKind::Transforms,
+            point_only,
         })
     }
 
     pub(super) fn semantic_input(&mut self, action: Action, now: Instant) -> Outcome {
-        if action == Action::Stop && self.semantic_worker.is_some() {
+        if action == Action::Stop && self.semantic_worker().is_some() {
             self.clear_semantic("Inspection stopped.".into());
             return changed();
         }
         if self.state.workspace() != Workspace::Compare
             || !self.semantic_available()
-            || self.semantic_worker.is_some()
+            || self.semantic_worker().is_some()
         {
             return Outcome::nothing();
         }
@@ -360,7 +398,19 @@ impl Session {
         } else {
             selection.first = target;
             selection.row = 0;
-            self.begin_semantic(selection);
+            if let (Some((_, worker)), Some(reader)) =
+                (&mut self.semantic_worker, &mut self.semantic.reader)
+            {
+                if let Err(message) = reader.page(worker, selection) {
+                    self.clear_semantic(message);
+                    return;
+                }
+                self.semantic.result = None;
+                self.semantic.selection = Some(selection);
+                self.semantic.notice = "Studio checks the next field page.".into();
+            } else {
+                self.begin_semantic(selection);
+            }
         }
     }
 
@@ -405,6 +455,7 @@ impl Session {
             facts.fingerprint,
             facts.digest.clone(),
         );
+        target.refresh_path = true;
         let sample = self
             .region_point(selection, evidence)
             .map(|p| (p, pair.setup.grain));
