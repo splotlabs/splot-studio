@@ -40,12 +40,14 @@ use i_slint_compiler::diagnostics::{
     BuildDiagnostics, ByteFormat, DiagnosticLevel, SourceLocation, Spanned,
 };
 use i_slint_compiler::element_type::ElementType;
-use i_slint_compiler::expression_tree::{BindingExpression, Callable, Expression};
+use i_slint_compiler::expression_tree::{BindingExpression, Callable, Expression, TwoWayBinding};
 use i_slint_compiler::expression_types::Unit;
 use i_slint_compiler::generator::OutputFormat;
 use i_slint_compiler::langtype::Type;
 use i_slint_compiler::namedreference::NamedReference;
-use i_slint_compiler::object_tree::{self, Component, Document, ElementRc, ExportedName};
+use i_slint_compiler::object_tree::{
+    self, Component, Document, ElementRc, ExportedName, PropertyAnimation,
+};
 use i_slint_compiler::parser::SyntaxKind;
 use i_slint_compiler::source_path::SourcePath;
 use i_slint_compiler::typeloader::{ImportKind, ImportedName, TypeLoader};
@@ -366,6 +368,25 @@ fn is_exported_wordmark(doc: &Document, comp: &Rc<Component>, is_controls: bool)
     is_controls && comp.id == "Wordmark" && doc.export_names(comp).iter().any(|n| n == "Wordmark")
 }
 
+fn visit_animation_element(
+    anim_elem: &ElementRc,
+    fallback_loc: Option<&SourceLocation>,
+    visit: &mut impl FnMut(&ElementRc, Option<&str>, &Expression, Option<&SourceLocation>),
+) {
+    let aborrow = anim_elem.borrow();
+    for (aprop, acell) in aborrow.real_bindings() {
+        let ab = acell.borrow();
+        if is_source_binding(&ab) && !matches!(ab.expression, Expression::Invalid) {
+            visit(
+                anim_elem,
+                Some(aprop.as_str()),
+                &ab.expression,
+                ab.span.as_ref().or(fallback_loc),
+            );
+        }
+    }
+}
+
 /// Visits every source-written top-level expression inside `comp`, skipping
 /// compiler-synthesized builtin defaults (`!from_source` / `priority == i32::MAX`).
 fn visit_component_source_exprs(
@@ -381,6 +402,44 @@ fn visit_component_source_exprs(
             let b = cell.borrow();
             if is_source_binding(&b) && !matches!(b.expression, Expression::Invalid) {
                 visit(elem, Some(prop.as_str()), &b.expression, b.span.as_ref());
+            }
+            if !b.two_way_bindings.is_empty() {
+                let decl_loc = b.span.clone().or_else(|| {
+                    borrow
+                        .property_declarations
+                        .get(prop.as_str())
+                        .and_then(|d| d.node.as_ref().map(Spanned::to_source_location))
+                });
+                for twb in &b.two_way_bindings {
+                    if let TwoWayBinding::Property { property, .. } = twb {
+                        let alias_expr = Expression::PropertyReference(property.clone());
+                        visit(elem, Some(prop.as_str()), &alias_expr, decl_loc.as_ref());
+                    }
+                }
+            }
+            if let Some(anim) = &b.animation {
+                match anim {
+                    PropertyAnimation::Static(anim_elem) => {
+                        visit_animation_element(anim_elem, b.span.as_ref(), &mut visit);
+                    }
+                    PropertyAnimation::Transition {
+                        state_ref,
+                        animations,
+                    } => {
+                        visit(elem, None, state_ref, b.span.as_ref());
+                        for tpa in animations {
+                            visit_animation_element(&tpa.animation, b.span.as_ref(), &mut visit);
+                        }
+                    }
+                }
+            }
+        }
+        for tr in &borrow.transitions {
+            for (_, loc, anim_elem) in &tr.property_animations {
+                visit_animation_element(anim_elem, Some(loc), &mut visit);
+            }
+            if let Some((loc, anim_elem)) = &tr.catch_all_property_animation {
+                visit_animation_element(anim_elem, Some(loc), &mut visit);
             }
         }
         for state in &borrow.states {
@@ -561,10 +620,168 @@ fn is_zero_literal(expr: &Expression) -> bool {
     eval_const_number(expr).is_some_and(|(v, _)| v == 0.0)
 }
 
+#[derive(Clone, Copy)]
+struct LocalTypographyClass {
+    uses_token: bool,
+    is_neutral_scale: bool,
+    is_token_array: bool,
+}
+
+type LocalTypographyMap = BTreeMap<String, LocalTypographyClass>;
+
+fn classify_local(
+    value: &Expression,
+    token_prefix: &str,
+    wordmark_root: Option<&ElementRc>,
+    locals: &LocalTypographyMap,
+) -> LocalTypographyClass {
+    LocalTypographyClass {
+        uses_token: expr_uses_typography_token(value, token_prefix, wordmark_root, locals),
+        is_neutral_scale: expr_is_neutral_scale(value, token_prefix, wordmark_root, locals),
+        is_token_array: expr_array_all_use_token(value, token_prefix, wordmark_root, locals),
+    }
+}
+
+/// Checks whether every reachable early `ReturnStatement` inside `expr` passes
+/// `check_val`, and reports whether `expr` definitely returns on all paths.
+fn check_reachable_returns(
+    expr: &Expression,
+    token_prefix: &str,
+    wordmark_root: Option<&ElementRc>,
+    locals: &LocalTypographyMap,
+    check_val: &impl Fn(&Expression, &LocalTypographyMap) -> bool,
+) -> (bool, bool) {
+    match expr {
+        Expression::ReturnStatement(Some(val)) => (check_val(val, locals), true),
+        Expression::ReturnStatement(None) => (false, true),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let (cond_ok, cond_ret) =
+                check_reachable_returns(condition, token_prefix, wordmark_root, locals, check_val);
+            if !cond_ok || cond_ret {
+                return (cond_ok, cond_ret);
+            }
+            match eval_const_bool(condition) {
+                Some(true) => check_reachable_returns(
+                    true_expr,
+                    token_prefix,
+                    wordmark_root,
+                    locals,
+                    check_val,
+                ),
+                Some(false) => check_reachable_returns(
+                    false_expr,
+                    token_prefix,
+                    wordmark_root,
+                    locals,
+                    check_val,
+                ),
+                None => {
+                    let (ok_t, ret_t) = check_reachable_returns(
+                        true_expr,
+                        token_prefix,
+                        wordmark_root,
+                        locals,
+                        check_val,
+                    );
+                    let (ok_f, ret_f) = check_reachable_returns(
+                        false_expr,
+                        token_prefix,
+                        wordmark_root,
+                        locals,
+                        check_val,
+                    );
+                    (ok_t && ok_f, ret_t && ret_f)
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            let mut inner = locals.clone();
+            for stmt in stmts {
+                let (ok, def_ret) =
+                    check_reachable_returns(stmt, token_prefix, wordmark_root, &inner, check_val);
+                if !ok {
+                    return (false, def_ret);
+                }
+                if def_ret {
+                    return (true, true);
+                }
+                if let Expression::StoreLocalVariable { name, value } = stmt {
+                    let class = classify_local(value, token_prefix, wordmark_root, &inner);
+                    inner.insert(name.to_string(), class);
+                }
+            }
+            (true, false)
+        }
+        Expression::StoreLocalVariable { value, .. } => {
+            check_reachable_returns(value, token_prefix, wordmark_root, locals, check_val)
+        }
+        _ => {
+            let mut all_ok = true;
+            expr.visit(|sub| {
+                if all_ok {
+                    let (ok, _) = check_reachable_returns(
+                        sub,
+                        token_prefix,
+                        wordmark_root,
+                        locals,
+                        check_val,
+                    );
+                    if !ok {
+                        all_ok = false;
+                    }
+                }
+            });
+            (all_ok, false)
+        }
+    }
+}
+
+fn eval_codeblock(
+    stmts: &[Expression],
+    token_prefix: &str,
+    wordmark_root: Option<&ElementRc>,
+    outer: &LocalTypographyMap,
+    check_val: impl Fn(&Expression, &LocalTypographyMap) -> bool,
+) -> bool {
+    let Some((last, prefix)) = stmts.split_last() else {
+        return false;
+    };
+    let mut locals = outer.clone();
+    for stmt in prefix {
+        let (ok, def_ret) =
+            check_reachable_returns(stmt, token_prefix, wordmark_root, &locals, &check_val);
+        if !ok {
+            return false;
+        }
+        if def_ret {
+            return true;
+        }
+        if let Expression::StoreLocalVariable { name, value } = stmt {
+            let class = classify_local(value, token_prefix, wordmark_root, &locals);
+            locals.insert(name.to_string(), class);
+        }
+    }
+    let (ok, def_ret) =
+        check_reachable_returns(last, token_prefix, wordmark_root, &locals, &check_val);
+    if !ok {
+        return false;
+    }
+    if def_ret {
+        return true;
+    }
+    check_val(last, &locals)
+}
+
 fn expr_is_neutral_scale(
     expr: &Expression,
     token_prefix: &str,
-    locals: &BTreeMap<String, &Expression>,
+    wordmark_root: Option<&ElementRc>,
+    locals: &LocalTypographyMap,
 ) -> bool {
     match expr {
         Expression::NumberLiteral(_, Unit::None) => true,
@@ -578,25 +795,27 @@ fn expr_is_neutral_scale(
         Expression::UnaryOp { sub, op: '+' | '-' }
         | Expression::Cast { from: sub, .. }
         | Expression::ReturnStatement(Some(sub)) => {
-            expr_is_neutral_scale(sub, token_prefix, locals)
+            expr_is_neutral_scale(sub, token_prefix, wordmark_root, locals)
         }
-        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner_locals| {
-            expr_is_neutral_scale(last, token_prefix, inner_locals)
-        }),
+        Expression::CodeBlock(stmts) => {
+            eval_codeblock(stmts, token_prefix, wordmark_root, locals, |val, inner| {
+                expr_is_neutral_scale(val, token_prefix, wordmark_root, inner)
+            })
+        }
         Expression::ReadLocalVariable { name, .. } => locals
             .get(name.as_str())
-            .is_some_and(|val| expr_is_neutral_scale(val, token_prefix, locals)),
+            .is_some_and(|c| c.is_neutral_scale),
         Expression::Condition {
             condition,
             true_expr,
             false_expr,
             ..
         } => match eval_const_bool(condition) {
-            Some(true) => expr_is_neutral_scale(true_expr, token_prefix, locals),
-            Some(false) => expr_is_neutral_scale(false_expr, token_prefix, locals),
+            Some(true) => expr_is_neutral_scale(true_expr, token_prefix, wordmark_root, locals),
+            Some(false) => expr_is_neutral_scale(false_expr, token_prefix, wordmark_root, locals),
             None => {
-                expr_is_neutral_scale(true_expr, token_prefix, locals)
-                    && expr_is_neutral_scale(false_expr, token_prefix, locals)
+                expr_is_neutral_scale(true_expr, token_prefix, wordmark_root, locals)
+                    && expr_is_neutral_scale(false_expr, token_prefix, wordmark_root, locals)
             }
         },
         Expression::BinaryExpression {
@@ -605,36 +824,19 @@ fn expr_is_neutral_scale(
             op: '+' | '-' | '*' | '/',
             ..
         } => {
-            expr_is_neutral_scale(lhs, token_prefix, locals)
-                && expr_is_neutral_scale(rhs, token_prefix, locals)
+            expr_is_neutral_scale(lhs, token_prefix, wordmark_root, locals)
+                && expr_is_neutral_scale(rhs, token_prefix, wordmark_root, locals)
         }
         Expression::PropertyReference(nr) => matches!(nr.ty(), Type::Float32 | Type::Int32),
         _ => false,
     }
 }
 
-fn eval_codeblock<'a>(
-    stmts: &'a [Expression],
-    outer: &BTreeMap<String, &'a Expression>,
-    check_last: impl FnOnce(&'a Expression, &BTreeMap<String, &'a Expression>) -> bool,
-) -> bool {
-    let Some((last, prefix)) = stmts.split_last() else {
-        return false;
-    };
-    let mut locals = outer.clone();
-    for stmt in prefix {
-        if let Expression::StoreLocalVariable { name, value } = stmt {
-            locals.insert(name.to_string(), value);
-        }
-    }
-    check_last(last, &locals)
-}
-
-fn expr_array_all_use_token<'a>(
-    expr: &'a Expression,
+fn expr_array_all_use_token(
+    expr: &Expression,
     token_prefix: &str,
     wordmark_root: Option<&ElementRc>,
-    locals: &BTreeMap<String, &'a Expression>,
+    locals: &LocalTypographyMap,
 ) -> bool {
     match expr {
         Expression::Array { values, .. } => {
@@ -642,6 +844,9 @@ fn expr_array_all_use_token<'a>(
                 && values
                     .iter()
                     .all(|v| expr_uses_typography_token(v, token_prefix, wordmark_root, locals))
+        }
+        Expression::ReadLocalVariable { name, .. } => {
+            locals.get(name.as_str()).is_some_and(|c| c.is_token_array)
         }
         Expression::Condition {
             condition,
@@ -661,18 +866,20 @@ fn expr_array_all_use_token<'a>(
         Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
             expr_array_all_use_token(from, token_prefix, wordmark_root, locals)
         }
-        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner| {
-            expr_array_all_use_token(last, token_prefix, wordmark_root, inner)
-        }),
+        Expression::CodeBlock(stmts) => {
+            eval_codeblock(stmts, token_prefix, wordmark_root, locals, |val, inner| {
+                expr_array_all_use_token(val, token_prefix, wordmark_root, inner)
+            })
+        }
         _ => false,
     }
 }
 
-fn expr_uses_typography_token<'a>(
-    expr: &'a Expression,
+fn expr_uses_typography_token(
+    expr: &Expression,
     token_prefix: &str,
     wordmark_root: Option<&ElementRc>,
-    locals: &BTreeMap<String, &'a Expression>,
+    locals: &LocalTypographyMap,
 ) -> bool {
     match expr {
         Expression::PropertyReference(nr) => {
@@ -686,13 +893,13 @@ fn expr_uses_typography_token<'a>(
         | Expression::UnaryOp { sub: from, op: '+' } => {
             expr_uses_typography_token(from, token_prefix, wordmark_root, locals)
         }
-        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner| {
-            expr_uses_typography_token(last, token_prefix, wordmark_root, inner)
-        }),
-        Expression::ReadLocalVariable { name, .. } => {
-            locals.get(name.as_str()).is_some_and(|val| {
-                expr_uses_typography_token(val, token_prefix, wordmark_root, locals)
+        Expression::CodeBlock(stmts) => {
+            eval_codeblock(stmts, token_prefix, wordmark_root, locals, |val, inner| {
+                expr_uses_typography_token(val, token_prefix, wordmark_root, inner)
             })
+        }
+        Expression::ReadLocalVariable { name, .. } => {
+            locals.get(name.as_str()).is_some_and(|c| c.uses_token)
         }
         Expression::Condition {
             condition,
@@ -721,9 +928,9 @@ fn expr_uses_typography_token<'a>(
             ..
         } => {
             (expr_uses_typography_token(lhs, token_prefix, wordmark_root, locals)
-                && expr_is_neutral_scale(rhs, token_prefix, locals))
+                && expr_is_neutral_scale(rhs, token_prefix, wordmark_root, locals))
                 || (expr_uses_typography_token(rhs, token_prefix, wordmark_root, locals)
-                    && expr_is_neutral_scale(lhs, token_prefix, locals))
+                    && expr_is_neutral_scale(lhs, token_prefix, wordmark_root, locals))
         }
         Expression::BinaryExpression {
             lhs,
@@ -1089,6 +1296,44 @@ fn check_controls_semantics(rel: &str, doc: &Document, violations: &mut Vec<Stri
     check_dialog_and_status_semantics(rel, doc, violations);
 }
 
+fn check_inline_notice_subtree(
+    elem: &ElementRc,
+    notice_root: &ElementRc,
+    ancestor_polite: bool,
+    has_dot: &mut bool,
+    has_polite_message: &mut bool,
+) {
+    if is_element_statically_hidden(elem) {
+        return;
+    }
+    if element_inherits_component(elem, "StatusDot") {
+        *has_dot = true;
+    }
+    let (is_polite_here, is_root_text, children) = {
+        let b = elem.borrow();
+        let polite = b.binding("accessible-live-region").is_some_and(|bind| {
+            binding_enum_value(&bind, "AccessibleLiveness").as_deref() == Some("polite")
+        });
+        let text_ok = b.builtin_type().is_some_and(|bt| bt.name == "Text")
+            && b.binding("text")
+                .is_some_and(|bind| binding_displays_root_prop(&bind, notice_root, "text"));
+        (polite, text_ok, b.children.clone())
+    };
+    let effective_polite = ancestor_polite || is_polite_here;
+    if is_root_text && effective_polite {
+        *has_polite_message = true;
+    }
+    for child in &children {
+        check_inline_notice_subtree(
+            child,
+            notice_root,
+            effective_polite,
+            has_dot,
+            has_polite_message,
+        );
+    }
+}
+
 fn check_dialog_and_status_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
     // DialogCard wraps an inner card Rectangle (direct child of root) inside a
     // transparent centering wrapper; require role + label on the inner card itself.
@@ -1122,29 +1367,17 @@ fn check_dialog_and_status_semantics(rel: &str, doc: &Document, violations: &mut
     if let Some(comp) = find_exported_component(doc, "InlineNotice") {
         let line = line_of_location(None, &*comp.root_element.borrow());
         let mut has_dot = false;
-        let mut has_text = false;
-        let mut has_live = false;
-        visit_unhidden_elements(&comp.root_element, &mut |el| {
-            if element_inherits_component(el, "StatusDot") {
-                has_dot = true;
-            }
-            let b = el.borrow();
-            if b.builtin_type().is_some_and(|bt| bt.name == "Text")
-                && b.binding("text").is_some_and(|bind| {
-                    binding_displays_root_prop(&bind, &comp.root_element, "text")
-                })
-            {
-                has_text = true;
-            }
-            if b.binding("accessible-live-region").is_some_and(|bind| {
-                binding_enum_value(&bind, "AccessibleLiveness").as_deref() == Some("polite")
-            }) {
-                has_live = true;
-            }
-        });
-        if !has_dot || !has_text || !has_live {
+        let mut has_polite_message = false;
+        check_inline_notice_subtree(
+            &comp.root_element,
+            &comp.root_element,
+            false,
+            &mut has_dot,
+            &mut has_polite_message,
+        );
+        if !has_dot || !has_polite_message {
             violations.push(format!(
-                "{rel}:{line}: [accessible-control-semantics] `InlineNotice` must pair `StatusDot` + visible `Text` bound to `root.text` and `accessible-live-region: polite`. Recommended fix: preserve non-color indicator, visible message text, and polite live announcement."
+                "{rel}:{line}: [accessible-control-semantics] `InlineNotice` must pair `StatusDot` + visible `Text` bound to `root.text` and `accessible-live-region: polite` on the message element or an ancestor containing it. Recommended fix: preserve non-color indicator, visible message text, and polite live announcement."
             ));
         }
     }
