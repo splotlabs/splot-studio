@@ -268,3 +268,46 @@ The 4 × 16 grid starts with −18 and −27072. These are the native values
 from the coefficient replay tests. Both pairs have zero changed cells.
 The tests also alter individual reply fields to isolate scan, scale,
 coverage and signed arithmetic checks. These changes do not modify media.
+
+## c08-accounting
+
+Use the project fixtures and SHA-256 values in **Layer and metadata fixtures**
+and **Block records** above. Use default layer selection and skip grain.
+The two I420 streams each have two coded frames and two outputs. Both use a
+sequence header at byte 47. Read the IVF packet lengths at offsets 32 and
+44 plus the first packet length. The 32-byte file header and two 12-byte
+packet headers total 56 bytes. Each OBU has a one-byte length prefix and a
+one-byte header. OBU sizes below include the header and exclude the prefix.
+
+| Fixture | File | Packet payloads | OBU sizes by packet | OBU payloads | Assigned / unassigned OBU bytes |
+| --- | ---: | --- | --- | ---: | --- |
+| 8-bit syn-output-ci | 118 | 50, 12 | 1, 23, 11, 11 / 1, 9 | 50 | 20 / 36 |
+| 10-bit syn-2frame-sameref-compound | 298 | 148, 94 | 1, 22, 122 / 1, 91 | 232 | 213 / 24 |
+
+Read coding leaves individually with Splot at
+`f0481eb702e8ad7ceb354927b671687b8f5d3c46`. For each leaf, request block
+entropy in pages of 53 operations. Advance by the bypass width or one for
+an adaptive read. Sum each operation once. This checks the aggregation with
+a different page size and the same decoder. The estimates exclude termination
+and non-block syntax. There is no separate byte count for those costs.
+
+| Coded offset | Coding leaves | Operations | Estimated millionths of a bit | Bypass bits |
+| ---: | --- | ---: | ---: | ---: |
+| 83 | One intra leaf in each of the luma and chroma trees | 14 | 31823100 | 16 |
+| 109 | One shared NEARMV leaf | 6 | 5728377 | 0 |
+| 70 | Three intra luma leaves at x = 0, 32, 48 and three intra chroma leaves at y = 0, 8, 16 | 820 | 898946006 | 178 |
+| 207 | Two shared leaves, NEW_NEWMV at y = 0 and Paeth at y = 16 | 627 | 656608337 | 157 |
+
+Both sequences enable adaptive MVD. Only the inter leaf at byte 207 uses it.
+The 8-bit sequence enables BAWP and CfL. Neither tool occurs in the observed
+predictions. One unavailable prediction contributes no tool denominator.
+For the synthetic continuation, charge a two-bit bypass once, reject its
+duplicate, then count the unpriced joint U/V operation at ordinal 2.
+
+For the reset test, keep the 10-bit IVF header, set the packet count to 128
+and append 64 copies of bytes 32 through 297. The resulting SHA-256 is
+`b10d25036cfdeae7fdcae32f5468fa031943d8933051e72e4c4d494df405d2a3`.
+Each of four ranges covers 16 complete sequences. The raw extended-layer
+fixture alternates sequences at offsets 14 and 2473. The bridge fixture
+has three coded identities but only two outputs. Its middle coded frame
+has no block evidence, so the aggregate has partial coverage.

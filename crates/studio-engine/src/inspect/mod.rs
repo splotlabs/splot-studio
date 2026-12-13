@@ -26,6 +26,7 @@ mod layers;
 mod metrics;
 mod references;
 pub(crate) mod report;
+mod statistics;
 mod syntax;
 mod trace;
 pub(crate) mod validation;
@@ -139,6 +140,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     Headers(Box<studio_domain::compare::headers::HeaderQuery>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
@@ -437,6 +439,7 @@ enum Pending {
     Metrics(u64),
     CompareScan(u64),
     Headers(u64),
+    Statistics { document: u64, job: u64 },
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -447,7 +450,8 @@ enum Pending {
 impl Pending {
     fn belongs_to(self, member: u64) -> bool {
         match self {
-            Self::Validation { document, .. }
+            Self::Statistics { document, .. }
+            | Self::Validation { document, .. }
             | Self::Identity { document, .. }
             | Self::Layers { document, .. }
             | Self::References { document, .. }
@@ -742,6 +746,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::StatisticsCancel { document, job } => Pending::Statistics { document, job },
         Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
@@ -887,7 +892,7 @@ fn analysis_hello() -> Event {
     }
 }
 
-fn queue_comparison<W: Write>(
+fn queue_operation<W: Write>(
     shared: &Shared<W>,
     requests: &SyncSender<Queued>,
     id: u64,
@@ -902,10 +907,7 @@ fn queue_comparison<W: Write>(
             drop(ledger);
             shared.send(
                 id,
-                refusal(
-                    ErrorCode::WrongState,
-                    "This comparison operation is already pending.",
-                ),
+                refusal(ErrorCode::WrongState, "This operation is already pending."),
             );
         } else if requests.try_send(queued).is_ok() {
             ledger.queue(operation);
@@ -924,8 +926,17 @@ fn queue_query<W: Write>(
     id: u64,
     command: Command,
 ) {
-    if let Command::CompareHeaders { query } = command {
-        queue_comparison(
+    if let Command::Statistics { query } = command {
+        let document = query.key.document;
+        queue_operation(
+            shared,
+            requests,
+            id,
+            Request::Statistics(query),
+            Some(Pending::Statistics { document, job: id }),
+        );
+    } else if let Command::CompareHeaders { query } = command {
+        queue_operation(
             shared,
             requests,
             id,
@@ -1255,6 +1266,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let answer = match request {
             Request::Batch(request) => {
                 self.batch.work(shared, id, request);
+                return;
+            }
+            Request::Statistics(query) => {
+                self.statistics(id, &query);
                 return;
             }
             Request::Headers(query) => {

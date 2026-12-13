@@ -25,6 +25,8 @@ mod regions;
 mod scan;
 #[path = "inspect/stages.rs"]
 mod stages;
+#[path = "inspect/statistics.rs"]
+mod statistics;
 #[cfg(unix)]
 #[path = "common/task_process.rs"]
 mod task_process;

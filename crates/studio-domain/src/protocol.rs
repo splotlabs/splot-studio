@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -700,6 +700,18 @@ pub enum Command {
         /// The file and the selected track or layers.
         input: DescribeInput,
     },
+    /// Inspect process only. Aggregate a range in a verified coded index.
+    Statistics {
+        /// Selection and budgets.
+        query: Box<crate::statistics::StatisticsQuery>,
+    },
+    /// Stop a statistics request and return its verified prefix.
+    StatisticsCancel {
+        /// Document generation.
+        document: u64,
+        /// Request ID of the job.
+        job: u64,
+    },
     /// Inspect process only. Match one output across verified AV2 identity scans.
     CompareHeaders {
         /// The streams, alignment policy and field page.
@@ -1254,6 +1266,27 @@ pub enum Event {
     BatchForgotten {
         /// The request ID of the report the worker removed.
         validation: u64,
+    },
+    /// Interim counts only. The final file check can still invalidate the job.
+    StatisticsProgress {
+        /// Coded frames visited.
+        frames: u32,
+        /// Selected frames in this range.
+        selected: u32,
+        /// Entropy pages read.
+        pages: u32,
+    },
+    /// Verified statistics for the requested range.
+    StatisticsReady {
+        /// Scope, actual bytes, observations and coverage.
+        report: Box<crate::statistics::Statistics>,
+    },
+    /// The engine could not verify or collect statistics.
+    StatisticsFailed {
+        /// Reason for refusal.
+        code: AnalysisFailure,
+        /// Explanation for the user.
+        message: String,
     },
     /// The terminal result of [`Command::CompareHeaders`].
     HeadersCompared {
