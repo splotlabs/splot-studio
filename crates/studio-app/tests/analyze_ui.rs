@@ -30,11 +30,11 @@ use studio_app::session::Session;
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{
-    Analysis, AnalysisState, AppWindow, EntropyTableRow, EntropyView, EvidenceRow,
+    Analysis, AnalysisState, AppWindow, BlockOverlay, EntropyTableRow, EntropyView, EvidenceRow,
     FilmstripCellState, FilmstripItem, FilmstripUi, NavStep, Palette, Playback, Property,
     ReferenceLinkRow, References, StageState, TimelineUi, WorkspaceView,
 };
-use studio_domain::preview::PictureBox;
+use studio_domain::preview::{PictureBox, PictureView};
 
 const TIMED_10BIT: &[u8] = include_bytes!(
     "../../studio-engine/tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"
@@ -729,16 +729,13 @@ fn render_session_window(platform: &MinimalSoftwareWindow, window: &AppWindow, s
     render_once(platform, window);
 }
 
-fn check_real_engine_in_flight_responsiveness(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
+fn open_real_engine_session(
+    timed: PathBuf,
+    dense: PathBuf,
+) -> (
+    Session,
+    mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
 ) {
-    let scratch = ScratchDir::new("analyze-ui-inflight");
-    let timed = scratch.0.join("timed-10bit.ivf");
-    let dense = scratch.0.join("dense-8bit.ivf");
-    fs::write(&timed, TIMED_10BIT).unwrap_or_else(|e| unreachable!("{e}"));
-    fs::write(&dense, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
-
     let (tx, rx) = mpsc::channel();
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
@@ -758,6 +755,19 @@ fn check_real_engine_in_flight_responsiveness(
     });
     let _ = session.analysis_input(AnalysisInput::Open(vec![timed, dense]));
     let _ = session.analysis_input(AnalysisInput::Validate);
+    (session, rx)
+}
+
+fn check_real_engine_in_flight_responsiveness(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let scratch = ScratchDir::new("analyze-ui-inflight");
+    let timed = scratch.0.join("timed-10bit.ivf");
+    let dense = scratch.0.join("dense-8bit.ivf");
+    fs::write(&timed, TIMED_10BIT).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(&dense, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
+    let (mut session, rx) = open_real_engine_session(timed, dense.clone());
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut in_flight_renders = 0_usize;
@@ -833,6 +843,145 @@ fn check_real_engine_in_flight_responsiveness(
             .iter()
             .any(|cell| cell.ordinal == 1 && cell.committed),
         "late-arriving engine deliveries must preserve explicitly picked frame ordinal 1"
+    );
+    check_real_distant_block_evidence_and_return(
+        platform,
+        window,
+        &mut session,
+        &rx,
+        deadline,
+        &dense,
+    );
+}
+
+fn settle_session(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    deadline: Instant,
+    ready: impl Fn(&Session) -> bool,
+) {
+    while !ready(session) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|e| unreachable!("real engine did not settle Analyze work: {e}"));
+        let _ = session.deliver(route, delivery, Instant::now());
+    }
+}
+
+fn check_real_distant_block_evidence_and_return(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    deadline: Instant,
+    dense_path: &std::path::Path,
+) {
+    // Live-session resize across 1320x840 <-> 460x540 must preserve selected frame ordinal 1.
+    let expected_output = session.preview().view().output;
+    assert!(
+        expected_output.is_some(),
+        "expected committed output identity for picked frame ordinal 1"
+    );
+    for (w, h) in [(460_u32, 540_u32), (1320_u32, 840_u32)] {
+        window.window().set_size(PhysicalSize::new(w, h));
+        render_session_window(platform, window, session);
+        let _ = session.preview_input(PreviewInput::Resized {
+            stage: PictureBox::clamped(
+                u32::try_from(window.get_stage_px_width()).unwrap_or(1),
+                u32::try_from(window.get_stage_px_height()).unwrap_or(1),
+            ),
+            thumb: PictureBox::clamped(64, 36),
+        });
+        settle_session(session, rx, deadline, |s| {
+            !s.analysis().waiting() && s.preview().view().state == PreviewStageState::Picture
+        });
+        assert_eq!(
+            session.preview().view().output,
+            expected_output,
+            "resizing Analyze Inspect to {w}x{h} must not change the selected frame in Session"
+        );
+        assert!(
+            session
+                .preview()
+                .filmstrip()
+                .items
+                .iter()
+                .any(|cell| cell.ordinal == 1 && cell.committed),
+            "filmstrip ordinal 1 must stay committed after resizing to {w}x{h}"
+        );
+    }
+
+    // Complete real picture journey on dense 512x256 stream: select distant far-corner
+    // block -> zoom/inspect -> follow linked coded-frame byte evidence -> return.
+    let _ = session.block_overlay_input(BlockOverlayInput::Mode(0));
+    while session.analysis().shown().is_some() {
+        let _ = session.analysis_input(AnalysisInput::Close);
+    }
+    let _ = session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(512, 256),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    let _ = session.analysis_input(AnalysisInput::Open(vec![dense_path.to_path_buf()]));
+    settle_session(session, rx, deadline, |s| {
+        !s.analysis().waiting()
+            && s.preview().view().state == PreviewStageState::Picture
+            && s.preview().view().viewer.can_sample
+    });
+    let _ = session.block_overlay_input(BlockOverlayInput::Mode(1));
+    settle_session(session, rx, deadline, |s| !s.analysis().waiting());
+    let _ = session.block_overlay_input(BlockOverlayInput::Pick {
+        x: 480,
+        y: 220,
+        width: 512,
+        height: 256,
+    });
+    settle_session(session, rx, deadline, |s| !s.analysis().waiting());
+    render_session_window(platform, window, session);
+    assert!(
+        window.global::<BlockOverlay>().get_has_selected(),
+        "distant far-corner block (480, 220) in 512x256 stream must select"
+    );
+
+    let _ = session.zoom_selection();
+    settle_session(session, rx, deadline, |s| {
+        s.preview().view().picture.is_some_and(
+            |f| matches!(f.header.view, PictureView::Zoom { factor, .. } if factor >= 4),
+        )
+    });
+    let zoomed_view = session.preview().view().picture.map_or_else(
+        || unreachable!("expected zoomed far-corner picture"),
+        |f| f.header.view,
+    );
+    let PictureView::Zoom { x, y, .. } = zoomed_view else {
+        unreachable!("expected Zoom view around distant block");
+    };
+    assert!(
+        x >= 300 && y >= 100,
+        "zoomed viewport must center on the distant far-corner block, got ({x}, {y})"
+    );
+
+    // Follow linked byte evidence for the inspected frame, then return to Inspect.
+    let _ = session.preview_show_bytes(1);
+    settle_session(session, rx, deadline, |s| !s.analysis().waiting());
+    render_session_window(platform, window, session);
+    let followed_sel = session.analysis().shown().and_then(|d| d.selected());
+    assert!(
+        followed_sel.is_some(),
+        "following linked Coded Frame evidence must select the frame OBU"
+    );
+    let _ = session.analysis_input(AnalysisInput::ChooseTask(1));
+    let _ = session.analysis_input(AnalysisInput::ChooseTask(0));
+    settle_session(session, rx, deadline, |s| !s.analysis().waiting());
+    render_session_window(platform, window, session);
+    assert!(
+        window.global::<BlockOverlay>().get_has_selected(),
+        "returning to Inspect after following evidence must preserve the selected block"
+    );
+    assert_eq!(
+        session.preview().view().picture.map(|f| f.header.view),
+        Some(zoomed_view),
+        "returning to Inspect must preserve the zoomed far-corner view"
     );
 }
 
