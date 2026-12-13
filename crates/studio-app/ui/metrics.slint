@@ -331,6 +331,7 @@ export component MetricsSection inherits VerticalLayout {
         TouchArea {
             mouse-cursor: crosshair;
             clicked => {
+                table.pointer-used();
                 table.focus-point(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 QualityMetrics.select-at(self.mouse-x / self.width);
             }
@@ -434,6 +435,7 @@ export component MetricsSection inherits VerticalLayout {
                 touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        table.pointer-used();
                         table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         QualityMetrics.select(frame.index);
                     }
@@ -442,9 +444,11 @@ export component MetricsSection inherits VerticalLayout {
         }
     }
 
-    if QualityMetrics.frames.length > 0: HorizontalLayout {
+    if QualityMetrics.frames.length > 0: FlexboxLayout {
         alignment: start;
-        spacing: Tokens.space-4;
+        cross-axis-alignment: center;
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
 
         Caption {
             text: QualityMetrics.page;
