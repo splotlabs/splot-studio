@@ -79,9 +79,7 @@ impl Controller {
             return;
         };
         let session = self.session.borrow();
-        if window.get_export_open()
-            || window.get_sheet_open()
-            || window.get_validation_open()
+        if window.get_modal_open()
             || session.export_active()
             || (purpose == ExportPurpose::Frame && window.global::<crate::Playback>().get_playing())
         {

@@ -220,6 +220,17 @@ export component BlockOverlayPanel inherits VerticalLayout {
                 alignment: start;
 
                 ActionButton {
+                    property <int> restore-seq: EncoderDecisions.restore-seq;
+                    changed restore-seq => {
+                        if EncoderDecisions.invoker-kind == 2 {
+                            EncoderDecisions.invoker-kind = 0;
+                            if EncoderDecisions.invoker-ring {
+                                self.focus-visible();
+                            } else {
+                                self.focus();
+                            }
+                        }
+                    }
                     compact: true;
                     text: "Encoder Decisions";
                     description: EncoderDecisions.can-explain
@@ -227,6 +238,8 @@ export component BlockOverlayPanel inherits VerticalLayout {
                         : EncoderDecisions.explain-hint;
                     enabled: EncoderDecisions.can-explain;
                     clicked => {
+                        EncoderDecisions.invoker-kind = 2;
+                        EncoderDecisions.invoker-ring = self.ring;
                         EncoderDecisions.explain();
                     }
                 }

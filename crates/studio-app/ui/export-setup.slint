@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Caption, Label } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, Label, ModalScrim, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum ExportPurpose { video, frame, hashes }
@@ -46,6 +46,12 @@ export global DecodeExport {
     in property <string> notice;
     in property <int> selected-count;
 
+    // UI-only focus restoration for the Analyze trigger that opened ExportSetup.
+    in-out property <int> invoker-kind: 0;
+    in-out property <bool> invoker-ring: false;
+    in-out property <bool> restore-on-close: false;
+    in-out property <int> restore-seq: 0;
+
     callback open(ExportPurpose);
     callback cancel();
     callback choose-destination(ExportForm);
@@ -55,15 +61,17 @@ export global DecodeExport {
     callback cancel-batch();
 }
 
-component ExportTextField inherits LineEdit {
-    in property <string> label;
+component ExportTextField inherits TextField {
     width: 84px;
-    accessible-label: root.label;
-    placeholder-text: root.label;
+    horizontal-stretch: 0;
+    compact: true;
+    placeholder: self.label;
     enabled: !DecodeExport.busy;
 }
 
 export component ExportSetup inherits Rectangle {
+    in property <bool> confirm-first;
+    property <bool> compact-layout: root.width < 520px;
     property <bool> frame: DecodeExport.purpose == ExportPurpose.frame;
     property <bool> hashes: DecodeExport.purpose == ExportPurpose.hashes;
     property <string> title: root.frame ? "Export Frame" : root.hashes ? "Frame Hashes" : "Export Decoded Video";
@@ -80,29 +88,26 @@ export component ExportSetup inherits Rectangle {
     property <string> numerator;
     property <string> denominator;
 
-    background: Tokens.scrim;
-    TouchArea { }
+    background: transparent;
 
-    FocusScope {
-        focus-on-tab-navigation: false;
-        focus-on-click: false;
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                DecodeExport.cancel();
-                return accept;
-            }
-            reject
+    ModalScrim {
+        dismissed => {
+            DecodeExport.restore-on-close = true;
+            DecodeExport.cancel();
         }
 
         Rectangle {
-            width: min(568px, root.width - 2 * Tokens.space-3);
+            width: min(568px, max(240px, root.width - 2 * Tokens.space-6));
             height: min(root.height - 2 * Tokens.space-3, card.preferred-height);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
             background: Tokens.raised;
-            border-color: Tokens.border;
+            border-color: Tokens.border-strong;
             border-width: 1px;
             border-radius: Tokens.radius-large;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Tokens.shadow-overlay;
+            drop-shadow-offset-y: 8px;
             accessible-role: groupbox;
             accessible-label: root.title;
 
@@ -115,7 +120,7 @@ export component ExportSetup inherits Rectangle {
                 card := VerticalLayout {
                     width: parent.visible-width;
                     height: self.preferred-height;
-                    padding: Tokens.space-4;
+                    padding: root.compact-layout ? Tokens.space-4 : Tokens.space-6;
                     spacing: Tokens.space-3;
 
                     Text {
@@ -131,39 +136,81 @@ export component ExportSetup inherits Rectangle {
                     }
 
                     if !root.frame: VerticalLayout {
-                        spacing: Tokens.space-1;
+                        spacing: Tokens.space-2;
 
                         Label { text: "Sources and decoded sample formats"; }
 
-                        for source[i] in DecodeExport.sources: HorizontalLayout {
+                        for source[i] in DecodeExport.sources: VerticalLayout {
                             spacing: Tokens.space-1;
 
-                            CheckBox {
-                                horizontal-stretch: 1;
-                                text: source.name;
-                                accessible-label: "Export " + source.name;
-                                accessible-description: source.path;
-                                checked: source.selected;
-                                enabled: !DecodeExport.busy;
-                                toggled => { DecodeExport.source-changed(i, self.checked); }
+                            if !root.compact-layout: HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                CheckField {
+                                    horizontal-stretch: 1;
+                                    compact: true;
+                                    text: source.name;
+                                    accessible-label: "Export " + source.name;
+                                    description: source.path;
+                                    checked: source.selected;
+                                    enabled: !DecodeExport.busy;
+                                    toggled(checked) => { DecodeExport.source-changed(i, checked); }
+                                }
+
+                                ComboBox {
+                                    width: 112px;
+                                    model: ["Bit depth", "8-bit", "10-bit"];
+                                    current-index: source.depth;
+                                    accessible-label: "Decoded bit depth of " + source.name;
+                                    enabled: source.selected && !DecodeExport.busy;
+                                    selected => { DecodeExport.depth-changed(i, self.current-index); }
+                                }
+
+                                ComboBox {
+                                    width: 130px;
+                                    model: ["Chroma layout", "Monochrome", "4:2:0", "4:2:2", "4:4:4"];
+                                    current-index: source.chroma;
+                                    accessible-label: "Decoded chroma layout of " + source.name;
+                                    enabled: source.selected && !DecodeExport.busy;
+                                    selected => { DecodeExport.chroma-changed(i, self.current-index); }
+                                }
                             }
 
-                            ComboBox {
-                                width: 112px;
-                                model: ["Bit depth", "8-bit", "10-bit"];
-                                current-index: source.depth;
-                                accessible-label: "Decoded bit depth of " + source.name;
-                                enabled: source.selected && !DecodeExport.busy;
-                                selected => { DecodeExport.depth-changed(i, self.current-index); }
-                            }
+                            if root.compact-layout: VerticalLayout {
+                                spacing: Tokens.space-1;
 
-                            ComboBox {
-                                width: 130px;
-                                model: ["Chroma layout", "Monochrome", "4:2:0", "4:2:2", "4:4:4"];
-                                current-index: source.chroma;
-                                accessible-label: "Decoded chroma layout of " + source.name;
-                                enabled: source.selected && !DecodeExport.busy;
-                                selected => { DecodeExport.chroma-changed(i, self.current-index); }
+                                CheckField {
+                                    compact: true;
+                                    text: source.name;
+                                    accessible-label: "Export " + source.name;
+                                    description: source.path;
+                                    checked: source.selected;
+                                    enabled: !DecodeExport.busy;
+                                    toggled(checked) => { DecodeExport.source-changed(i, checked); }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-2;
+                                    alignment: start;
+
+                                    ComboBox {
+                                        width: 112px;
+                                        model: ["Bit depth", "8-bit", "10-bit"];
+                                        current-index: source.depth;
+                                        accessible-label: "Decoded bit depth of " + source.name;
+                                        enabled: source.selected && !DecodeExport.busy;
+                                        selected => { DecodeExport.depth-changed(i, self.current-index); }
+                                    }
+
+                                    ComboBox {
+                                        width: 130px;
+                                        model: ["Chroma layout", "Monochrome", "4:2:0", "4:2:2", "4:4:4"];
+                                        current-index: source.chroma;
+                                        accessible-label: "Decoded chroma layout of " + source.name;
+                                        enabled: source.selected && !DecodeExport.busy;
+                                        selected => { DecodeExport.chroma-changed(i, self.current-index); }
+                                    }
+                                }
                             }
                         }
                     }
@@ -202,9 +249,9 @@ export component ExportSetup inherits Rectangle {
                         }
                     }
 
-                    if !root.frame: CheckBox {
+                    if !root.frame: CheckField {
                         text: "Export one layer";
-                        accessible-description: "Filter by extended, embedded and temporal layer IDs.";
+                        description: "Filter by extended, embedded and temporal layer IDs.";
                         checked <=> root.layer-selected;
                         enabled: !DecodeExport.busy;
                     }
@@ -217,7 +264,7 @@ export component ExportSetup inherits Rectangle {
                         ExportTextField { label: "Temporal"; text <=> root.temporal; }
                     }
 
-                    if !root.hashes && !root.frame: CheckBox {
+                    if !root.hashes && !root.frame: CheckField {
                         text: "Apply film grain";
                         checked <=> root.apply-grain;
                         enabled: !DecodeExport.busy;
@@ -231,9 +278,9 @@ export component ExportSetup inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    if !root.hashes: CheckBox {
+                    if !root.hashes: CheckField {
                         text: "Set a fallback frame rate";
-                        accessible-description: "Apply this rate only if stream timing is unavailable.";
+                        description: "Apply this rate only if stream timing is unavailable.";
                         checked <=> root.fallback-selected;
                         enabled: !DecodeExport.busy;
                     }
@@ -255,41 +302,59 @@ export component ExportSetup inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    if DecodeExport.notice != "": Caption {
+                    if DecodeExport.notice != "": InlineNotice {
                         text: DecodeExport.notice;
-                        color: Tokens.error;
-                        wrap: word-wrap;
-                        accessible-live-region: polite;
+                        tone: Tone.error;
                     }
 
                     HorizontalLayout {
                         alignment: end;
-                        spacing: Tokens.space-2;
+                        padding-top: Tokens.space-2;
 
-                        Button {
-                            text: "Cancel";
-                            init => { self.focus(); }
-                            clicked => { DecodeExport.cancel(); }
-                        }
+                        Rectangle {
+                            width: cancel-export.preferred-width + Tokens.space-2 + confirm-export.preferred-width;
+                            height: max(max(cancel-export.min-height, cancel-export.preferred-height), max(confirm-export.min-height, confirm-export.preferred-height));
 
-                        Button {
-                            text: DecodeExport.checking ? "Checking destinations…" : DecodeExport.selected-count > 1 ? "Choose Folder…" : "Choose Destination…";
-                            enabled: DecodeExport.selected-count > 0 && !DecodeExport.busy;
-                            clicked => {
-                                DecodeExport.choose-destination({
-                                    raw: root.format-index == 1,
-                                    use-range: root.range-index == 1,
-                                    first: root.first,
-                                    last: root.last,
-                                    use-layer: root.layer-selected,
-                                    extended: root.extended,
-                                    embedded: root.embedded,
-                                    temporal: root.temporal,
-                                    apply-grain: root.apply-grain,
-                                    use-rate: root.fallback-selected,
-                                    numerator: root.numerator,
-                                    denominator: root.denominator
-                                });
+                            cancel-export := ActionButton {
+                                x: root.confirm-first ? confirm-export.preferred-width + Tokens.space-2 : 0px;
+                                y: (parent.height - self.height) / 2;
+                                width: self.preferred-width;
+                                height: max(self.min-height, self.preferred-height);
+                                text: "Cancel";
+                                description: "Close without exporting";
+                                init => { self.focus-visible(); }
+                                clicked => {
+                                    DecodeExport.restore-on-close = true;
+                                    DecodeExport.cancel();
+                                }
+                            }
+
+                            confirm-export := ActionButton {
+                                x: root.confirm-first ? 0px : cancel-export.preferred-width + Tokens.space-2;
+                                y: (parent.height - self.height) / 2;
+                                width: self.preferred-width;
+                                height: max(self.min-height, self.preferred-height);
+                                primary: true;
+                                busy: DecodeExport.checking;
+                                text: DecodeExport.checking ? "Checking destinations…" : DecodeExport.selected-count > 1 ? "Choose Folder…" : "Choose Destination…";
+                                enabled: DecodeExport.selected-count > 0 && !DecodeExport.busy;
+                                clicked => {
+                                    DecodeExport.restore-on-close = false;
+                                    DecodeExport.choose-destination({
+                                        raw: root.format-index == 1,
+                                        use-range: root.range-index == 1,
+                                        first: root.first,
+                                        last: root.last,
+                                        use-layer: root.layer-selected,
+                                        extended: root.extended,
+                                        embedded: root.embedded,
+                                        temporal: root.temporal,
+                                        apply-grain: root.apply-grain,
+                                        use-rate: root.fallback-selected,
+                                        numerator: root.numerator,
+                                        denominator: root.denominator
+                                    });
+                                }
                             }
                         }
                     }

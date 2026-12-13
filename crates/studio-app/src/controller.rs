@@ -364,6 +364,9 @@ impl Controller {
             move |index| {
                 if let Some(workspace) = Workspace::offered(index) {
                     with(&ctl, |ctl| {
+                        if ctl.window.upgrade().is_some_and(|w| w.get_modal_open()) {
+                            return;
+                        }
                         ctl.dispatch(Intent::WorkspaceRequested(workspace));
                     });
                 }
