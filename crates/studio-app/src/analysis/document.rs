@@ -451,6 +451,24 @@ impl Document {
         self.at = self.history.len() - 1;
     }
 
+    /// Back cancelled a jump. Keep the query between the old selection and
+    /// its Forward entries. Repeating the same jump needs no duplicate.
+    pub(super) fn restore_query_origin(&mut self, origin: Place) {
+        if self.history.get(self.at) == Some(&origin) {
+            return;
+        }
+        self.at = (self.at + 1).min(self.history.len());
+        self.history.insert(self.at, origin);
+        if self.history.len() > HISTORY {
+            if self.at > 1 {
+                self.history.remove(0);
+                self.at -= 1;
+            } else {
+                self.history.pop();
+            }
+        }
+    }
+
     pub(crate) fn selection_pending(&self) -> bool {
         self.locating.is_some()
     }

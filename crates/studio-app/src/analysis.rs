@@ -2012,16 +2012,17 @@ impl Analysis {
 
     fn travel(&mut self, at: usize, forward: bool, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        let (to, place) = if !forward && let Some(jump) = doc.timeline.statistics.jump.take() {
-            (doc.at, jump.origin)
+        let to = if !forward && let Some(jump) = doc.timeline.statistics.jump.take() {
+            doc.restore_query_origin(jump.origin);
+            doc.at
         } else {
             let Some(to) = doc.at.checked_add_signed(if forward { 1 } else { -1 }) else {
                 return;
             };
-            let Some(place) = doc.history.get(to).cloned() else {
-                return;
-            };
-            (to, place)
+            to
+        };
+        let Some(place) = doc.history.get(to).cloned() else {
+            return;
         };
         self.clear_frame_evidence(at, out);
         self.restore_block_selection(place.block, out);

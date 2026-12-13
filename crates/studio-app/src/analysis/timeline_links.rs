@@ -402,8 +402,21 @@ impl Analysis {
     }
 
     fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
-        let timeline = &mut self.documents[at].timeline;
-        if timeline.scan.is_none() || timeline.cancelling || timeline.has_pending_explicit_target()
+        let doc = &mut self.documents[at];
+        let timeline = &mut doc.timeline;
+        let locating_hit = doc.locating.is_some()
+            && matches!(
+                timeline
+                    .statistics
+                    .jump
+                    .as_ref()
+                    .and_then(|jump| jump.destination),
+                Some(super::statistics::History::Inspect(_))
+            );
+        if timeline.scan.is_none()
+            || timeline.cancelling
+            || timeline.has_pending_explicit_target()
+            || locating_hit
         {
             return;
         }

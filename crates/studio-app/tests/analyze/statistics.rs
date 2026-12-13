@@ -96,6 +96,14 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         );
     }
 
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back to the selection before the cancelled hit");
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward to the cancelled hit's query");
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the matching timeline bucket");
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
@@ -227,6 +235,30 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(
         rig.session.analysis().workbench().task,
         studio_app::analysis::AnalyzeTask::Inspect
+    );
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query before a preview sync");
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Inspect(
+            studio_app::analysis::InspectDetail::Summary,
+        )));
+    // Both the filmstrip and the preview use this input for the old output.
+    rig.session.analysis_input(Input::SyncTimelineOutput(0));
+    rig.settle(
+        "the matched block despite an earlier preview output",
+        |session| {
+            session
+                .preview()
+                .view()
+                .output
+                .is_some_and(|o| o.ordinal == 1)
+                && !session.analysis().waiting()
+        },
+    );
+    assert_eq!(rig.session.analysis().selected_block(), selected);
+    assert_eq!(
+        rig.session.preview().view().output.map(|o| o.ordinal),
+        Some(1)
     );
 }
 
