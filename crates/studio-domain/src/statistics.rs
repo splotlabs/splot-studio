@@ -21,6 +21,8 @@ pub const MAX_STATISTICS_FRAMES: u32 = 32;
 pub const MAX_STATISTICS_RECORDS: u32 = 16_384;
 /// Per-block entropy replays per range.
 pub const MAX_COST_PAGES: u32 = 256;
+/// Cumulative decoder input for entropy replays, including buffered reads.
+pub const MAX_COST_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Scope and independent capture budgets for one range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +245,8 @@ pub struct Statistics {
     pub records: u32,
     /// Entropy pages read.
     pub pages: u32,
+    /// Cumulative entropy input consumed. This includes repeated reads.
+    pub replay_bytes: u64,
     /// Disjoint estimated cost groups. Compare complete costs to captured leaves.
     pub costs: Costs,
     /// Why the range ended.

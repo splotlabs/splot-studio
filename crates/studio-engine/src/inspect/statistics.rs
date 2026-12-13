@@ -7,7 +7,7 @@ mod collect;
 
 use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
 use std::fs::File;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use studio_domain::analysis::{AnalysisFailure, ScanOutcome};
 use studio_domain::blocks::{BlockCoverage, BlockFrame};
@@ -31,7 +31,7 @@ fn invalid(message: &str) -> Refusal {
 fn verify(doc: &Document, query: &StatisticsQuery) -> Result<IdentitySummary, Refusal> {
     let file = doc.verified_path()?;
     source::still_names(&query.path, Some(&file))
-        .map_err(|_| Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED))?;
+        .map_err(|_| invalid("Select a path that still refers to the open document."))?;
     let key = &query.key;
     let scan = doc.identity_summary(key.scan)?;
     if key.schema != STATISTICS_SCHEMA
@@ -95,6 +95,7 @@ pub(super) fn prepare(
         chroma: ToolCounts::default(),
         records: 0,
         pages: 0,
+        replay_bytes: 0,
         costs: Costs::default(),
         end: StatisticsEnd::Cancelled,
     });
@@ -145,7 +146,7 @@ impl Task {
     pub(super) fn run(mut self, cancel: &Cancellation, mut progress: impl FnMut(Event)) -> Outcome {
         let mut last = None;
         let result = self.collect(cancel, |event| {
-            if last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(200)) {
+            if last.is_none_or(|t: Instant| t.elapsed() >= super::PROGRESS_INTERVAL) {
                 progress(event);
                 last = Some(Instant::now());
             }
@@ -238,3 +239,6 @@ fn account(doc: &Document, key: &StatisticsKey) -> Result<FileAccounting, Refusa
     }
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests;

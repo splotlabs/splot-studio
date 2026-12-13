@@ -311,3 +311,12 @@ Each of four ranges covers 16 complete sequences. The raw extended-layer
 fixture alternates sequences at offsets 14 and 2473. The bridge fixture
 has three coded identities but only two outputs. Its middle coded frame
 has no block evidence, so the aggregate has partial coverage.
+
+For the combined synthetic test, use the two coded identities of the 8-bit
+file. Supply two adjacent 4 × 4 coding leaves in a truncated frame. Only
+the leaf at x = 0 has a prediction (intra block copy). Leave the second
+frame unavailable. Feed the bypass, duplicate and joint operation above
+to the first frame. Expect partial coverage, two leaves, one known
+prediction and two operations with only one estimate. For the input
+limit test, leave 84 bytes in the aggregate replay budget. The first
+coded header starts at 83. No complete entropy page fits.

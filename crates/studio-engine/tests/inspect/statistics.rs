@@ -262,14 +262,17 @@ fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
     assert!(matches!(
         engine.ask(command(&alias))?,
         Event::AnalysisFailed {
-            code: AnalysisFailure::SourceChanged,
+            code: AnalysisFailure::InvalidRequest,
             ..
         }
     ));
+    let previous = engine.next_id;
+    assert_eq!(read(&mut engine, &q)?.frames.len(), 2);
+    engine.next_id = previous;
     assert!(matches!(
         engine.ask(command(&q))?,
         Event::AnalysisFailed {
-            code: AnalysisFailure::UnknownDocument,
+            code: AnalysisFailure::InvalidRequest,
             ..
         }
     ));
@@ -330,6 +333,13 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
             engine.ask(command(&q))?,
             Event::AnalysisFailed {
                 code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ));
+        assert!(matches!(
+            engine.ask(command(&q))?,
+            Event::AnalysisFailed {
+                code: AnalysisFailure::UnknownDocument,
                 ..
             }
         ));
@@ -443,7 +453,8 @@ fn foreground_reads_and_close_can_interrupt_a_cost_job() -> TestResult {
     ])?;
     let mut read = false;
     let mut closed = false;
-    loop {
+    let mut settled = false;
+    while !closed || !settled {
         let reply = engine.next()?;
         match reply.body {
             Event::StatisticsProgress { .. } => assert_eq!(reply.request_id, ids[0]),
@@ -462,9 +473,16 @@ fn foreground_reads_and_close_can_interrupt_a_cost_job() -> TestResult {
             } => {
                 assert_eq!(reply.request_id, ids[0]);
                 assert!(closed);
-                return Ok(());
+                settled = true;
+            }
+            Event::StatisticsReady { report } => {
+                // The worker can finish before the reader routes the close.
+                assert!(!closed);
+                assert_eq!(report.key, q.key);
+                settled = true;
             }
             other => return Err(format!("Unexpected reply during close {other:?}").into()),
         }
     }
+    Ok(())
 }

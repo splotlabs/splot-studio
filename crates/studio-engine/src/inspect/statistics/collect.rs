@@ -5,7 +5,7 @@
 //! Transform ownership partitions those observations without another capture.
 
 use std::fs::File;
-use std::io::Seek;
+use std::io::{Read, Seek};
 use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
@@ -14,7 +14,7 @@ use studio_domain::blocks::{
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
-    Cost, Costs, FrameStatistics, SequenceFlags, Statistics, ToolCounts,
+    Cost, Costs, FrameStatistics, MAX_COST_INPUT_BYTES, SequenceFlags, Statistics, ToolCounts,
 };
 use studio_domain::syntax::{SyntaxEvent, SyntaxValue};
 
@@ -104,6 +104,10 @@ impl<'a> Reducer<'a> {
     fn read_cost(&mut self, row: &mut FrameStatistics, block: BlockId) -> Result<bool, Refusal> {
         let mut cursor = Cursor::default();
         while self.report.pages < self.report.key.policy.cost_pages && !self.cancel.is_set() {
+            let remaining = MAX_COST_INPUT_BYTES - self.report.replay_bytes;
+            if row.frame.coded_offset >= remaining {
+                return Ok(false);
+            }
             let query = BlockQuery {
                 coded_offset: row.frame.coded_offset,
                 selection: self.report.key.selection,
@@ -126,14 +130,20 @@ impl<'a> Reducer<'a> {
                     format!("Cannot rewind the entropy input. {error}"),
                 )
             })?;
+            let mut input = source.take(remaining);
             let result = blocks::replay(
-                source,
+                &mut input,
                 self.report.key.digest.bytes,
                 false,
                 query,
                 self.cancel.clone(),
             );
-            if self.cancel.is_set() {
+            self.report.replay_bytes += remaining - input.limit();
+            // The input cap can cut a temporal unit short. Never charge a
+            // page that could have observed this artificial end of input.
+            if self.cancel.is_set()
+                || (input.limit() == 0 && remaining < self.report.key.digest.bytes)
+            {
                 return Ok(false);
             }
             let capture = result?;
@@ -280,11 +290,68 @@ mod tests {
     use super::*;
     use studio_domain::blocks::{BlockRect, EntropyCoding};
 
+    use super::super::tests::{fixture, running};
+    use studio_domain::statistics::{StatisticsCoverage, StatisticsEnd};
+
+    fn partial_range() -> Result<Box<Statistics>, Refusal> {
+        let (mut doc, mut query) = fixture()?;
+        query.key.policy.cost_pages = 0;
+        let mut task = super::super::prepare(doc.document_mut(), query)?;
+        let cancel = running();
+        let mut progress = |_, _| {};
+        let mut reducer = Reducer::new(None, &mut task.report, &cancel, &mut progress);
+        let mut records = [None, Some(BlockPrediction::IntraBlockCopy)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, prediction)| {
+                Ok(BlockRecord {
+                    id: BlockId {
+                        tile: 0,
+                        tree: BlockTree::Shared,
+                        coded: BlockRect {
+                            x: if i == 0 { 4 } else { 0 },
+                            y: 0,
+                            width: 4,
+                            height: 4,
+                        },
+                    },
+                    visible: None,
+                    parent: None,
+                    data: BlockData::Coding {
+                        has_chroma: false,
+                        prediction,
+                        qindex: 0,
+                        segment: 0,
+                    },
+                })
+            });
+        let (ordinal, frame, enabled) = task.frames[0];
+        reducer.frame(
+            ordinal,
+            frame,
+            enabled,
+            BlockCoverage::Truncated,
+            &mut records,
+        )?;
+        let (ordinal, frame, enabled) = task.frames[1];
+        reducer.frame(
+            ordinal,
+            frame,
+            enabled,
+            BlockCoverage::Unavailable,
+            &mut std::iter::empty(),
+        )?;
+        task.report.end = StatisticsEnd::CaptureStopped;
+        Ok(task.report)
+    }
+
     #[test]
-    fn missing_predictions_and_repeated_pages_never_increase_usage() -> Result<(), Refusal> {
-        let mut counts = ToolCounts::default();
-        count(&mut counts, false, None);
-        count(&mut counts, false, Some(&BlockPrediction::IntraBlockCopy));
+    fn missing_regions_and_repeated_pages_never_increase_usage() -> Result<(), Refusal> {
+        let mut report = partial_range()?;
+        assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+        assert_eq!(report.frames[1].coverage, BlockCoverage::Unavailable);
+        assert_eq!(report.frames[1].blocks, 0);
+        let counts = report.shared;
         assert_eq!((counts.blocks, counts.intra_copy), (2, 1));
         assert_eq!(
             (counts.intra, counts.inter, counts.chroma_predictors),
@@ -323,28 +390,19 @@ mod tests {
             }],
         };
         let mut cursor = Cursor::default();
-        let mut costs = Costs::default();
-        let mut frame = Costs::default();
-        let mut total = Cost::default();
-        assert!(cursor.accept(&page, &mut costs, &mut frame, &mut total)?);
-        assert!(
-            cursor
-                .accept(&page, &mut costs, &mut frame, &mut total)
-                .is_err()
-        );
+        let row = &mut report.frames[0];
+        let (costs, frame, total) = (&mut report.costs, &mut row.costs, &mut row.cost);
+        assert!(cursor.accept(&page, costs, frame, total)?);
+        assert!(cursor.accept(&page, costs, frame, total).is_err());
         page.start = 2;
-        assert!(
-            cursor
-                .accept(&page, &mut costs, &mut frame, &mut total)
-                .is_err()
-        );
+        assert!(cursor.accept(&page, costs, frame, total).is_err());
         let symbol = &mut page.symbols[0];
         symbol.ordinal = 2;
         symbol.coding = EntropyCoding::Cdf;
         symbol.syntax = Some("cctx_type".into());
         symbol.bypass_bits = None;
         symbol.estimated_microbits = None;
-        assert!(cursor.accept(&page, &mut costs, &mut frame, &mut total)?);
+        assert!(cursor.accept(&page, costs, frame, total)?);
         assert_eq!(cursor.next, 3);
         assert_eq!(costs, frame);
         assert_eq!((costs.block.observed, costs.shared_uv.observed), (1, 1));

@@ -701,6 +701,7 @@ pub enum Command {
         input: DescribeInput,
     },
     /// Inspect process only. Aggregate a range in a verified coded index.
+    /// Use a strictly increasing request ID for each statistics job in this process.
     Statistics {
         /// Selection and budgets.
         query: Box<crate::statistics::StatisticsQuery>,

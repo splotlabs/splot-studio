@@ -472,6 +472,7 @@ impl Pending {
 struct Ledger {
     /// The newest document id an open was queued for.
     newest: u64,
+    newest_statistics: Option<u64>,
     /// At most the queued requests and active scans and evidence pass.
     pending: Vec<(Pending, Arc<AtomicBool>)>,
     /// The temporary report file that the work thread announced and the
@@ -1142,16 +1143,21 @@ fn queue_evidence<W: Write>(
 ) {
     let operation = request.pending(document, id);
     let mut ledger = shared.ledger();
-    if ledger.contains(operation) {
+    let statistics = matches!(operation, Pending::Statistics { .. });
+    if ledger.contains(operation)
+        || (statistics && ledger.newest_statistics.is_some_and(|last| id <= last))
+    {
         drop(ledger);
+        let message = if statistics {
+            "Use a statistics request ID greater than the last one."
+        } else {
+            "This request ID is already pending."
+        };
         shared.send(
             id,
             failed(
                 document,
-                Refusal::new(
-                    AnalysisFailure::InvalidRequest,
-                    "This request ID is already pending.",
-                ),
+                Refusal::new(AnalysisFailure::InvalidRequest, message),
                 None,
             ),
         );
@@ -1159,6 +1165,9 @@ fn queue_evidence<W: Write>(
         .try_send((id, document, Request::Evidence(request)))
         .is_ok()
     {
+        if statistics {
+            ledger.newest_statistics = Some(id);
+        }
         ledger.queue(operation);
     } else {
         drop(ledger);
