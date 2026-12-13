@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(compare)* import explicit YUV and Y4M references ([#355](https://github.com/splotlabs/splot-studio/pull/355))
 - *(compare)* select and compare structural quality metrics ([#366](https://github.com/splotlabs/splot-studio/pull/366))
 - *(compare)* measure native-plane Gaussian SSIM ([#362](https://github.com/splotlabs/splot-studio/pull/362))
+- *(analyze)* stream bounded tiles of native decoder stages ([#434](https://github.com/splotlabs/splot-studio/pull/434))
 - *(compare)* match AV2 block regions and compare compatible coefficient grids ([#413](https://github.com/splotlabs/splot-studio/pull/413))
 - *(compare)* measure native-plane five-scale MS-SSIM ([#363](https://github.com/splotlabs/splot-studio/pull/363))
 

@@ -56,6 +56,7 @@ use studio_domain::protocol::{
     read_frame, write_inspect_event, write_message,
 };
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
+use studio_domain::stages::{StageTile, TileError};
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
@@ -219,6 +220,7 @@ enum EvidenceRequest {
     Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
+    StageTile(Box<StageTile>),
     Validate(ValidationSettings),
     Identity {
         grain: GrainPolicy,
@@ -239,7 +241,7 @@ impl EvidenceRequest {
                 validation: id,
             },
             Self::Identity { .. } => Pending::Identity { document, scan: id },
-            Self::Blocks(_) => Pending::Blocks {
+            Self::Blocks(_) | Self::StageTile(_) => Pending::Blocks {
                 document,
                 blocks: id,
             },
@@ -264,20 +266,24 @@ impl EvidenceRequest {
                 let (file, query) = doc.prepare_layers(id, element, selection)?;
                 EvidenceTask::Layers(file, query)
             }
-            Self::Blocks(query) => {
-                if !query.is_valid() {
+            Self::Blocks(query) => EvidenceTask::blocks(doc, query, None)?,
+            Self::StageTile(tile) => {
+                let capture = &tile.capture;
+                if capture.codec_revision != env!("SPLOT_CODEC_REVISION")
+                    || doc.summary().digest.as_deref() != Some(&capture.digest)
+                {
                     return Err(Refusal::new(
                         AnalysisFailure::InvalidRequest,
-                        "Use a valid region and positive budgets within the block capture limits.",
+                        "Select the current source and codec for stage capture.",
                     ));
                 }
-                let (file, limit) = doc.prepare_replay(query.coded_offset)?;
-                EvidenceTask::Blocks {
-                    file,
-                    query,
-                    limit,
-                    partial: limit < doc.summary().fingerprint.len,
-                }
+                let query = tile.query().ok_or_else(|| {
+                    Refusal::new(
+                        AnalysisFailure::InvalidRequest,
+                        "Select a valid tile inside the native plane.",
+                    )
+                })?;
+                EvidenceTask::blocks(doc, query, Some(tile))?
             }
             Self::References(query) => {
                 let (file, limit) = doc.prepare_replay(query.coded_offset)?;
@@ -315,6 +321,7 @@ enum EvidenceTask {
     Blocks {
         file: File,
         query: BlockQuery,
+        tile: Option<Box<StageTile>>,
         limit: u64,
         partial: bool,
     },
@@ -326,6 +333,27 @@ enum EvidenceTask {
 }
 
 impl EvidenceTask {
+    fn blocks(
+        doc: &Document,
+        query: BlockQuery,
+        tile: Option<Box<StageTile>>,
+    ) -> Result<Self, Refusal> {
+        if !query.is_valid() {
+            return Err(Refusal::new(
+                AnalysisFailure::InvalidRequest,
+                "Use a valid region and positive budgets within the block capture limits.",
+            ));
+        }
+        let (file, limit) = doc.prepare_replay(query.coded_offset)?;
+        Ok(Self::Blocks {
+            file,
+            query,
+            tile,
+            limit,
+            partial: limit < doc.summary().fingerprint.len,
+        })
+    }
+
     fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
@@ -339,10 +367,26 @@ impl EvidenceTask {
             Self::Blocks {
                 file,
                 query,
+                tile,
                 limit,
                 partial,
             } => EvidenceResult::Blocks(
-                blocks::replay(file, limit, partial, query, cancellation).map(Box::new),
+                blocks::replay(file, limit, partial, query, cancellation).and_then(
+                    |mut evidence| {
+                        if let Some(tile) = tile {
+                            evidence
+                                .stages
+                                .retain(|stage| stage.stage == tile.capture.stage);
+                            if tile.samples(&evidence) == Err(TileError::Mismatch) {
+                                return Err(Refusal::new(
+                                    AnalysisFailure::InvalidRequest,
+                                    "Select the current frame and native stage geometry.",
+                                ));
+                            }
+                        }
+                        Ok(Box::new(evidence))
+                    },
+                ),
             ),
             Self::References {
                 file,
@@ -776,6 +820,7 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         shared.cancel(id, operation);
         return;
     }
+    let evidence = |document, request| queue_evidence(shared, requests, id, document, request);
     match command {
         Command::Hello { .. } => shared.send(id, analysis_hello()),
         Command::AnalysisClearCache => {
@@ -807,57 +852,30 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
             expected,
         } => queue_open(shared, requests, id, document, (source, expected), true),
         Command::AnalysisValidate { document, settings } => {
-            queue_evidence(
-                shared,
-                requests,
-                id,
-                document,
-                EvidenceRequest::Validate(settings),
-            );
+            evidence(document, EvidenceRequest::Validate(settings));
         }
         Command::AnalysisIdentityScan {
             document,
             grain,
             selection,
         } => {
-            queue_evidence(
-                shared,
-                requests,
-                id,
-                document,
-                EvidenceRequest::Identity { grain, selection },
-            );
+            evidence(document, EvidenceRequest::Identity { grain, selection });
         }
         Command::AnalysisLayers {
             document,
             element,
             selection,
         } => {
-            queue_evidence(
-                shared,
-                requests,
-                id,
-                document,
-                EvidenceRequest::Layers { element, selection },
-            );
+            evidence(document, EvidenceRequest::Layers { element, selection });
+        }
+        Command::AnalysisStageTile { tile } => {
+            evidence(tile.capture.document, EvidenceRequest::StageTile(tile));
         }
         Command::AnalysisBlocks { document, query } => {
-            queue_evidence(
-                shared,
-                requests,
-                id,
-                document,
-                EvidenceRequest::Blocks(query),
-            );
+            evidence(document, EvidenceRequest::Blocks(query));
         }
         Command::AnalysisReferences { document, query } => {
-            queue_evidence(
-                shared,
-                requests,
-                id,
-                document,
-                EvidenceRequest::References(query),
-            );
+            evidence(document, EvidenceRequest::References(query));
         }
         Command::CompareDescribe { input } => {
             if requests.try_send((id, 0, Request::Compare(input))).is_err() {

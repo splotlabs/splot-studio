@@ -359,3 +359,55 @@ owners on Y and U respectively. Replay each observed transform by its full
 ID. In the extended-layer test, hits 255 and 256 are separate chroma leaves
 at (16, 24) and (24, 24) in the frame at byte 2505. Reading 37 entries at
 a time must preserve the order of the larger pages.
+
+## c09-stage-tiles
+
+The [tile tests](../stages/tiles.rs) reuse the project-owned IVF files in
+[Block records](#block-records) and [Native sample viewer](../../preview/fixtures/README.md#native-sample-viewer).
+The licence is PolyForm Noncommercial 1.0.0. The rectangles below use native
+plane coordinates. The first pair gives the origin.
+
+| IVF and SHA-256 | Coded OBU byte | Plane and region | Grid per stage |
+| --- | ---: | --- | --- |
+| `syn-2tile-zone1-edge-128x64-q192.ivf` · `c9fd016f591250511b12d9a28ce2608b28be98035794042b4f04468ab3507475` | 60 | 8-bit I420 Y, (33, 9), 95 × 55 | 3 × 2 |
+| `syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` · `81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad` | 7835 | 10-bit I422 U, (0, 0), 67 × 69 | 3 × 3 |
+| Same 10-bit input | 7835 | 10-bit I422 Y, (63, 27), 71 × 42 | 3 × 2 |
+
+The [Splot corpus][c09-source] contains the deterministic two-column AVM
+intra fixture at QP 192. The [generator][c09-generator] specifies the three
+134 × 69 frames and AVM settings at QP 150. Neither test uses a random seed.
+
+The reference for stitching is a separate full-plane observation with
+`splot-decode` v0.4.0, one thread and grain disabled. It uses no Studio
+worker or tile logic. The test compares each sample at all nine boundaries.
+It checks each position exactly once. Residuals retain their sign. The wire
+uses little-endian i32 values in native units. The following SHA-256 values
+cover the reference regions in row order, without headers or padding.
+
+| Region | Residual | Final reference |
+| --- | --- | --- |
+| 8-bit Y | `1946fe9ea5ede4f440eaa00624d15eecb666eb679685b518a378b27848d1c9f2` | `94b82d749580804451cd6c345cc6553c6892b7057f3d8186edc8b05ffab60519` |
+| 10-bit U | `20c02c6fd621d97db6fdc01627960fe5b1b693dce0d60119f64dc81fe2452503` | `046dad4a0e50868da29745f4bda9853c95e32fbb940a38dc766b689c443d5555` |
+| 10-bit Y | `ff6f2fb94daac41c881cabc906e2ba2aa537b979f3fcaee4e6bab474357a64b5` | `68aefa8afabe52229a7eab683d79b9efd31f3fbc5a0fd5e684915a96a300f333` |
+
+For independent checks, the test uses the [AVM raw output hashes][c09-avm]
+from revision `457cd58681a747465661baccb1f32095bc5b7774`. It compares all
+outputs with capture off and with full-plane, first-tile and short-edge
+capture. It checks fixed region hashes for all nine stages and [upstream stage samples][c09-stages]. At 10-bit
+Y (127, 50), prediction is 375 and residual is 622. Reconstruction,
+deblock, CDEF, CCSO, restoration and reference give 997, 935, 916, 895,
+901 and 901. The decoder skips GDF on this plane. At byte 74 in
+`syn-gdf-xtile-lr-512x256-q190.ivf`, GDF gives 249 at Y (503, 42).
+Studio does not run AVM or independently validate every intermediate.
+
+For the grain check, use byte 2412 of the 10-bit I420 file
+`syn-3frame-filmgrain-inter-64x64-10bit.ivf` (SHA-256
+`a89ec4e25ef1f4c86c86fe8892c8356e24f81d043e3fa51bf568e41697832a51`).
+Four tiles cover the 64 × 64 plane. At Y (3, 5), the reference sample is
+120 and the presentation sample is 110. A grain request on the 8-bit intra input returns skipped
+with no samples.
+
+[c09-source]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tests/conformance/manifest.toml
+[c09-generator]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tools/decoder-fixtures/generate.py
+[c09-avm]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tests/conformance/decoder-oracle.toml
+[c09-stages]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/crates/splot-decode/tests/block_evidence.rs
