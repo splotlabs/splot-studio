@@ -372,8 +372,9 @@ pub const HIT_PAGE_SIZE: u32 = 16;
 impl HitPage {
     /// Check the exact request, scope and owners before offering navigation.
     #[must_use]
-    pub fn matches(&self, report: &Statistics, job: u64, first: u64) -> bool {
-        self.job == job
+    pub fn matches(&self, report: &Statistics, job: u64, first: u64, count: u32) -> bool {
+        (1..=crate::analysis::MAX_PAGE_ELEMENTS).contains(&count)
+            && self.job == job
             && self.key == report.key
             && self.first == first
             && self.coverage == report.hit_coverage()
@@ -381,7 +382,7 @@ impl HitPage {
             && self.counts.indexed
             && first < u64::from(self.counts.retained)
             && self.hits.len() as u64
-                == (u64::from(self.counts.retained) - first).min(u64::from(HIT_PAGE_SIZE))
+                == (u64::from(self.counts.retained) - first).min(u64::from(count))
             && self.hits.iter().all(|hit| {
                 report
                     .frames

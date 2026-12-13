@@ -367,13 +367,19 @@ fn cli_cancellation_keeps_json_and_skips_report_publication() -> TestResult {
     write_fixture(&source, &[1, 8].repeat(200_000))?;
     let (reader, mut writer) = io::pipe()?;
     writer.write_all(b"c")?;
-    for (command, stdin) in [
-        ("analyze", Stdio::null()),
-        ("validate", Stdio::from(reader)),
+    for (command, args, stdin) in [
+        ("analyze", &[][..], Stdio::null()),
+        ("statistics", &["--statistics"][..], Stdio::null()),
+        ("validate", &[][..], Stdio::from(reader)),
     ] {
         let output = Process::new(BIN)
-            .arg(command)
+            .arg(if command == "statistics" {
+                "analyze"
+            } else {
+                command
+            })
             .arg(&source)
+            .args(args)
             .args(["--json", "--cancel-stdin", "--report"])
             .arg(&report)
             .stdin(stdin)
@@ -602,6 +608,31 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
         &["--statistics", "--cost-pages", "257"],
     ] {
         exit(&run("analyze", &path, args)?, 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn statistics_text_identifies_the_capture_without_the_path() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("confidential.ivf");
+    write_fixture(&path, IVF)?;
+    let output = Process::new(BIN)
+        .arg("analyze")
+        .arg(&path)
+        .args(["--statistics", "--filter", r#"{"tool":"intra"}"#])
+        .output()?;
+    exit(&output, 0);
+    let text = std::str::from_utf8(&output.stdout)?;
+    assert!(!text.contains("confidential"));
+    for field in [
+        IVF_SHA256,
+        env!("SPLOT_CODEC_REVISION"),
+        "selection",
+        "cost_pages",
+        "intra",
+    ] {
+        assert!(text.contains(field), "{text}");
     }
     Ok(())
 }

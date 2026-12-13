@@ -91,7 +91,8 @@ desktop **Save JSON** file. Check `statistics.key` for the schema, source
 SHA-256, codec revision, operating point, filter and capture limits. The
 document, scan and job IDs apply only to that worker. The report omits the
 file name. For a refused query, read `result.code` and `result.reason`.
-These reports describe coding decisions for one source. They do not set a
+Use these reports in external tools. Investigation cannot import coding
+statistics. These reports describe coding decisions for one source. They do not set a
 metric regression baseline.
 
 ## Exit status

@@ -1979,7 +1979,12 @@ impl Analysis {
             }
         }
         doc.selected = Some(Selected { row, position });
+        let from_query = doc.leaving_statistics();
         doc.remember_selection();
+        if from_query && let Some(place) = doc.history.get_mut(doc.at) {
+            place.statistics = Some(statistics::History::Inspect(self.workbench.inspect_detail));
+            place.block = self.overlay.selected;
+        }
         if let Position::Row(position) = position {
             self.reveal(at, position);
         }
@@ -2069,9 +2074,7 @@ impl Analysis {
             self.reference_view = Some((doc.id, view));
         }
         doc.evidence.reveal_selection();
-        if let Some(selection) = place.statistics {
-            self.restore_statistics(at, selection, out);
-        }
+        self.restore_statistics(at, place.statistics, out);
         if let Some(filter) = filter {
             self.refilter(at, filter, out);
         } else {

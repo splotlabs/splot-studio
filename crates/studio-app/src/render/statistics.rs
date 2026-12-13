@@ -111,8 +111,16 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else {
         policy.first.saturating_sub(size).to_string().into()
     });
-    let next = policy.first.saturating_add(size);
-    ui.set_next(if next < view.coded {
+    let next = view.report.as_ref().map_or_else(
+        || policy.first.saturating_add(size),
+        |report| {
+            report
+                .frames
+                .last()
+                .map_or(policy.first, |frame| frame.ordinal.saturating_add(1))
+        },
+    );
+    ui.set_next(if next > policy.first && next < view.coded {
         next.to_string().into()
     } else {
         SharedString::new()
@@ -273,10 +281,18 @@ fn usage(report: &Statistics) -> String {
         }
     }
     let next = report
-        .key
-        .policy
-        .first
-        .saturating_add(report.frames.len() as u64);
+        .frames
+        .last()
+        .map_or(report.key.policy.first, |frame| {
+            frame.ordinal.saturating_add(1)
+        });
+    if report.key.policy.stride > 1 {
+        let _ = write!(
+            usage,
+            "\nSample interval {} coded frames.",
+            report.key.policy.stride
+        );
+    }
     if next < report.coded {
         let _ = write!(
             usage,

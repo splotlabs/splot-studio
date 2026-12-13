@@ -33,6 +33,13 @@ pub enum StatisticsInput {
     Inspect(InspectDetail),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum History {
+    Query { job: u64, selected: u64 },
+    Timeline,
+    Inspect(InspectDetail),
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) visible: bool,
@@ -184,7 +191,7 @@ impl Analysis {
                         .job
                         .zip(view.report.as_deref())
                         .is_some_and(|(job, report)| {
-                            page.matches(report, job, page_start(view.selected))
+                            page.matches(report, job, page_start(view.selected), HIT_PAGE_SIZE)
                         }) =>
             {
                 view.pending = None;
@@ -235,7 +242,8 @@ impl Analysis {
             return;
         };
         let selected = view.selected;
-        let first = key.policy.first;
+        let width = u64::from(MAX_STATISTICS_FRAMES);
+        let first = hit.ordinal.saturating_sub(width - 1).max(key.policy.first);
         let link = match input {
             StatisticsInput::Inspect(
                 detail @ (InspectDetail::Summary | InspectDetail::Entropy),
@@ -252,11 +260,16 @@ impl Analysis {
                         key: Key::Coding(hit.id),
                         point: (rect.x, rect.y),
                         map: Mode::Tools,
-                        plane: Some(if hit.id.tree == BlockTree::Chroma {
-                            SamplePlane::U
-                        } else {
-                            SamplePlane::Y
-                        }),
+                        plane: Some(
+                            hit.transform
+                                .map(|t| t.plane)
+                                .or_else(|| key.filter.and_then(|filter| filter.plane))
+                                .unwrap_or(if hit.id.tree == BlockTree::Chroma {
+                                    SamplePlane::U
+                                } else {
+                                    SamplePlane::Y
+                                }),
+                        ),
                     },
                 ))
             }
@@ -264,11 +277,11 @@ impl Analysis {
             _ => return,
         };
         doc.user_selected = true;
-        if doc.history.is_empty() {
-            doc.remember_selection();
-        }
+        let previous = doc.history.get(doc.at).and_then(|place| place.view);
+        doc.remember_selection();
         if let Some(place) = doc.history.get_mut(doc.at) {
-            place.statistics = Some((job, selected));
+            place.view = previous;
+            place.statistics = Some(History::Query { job, selected });
         }
         doc.timeline.statistics.visible = false;
         self.cancel_pending_selection(at);
@@ -281,7 +294,7 @@ impl Analysis {
                 &Input::TimelineRange {
                     view: TimelineView::Coded,
                     first,
-                    limit: u64::from(MAX_STATISTICS_FRAMES),
+                    limit: width,
                     buckets: MAX_STATISTICS_FRAMES,
                 },
                 out,
@@ -297,14 +310,25 @@ impl Analysis {
     pub(super) fn restore_statistics(
         &mut self,
         at: usize,
-        (job, index): (u64, u64),
+        history: Option<History>,
         out: &mut Vec<Effect>,
     ) {
         let view = &mut self.documents[at].timeline.statistics;
-        if view.job == Some(job) && view.report.is_some() && view.pending.is_none() {
-            view.visible = true;
-            self.choose_task(AnalyzeTask::Statistics, out);
-            self.select_hit(at, index, out);
+        view.visible = false;
+        match history {
+            Some(History::Query { job, selected })
+                if view.job == Some(job) && view.report.is_some() =>
+            {
+                view.visible = true;
+                if let Some(request) = view.pending.take() {
+                    self.stop_request(request);
+                }
+                self.choose_task(AnalyzeTask::Statistics, out);
+                self.select_hit(at, selected, out);
+            }
+            Some(History::Timeline) => self.choose_task(AnalyzeTask::Statistics, out),
+            Some(History::Inspect(detail)) => self.choose_inspect_detail(detail, out),
+            _ => {}
         }
     }
 }

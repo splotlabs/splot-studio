@@ -93,8 +93,12 @@ fn real_costs_match_each_leaf_and_pages_are_stable() -> TestResult {
         assert_eq!(counts.matched, counts.examined);
         assert_eq!(counts.unknown, 0);
         let first = page(&mut engine, job, 0, 2)?;
+        assert!(first.matches(&result, job, 0, 2));
+        assert!(!first.matches(&result, job, 0, 1));
+        assert!(!first.matches(&result, job, 0, 0));
         let mut hits = first.hits.clone();
         let rest = page(&mut engine, job, 2, 8)?;
+        assert!(rest.matches(&result, job, 2, 8));
         hits.extend_from_slice(&rest.hits);
         assert_eq!(first, page(&mut engine, job, 0, 2)?);
         assert_eq!(first.key, q.key);

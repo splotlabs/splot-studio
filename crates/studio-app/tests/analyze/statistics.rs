@@ -76,6 +76,10 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     assert!(rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
 
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward to the matching timeline bucket");
+    assert!(!rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     check_symbols(rig, scratch);
     repeated(rig, scratch);
 }
@@ -128,6 +132,21 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
             .get_frame()
             .contains("byte 207")
     );
+    rig.session.analysis_input(Input::Forward);
+    rig.settle("Forward to the matching block", |session| {
+        session
+            .preview()
+            .view()
+            .output
+            .is_some_and(|o| o.coded_offset == Some(207))
+            && !session.analysis().waiting()
+    });
+    assert!(rig.window.global::<EntropyView>().get_can_read());
+    assert_eq!(rig.session.analysis().selected_block(), selected);
+    assert_eq!(
+        rig.session.analysis().workbench().task,
+        studio_app::analysis::AnalyzeTask::Inspect
+    );
 }
 
 fn repeated(rig: &mut Rig, scratch: &Scratch) {
@@ -169,5 +188,53 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
     assert!(!ui.get_busy());
     assert!(ui.get_status().contains("cancelled"), "{}", ui.get_status());
     assert_eq!(ui.get_hits().row_count(), 0);
+    sampled_and_short(rig);
     rig.session.analysis_input(Input::ChooseTask(0));
+}
+
+fn sampled_and_short(rig: &mut Rig) {
+    use studio_domain::statistics::{BlockFilter, CapturePolicy};
+    let read = |policy| Input::Statistics(StatisticsInput::Read(policy, BlockFilter::default()));
+    rig.session.analysis_input(read(CapturePolicy {
+        stride: 2,
+        ..CapturePolicy::default()
+    }));
+    rig.idle("the sampled range");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert_eq!(ui.get_retained(), 192);
+    ui.invoke_select_hit(191);
+    rig.idle("sampled ordinal 62");
+    rig.window.global::<StatisticsUi>().invoke_timeline();
+    rig.idle("the exact sampled bucket");
+    let timeline = rig.window.global::<TimelineUi>();
+    assert_eq!(timeline.get_selected_index(), "62");
+    assert!(
+        timeline
+            .get_bars()
+            .iter()
+            .any(|b| b.selected && b.first == "62" && b.count == "1")
+    );
+
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Select(0)));
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the saved hit despite a superseded page");
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 191);
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_frame()
+            .contains("Coded 62")
+    );
+
+    rig.session.analysis_input(read(CapturePolicy {
+        records: 1,
+        ..CapturePolicy::default()
+    }));
+    rig.idle("the structural record limit");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert_eq!(ui.get_next(), "1");
+    assert!(ui.get_usage().contains("1–127 outside this capture"));
 }

@@ -696,7 +696,8 @@ impl Analysis {
             doc.timeline.notice = Some("The linked OBU offset differs from the index.".into());
             return;
         }
-        let changed = doc.leaving_statistics()
+        let from_query = doc.leaving_statistics();
+        let changed = from_query
             || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset
             || doc
@@ -723,7 +724,11 @@ impl Analysis {
         }
         self.link_timeline_finding(at);
         if changed {
-            self.documents[at].remember_selection();
+            let doc = &mut self.documents[at];
+            doc.remember_selection();
+            if from_query && let Some(place) = doc.history.get_mut(doc.at) {
+                place.statistics = Some(super::statistics::History::Timeline);
+            }
         }
         if let Position::Row(position) = position {
             self.reveal(at, position);

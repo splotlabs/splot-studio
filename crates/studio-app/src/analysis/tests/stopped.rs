@@ -110,8 +110,7 @@ fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
     assert_eq!(doc(&analysis).file(), Some(&file));
 }
 
-#[test]
-fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
+fn pending_statistics() -> (Analysis, u64) {
     use studio_domain::layers::{LayerDecodeSelection, LayerScope};
     let (mut analysis, _) = opened(40);
     let policy = LayerDecodeSelection::OperatingPoint {
@@ -136,6 +135,26 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
         studio_domain::statistics::BlockFilter::default(),
     )));
     let job = effects[0].request_id;
+    (analysis, job)
+}
+
+#[test]
+fn fatal_statistics_replies_clear_the_query_and_pending_request() {
+    for code in [
+        AnalysisFailure::SourceChanged,
+        AnalysisFailure::UnknownDocument,
+    ] {
+        let (mut analysis, job) = pending_statistics();
+        let _ = analysis.event(job, failure(code));
+        let view = &doc(&analysis).timeline.statistics;
+        assert!(view.pending.is_none() && view.key.is_none());
+        assert!(matches!(doc(&analysis).phase(), Phase::Failed { .. }));
+    }
+}
+
+#[test]
+fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
+    let (mut analysis, job) = pending_statistics();
     let progress = || Event::StatisticsProgress {
         frames: 1,
         selected: 9,

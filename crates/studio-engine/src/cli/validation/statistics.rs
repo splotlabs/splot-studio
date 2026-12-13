@@ -100,6 +100,9 @@ fn collect(
                     .into(),
         }));
     }
+    if worker.cancelled() {
+        return Ok(Err(failure(AnalysisFailure::Cancelled)));
+    }
     let document = DOCUMENT;
     let scan = worker.send(
         Command::AnalysisIdentityScan {
@@ -129,6 +132,9 @@ fn collect(
     if source_summary.digest.as_deref() != Some(&key.digest) {
         return Ok(Err(failure(AnalysisFailure::SourceChanged)));
     }
+    if worker.cancelled() {
+        return Ok(Err(failure(AnalysisFailure::Cancelled)));
+    }
     key.policy = policy;
     key.filter = Some(filter);
     let query = Box::new(StatisticsQuery {
@@ -151,7 +157,18 @@ fn collect(
             event => return refused(event),
         }
     };
-    if report.end == StatisticsEnd::Cancelled
+    fetch_page(worker, job, report, hit)
+}
+
+fn fetch_page(
+    worker: &mut Worker,
+    job: u64,
+    report: Box<Statistics>,
+    hit: u64,
+) -> Result<Result<Capture, TaskFailure>, WorkerError> {
+    let document = DOCUMENT;
+    if worker.cancelled()
+        || report.end == StatisticsEnd::Cancelled
         || (hit == 0 && report.hits.is_some_and(|h| h.retained == 0))
     {
         return Ok(Ok((report, None)));
@@ -171,7 +188,7 @@ fn collect(
         |_| None,
     )?;
     match worker.next(request)? {
-        Event::StatisticsPage { page } if page.matches(&report, job, first) => {
+        Event::StatisticsPage { page } if page.matches(&report, job, first, count) => {
             Ok(Ok((report, Some(page))))
         }
         event => refused(event),
@@ -216,11 +233,17 @@ fn write_text(
         "File {} bytes. Wrapper {}, prefixes {}, headers {}, payloads {}, unclassified {}.",
         b.timeline.file, b.wrapper, b.prefixes, b.headers, b.payloads, b.timeline.unclassified
     )?;
+    write!(writer, "Query ")?;
+    serde_json::to_writer(&mut *writer, &report.key)?;
+    writeln!(writer)?;
     for (tree, t) in [
         ("Shared", report.shared),
         ("Luma", report.luma),
         ("Chroma", report.chroma),
     ] {
+        if t.blocks == 0 {
+            continue;
+        }
         writeln!(
             writer,
             "{tree} tree. {} leaves, {} intra, {} inter, {} intra copy. CfL {}/{} chroma predictors. BAWP {}, adaptive MVD {}, skip mode {} of {} inter.",
