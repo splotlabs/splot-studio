@@ -114,6 +114,18 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     check_document_switch(rig, scratch);
     check_symbols(rig, scratch);
     check_viewport(rig);
+    open(rig, scratch, "first query.ivf", TEN);
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 6, 2);
+    rig.idle("the first query before any navigation");
+    assert!(
+        !rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::can_go_back)
+    );
+    check_viewport(rig);
     repeated(rig, scratch);
 }
 
@@ -345,8 +357,9 @@ fn check_viewport(rig: &mut Rig) {
     use studio_app::preview::Input as PreviewInput;
     use studio_domain::preview::PictureView;
 
+    let output = rig.session.preview().view().output.map(|o| o.ordinal);
     rig.session.preview_input(PreviewInput::Zoom(16));
-    rig.settle("zoom on the second output", |session| {
+    rig.settle("zoom on the original output", |session| {
         let view = session.preview().view();
         view.viewer.can_sample && view.viewer.magnification == 16
     });
@@ -360,10 +373,12 @@ fn check_viewport(rig: &mut Rig) {
                 .is_some_and(|p| matches!(p.header.view, PictureView::Zoom {y, ..} if y >= 16))
     });
     let crop = rig.session.preview().view().picture.map(|p| p.header.view);
-    rig.session.analysis_input(Input::ChooseTask(2));
-    rig.session
-        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
-    rig.idle("the query over a cropped picture");
+    if !rig.window.global::<StatisticsUi>().get_shown() {
+        rig.session.analysis_input(Input::ChooseTask(2));
+        rig.session
+            .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+        rig.idle("the query over a cropped picture");
+    }
     rig.window.global::<StatisticsUi>().invoke_symbols();
     rig.settle(
         "the adaptive MVD block outside the original viewport",
@@ -377,6 +392,7 @@ fn check_viewport(rig: &mut Rig) {
     rig.session.analysis_input(Input::Back);
     rig.settle("the original zoom and crop", |session| {
         session.preview().view().picture.map(|p| p.header.view) == crop
+            && session.preview().view().output.map(|o| o.ordinal) == output
             && !session.analysis().waiting()
     });
     assert!(rig.window.global::<StatisticsUi>().get_shown());

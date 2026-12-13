@@ -650,6 +650,14 @@ impl Analysis {
 
     /// The user did something.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
+        self.input_with_view(input, None)
+    }
+
+    pub(crate) fn input_with_view(
+        &mut self,
+        input: Input,
+        view: Option<crate::preview::HistoryView>,
+    ) -> Vec<Effect> {
         let mut out = Vec::new();
         self.dirty = true;
         if self.workbench_input(&input, &mut out) {
@@ -735,7 +743,7 @@ impl Analysis {
             }
             other => {
                 if let Some(at) = self.open_index() {
-                    self.document_input(at, other, &mut out);
+                    self.document_input(at, other, view, &mut out);
                 }
             }
         }
@@ -776,7 +784,13 @@ impl Analysis {
     }
 
     #[allow(clippy::too_many_lines)] // Most lines name each input: the match stays exhaustive.
-    fn document_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
+    fn document_input(
+        &mut self,
+        at: usize,
+        input: Input,
+        view: Option<crate::preview::HistoryView>,
+        out: &mut Vec<Effect>,
+    ) {
         self.cancel_timeline_if_selection_changes(at, &input);
         if matches!(
             input,
@@ -843,7 +857,7 @@ impl Analysis {
                 bytes.shown = !bytes.shown;
                 self.fetch_bytes(at, out);
             }
-            Input::Statistics(action) => self.statistics_input(at, action, out),
+            Input::Statistics(action) => self.statistics_input(at, action, view, out),
             Input::Back => self.travel(at, false, out),
             Input::Forward => self.travel(at, true, out),
             Input::GoTo(text) => self.go_to(at, &text, out),

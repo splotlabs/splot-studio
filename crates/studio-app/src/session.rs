@@ -968,7 +968,7 @@ impl Session {
             let pause = self.preview.pause_document();
             self.send_preview(pause);
         }
-        if follows_hit
+        let view = if follows_hit
             || matches!(
                 input,
                 analysis::Input::FollowReference(_)
@@ -976,14 +976,16 @@ impl Session {
                     | analysis::Input::TimelineSelect(_)
                     | analysis::Input::Back
                     | analysis::Input::Forward
-            )
-        {
+            ) {
             let view = self
                 .analysis
                 .shown()
                 .and_then(|document| self.preview.history_view(document.id()));
             self.analysis.save_reference_view(view);
-        }
+            view
+        } else {
+            None
+        };
         if follows_hit
             || matches!(
                 input,
@@ -997,7 +999,7 @@ impl Session {
         {
             self.mismatch_navigated();
         }
-        let effects = self.analysis.input(input);
+        let effects = self.analysis.input_with_view(input, view);
         self.send_inspect(effects);
         // A document shown now, or relinked, may not be read yet.
         self.read_if_shown();

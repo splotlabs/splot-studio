@@ -112,6 +112,7 @@ impl Analysis {
         &mut self,
         at: usize,
         input: StatisticsInput,
+        picture: Option<crate::preview::HistoryView>,
         out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
@@ -156,7 +157,7 @@ impl Analysis {
             }
             StatisticsInput::Select(index) => self.select_hit(at, index, out),
             StatisticsInput::Timeline | StatisticsInput::Inspect(_) => {
-                self.follow_hit(at, input, out);
+                self.follow_hit(at, input, picture, out);
             }
         }
     }
@@ -280,7 +281,13 @@ impl Analysis {
         self.documents[at].timeline.statistics.pending = Some(request);
     }
 
-    fn follow_hit(&mut self, at: usize, input: StatisticsInput, out: &mut Vec<Effect>) {
+    fn follow_hit(
+        &mut self,
+        at: usize,
+        input: StatisticsInput,
+        picture: Option<crate::preview::HistoryView>,
+        out: &mut Vec<Effect>,
+    ) {
         let doc = &mut self.documents[at];
         let view = &doc.timeline.statistics;
         let (Some(hit), Some(job), Some(key)) = (view.hit(), view.job, view.key.as_ref()) else {
@@ -304,7 +311,7 @@ impl Analysis {
         };
         doc.user_selected = true;
         let mut origin = doc.current_place();
-        origin.view = doc.history.get(doc.at).and_then(|place| place.view);
+        origin.view = picture;
         origin.statistics = Some(History::Query {
             job,
             selected,
