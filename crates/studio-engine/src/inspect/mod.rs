@@ -140,7 +140,6 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
-    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     Headers(Box<studio_domain::compare::headers::HeaderQuery>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
@@ -212,6 +211,7 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 
 #[derive(Debug)]
 enum EvidenceRequest {
+    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
     Validate(ValidationSettings),
@@ -228,6 +228,7 @@ enum EvidenceRequest {
 impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
+            Self::Statistics(_) => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -250,6 +251,7 @@ impl EvidenceRequest {
 
     fn prepare(self, doc: &mut Document, id: u64) -> Result<EvidenceTask, Refusal> {
         Ok(match self {
+            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
             }
@@ -296,6 +298,7 @@ impl EvidenceRequest {
 }
 
 enum EvidenceTask {
+    Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
     References {
@@ -318,9 +321,10 @@ enum EvidenceTask {
 }
 
 impl EvidenceTask {
-    fn run(self, cancellation: Cancellation) -> EvidenceResult {
+    fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
+            Self::Statistics(task) => EvidenceResult::Statistics(task.run(&cancellation, progress)),
             Self::Validate(mut file, settings) => EvidenceResult::Validation(Box::new(
                 validation::validate(&mut file, &settings, cancelled),
             )),
@@ -354,6 +358,7 @@ impl EvidenceTask {
 
 #[derive(Debug)]
 enum EvidenceResult {
+    Statistics(statistics::Outcome),
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
     Layers(Box<Result<layers::Report, Refusal>>),
@@ -365,6 +370,7 @@ enum EvidenceResult {
 impl EvidenceResult {
     fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
         match self {
+            Self::Statistics(outcome) => outcome.finish(doc),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -892,7 +898,7 @@ fn analysis_hello() -> Event {
     }
 }
 
-fn queue_operation<W: Write>(
+fn queue_comparison<W: Write>(
     shared: &Shared<W>,
     requests: &SyncSender<Queued>,
     id: u64,
@@ -907,7 +913,10 @@ fn queue_operation<W: Write>(
             drop(ledger);
             shared.send(
                 id,
-                refusal(ErrorCode::WrongState, "This operation is already pending."),
+                refusal(
+                    ErrorCode::WrongState,
+                    "This comparison operation is already pending.",
+                ),
             );
         } else if requests.try_send(queued).is_ok() {
             ledger.queue(operation);
@@ -927,16 +936,15 @@ fn queue_query<W: Write>(
     command: Command,
 ) {
     if let Command::Statistics { query } = command {
-        let document = query.key.document;
-        queue_operation(
+        queue_evidence(
             shared,
             requests,
             id,
-            Request::Statistics(query),
-            Some(Pending::Statistics { document, job: id }),
+            query.key.document,
+            EvidenceRequest::Statistics(query),
         );
     } else if let Command::CompareHeaders { query } = command {
-        queue_operation(
+        queue_comparison(
             shared,
             requests,
             id,
@@ -1268,10 +1276,6 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.batch.work(shared, id, request);
                 return;
             }
-            Request::Statistics(query) => {
-                self.statistics(id, &query);
-                return;
-            }
             Request::Headers(query) => {
                 self.compare_headers(id, &query);
                 return;
@@ -1527,13 +1531,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             requested,
         };
         let replies = self.replies;
+        let shared = self.shared;
         let job = thread::Builder::new()
             .name("studio-inspect-evidence".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(self.scope, move || {
                 // Always wake the scheduler, even if the codec unwinds.
-                let result = catch_unwind(AssertUnwindSafe(|| task.run(cancellation)))
-                    .unwrap_or(EvidenceResult::Aborted(operation));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    task.run(cancellation, |event| shared.send(id, event))
+                }))
+                .unwrap_or(EvidenceResult::Aborted(operation));
                 let _ = replies.send((id, document, Request::EvidenceDone(result)));
             })
             .map_err(|error| {
@@ -1595,8 +1602,13 @@ fn unknown_document(document: u64) -> Refusal {
     )
 }
 
-fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, answer: Event) {
+fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, mut answer: Event) {
     let mut ledger = shared.ledger();
+    if ledger.is_cancelled(operation)
+        && let Event::StatisticsReady { report } = &mut answer
+    {
+        report.end = studio_domain::statistics::StatisticsEnd::Cancelled;
+    }
     ledger.settle(operation);
     shared.send(id, answer);
     drop(ledger);

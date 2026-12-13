@@ -1281,13 +1281,6 @@ pub enum Event {
         /// Scope, actual bytes, observations and coverage.
         report: Box<crate::statistics::Statistics>,
     },
-    /// The engine could not verify or collect statistics.
-    StatisticsFailed {
-        /// Reason for refusal.
-        code: AnalysisFailure,
-        /// Explanation for the user.
-        message: String,
-    },
     /// The terminal result of [`Command::CompareHeaders`].
     HeadersCompared {
         /// The matched observations or the reason no match was possible.

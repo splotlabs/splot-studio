@@ -100,7 +100,7 @@ pub(super) fn queue<W: Write>(
         Request::Scan(_) => Some(Pending::CompareScan(id)),
         Request::Export { .. } => None,
     };
-    super::queue_operation(
+    super::queue_comparison(
         shared,
         requests,
         id,

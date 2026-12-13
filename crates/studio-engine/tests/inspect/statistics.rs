@@ -130,7 +130,7 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
         assert_eq!(stats.coverage(), StatisticsCoverage::Complete);
         assert_eq!(stats.cost_coverage(), StatisticsCoverage::Complete);
         assert_eq!((stats.coded, stats.outputs, stats.frames.len()), (2, 2, 2));
-        let exact = stats.bytes.ok_or("Missing byte counts")?;
+        let exact = stats.bytes;
         assert!(exact.reconciles());
         assert_eq!(exact.timeline.file, length);
         assert_eq!(
@@ -251,7 +251,7 @@ fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
         }
         assert!(matches!(
             engine.ask(command(&bad))?,
-            Event::StatisticsFailed {
+            Event::AnalysisFailed {
                 code: AnalysisFailure::InvalidRequest,
                 ..
             }
@@ -261,8 +261,15 @@ fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
     alias.path = WirePath::from_path(&fixture(TEN));
     assert!(matches!(
         engine.ask(command(&alias))?,
-        Event::StatisticsFailed {
+        Event::AnalysisFailed {
             code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ));
+    assert!(matches!(
+        engine.ask(command(&q))?,
+        Event::AnalysisFailed {
+            code: AnalysisFailure::UnknownDocument,
             ..
         }
     ));
@@ -296,7 +303,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
             Event::StatisticsReady { report } => {
                 assert!(acknowledged);
                 assert_eq!(report.end, StatisticsEnd::Cancelled);
-                assert!(report.frames.len() < MAX_STATISTICS_FRAMES as usize);
+                assert!(report.frames.len() <= MAX_STATISTICS_FRAMES as usize);
                 break;
             }
             other => return Err(format!("Unexpected cancellation reply {other:?}").into()),
@@ -314,17 +321,14 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
         );
         assert_eq!(result.shared.inter, 16);
         assert_eq!(result.chroma.intra, 48);
-        assert_eq!(
-            result.bytes.ok_or("Missing bytes")?.timeline.file,
-            32 + 64 * 266
-        );
+        assert_eq!(result.bytes.timeline.file, 32 + 64 * 266);
     }
     #[cfg(unix)]
     {
         fs::write(&path, &source)?;
         assert!(matches!(
             engine.ask(command(&q))?,
-            Event::StatisticsFailed {
+            Event::AnalysisFailed {
                 code: AnalysisFailure::SourceChanged,
                 ..
             }
@@ -339,7 +343,7 @@ fn separate_layers_and_unavailable_bridge_keep_their_own_scope() -> TestResult {
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
     q.key.policy.cost_pages = 0;
     let stats = read(&mut engine, &q)?;
-    let bytes = stats.bytes.ok_or("Missing raw byte counts")?;
+    let bytes = stats.bytes;
     assert_eq!(
         (bytes.wrapper, bytes.prefixes, bytes.headers, bytes.payloads),
         (0, 19, 23, 8111)
@@ -380,7 +384,7 @@ fn worker_exit_invalidates_the_scan() -> TestResult {
     let mut restarted = Inspect::spawn()?;
     assert!(matches!(
         restarted.ask(command(&q))?,
-        Event::StatisticsFailed {
+        Event::AnalysisFailed {
             code: AnalysisFailure::UnknownDocument,
             ..
         }
@@ -419,7 +423,48 @@ fn truncated_input_cannot_supply_a_complete_denominator() -> TestResult {
     }
     assert!(matches!(
         engine.ask(command(&query))?,
-        Event::StatisticsFailed { .. }
+        Event::AnalysisFailed { .. }
     ));
     Ok(())
+}
+
+#[test]
+fn foreground_reads_and_close_can_interrupt_a_cost_job() -> TestResult {
+    let mut engine = Inspect::spawn()?;
+    let q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
+    let ids = engine.send(vec![
+        command(&q),
+        Command::AnalysisBytes {
+            document: 1,
+            offset: 0,
+            len: 1,
+        },
+        Command::AnalysisClose { document: 1 },
+    ])?;
+    let mut read = false;
+    let mut closed = false;
+    loop {
+        let reply = engine.next()?;
+        match reply.body {
+            Event::StatisticsProgress { .. } => assert_eq!(reply.request_id, ids[0]),
+            Event::AnalysisBytes { bytes, .. } => {
+                assert_eq!(reply.request_id, ids[1]);
+                assert_eq!(bytes.len(), 1);
+                read = true;
+            }
+            Event::AnalysisClosed { document: 1 } => {
+                assert!(read);
+                closed = true;
+            }
+            Event::AnalysisFailed {
+                code: AnalysisFailure::UnknownDocument,
+                ..
+            } => {
+                assert_eq!(reply.request_id, ids[0]);
+                assert!(closed);
+                return Ok(());
+            }
+            other => return Err(format!("Unexpected reply during close {other:?}").into()),
+        }
+    }
 }

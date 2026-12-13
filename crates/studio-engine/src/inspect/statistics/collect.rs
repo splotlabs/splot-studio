@@ -4,7 +4,9 @@
 //! Count each coding leaf once. Only block scopes own entropy operations.
 //! Transform ownership partitions those observations without another capture.
 
-use studio_domain::analysis::{LocateTarget, RowFilter};
+use std::fs::File;
+use std::io::Seek;
+use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
     BlockRecord, BlockTree, EntropyEvidence, EntropyScope, EntropySymbol, IntraPredictor,
@@ -19,7 +21,7 @@ use studio_domain::syntax::{SyntaxEvent, SyntaxValue};
 use super::{Cancellation, Document, Refusal, blocks, invalid};
 
 pub(super) struct Reducer<'a> {
-    doc: &'a mut Document,
+    entropy: Option<&'a mut File>,
     report: &'a mut Statistics,
     cancel: &'a Cancellation,
     progress: &'a mut dyn FnMut(u32, u32),
@@ -27,13 +29,13 @@ pub(super) struct Reducer<'a> {
 
 impl<'a> Reducer<'a> {
     pub fn new(
-        doc: &'a mut Document,
+        entropy: Option<&'a mut File>,
         report: &'a mut Statistics,
         cancel: &'a Cancellation,
         progress: &'a mut dyn FnMut(u32, u32),
     ) -> Self {
         Self {
-            doc,
+            entropy,
             report,
             cancel,
             progress,
@@ -44,13 +46,10 @@ impl<'a> Reducer<'a> {
         &mut self,
         ordinal: u64,
         frame: BlockFrame,
+        enabled: SequenceFlags,
         coverage: BlockCoverage,
         records: &mut dyn Iterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal> {
-        let enabled = match self.report.frames.last() {
-            Some(last) if last.frame.sequence_offset == frame.sequence_offset => last.enabled,
-            _ => flags(self.doc, frame.sequence_offset)?,
-        };
         let mut row = FrameStatistics {
             ordinal,
             frame,
@@ -117,9 +116,23 @@ impl<'a> Reducer<'a> {
                 max_events: MAX_ENTROPY_EVENTS,
                 max_bytes: MAX_ENTROPY_BYTES,
             };
-            let (source, len) = self.doc.prepare_replay(query.coded_offset)?;
-            let result = blocks::replay(source, len, false, query, self.cancel.clone());
-            self.doc.verify_replay()?;
+            let source = self
+                .entropy
+                .as_deref_mut()
+                .ok_or_else(|| invalid("Missing entropy input."))?;
+            source.rewind().map_err(|error| {
+                Refusal::new(
+                    AnalysisFailure::Io,
+                    format!("Cannot rewind the entropy input. {error}"),
+                )
+            })?;
+            let result = blocks::replay(
+                source,
+                self.report.key.digest.bytes,
+                false,
+                query,
+                self.cancel.clone(),
+            );
             if self.cancel.is_set() {
                 return Ok(false);
             }
@@ -150,7 +163,7 @@ impl<'a> Reducer<'a> {
     }
 }
 
-fn flags(doc: &mut Document, offset: u64) -> Result<SequenceFlags, Refusal> {
+pub(super) fn flags(doc: &mut Document, offset: u64) -> Result<SequenceFlags, Refusal> {
     let (_, row) = doc.locate(RowFilter::default(), LocateTarget::Offset { offset })?;
     let trace = doc.observe_syntax(row.index)?;
     let flag = |key| {

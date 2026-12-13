@@ -225,8 +225,8 @@ pub enum StatisticsEnd {
 pub struct Statistics {
     /// Exact query identity.
     pub key: StatisticsKey,
-    /// File accounting if the structural pass finished.
-    pub bytes: Option<FileAccounting>,
+    /// Whole-file accounting from the verified index.
+    pub bytes: FileAccounting,
     /// Coded frames in the verified identity index.
     pub coded: u64,
     /// Display events in that index.
