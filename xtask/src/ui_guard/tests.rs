@@ -1043,8 +1043,9 @@ fn early_returns_local_arrays_and_chained_locals_in_typography_are_checked() {
             in property <bool> compact: false;
             font-weight: {
                 let weights = [Tokens.weight-regular, Tokens.weight-bold];
-                if root.compact { return weights[0]; }
-                weights[1]
+                let idx = root.compact ? 0 : 1;
+                if root.compact { return weights[idx]; }
+                weights[idx]
             };
         }
     "#;

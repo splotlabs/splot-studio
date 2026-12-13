@@ -653,47 +653,89 @@ struct LocalTypographyClass {
     uses_token: bool,
     is_neutral_scale: bool,
     token_array_len: Option<usize>,
-    const_index: Option<usize>,
+    /// Upper bound for an expression provably evaluating to a non-negative
+    /// integer index across all reachable branches.
+    max_valid_index: Option<usize>,
 }
 
 type LocalTypographyMap = BTreeMap<String, LocalTypographyClass>;
 
-fn eval_const_index(expr: &Expression, locals: &LocalTypographyMap) -> Option<usize> {
-    if let Expression::ReadLocalVariable { name, .. } = expr {
-        return locals.get(name.as_str()).and_then(|c| c.const_index);
-    }
-    let (v, u) = eval_const_number(expr)?;
-    if u != Unit::None || v < 0.0 || v.fract() != 0.0 {
-        return None;
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let idx = v as usize;
-    Some(idx)
-}
-
-fn expr_index_within_bounds(expr: &Expression, len: usize, locals: &LocalTypographyMap) -> bool {
+/// Returns `Some(max_idx)` when every reachable evaluation of `expr` is a
+/// non-negative integer `<= max_idx`, or `None` if any branch could be
+/// negative, non-integer, or statically unbounded.
+fn eval_max_valid_index(expr: &Expression, locals: &LocalTypographyMap) -> Option<usize> {
     match expr {
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_index_within_bounds(from, len, locals)
+        Expression::ReadLocalVariable { name, .. } => {
+            locals.get(name.as_str()).and_then(|c| c.max_valid_index)
         }
+        Expression::Cast { from, .. }
+        | Expression::ReturnStatement(Some(from))
+        | Expression::UnaryOp { sub: from, op: '+' } => eval_max_valid_index(from, locals),
         Expression::Condition {
             condition,
             true_expr,
             false_expr,
             ..
         } => match eval_const_bool(condition) {
-            Some(true) => expr_index_within_bounds(true_expr, len, locals),
-            Some(false) => expr_index_within_bounds(false_expr, len, locals),
-            None => {
-                expr_index_within_bounds(true_expr, len, locals)
-                    && expr_index_within_bounds(false_expr, len, locals)
-            }
+            Some(true) => eval_max_valid_index(true_expr, locals),
+            Some(false) => eval_max_valid_index(false_expr, locals),
+            None => match (
+                eval_max_valid_index(true_expr, locals),
+                eval_max_valid_index(false_expr, locals),
+            ) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            },
         },
-        Expression::CodeBlock(stmts) => eval_codeblock(stmts, "", None, locals, |val, inner| {
-            expr_index_within_bounds(val, len, inner)
-        }),
-        _ => eval_const_index(expr, locals).is_some_and(|idx| idx < len),
+        Expression::CodeBlock(stmts) => {
+            let (last, prefix) = stmts.split_last()?;
+            let mut inner = locals.clone();
+            let max_ret: Cell<Option<usize>> = Cell::new(None);
+            let record_ret = |val: &Expression, l: &LocalTypographyMap| {
+                if let Some(m) = eval_max_valid_index(val, l) {
+                    max_ret.set(Some(max_ret.get().map_or(m, |cur| cur.max(m))));
+                    true
+                } else {
+                    false
+                }
+            };
+            for stmt in prefix {
+                let (ok, def_ret) = check_reachable_returns(stmt, "", None, &inner, &record_ret);
+                if !ok {
+                    return None;
+                }
+                if def_ret {
+                    return max_ret.get();
+                }
+                if let Expression::StoreLocalVariable { name, value } = stmt {
+                    let class = classify_local(value, "", None, &inner);
+                    inner.insert(name.to_string(), class);
+                }
+            }
+            let (ok, def_ret) = check_reachable_returns(last, "", None, &inner, &record_ret);
+            if !ok {
+                return None;
+            }
+            if def_ret {
+                return max_ret.get();
+            }
+            let fallthrough = eval_max_valid_index(last, &inner)?;
+            Some(max_ret.get().map_or(fallthrough, |m| m.max(fallthrough)))
+        }
+        _ => {
+            let (v, u) = eval_const_number(expr)?;
+            if u != Unit::None || v < 0.0 || v.fract() != 0.0 {
+                return None;
+            }
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let idx = v as usize;
+            Some(idx)
+        }
     }
+}
+
+fn expr_index_within_bounds(expr: &Expression, len: usize, locals: &LocalTypographyMap) -> bool {
+    eval_max_valid_index(expr, locals).is_some_and(|max_idx| max_idx < len)
 }
 
 fn classify_local(
@@ -706,7 +748,7 @@ fn classify_local(
         uses_token: expr_uses_typography_token(value, token_prefix, wordmark_root, locals),
         is_neutral_scale: expr_is_neutral_scale(value, token_prefix, wordmark_root, locals),
         token_array_len: expr_token_array_len(value, token_prefix, wordmark_root, locals),
-        const_index: eval_const_index(value, locals),
+        max_valid_index: eval_max_valid_index(value, locals),
     }
 }
 
