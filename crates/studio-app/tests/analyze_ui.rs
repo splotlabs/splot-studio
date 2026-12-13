@@ -1157,6 +1157,24 @@ fn check_real_distant_block_evidence_and_return(
     );
 }
 
+fn ring_right_edge_unclipped(
+    buf: &[Rgb8Pixel],
+    width: usize,
+    ring: (usize, usize, usize, usize),
+) -> bool {
+    let height = ring.3.saturating_sub(ring.1);
+    if height < 12 || ring.2 + 2 >= width {
+        return false;
+    }
+    let y0 = ring.1 + 4;
+    let y1 = ring.3.saturating_sub(4);
+    let right_col_hits = (y0..=y1)
+        .filter(|&y| buf[y * width + ring.2] == RING || buf[y * width + ring.2 - 1] == RING)
+        .count();
+    let total = y1.saturating_sub(y0) + 1;
+    right_col_hits * 4 >= total * 3
+}
+
 fn check_long_technical_labels_in_dense_inspector(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -1193,7 +1211,8 @@ fn check_long_technical_labels_in_dense_inspector(
     );
 
     // Dense Bitstream Inspector at 460x540: long technical labels/values/notes stay unclipped
-    // horizontally and Cmd+C copies the full untruncated technical value.
+    // horizontally (right vertical FocusRing edge fully rendered inside the 460px viewport)
+    // and Cmd+C copies the full untruncated technical value.
     analysis.set_task(1);
     analysis.set_evidence_tab(0);
     analysis.set_properties(
@@ -1219,11 +1238,26 @@ fn check_long_technical_labels_in_dense_inspector(
         long_value,
         "dense Inspector with long technical labels",
     );
+    let buf = pixels(platform, window);
+    let width = window.window().size().width as usize;
     let inspector_ring = ring_box(platform, window)
         .unwrap_or_else(|| unreachable!("expected focus ring on dense Inspector"));
     assert!(
-        inspector_ring.2 < 460,
-        "dense Inspector with long technical labels must not overflow 460px width: {inspector_ring:?}"
+        ring_right_edge_unclipped(&buf, width, inspector_ring),
+        "dense Inspector right FocusRing border must render cleanly inside 460px viewport: {inspector_ring:?}"
+    );
+    // Negative control: confirm a ring whose right edge is clipped at the viewport fails the check.
+    let mut clipped = vec![Rgb8Pixel::default(); 100 * 40];
+    for x in 10..100 {
+        clipped[5 * 100 + x] = RING;
+        clipped[35 * 100 + x] = RING;
+    }
+    for y in 5..=35 {
+        clipped[y * 100 + 10] = RING;
+    }
+    assert!(
+        !ring_right_edge_unclipped(&clipped, 100, (10, 5, 99, 35)),
+        "ring_right_edge_unclipped must reject a FocusRing clipped off the right viewport edge"
     );
 
     // Restore standard summary/documents for subsequent checks.

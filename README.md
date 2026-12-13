@@ -53,6 +53,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | --- | --- |
 | **Structure & Syntax** | IVF records, OBUs, unparsed regions, exact byte/bit spans, layer declarations and decoder operating points |
 | **Validation** | Native Splot conformance checks (`Validate` or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
+| **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
 | **Stages, Coefficients & Entropy** | Up to 32×32 reconstruction stage diffs (`B − A` / `\|B − A\|`), quantized/dequantized transform tables, and bounded entropy symbol replays with CDF cutoffs |

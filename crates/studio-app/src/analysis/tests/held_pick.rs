@@ -197,6 +197,44 @@ pub(super) fn pending_pick() -> (Analysis, u64) {
 }
 
 #[test]
+fn query_history_keeps_only_the_block_of_the_selected_document() {
+    let mut analysis = verified();
+    let wide = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, ID);
+    let _ = analysis.sync_overlay(None);
+    let selected = analysis.overlay.selected;
+    assert!(selected.is_some());
+    let effects = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
+    Engine { rows: stream(6) }.settle(&mut analysis, effects);
+    assert_ne!(doc(&analysis).id(), wide.document);
+    assert_eq!(analysis.overlay.selected, selected);
+
+    for (at, expected) in [(1, None), (0, selected)] {
+        let doc = &mut analysis.documents[at];
+        doc.timeline.statistics.jump = Some(Box::new(statistics::Jump {
+            origin: doc.current_place(),
+            destination: None,
+            deferred_output: None,
+        }));
+        analysis.select(
+            at,
+            obu(1, 8, 8, 7, 0),
+            Position::Row(1),
+            true,
+            &mut Vec::new(),
+        );
+        let current = &analysis.documents[at];
+        assert_eq!(current.selected_coded_offset(), Some(9));
+        assert_eq!(current.history[current.at].block, expected);
+        assert_eq!(current.history[current.at].statistics, None);
+    }
+}
+
+#[test]
 fn a_pending_pick_selects_its_block_after_a_stage_resize() {
     let (mut analysis, _) = picked();
     // The preview has no inspectable picture while it reads the new size.

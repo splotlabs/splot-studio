@@ -72,13 +72,17 @@ impl Analysis {
         }
     }
 
-    pub(super) fn select_byte_at(&mut self, at: usize, offset: u64, out: &mut Vec<Effect>) {
+    pub(super) fn focus_byte(&mut self, at: usize, offset: u64) {
         let doc = &mut self.documents[at];
         doc.bytes.cursor = offset;
         if !in_window(doc.bytes.offset, offset) {
             doc.bytes.offset = line_of(offset);
             doc.bytes.data = None;
         }
+    }
+
+    pub(super) fn select_byte_at(&mut self, at: usize, offset: u64, out: &mut Vec<Effect>) {
+        self.focus_byte(at, offset);
         self.locate(
             at,
             LocateTarget::Offset { offset },

@@ -2403,6 +2403,31 @@ fn pending_goto_defers_auto_init_selection_sync_until_located() {
 }
 
 #[test]
+fn cancelled_query_keeps_its_neighbours_in_full_history() {
+    for at in [0, HISTORY / 2] {
+        let (mut analysis, _) = opened(6);
+        let doc = &mut analysis.documents[0];
+        for cursor in 0..HISTORY {
+            doc.bytes.cursor = cursor as u64;
+            doc.remember_selection();
+        }
+        doc.at = at;
+        let mut origin = doc.history[at].clone();
+        origin.statistics = Some(statistics::History::Query {
+            job: 1,
+            selected: 2,
+            playback: true,
+        });
+        doc.restore_query_origin(origin.clone());
+        doc.restore_query_origin(origin.clone());
+        assert_eq!(doc.history.len(), HISTORY);
+        assert_eq!(doc.history[doc.at - 1].cursor, at as u64);
+        assert_eq!(doc.history[doc.at], origin);
+        assert_eq!(doc.history[doc.at + 1].cursor, at as u64 + 1);
+    }
+}
+
+#[test]
 fn preview_sync_does_not_overwrite_pending_explicit_timeline_selection() {
     use studio_domain::timeline::{TimelineSelection, TimelineTarget};
 

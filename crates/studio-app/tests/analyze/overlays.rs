@@ -309,9 +309,12 @@ fn navigate_coefficient_table(
 
     // Clicking a CoefficientsPane row while summary-col's ScrollView cuts
     // `table` focuses `table` without scrolling (#223).
+    // Let each focus change finish scrolling the inspector before the next key.
+    rig.animate();
     let mut found_coeff = false;
     for _ in 0..16 {
         rig.press(Key::Tab);
+        rig.animate();
         rig.press(Key::DownArrow);
         if actions
             .take()

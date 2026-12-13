@@ -8,6 +8,7 @@
 
 import { FirstDifference } from "difference.slint";
 import { References } from "references.slint";
+import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
@@ -902,7 +903,7 @@ export component AnalyzeView inherits VerticalLayout {
         root.follow-origin-scope = scope;
         root.follow-origin-ring = from-key;
         root.follow-restore-pending = false;
-        if now != scope {
+        if now != "" && now != scope {
             root.follow-target-scope = now;
             root.follow-stage = 2;
         } else {
@@ -914,7 +915,7 @@ export component AnalyzeView inherits VerticalLayout {
     }
 
     function handle-follow-scope-change(kind: int, now: string) {
-        if root.follow-origin-kind != kind {
+        if root.follow-origin-kind != kind || now == "" {
             return;
         }
         if root.follow-stage == 1 {
@@ -948,11 +949,11 @@ export component AnalyzeView inherits VerticalLayout {
             if now == root.follow-origin-scope {
                 root.follow-origin-ring = from-key;
                 root.follow-restore-pending = true;
-            } else if now != scope-before {
-                // Back synchronously landed on a different scope than the Follow origin.
+            } else if now != "" && now != scope-before {
+                // Back synchronously landed on a different non-empty scope than the Follow origin.
                 root.clear-follow-origin();
             } else {
-                // Async Back: arm for the very next scope arrival only.
+                // Async Back (or cleared while loading): arm for the next non-empty scope arrival.
                 root.follow-origin-ring = from-key;
                 root.follow-restore-pending = true;
             }
@@ -1778,6 +1779,12 @@ export component AnalyzeView inherits VerticalLayout {
 
             ActionButton {
                 compact: true;
+                text: StatisticsUi.shown ? "Frame Timeline" : "Coding Tools";
+                description: "Switch between the frame timeline and coding statistics.";
+                clicked => { StatisticsUi.toggle(); }
+            }
+            if !StatisticsUi.shown: ActionButton {
+                compact: true;
                 primary: true;
                 text: "Inspect Selected Frame";
                 description: "Jump back to the picture viewer on the selected frame.";
@@ -1785,7 +1792,8 @@ export component AnalyzeView inherits VerticalLayout {
             }
         }
 
-        if TimelineUi.available: TimelinePane {
+        if TimelineUi.available && StatisticsUi.shown: StatisticsPane { vertical-stretch: 1; }
+        if TimelineUi.available && !StatisticsUi.shown: TimelinePane {
             vertical-stretch: 1;
             active: root.visible && root.timeline-active;
             full-view: true;
