@@ -298,7 +298,9 @@ impl Statistics {
     pub fn hit_coverage(&self) -> StatisticsCoverage {
         match self.hits {
             None => StatisticsCoverage::NotRequested,
-            Some(counts) if counts.unknown > 0 || counts.retained < counts.matched => {
+            Some(counts)
+                if !counts.indexed || counts.unknown > 0 || counts.retained < counts.matched =>
+            {
                 StatisticsCoverage::Partial
             }
             Some(_) => self.coverage(),

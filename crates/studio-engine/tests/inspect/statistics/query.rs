@@ -42,6 +42,24 @@ fn verify_locators(engine: &mut Inspect, result: &HitPage) -> TestResult {
         let mut other = *hit;
         other.frame.layers.extended ^= 1;
         assert!(other.resolve(&result.key, &evidence).is_none());
+        if let Some(id) = hit.transform {
+            let query = hit
+                .transform_query(&result.key)
+                .ok_or("Missing transform query")?;
+            let Event::AnalysisBlocksReady { evidence, .. } =
+                engine.ask(Command::AnalysisBlocks {
+                    document: result.key.document,
+                    query,
+                })?
+            else {
+                return Err("Missing transform evidence".into());
+            };
+            assert_eq!(
+                hit.resolve_transform(&result.key, &evidence).map(|t| t.id),
+                Some(id)
+            );
+            assert!(other.resolve_transform(&result.key, &evidence).is_none());
+        }
     }
     Ok(())
 }
@@ -83,6 +101,18 @@ fn real_costs_match_each_leaf_and_pages_are_stable() -> TestResult {
         assert_eq!(rest.counts, counts);
         assert_eq!(rest.coverage, StatisticsCoverage::Complete);
         assert_eq!(hits.len(), costs.len());
+        assert_eq!(
+            hits[0].transform.ok_or("Missing luma transform")?.plane,
+            SamplePlane::Y
+        );
+        let chroma = hits
+            .iter()
+            .find(|h| h.id.tree == BlockTree::Chroma)
+            .ok_or("Missing chroma")?;
+        assert_eq!(
+            chroma.transform.ok_or("Missing chroma transform")?.plane,
+            SamplePlane::U
+        );
         for (hit, cost) in hits.iter().zip(costs) {
             assert_eq!(hit.block_microbits, Some(cost));
             assert_eq!(hit.output, Some(hit.ordinal));
@@ -177,18 +207,8 @@ fn layer_boundary_retention_limit_and_expired_result_ids() -> TestResult {
     assert_eq!(boundary.hits[0].frame.layers.extended, 3);
     assert_eq!(boundary.hits[1].frame.layers.extended, 7);
     verify_locators(&mut engine, &boundary)?;
-    let mut first = 0;
-    while first < u64::from(counts.retained) {
-        let next = page(
-            &mut engine,
-            job,
-            first,
-            studio_domain::analysis::MAX_PAGE_ELEMENTS,
-        )?;
-        assert_ne!(next.hits.len(), 0);
-        first += next.hits.len() as u64;
-    }
-    assert_eq!(first, u64::from(MAX_STATISTICS_HITS));
+    verify_retained_order(&mut engine, job)?;
+    let first = u64::from(counts.retained);
     for (offset, limit) in [(0, 0), (0, u32::MAX), (first, 1), (u64::MAX, 1)] {
         assert!(matches!(
             engine.ask(request(job, offset, limit))?,
@@ -245,5 +265,51 @@ fn replacing_a_source_invalidates_paged_hits() -> TestResult {
             ..
         }
     ));
+    Ok(())
+}
+
+fn verify_retained_order(engine: &mut Inspect, job: u64) -> TestResult {
+    let mut hits = Vec::new();
+    let mut unique = std::collections::BTreeSet::new();
+    for size in [studio_domain::analysis::MAX_PAGE_ELEMENTS, 37] {
+        let mut first = 0;
+        while first < u64::from(MAX_STATISTICS_HITS) {
+            let next = page(engine, job, first, size)?;
+            assert_ne!(next.hits.len(), 0);
+            for hit in next.hits {
+                if size == 37 {
+                    assert_eq!(hits[usize::try_from(first)?], hit);
+                } else {
+                    let r = hit.id.coded;
+                    assert!(unique.insert((
+                        hit.ordinal,
+                        hit.id.tile,
+                        hit.id.tree as u8,
+                        r.x,
+                        r.y,
+                        r.width,
+                        r.height
+                    )));
+                    let expected = match first {
+                        0..=156 => (0, 40),
+                        157..=387 => (1, 2505),
+                        388..=448 => (2, 5491),
+                        _ => (3, 6226),
+                    };
+                    assert_eq!((hit.ordinal, hit.frame.coded_offset), expected);
+                    hits.push(hit);
+                }
+                first += 1;
+            }
+        }
+        assert_eq!(first, u64::from(MAX_STATISTICS_HITS));
+    }
+    for (at, x) in [(255, 16), (256, 24)] {
+        let id = hits[at].id;
+        assert_eq!(
+            (id.tree, id.coded.x, id.coded.y),
+            (BlockTree::Chroma, x, 24)
+        );
+    }
     Ok(())
 }

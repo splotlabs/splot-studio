@@ -73,13 +73,19 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
-    pub(super) fn finish(self, doc: &mut Document, job: u64) -> Result<Event, Refusal> {
+    pub(super) fn finish(
+        self,
+        doc: &Document,
+        job: u64,
+    ) -> Result<(Event, Option<Index>), Refusal> {
         verify(doc, &self.query)?;
         let mut report = self.result?;
+        let mut pending = None;
         if let Some(counts) = &mut report.hits {
             if report.end == StatisticsEnd::Cancelled {
                 counts.retained = 0;
             } else {
+                counts.indexed = true;
                 let mut index = Index {
                     job,
                     query: self.query,
@@ -88,10 +94,10 @@ impl Outcome {
                     hits: self.hits,
                 };
                 index.link_outputs(doc)?;
-                doc.keep_hits(index);
+                pending = Some(index);
             }
         }
-        Ok(Event::StatisticsReady { report })
+        Ok((Event::StatisticsReady { report }, pending))
     }
 }
 

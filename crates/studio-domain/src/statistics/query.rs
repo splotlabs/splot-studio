@@ -123,6 +123,8 @@ pub struct BlockHit {
     pub has_chroma: bool,
     /// Effective quantizer index.
     pub qindex: u32,
+    /// First observed transform owner on the requested plane, if captured.
+    pub transform: Option<crate::blocks::BlockTransformId>,
     /// Estimated cost of all operations owned by this block, when fully priced.
     pub block_microbits: Option<u64>,
 }
@@ -136,6 +138,8 @@ pub struct HitCounts {
     pub matched: u32,
     /// Examined leaves with an indeterminate result.
     pub unknown: u32,
+    /// Whether this result replaced the page index, including an empty result.
+    pub indexed: bool,
     /// Locators available to page. Cancelled jobs keep the previous index.
     pub retained: u32,
 }
@@ -181,6 +185,45 @@ impl BlockHit {
             max_events: MAX_BLOCK_RECORDS,
             max_bytes: MAX_BLOCK_BYTES,
         }
+    }
+
+    /// Request details for the exact observed transform. With no transform
+    /// evidence, the block remains selectable on its own.
+    #[must_use]
+    pub fn transform_query(&self, key: &StatisticsKey) -> Option<crate::blocks::BlockQuery> {
+        let id = self.transform?;
+        if id.block != self.id || key.filter?.plane.is_some_and(|plane| plane != id.plane) {
+            return None;
+        }
+        Some(crate::blocks::BlockQuery {
+            kind: crate::blocks::BlockEvidenceKind::Transforms,
+            region: None,
+            detail: Some(id),
+            max_events: 1,
+            ..self.coding_query(key.selection)
+        })
+    }
+
+    /// Check the exact frame, layer, owner, plane and native transform rectangle.
+    #[must_use]
+    pub fn resolve_transform<'a>(
+        &self,
+        key: &StatisticsKey,
+        evidence: &'a crate::blocks::BlockEvidence,
+    ) -> Option<&'a crate::blocks::BlockTransform> {
+        if evidence.coverage != crate::blocks::BlockCoverage::Complete
+            || evidence.frame != Some(self.frame)
+            || !evidence.matches(self.transform_query(key)?)
+        {
+            return None;
+        }
+        let [record] = evidence.records.as_slice() else {
+            return None;
+        };
+        let crate::blocks::BlockData::Transform { transform } = &record.data else {
+            return None;
+        };
+        (Some(transform.id) == self.transform).then_some(transform)
     }
 
     /// Resolve exactly one matching leaf after the caller verifies the document and scan.
@@ -240,6 +283,7 @@ mod tests {
             },
             has_chroma: true,
             qindex: 80,
+            transform: None,
             block_microbits: None,
         };
         let mut filter = BlockFilter {

@@ -373,9 +373,14 @@ enum EvidenceResult {
 }
 
 impl EvidenceResult {
-    fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
-        match self {
-            Self::Statistics(outcome) => outcome.finish(doc, id),
+    fn finish(
+        self,
+        doc: &mut Document,
+        document: u64,
+        id: u64,
+    ) -> Result<(Event, Option<statistics::Index>), Refusal> {
+        let event = match self {
+            Self::Statistics(outcome) => return outcome.finish(doc, id),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -422,7 +427,8 @@ impl EvidenceResult {
                     "The evidence thread stopped.",
                 ))
             }
-        }
+        }?;
+        Ok((event, None))
     }
 }
 
@@ -1335,7 +1341,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 let operation = request.pending(document, id);
                 if let Err(error) = self.begin_evidence(id, document, request) {
                     let answer = self.fail_document(document, error);
-                    settle_evidence(shared, id, operation, answer);
+                    settle_evidence(shared, id, operation, answer, None);
                 }
                 return;
             }
@@ -1584,12 +1590,21 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             return;
         };
         let _ = job.join();
-        let answer = self
+        let result = self
             .document_index(document)
             .ok_or_else(|| unknown_document(document))
-            .and_then(|at| result.finish(self.documents[at].1.document_mut(), document, id))
-            .unwrap_or_else(|error| self.fail_document(document, error));
-        settle_evidence(self.shared, id, operation, answer);
+            .and_then(|at| {
+                let doc = self.documents[at].1.document_mut();
+                let (event, index) = result.finish(doc, document, id)?;
+                Ok((event, index.map(|index| (doc, index))))
+            });
+        match result {
+            Ok((answer, pending)) => settle_evidence(self.shared, id, operation, answer, pending),
+            Err(error) => {
+                let answer = self.fail_document(document, error);
+                settle_evidence(self.shared, id, operation, answer, None);
+            }
+        }
     }
 
     fn fail_document(&mut self, document: u64, error: Refusal) -> Event {
@@ -1625,8 +1640,28 @@ fn unknown_document(document: u64) -> Refusal {
     )
 }
 
-fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, answer: Event) {
+fn settle_evidence<W: Write>(
+    shared: &Shared<W>,
+    id: u64,
+    operation: Pending,
+    mut answer: Event,
+    pending: Option<(&mut Document, statistics::Index)>,
+) {
     let mut ledger = shared.ledger();
+    // Publish the index and settle the job under the same lock as cancellation.
+    // A late stop preserves the observations and the previously selected index.
+    if let Some((doc, index)) = pending {
+        if ledger.is_cancelled(operation) {
+            if let Event::StatisticsReady { report } = &mut answer
+                && let Some(hits) = &mut report.hits
+            {
+                hits.retained = 0;
+                hits.indexed = false;
+            }
+        } else {
+            doc.keep_hits(index);
+        }
+    }
     ledger.settle(operation);
     shared.send(id, answer);
     drop(ledger);

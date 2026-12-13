@@ -9,8 +9,8 @@ use std::io::{Read, Seek};
 use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
-    BlockRecord, BlockTree, EntropyEvidence, EntropyScope, EntropySymbol, IntraPredictor,
-    MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
+    BlockRecord, BlockTransformId, BlockTree, EntropyEvidence, EntropyScope, EntropySymbol,
+    IntraPredictor, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
@@ -92,7 +92,8 @@ impl<'a> Reducer<'a> {
             count(frame_counts, has_chroma, prediction.as_ref());
             row.blocks += 1;
             let before = row.cost;
-            let complete = self.read_cost(&mut row, record.id)?;
+            let mut transform = None;
+            let complete = self.read_cost(&mut row, record.id, &mut transform)?;
             row.complete_costs += u32::from(complete);
             if self.report.key.filter.is_some() {
                 let priced = row.cost.observed - before.observed == row.cost.priced - before.priced;
@@ -103,6 +104,7 @@ impl<'a> Reducer<'a> {
                     id: record.id,
                     has_chroma,
                     qindex,
+                    transform,
                     block_microbits: (complete && priced)
                         .then_some(row.cost.microbits - before.microbits),
                 };
@@ -120,7 +122,12 @@ impl<'a> Reducer<'a> {
         Ok(())
     }
 
-    fn read_cost(&mut self, row: &mut FrameStatistics, block: BlockId) -> Result<bool, Refusal> {
+    fn read_cost(
+        &mut self,
+        row: &mut FrameStatistics,
+        block: BlockId,
+        transform: &mut Option<BlockTransformId>,
+    ) -> Result<bool, Refusal> {
         let mut cursor = Cursor::default();
         while self.report.pages < self.report.key.policy.cost_pages && !self.cancel.is_set() {
             let remaining = MAX_COST_INPUT_BYTES - self.report.replay_bytes;
@@ -183,6 +190,15 @@ impl<'a> Reducer<'a> {
             let complete = capture.coverage == BlockCoverage::Complete;
             if !cursor.accept(&page, &mut self.report.costs, &mut row.costs, &mut row.cost)? {
                 return Ok(false);
+            }
+            if transform.is_none()
+                && let Some(filter) = self.report.key.filter
+            {
+                *transform = page
+                    .symbols
+                    .iter()
+                    .filter_map(|s| s.transform)
+                    .find(|id| filter.plane.is_none_or(|plane| plane == id.plane));
             }
             if complete {
                 return Ok(cursor.next == page.end_ordinal);

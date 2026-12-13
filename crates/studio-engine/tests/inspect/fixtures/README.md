@@ -353,3 +353,9 @@ For the raw 10-bit extended-layer fixture above, default selection gives
 157, 231, 61, 77, 80 and 104 leaves. Zero-based matches 156 and 157
 belong to layers 3 and 7 respectively. The index retains the first
 512 locators. The count still includes all 710 leaves.
+
+The first luma and chroma leaves in both streams have recorded transform
+owners on Y and U respectively. Replay each observed transform by its full
+ID. In the extended-layer test, hits 255 and 256 are separate chroma leaves
+at (16, 24) and (24, 24) in the frame at byte 2505. Reading 37 entries at
+a time must preserve the order of the larger pages.
