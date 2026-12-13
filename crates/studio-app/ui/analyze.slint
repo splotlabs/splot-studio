@@ -841,34 +841,44 @@ export component AnalyzeView inherits VerticalLayout {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
-    in property <bool> short-viewport: false;
+    in property <length> window-height: 840px;
     out property <length> min-content-width: 780px;
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
     property <length> measured-stage-width: 640px;
     property <length> measured-stage-height: 400px;
     out property <length> stage-width: root.measured-stage-width;
     out property <length> playback-height: root.measured-stage-height;
+    property <bool> short-viewport: root.window-height < 640px;
     property <bool> compact-header: root.width < 720px;
     property <bool> compact-inspect: root.width < (Analysis.navigator-open && Analysis.inspector-open ? 950px : 680px);
     property <bool> compact-bitstream: root.width < 640px;
-    property <int> dock-min: root.short-viewport ? 104 : 120;
-    property <int> dock-max: root.short-viewport ? 112 : 280;
-    property <int> effective-dock-height: clamp(Analysis.dock-height, root.dock-min, root.dock-max);
+    property <bool> dock-available: Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
+    property <bool> compact-dock-tab: root.compact-inspect && root.short-viewport && root.dock-available;
+    property <int> dock-max: root.window-height >= 720px
+        ? 280
+        : max(120, min(280, floor((root.window-height - 120px) * 0.38 / 1px)));
+    property <int> effective-dock-height: clamp(Analysis.dock-height, 120, root.dock-max);
     property <int> compact-pane: 0;
     property <bool> restore-focus-btn: false;
     property <bool> show-nav: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.navigator-open && !root.compact-inspect;
     property <bool> show-inspector: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.inspector-open && !root.compact-inspect;
-    property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
+    property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && root.dock-available && !root.compact-dock-tab;
     property <int> nav-max: max(220, min(420, floor(root.width * 0.30 / 1px)));
     property <int> inspector-max: max(260, min(520, floor(root.width * (root.width < 1040px ? 0.36 : 0.42) / 1px)));
     property <int> bitstream-nav-max: max(220, min(420, floor(root.width * 0.44 / 1px)));
     property <int> focus-back-seq: 0;
 
-    spacing: Tokens.space-1 + 2px;
+    changed compact-dock-tab => {
+        if !root.compact-dock-tab && root.compact-pane == 3 {
+            root.compact-pane = 0;
+        }
+    }
+
+    spacing: root.short-viewport ? 4px : Tokens.space-1 + 2px;
     padding-left: Tokens.space-3;
     padding-right: Tokens.space-3;
-    padding-top: Tokens.space-1 + 2px;
-    padding-bottom: Tokens.space-1 + 2px;
+    padding-top: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+    padding-bottom: root.short-viewport ? 4px : Tokens.space-1 + 2px;
     accessible-role: main;
     accessible-label: "Analyze";
 
@@ -1109,7 +1119,9 @@ export component AnalyzeView inherits VerticalLayout {
                 }
             }
 
-            if Analysis.state == AnalysisState.open && (Analysis.outcome-line != "" || Analysis.can-cancel-read || Analysis.can-read-again): HorizontalLayout {
+            if Analysis.state == AnalysisState.open
+                && (Analysis.outcome-line != "" || Analysis.can-cancel-read || Analysis.can-read-again)
+                && !(root.short-viewport && Analysis.task == 0 && !Analysis.outcome-problem && !Analysis.can-cancel-read && !Analysis.can-read-again): HorizontalLayout {
                 spacing: Tokens.space-2;
 
                 Text {
@@ -1146,6 +1158,7 @@ export component AnalyzeView inherits VerticalLayout {
     }
 
     if Analysis.notice != "" && !Analysis.focus-viewer: InlineNotice {
+        compact: Analysis.task == 0;
         tone: Tone.warning;
         text: Analysis.notice;
     }
@@ -1230,7 +1243,9 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer: InspectorTabs {
             vertical-stretch: 0;
-            options: ["Picture", "Inspector", "Navigator"];
+            options: root.compact-dock-tab
+                ? ["Picture", "Inspector", "Navigator", "Dock"]
+                : ["Picture", "Inspector", "Navigator"];
             label: "Inspect pane";
             selected: root.compact-pane;
             chosen(index) => { root.compact-pane = index; }
@@ -1307,13 +1322,19 @@ export component AnalyzeView inherits VerticalLayout {
             vertical-stretch: 1;
         }
 
+        if root.compact-inspect && !Analysis.focus-viewer && root.compact-dock-tab && root.compact-pane == 3: NavigationDock {
+            vertical-stretch: 1;
+            compact-dock: false;
+            active: root.visible && root.timeline-active;
+        }
+
         if root.show-dock: HorizontalSplitter {
             label: "Resize navigation dock";
             value: root.effective-dock-height;
-            minimum: root.dock-min;
+            minimum: 120;
             maximum: root.dock-max;
             invert: true;
-            resize-delta(delta) => { Analysis.resize-dock(round(delta / 1px)); }
+            resize-delta(delta) => { Analysis.resize-dock((self.value - Analysis.dock-height) + round(delta / 1px)); }
             reset => { Analysis.reset-layout(); }
         }
 

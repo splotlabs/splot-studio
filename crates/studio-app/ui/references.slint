@@ -39,6 +39,7 @@ component CellText inherits Caption {
 }
 
 export component ReferencePane inherits VerticalLayout {
+    callback followed();
     spacing: Tokens.space-2;
 
     if References.status != "" || References.busy: HorizontalLayout {
@@ -105,7 +106,10 @@ export component ReferencePane inherits VerticalLayout {
                             compact: true;
                             text: "Follow";
                             description: "Follow reference. " + link.label + ". " + link.detail;
-                            clicked => { References.follow(index); }
+                            clicked => {
+                                References.follow(index);
+                                root.followed();
+                            }
                         }
                     }
                 }

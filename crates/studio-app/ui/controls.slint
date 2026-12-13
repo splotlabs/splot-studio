@@ -799,6 +799,7 @@ export component PanelCard inherits Rectangle {
 export component InlineNotice inherits Rectangle {
     in property <string> text;
     in property <Tone> tone: Tone.neutral;
+    in property <bool> compact: false;
 
     border-radius: Tokens.radius-medium;
     background: Tones.subtle(root.tone);
@@ -808,15 +809,15 @@ export component InlineNotice inherits Rectangle {
     HorizontalLayout {
         padding-left: Tokens.space-3;
         padding-right: Tokens.space-3;
-        padding-top: Tokens.space-2;
-        padding-bottom: Tokens.space-2;
+        padding-top: root.compact ? 4px : Tokens.space-2;
+        padding-bottom: root.compact ? 4px : Tokens.space-2;
         spacing: Tokens.space-2;
 
         Rectangle {
             width: 8px;
 
             StatusDot {
-                y: 4px;
+                y: root.compact ? 3px : 4px;
                 tone: root.tone;
             }
         }
@@ -827,7 +828,8 @@ export component InlineNotice inherits Rectangle {
             color: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);
             font-size: Tokens.type-caption * 1rem;
             font-weight: root.tone == Tone.neutral ? Tokens.weight-regular : Tokens.weight-semibold;
-            wrap: word-wrap;
+            wrap: root.compact ? no-wrap : word-wrap;
+            overflow: root.compact ? elide : clip;
             accessible-live-region: polite;
         }
     }

@@ -99,8 +99,8 @@ pub use ui::{
     Comparison, DecisionTraces, DecodeExport, EntropyTableRow, EntropyView, EvidenceRow,
     ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem,
     FilmstripUi, JobAction, JobRow, JobView, NavStep, Notice, NoticeWindow, Palette, Playback,
-    Property, QueueRow, References, RowState, SourceView, StageInspector, StageState, TimelineUi,
-    Tone, ViewMode, WorkspaceView,
+    Property, QueueRow, ReferenceLinkRow, References, RowState, SourceView, StageInspector,
+    StageState, TimelineUi, Tone, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, FirstDifference,

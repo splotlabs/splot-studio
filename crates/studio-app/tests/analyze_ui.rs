@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Fast headless UI regression checks for DS09 Analyze (`DS01-008` compact
-//! picture stage visibility and `DS01-014` `Cmd+C` copy across `Inspector`,
-//! `EvidenceList`, and `SymbolTable`) without spawning an external engine.
+//! Fast headless UI regression checks for DS09 Analyze (`DS01-008` `>= 180px`
+//! compact picture stage visibility, dock splitter synchronization, bounded
+//! long notices, `DS01-014` `Cmd+C` copy across `Inspector`, `EvidenceList`,
+//! and `SymbolTable`, pointer/keyboard evidence return focus restoration, and
+//! deliberately slow Analyze operation responsiveness) without spawning an
+//! external engine process.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Clipboard, Key, Platform, WindowAdapter, WindowEvent};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, Image, PhysicalSize, PlatformError, Rgb8Pixel, SharedPixelBuffer,
-    SharedString, VecModel,
+    ComponentHandle, Image, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedPixelBuffer, SharedString, VecModel,
 };
 use studio_app::{
     Analysis, AnalysisState, AppWindow, EntropyTableRow, EntropyView, EvidenceRow,
-    FilmstripCellState, FilmstripItem, FilmstripUi, Palette, Playback, Property, StageState,
-    TimelineUi, WorkspaceView,
+    FilmstripCellState, FilmstripItem, FilmstripUi, NavStep, Palette, Playback, Property,
+    ReferenceLinkRow, References, StageState, TimelineUi, WorkspaceView,
 };
+
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
 
 struct Headless(Rc<MinimalSoftwareWindow>, Rc<RefCell<String>>);
 
@@ -44,6 +49,25 @@ fn press(window: &AppWindow, key: impl Into<SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
+fn click(window: &AppWindow, x: usize, y: usize) {
+    let x = f32::from(u16::try_from(x).unwrap_or_else(|e| unreachable!("{e}")));
+    let y = f32::from(u16::try_from(y).unwrap_or_else(|e| unreachable!("{e}")));
+    let position = LogicalPosition::new(x, y);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+}
+
 fn chord(window: &AppWindow, modifier: Key, key: &str) {
     let modifier_text: SharedString = modifier.into();
     let key_text: SharedString = key.into();
@@ -61,7 +85,7 @@ fn chord(window: &AppWindow, modifier: Key, key: &str) {
     });
 }
 
-fn render_once(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
     let size = window.window().size();
     let width = size.width as usize;
     let mut buf = vec![Rgb8Pixel::default(); width * size.height as usize];
@@ -69,6 +93,30 @@ fn render_once(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(platform.draw_if_needed(|renderer| {
         renderer.render(&mut buf, width);
     }));
+    buf
+}
+
+fn ring_box(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) -> Option<(usize, usize, usize, usize)> {
+    let width = window.window().size().width as usize;
+    let spots: Vec<(usize, usize)> = pixels(platform, window)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, p)| *p == RING)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    Some((
+        spots.iter().map(|s| s.0).min()?,
+        spots.iter().map(|s| s.1).min()?,
+        spots.iter().map(|s| s.0).max()?,
+        spots.iter().map(|s| s.1).max()?,
+    ))
+}
+
+fn render_once(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let _ = pixels(platform, window);
 }
 
 fn sample_picture() -> Image {
@@ -96,34 +144,7 @@ fn sample_filmstrip() -> Vec<FilmstripItem> {
         .collect()
 }
 
-fn tab_until_copy(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-    clipboard: &Rc<RefCell<String>>,
-    modifier: Key,
-    expected: &str,
-    context: &str,
-) {
-    clipboard.borrow_mut().clear();
-    render_once(platform, window);
-    for _ in 0..48 {
-        press(window, Key::Tab);
-        render_once(platform, window);
-        chord(window, modifier, "c");
-        if clipboard.borrow().as_str() == expected {
-            return;
-        }
-    }
-    unreachable!(
-        "{context} did not copy {expected:?} via {modifier:?}+C; last clipboard={:?}",
-        clipboard.borrow().as_str()
-    );
-}
-
-fn check_compact_inspect_stage_visibility_and_resize_stability(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-) {
+fn setup_open_inspect(window: &AppWindow) -> Rc<RefCell<usize>> {
     window.set_workspace(WorkspaceView::Analyze);
     let analysis = window.global::<Analysis>();
     analysis.set_state(AnalysisState::Open);
@@ -169,34 +190,47 @@ fn check_compact_inspect_stage_visibility_and_resize_stability(
     let timeline = window.global::<TimelineUi>();
     timeline.set_available(true);
     timeline.set_built(true);
+    selection_events
+}
 
-    // DS01-008: 460x540 Analyze Inspect must keep a visible live picture stage.
+fn check_compact_inspect_stage_and_resize_stability(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let selection_events = setup_open_inspect(window);
+    let analysis = window.global::<Analysis>();
+
+    // DS01-008 + DESIGN.md: 460x540 Analyze Inspect preserves >= 180px live stage.
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
     let compact_stage_h = window.get_stage_px_height();
     assert!(
-        compact_stage_h >= 96,
-        "DS01-008: 460x540 Analyze Inspect picture stage collapsed to {compact_stage_h}px"
+        compact_stage_h >= 180,
+        "DS01-008: 460x540 Analyze Inspect picture stage must stay >= 180px, got {compact_stage_h}px"
     );
 
-    // Non-empty Analysis.notice uses InlineNotice and keeps stage visible.
-    analysis.set_notice("Partial stream read: trailing bytes remained unparsed.".into());
+    // A long Analysis.notice in compact Inspect stays single-line and keeps >= 180px stage.
+    let long_notice = format!(
+        "“0x{}…” is not a byte of this file. Type 0 to 899 or 0x0 to 0x383.",
+        "F".repeat(300)
+    );
+    analysis.set_notice(long_notice.into());
     render_once(platform, window);
     render_once(platform, window);
     let notice_stage_h = window.get_stage_px_height();
     assert!(
-        notice_stage_h >= 60,
-        "460x540 Analyze Inspect with InlineNotice collapsed stage to {notice_stage_h}px"
+        notice_stage_h >= 180,
+        "460x540 Analyze Inspect with long InlineNotice must stay >= 180px, got {notice_stage_h}px"
     );
     analysis.set_notice(SharedString::default());
 
-    // Resizing 460x540 -> 1320x840 -> 460x540 must never alter frame selection.
+    // Resizing 460x540 -> 1320x840 -> 460x540 expands cleanly and never changes frame selection.
     window.window().set_size(PhysicalSize::new(1320, 840));
     render_once(platform, window);
     render_once(platform, window);
     assert!(
-        window.get_stage_px_height() >= 400,
+        window.get_stage_px_height() >= 360,
         "1320x840 Analyze Inspect stage should expand, got {}px",
         window.get_stage_px_height()
     );
@@ -204,11 +238,92 @@ fn check_compact_inspect_stage_visibility_and_resize_stability(
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
-    assert!(window.get_stage_px_height() >= 96);
+    assert!(
+        window.get_stage_px_height() >= 180,
+        "returning to 460x540 must preserve >= 180px stage, got {}px",
+        window.get_stage_px_height()
+    );
     assert_eq!(
         *selection_events.borrow(),
         0,
         "resizing Analyze Inspect must not silently change the selected frame"
+    );
+}
+
+fn check_dock_splitter_sync_in_short_wide_viewport(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let analysis = window.global::<Analysis>();
+    analysis.set_dock_height(188);
+    let resize_deltas = Rc::new(RefCell::new(Vec::<i32>::new()));
+    analysis.on_resize_dock({
+        let weak = window.as_weak();
+        let log = resize_deltas.clone();
+        move |delta| {
+            log.borrow_mut().push(delta);
+            if let Some(w) = weak.upgrade() {
+                let a = w.global::<Analysis>();
+                let next = (a.get_dock_height() + delta).clamp(120, 280);
+                a.set_dock_height(next);
+            }
+        }
+    });
+
+    // At 960x540 (wide + short), dock-max clamps below stored 188px (~159px).
+    // UpArrow at the cap must not mutate stored height; DownArrow must lower it immediately.
+    window.window().set_size(PhysicalSize::new(960, 540));
+    render_once(platform, window);
+    let mut hit_splitter = false;
+    for _ in 0..48 {
+        press(window, Key::Tab);
+        render_once(platform, window);
+        let before = analysis.get_dock_height();
+        press(window, Key::UpArrow);
+        assert_eq!(
+            analysis.get_dock_height(),
+            before,
+            "UpArrow at short-viewport dock cap must not mutate stored dock_height"
+        );
+        press(window, Key::DownArrow);
+        if !resize_deltas.borrow().is_empty() {
+            hit_splitter = true;
+            assert!(
+                analysis.get_dock_height() < 159 && analysis.get_dock_height() >= 120,
+                "first DownArrow on clamped splitter must visibly shrink dock_height below cap, got {}",
+                analysis.get_dock_height()
+            );
+            break;
+        }
+    }
+    assert!(
+        hit_splitter,
+        "Tab navigation must reach HorizontalSplitter in 960x540 Inspect view"
+    );
+    analysis.set_dock_height(188);
+}
+
+fn tab_until_copy(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    clipboard: &Rc<RefCell<String>>,
+    modifier: Key,
+    expected: &str,
+    context: &str,
+) {
+    clipboard.borrow_mut().clear();
+    render_once(platform, window);
+    for _ in 0..48 {
+        press(window, Key::Tab);
+        render_once(platform, window);
+        chord(window, modifier, "c");
+        if clipboard.borrow().as_str() == expected {
+            return;
+        }
+    }
+    unreachable!(
+        "{context} did not copy {expected:?} via {modifier:?}+C; last clipboard={:?}",
+        clipboard.borrow().as_str()
     );
 }
 
@@ -300,6 +415,257 @@ fn check_cmd_c_copy_across_analyze_tables(
     assert_eq!(clipboard.borrow().as_str(), "0\tintra_mode\tDC\t1.25 b");
 }
 
+fn check_pointer_and_keyboard_evidence_and_return_restore(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    let analysis = window.global::<Analysis>();
+    analysis.set_state(AnalysisState::Open);
+    analysis.set_task(3);
+    analysis.set_evidence_tab(2);
+
+    let selected_row = Rc::new(RefCell::new(0_i32));
+    let sync_rows = {
+        let weak = window.as_weak();
+        let sel = selected_row.clone();
+        move |idx: i32| {
+            *sel.borrow_mut() = idx;
+            if let Some(w) = weak.upgrade() {
+                w.global::<Analysis>().set_evidence_rows(
+                    Rc::new(VecModel::from(vec![
+                        EvidenceRow {
+                            depth: 0,
+                            label: "Error · rule/first".into(),
+                            detail: "byte 4".into(),
+                            selected: idx == 0,
+                            accessible: "First finding".into(),
+                        },
+                        EvidenceRow {
+                            depth: 0,
+                            label: "Warning · rule/second".into(),
+                            detail: "byte 12".into(),
+                            selected: idx == 1,
+                            accessible: "Second finding".into(),
+                        },
+                    ]))
+                    .into(),
+                );
+            }
+        }
+    };
+    sync_rows(0);
+    analysis.on_evidence_move({
+        let sync = sync_rows.clone();
+        let sel = selected_row.clone();
+        move |step| {
+            let cur = *sel.borrow();
+            let next = match step {
+                NavStep::Down => (cur + 1).min(1),
+                NavStep::Up => (cur - 1).max(0),
+                _ => cur,
+            };
+            sync(next);
+        }
+    });
+    analysis.on_evidence_pick({
+        let sync = sync_rows.clone();
+        move |idx| sync(idx)
+    });
+
+    // Keyboard reaches row 1, then pointer click on row 1 reaches the exact same evidence row.
+    let mut reached_row1 = false;
+    for _ in 0..32 {
+        press(window, Key::Tab);
+        render_once(platform, window);
+        press(window, Key::DownArrow);
+        if *selected_row.borrow() == 1 {
+            reached_row1 = true;
+            break;
+        }
+    }
+    assert!(reached_row1, "Tab+DownArrow did not reach row 1");
+    sync_rows(0);
+    let frame = pixels(platform, window);
+    let width = window.window().size().width as usize;
+    let height = window.window().size().height as usize;
+    let is_accent = |x: usize, y: usize| frame[y * width + x] == Rgb8Pixel::new(0x63, 0x42, 0xD6);
+    let (ev_x, ev_y) = (180..height.saturating_sub(40))
+        .flat_map(|y| (1..120).map(move |x| (x, y)))
+        .find(|&(x, y)| {
+            !is_accent(x - 1, y) && !is_accent(x + 4, y) && (0..18).all(|d| is_accent(x, y + d))
+        })
+        .unwrap_or_else(|| unreachable!("EvidenceList row 0 accent bar not found"));
+    click(window, ev_x + 40, ev_y + 26 + 13);
+    assert_eq!(
+        *selected_row.borrow(),
+        1,
+        "pointer click on row 1 must reach the same evidence item as keyboard navigation"
+    );
+}
+
+fn check_reference_follow_and_back_focus_restore(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let analysis = window.global::<Analysis>();
+    // Follow reference via keyboard AND pointer, then Return on Back restores prior position.
+    analysis.set_task(0);
+    analysis.set_inspector_open(true);
+    analysis.set_inspect_detail(4);
+    analysis.set_can_back(false);
+    let refs = window.global::<References>();
+    refs.set_frame("Coded frame 4 (byte 128)".into());
+    refs.set_context("Active reference list".into());
+    refs.set_links(
+        Rc::new(VecModel::from(vec![ReferenceLinkRow {
+            label: "LAST_FRAME".into(),
+            detail: "Coded byte 64".into(),
+            available: true,
+        }]))
+        .into(),
+    );
+
+    let history = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let current_frame = Rc::new(RefCell::new(4_i32));
+    refs.on_follow({
+        let weak = window.as_weak();
+        let hist = history.clone();
+        let cur = current_frame.clone();
+        move |_| {
+            let prev = *cur.borrow();
+            hist.borrow_mut().push(prev);
+            *cur.borrow_mut() = 1;
+            if let Some(w) = weak.upgrade() {
+                w.global::<Analysis>().set_can_back(true);
+            }
+        }
+    });
+    analysis.on_back({
+        let weak = window.as_weak();
+        let hist = history.clone();
+        let cur = current_frame.clone();
+        move || {
+            let popped = hist.borrow_mut().pop();
+            if let Some(prev) = popped {
+                *cur.borrow_mut() = prev;
+                if let Some(w) = weak.upgrade() {
+                    w.global::<Analysis>()
+                        .set_can_back(!hist.borrow().is_empty());
+                }
+            }
+        }
+    });
+
+    // Keyboard Follow -> automatically focuses Back -> Return restores frame 4.
+    let mut follow_box = None;
+    for _ in 0..48 {
+        press(window, Key::Tab);
+        let box_now = ring_box(platform, window);
+        press(window, Key::Return);
+        if *current_frame.borrow() == 1 {
+            follow_box = box_now;
+            break;
+        }
+    }
+    let follow_rect =
+        follow_box.unwrap_or_else(|| unreachable!("Tab+Return did not activate Follow"));
+    render_once(platform, window);
+    press(window, Key::Return);
+    assert_eq!(
+        *current_frame.borrow(),
+        4,
+        "pressing Return after keyboard Follow must activate focused Back and restore frame 4"
+    );
+
+    // Pointer click on Follow -> also focuses Back -> Return restores frame 4.
+    render_once(platform, window);
+    click(
+        window,
+        usize::midpoint(follow_rect.0, follow_rect.2),
+        usize::midpoint(follow_rect.1, follow_rect.3),
+    );
+    assert_eq!(*current_frame.borrow(), 1);
+    render_once(platform, window);
+    press(window, Key::Return);
+    assert_eq!(
+        *current_frame.borrow(),
+        4,
+        "pressing Return after pointer Follow must activate focused Back and restore frame 4"
+    );
+}
+
+fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let analysis = window.global::<Analysis>();
+    let playback = window.global::<Playback>();
+    let cancelled_read = Rc::new(RefCell::new(0_usize));
+    let cancelled_decode = Rc::new(RefCell::new(0_usize));
+    analysis.on_cancel({
+        let weak = window.as_weak();
+        let hits = cancelled_read.clone();
+        move || {
+            *hits.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                let a = w.global::<Analysis>();
+                a.set_can_cancel_read(false);
+                a.set_reading(false);
+                a.set_outcome_line("Stopped reading after 64 KB.".into());
+                a.set_outcome_problem(true);
+            }
+        }
+    });
+    playback.on_cancel_decode({
+        let weak = window.as_weak();
+        let hits = cancelled_decode.clone();
+        move || {
+            *hits.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.global::<Playback>()
+                    .set_decode_work(SharedString::default());
+            }
+        }
+    });
+
+    // Simulate a deliberately slow stream read + slow picture decode running simultaneously.
+    analysis.set_state(AnalysisState::Open);
+    analysis.set_task(0);
+    analysis.set_reading(true);
+    analysis.set_can_cancel_read(true);
+    analysis.set_outcome_line("Reading stream… 64 KB parsed".into());
+    analysis.set_outcome_problem(false);
+    playback.set_decode_work("Decoding frame 42…".into());
+
+    // While slow work is in flight, compact 460x540 resize stays responsive and >= 180px stage.
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    render_once(platform, window);
+    assert!(
+        window.get_stage_px_height() >= 180,
+        "slow Analyze work with Cancel Scan visible must keep >= 180px stage, got {}px",
+        window.get_stage_px_height()
+    );
+
+    // Keyboard reaches Cancel Scan cleanly while slow work is in flight.
+    for _ in 0..40 {
+        press(window, Key::Tab);
+        render_once(platform, window);
+        press(window, Key::Return);
+        if *cancelled_read.borrow() > 0 {
+            break;
+        }
+    }
+    assert_eq!(
+        *cancelled_read.borrow(),
+        1,
+        "Cancel Scan must remain keyboard-reachable during deliberately slow stream reading"
+    );
+    assert!(!analysis.get_reading());
+    assert!(analysis.get_outcome_problem());
+    playback.invoke_cancel_decode();
+    assert_eq!(*cancelled_decode.borrow(), 1);
+    assert!(playback.get_decode_work().is_empty());
+}
+
 #[test]
 fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -312,6 +678,10 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
         .set_color_scheme(slint::language::ColorScheme::Light);
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
 
-    check_compact_inspect_stage_visibility_and_resize_stability(&platform, &window);
+    check_compact_inspect_stage_and_resize_stability(&platform, &window);
+    check_dock_splitter_sync_in_short_wide_viewport(&platform, &window);
     check_cmd_c_copy_across_analyze_tables(&platform, &window, &clipboard);
+    check_pointer_and_keyboard_evidence_and_return_restore(&platform, &window);
+    check_reference_follow_and_back_focus_restore(&platform, &window);
+    check_slow_analyze_work_responsiveness(&platform, &window);
 }

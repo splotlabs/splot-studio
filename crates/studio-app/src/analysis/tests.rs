@@ -633,6 +633,15 @@ fn go_to_selects_the_element_at_an_offset_and_refuses_others() {
         );
         assert_eq!(selected(&analysis), Some((80, Position::Row(80))));
     }
+    let huge = format!("0x{}", "F".repeat(500));
+    assert_eq!(analysis.input(Input::GoTo(huge)).len(), 0);
+    let notice = doc(&analysis)
+        .notice()
+        .unwrap_or_else(|| unreachable!("expected invalid-offset notice"));
+    assert!(
+        notice.chars().count() <= 120 && notice.contains("0 to 899"),
+        "long invalid GoTo input must stay bounded while preserving range guidance: {notice:?}"
+    );
 }
 
 #[test]

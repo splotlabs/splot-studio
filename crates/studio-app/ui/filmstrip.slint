@@ -42,7 +42,7 @@ export global FilmstripUi {
 export component FilmstripBar inherits VerticalLayout {
     in property <bool> compact: false;
     alignment: start;
-    spacing: root.compact ? 0px : Tokens.space-1;
+    spacing: root.compact ? 2px : Tokens.space-1;
 
     property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / (root.compact ? 88px : 102px))));
 
@@ -54,9 +54,9 @@ export component FilmstripBar inherits VerticalLayout {
         FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
     }
 
-    if !root.compact: HorizontalLayout {
+    HorizontalLayout {
         vertical-stretch: 0;
-        height: Tokens.compact-control-height;
+        height: root.compact ? 22px : Tokens.compact-control-height;
         spacing: Tokens.space-1;
 
         ActionButton {
@@ -100,29 +100,9 @@ export component FilmstripBar inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
-        vertical-stretch: 0;
-        spacing: root.compact ? Tokens.space-1 : 0px;
-
-        if root.compact: VerticalLayout {
-            alignment: center;
-            vertical-stretch: 0;
-
-            ActionButton {
-                compact: true;
-                focus-on-tab-navigation: false;
-                text: "‹";
-                description: "Scroll thumbnail filmstrip earlier without changing the selected frame.";
-                enabled: FilmstripUi.first-visible > 0;
-                clicked => {
-                    FilmstripUi.scroll-by(-max(1, root.cells-fit - 1));
-                }
-            }
-        }
-
-        strip := KeyboardFocus {
-            horizontal-stretch: 1;
-            height: root.compact ? 58px : 78px;
+    strip := KeyboardFocus {
+        horizontal-stretch: 1;
+        height: root.compact ? 50px : 78px;
         accessible-role: list;
         accessible-label: "Frame thumbnail filmstrip";
         accessible-description: "Left and Right step frames. Home and End jump to the first and last output. Scroll wheel browses thumbnails without changing selection.";
@@ -185,7 +165,7 @@ export component FilmstripBar inherits VerticalLayout {
 
             for item in FilmstripUi.items: Rectangle {
                 width: root.compact ? 84px : 98px;
-                height: root.compact ? 54px : 74px;
+                height: root.compact ? 46px : 74px;
                 border-radius: Tokens.radius-small;
                 background: item.committed ? Tokens.row-selected
                     : cell-touch.has-hover ? Tokens.row-hover
@@ -210,7 +190,7 @@ export component FilmstripBar inherits VerticalLayout {
                     spacing: 2px;
 
                     Rectangle {
-                        height: root.compact ? 34px : 52px;
+                        height: root.compact ? 28px : 52px;
                         border-radius: 3px;
                         background: Tokens.stage;
                         clip: true;
@@ -288,37 +268,6 @@ export component FilmstripBar inherits VerticalLayout {
                         strip.focus();
                         FilmstripUi.pick(item.ordinal);
                     }
-                }
-            }
-        }
-        }
-
-        if root.compact: VerticalLayout {
-            alignment: center;
-            vertical-stretch: 0;
-
-            ActionButton {
-                compact: true;
-                focus-on-tab-navigation: false;
-                text: "›";
-                description: "Scroll thumbnail filmstrip later without changing the selected frame.";
-                enabled: FilmstripUi.total > FilmstripUi.first-visible + root.cells-fit;
-                clicked => {
-                    FilmstripUi.scroll-by(max(1, root.cells-fit - 1));
-                }
-            }
-        }
-
-        if root.compact && !FilmstripUi.following: VerticalLayout {
-            alignment: center;
-            vertical-stretch: 0;
-
-            ActionButton {
-                compact: true;
-                text: "Current";
-                description: "Scroll filmstrip back to the active output frame.";
-                clicked => {
-                    FilmstripUi.center-current();
                 }
             }
         }

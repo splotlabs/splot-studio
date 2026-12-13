@@ -57,9 +57,15 @@ impl Analysis {
         if let Some(offset) = parse_offset(text).filter(|o| *o < len) {
             self.select_byte_at(at, offset, out);
         } else {
+            let trimmed = text.trim();
+            let shown = if trimmed.chars().count() > 32 {
+                let prefix: String = trimmed.chars().take(32).collect();
+                format!("{prefix}\u{2026}")
+            } else {
+                trimmed.to_owned()
+            };
             doc.notice = Some(format!(
-                "\u{201c}{}\u{201d} is not a byte of this file. Type 0 to {} or 0x0 to 0x{:X}.",
-                text.trim(),
+                "\u{201c}{shown}\u{201d} is not a byte of this file. Type 0 to {} or 0x0 to 0x{:X}.",
                 len.saturating_sub(1),
                 len.saturating_sub(1)
             ));

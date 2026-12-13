@@ -46,14 +46,14 @@ export component ViewerPane inherits PanelCard {
         }
 
         VerticalLayout {
-            padding: Tokens.space-1 + 2px;
-            spacing: Tokens.space-1 + 2px;
+            padding: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
+            spacing: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
 
             // Viewer toolbar + stage grouped under playback-open so focus restoration
             // can reach both `focus-btn` and `panel` directly.
             if root.playback-open: VerticalLayout {
                 vertical-stretch: 1;
-                spacing: Tokens.space-1 + 2px;
+                spacing: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
 
                 property <bool> focus-viewer-active: Analysis.focus-viewer;
 
@@ -87,6 +87,7 @@ export component ViewerPane inherits PanelCard {
                     spacing: Tokens.space-1;
 
                     ComboBox {
+                        height: Tokens.compact-control-height;
                         min-width: root.very-narrow-toolbar ? 76px : 92px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
@@ -97,6 +98,7 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     BlockOverlayMenu {
+                        height: Tokens.compact-control-height;
                         min-width: root.very-narrow-toolbar ? 108px : 118px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
@@ -201,6 +203,7 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     if root.very-narrow-toolbar: ComboBox {
+                        height: Tokens.compact-control-height;
                         min-width: 64px;
                         preferred-width: 64px;
                         max-width: 64px;
@@ -708,6 +711,7 @@ export component InspectInspectorPane inherits VerticalLayout {
             if Analysis.inspect-detail == 4: ReferencePane {
                 vertical-stretch: 1;
                 preferred-height: 96px;
+                followed => { root.focus-history-back(); }
             }
             if Analysis.inspect-detail == 5: BlockPane {
                 vertical-stretch: 1;
@@ -894,7 +898,7 @@ export component NavigationDock inherits PanelCard {
 
                 if TimelineUi.built && TimelineUi.bars.length > 0: TimelineGraph {
                     vertical-stretch: 1;
-                    min-height: root.compact-dock ? 34px : 64px;
+                    min-height: root.compact-dock ? 42px : 64px;
                 }
 
                 if !TimelineUi.built: HorizontalLayout {
