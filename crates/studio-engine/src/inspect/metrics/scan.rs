@@ -8,24 +8,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use studio_domain::analysis::AnalysisFailure;
+use studio_domain::compare::metrics::MetricRequest;
 use studio_domain::compare::scan::{
     Mismatch, SCAN_SCHEMA, ScanEnd, ScanOutcome, ScanRequest, ScanResult,
 };
-use studio_domain::compare::{ComparisonSession, Side};
+use studio_domain::compare::{ComparisonSession, Side, SideFiles};
 use studio_domain::preview::{SamplePlane, SamplePoint};
 use studio_domain::protocol::Event;
 
 use super::super::{PROGRESS_INTERVAL, Pending, Shared, compare::read_facts};
-use super::{Refusal, changed, read_pairs};
+use super::{Refusal, changed, read_pairs, resolved, retargeted};
 use crate::picture::Frame;
+use crate::source;
 use crate::stream::document_limits;
 
 pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest) {
     let operation = Pending::CompareScan(id);
     let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
     let cancelled = || shared.stopped() || stop.load(Ordering::Relaxed);
+    let (read, files) = resolved(&request.metrics);
     let result = scan(
         request,
+        &read,
         &cancelled,
         &stop,
         &mut |scanned_pairs, scanned_samples| {
@@ -38,6 +42,8 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
             );
         },
     );
+    let now = retargeted(&request.metrics, &files);
+    let (result, files) = at_end(result, files, now);
     let mut ledger = shared.ledger();
     let end = if ledger.is_cancelled(operation) {
         ScanEnd::Cancelled
@@ -51,12 +57,39 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
     };
     ledger.settle(operation);
     if !shared.stopped() {
-        shared.send(id, Event::CompareScanned { end });
+        shared.send(id, Event::CompareScanned { end, files });
     }
 }
 
+/// The end of a scan that read `files`, when its paths name `now` at its
+/// end (see [`retargeted`]). A result or a failure is then of files that
+/// the paths no longer name: the scan ends as a change that names the files
+/// at the paths now. A stop stays a stop.
+fn at_end(
+    result: Result<ScanResult, Refusal>,
+    files: SideFiles,
+    now: Option<SideFiles>,
+) -> (Result<ScanResult, Refusal>, SideFiles) {
+    let stopped = result
+        .as_ref()
+        .is_err_and(|refusal| refusal.code == AnalysisFailure::Cancelled);
+    match now {
+        Some(now) if !stopped => (
+            Err(Refusal::new(
+                AnalysisFailure::SourceChanged,
+                source::RETARGETED,
+            )),
+            now,
+        ),
+        _ => (result, files),
+    }
+}
+
+/// Scans `request`. `read` is the measurement of `request` with the paths
+/// resolved, as [`resolved`] gives it: read the files through it only.
 fn scan(
     request: &ScanRequest,
+    read: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
@@ -82,7 +115,7 @@ fn scan(
     // the caller could still omit outputs or select the wrong pairs.
     let mut verifying = |_, _| progress(0, 0);
     let a = read_facts(
-        &identity.a.input,
+        &read.identity.a.input,
         document_limits(),
         cancelled,
         &mut verifying,
@@ -96,11 +129,11 @@ fn scan(
             studio_domain::compare::metrics::MetricRefusal::UnverifiedSource,
         ));
     }
-    let b = if identity.b.input == identity.a.input {
+    let b = if read.identity.b.input == read.identity.a.input {
         a.clone()
     } else {
         read_facts(
-            &identity.b.input,
+            &read.identity.b.input,
             document_limits(),
             cancelled,
             &mut verifying,
@@ -125,7 +158,7 @@ fn scan(
     let mut reported = Instant::now();
     // A cancelled scan never publishes evidence. It can stop hashing too.
     read_pairs(
-        metrics,
+        read,
         session.a.y4m_header_proof,
         cancelled,
         cancelled,
@@ -217,6 +250,35 @@ fn first_sample(
 mod tests {
     use super::*;
 
+    /// #387: a scan that fails while a path moves to another file ends as a
+    /// change that names the file at the path now. A stop stays a stop.
+    #[test]
+    fn a_failed_scan_of_a_moved_path_names_the_file_at_the_path_now() {
+        let path = |name: &str| Some(studio_domain::job::WirePath::Utf8(name.into()));
+        let read = [path("/media/a"), path("/media/b")];
+        let now = [path("/media/a"), path("/media/c")];
+        let failure = || Err(Refusal::new(AnalysisFailure::Io, "Cannot read."));
+        let (result, files) = at_end(failure(), read.clone(), Some(now.clone()));
+        assert_eq!(
+            result.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
+        assert_eq!(files, now);
+        let (result, files) = at_end(failure(), read.clone(), None);
+        assert_eq!(
+            result.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::Io)
+        );
+        assert_eq!(files, read);
+        let stop = Err(Refusal::new(AnalysisFailure::Cancelled, "Stopped."));
+        let (result, files) = at_end(stop, read.clone(), Some(now));
+        assert_eq!(
+            result.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::Cancelled)
+        );
+        assert_eq!(files, read);
+    }
+
     #[test]
     fn an_active_scan_stops_when_verification_checks_for_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -225,6 +287,7 @@ mod tests {
         // The entry check sees false. The next check sees the cancellation.
         let result = scan(
             &request,
+            &request.metrics,
             &|| stop.swap(true, Ordering::Relaxed),
             &stop,
             &mut |_, _| {},

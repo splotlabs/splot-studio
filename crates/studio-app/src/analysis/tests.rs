@@ -151,11 +151,16 @@ impl Engine {
                 match expected {
                     Some(expected) if !expected.admits(summary.fingerprint, None) => {
                         Event::AnalysisChanged {
+                            file: None,
                             document,
                             found: summary.fingerprint,
                         }
                     }
-                    _ => Event::AnalysisOpened { document, summary },
+                    _ => Event::AnalysisOpened {
+                        file: None,
+                        document,
+                        summary: Box::new(summary),
+                    },
                 }
             }
             Command::AnalysisPage {
@@ -270,8 +275,9 @@ fn progressive_scan_keeps_rows_available_through_cancel() {
     let effects = analysis.event(
         request,
         Event::AnalysisOpenProgress {
+            file: None,
             document: 1,
-            summary: first,
+            summary: Box::new(first),
         },
     );
     for effect in effects {
@@ -301,8 +307,9 @@ fn progressive_scan_keeps_rows_available_through_cancel() {
     let effects = analysis.event(
         request,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: final_summary,
+            summary: Box::new(final_summary),
         },
     );
     Engine { rows: stream(20) }.settle(&mut analysis, effects);
@@ -713,6 +720,7 @@ fn a_changed_source_fails_the_document_and_other_failures_are_notices() {
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::LimitReached,
             message: "more than 64 requests are waiting".into(),
@@ -724,6 +732,7 @@ fn a_changed_source_fails_the_document_and_other_failures_are_notices() {
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::SourceChanged,
             message: "changed".into(),
@@ -856,7 +865,11 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
         let effects = analysis.input(Input::OpenResult(result.clone()));
         let next = analysis.event(
             effects[0].request_id,
-            Event::AnalysisChanged { document: 1, found },
+            Event::AnalysisChanged {
+                document: 1,
+                found,
+                file: None,
+            },
         );
         assert_eq!(next, []);
         assert!(failed(&analysis, part), "{:?}", doc(&analysis).phase());
@@ -867,6 +880,7 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::Missing,
             message: "nothing is at the path".into(),
@@ -881,11 +895,12 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
     let next = analysis.event(
         effects[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: DocumentSummary {
+            summary: Box::new(DocumentSummary {
                 digest: Some(Box::new(digest("cd"))),
                 ..summary(40)
-            },
+            }),
         },
     );
     assert!(
@@ -918,11 +933,12 @@ fn a_file_document_becomes_the_result_only_by_its_content() {
         let next = analysis.event(
             effects[0].request_id,
             Event::AnalysisOpened {
+                file: None,
                 document: 1,
-                summary: DocumentSummary {
+                summary: Box::new(DocumentSummary {
                     digest: read.map(Box::new),
                     ..summary(40)
-                },
+                }),
             },
         );
         engine.settle(&mut analysis, next);
@@ -954,8 +970,9 @@ fn closing_while_opening_cancels_and_closes_and_drops_the_late_open() {
     let late = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: summary(3),
+            summary: Box::new(summary(3)),
         },
     );
     assert_eq!(late.len(), 0);
@@ -1230,6 +1247,7 @@ fn a_failed_position_lookup_keeps_a_pending_byte_selection() {
             analysis.event(
                 effect.request_id,
                 Event::AnalysisFailed {
+                    file: None,
                     document: 1,
                     code: AnalysisFailure::InvalidRequest,
                     message: "no".into(),
@@ -1250,6 +1268,7 @@ fn notices_clear_at_the_next_input_and_cautions_stay() {
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::LimitReached,
             message: "more than 64 requests are waiting".into(),
@@ -1317,6 +1336,7 @@ fn a_caution_never_hides_a_refusal() {
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::LimitReached,
             message: "busy".into(),
@@ -1337,6 +1357,7 @@ fn a_key_press_restarts_paging_that_failed() {
             analysis.event(
                 effect.request_id,
                 Event::AnalysisFailed {
+                    file: None,
                     document: 1,
                     code: AnalysisFailure::LimitReached,
                     message: "more than 64 requests are waiting".into(),

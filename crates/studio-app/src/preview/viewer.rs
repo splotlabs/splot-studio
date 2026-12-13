@@ -601,6 +601,33 @@ impl Preview {
         }
     }
 
+    /// A completed native read of the paused document picture only.
+    pub(crate) fn report_sample(
+        &self,
+        doc: &crate::analysis::Document,
+    ) -> Option<(u64, SamplePoint, GrainPolicy, u8, u16)> {
+        let sample = self.viewer.sample.as_ref()?;
+        let studio_domain::preview::PictureTarget::Document {
+            digest, selection, ..
+        } = self.shown.as_ref()?.target.as_ref()?
+        else {
+            return None;
+        };
+        if doc.digest()? != digest.as_ref()
+            || doc.layer_decode_selection() != *selection
+            || !self.shows_mismatch_sample(doc.id(), sample.ordinal, sample.point, sample.grain)
+        {
+            return None;
+        }
+        Some((
+            sample.ordinal,
+            sample.point,
+            sample.grain,
+            self.viewer.info?.bit_depth,
+            sample.value?,
+        ))
+    }
+
     fn can_sample(&self) -> bool {
         self.can_inspect_stage()
             && !matches!(

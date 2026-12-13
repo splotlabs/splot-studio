@@ -94,6 +94,7 @@ fn planes_keep_their_own_sample_counts() {
         b: 0,
         sse: [4, 9, 0],
         structural: None,
+        vmaf: None,
     };
     let scores = Scores::of(&[row], &small);
     assert_eq!(scores.planes[0].mse(), Some(1.0));
@@ -123,6 +124,7 @@ fn the_aggregate_sums_the_error_before_the_conversion() {
         b: 0,
         sse: [sse, 0, 0],
         structural: None,
+        vmaf: None,
     };
     let rows = [row(1), row(100)];
     let scores = Scores::of(&rows, &mono);
@@ -447,6 +449,7 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
             b: u64::MAX,
             sse: [u64::MAX; 3],
             structural: None,
+            vmaf: None,
         };
         MAX_METRIC_ROWS_PER_MESSAGE
     ];
@@ -480,6 +483,7 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
                         planes: [Some(long_score); 3],
                         all: long_score,
                     }),
+                    vmaf: None,
                 };
                 structural.rows_per_message()
             ],
@@ -522,6 +526,7 @@ fn structural_scores_require_the_same_policy_and_planes() -> Result<(), Box<dyn 
             b: a,
             sse: [0; 3],
             structural: StructuralScores::from_planes(metric, planes, &request.format),
+            vmaf: None,
         }
     };
     let rows = [row(0, [1.0, 0.0, -0.5]), row(1, [0.0, 1.0, 0.5])];

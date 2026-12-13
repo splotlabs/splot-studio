@@ -21,14 +21,27 @@ crop, scale, depth change or colour conversion. JSON reports use a tagged
 `infinite` PSNR for identical samples.
 
 Use `--metric ssim` or `--metric ms-ssim` with `measure` to include a
-structural score. Include the same option with `regress` when the baseline
-includes a structural metric. The regression threshold still applies to
-MSE or PSNR.
+structural score, or `--metric vmaf`, `vmaf-neg`, `vmaf-4k`, or `vmaf-4k-neg`
+(or exact model IDs `vmaf_v0.6.1`, `vmaf_v0.6.1neg`, `vmaf_4k_v0.6.1`,
+`vmaf_4k_v0.6.1neg`) to include a pinned local VMAF score. Include the same
+option with `regress` when the baseline includes that metric. The regression
+threshold applies to MSE, PSNR, or (with a VMAF metric) pooled mean VMAF via
+`--max-vmaf-loss N`.
 
 ```sh
 splot-studio-engine measure reference.ivf candidate.ivf --metric ssim --json --report ssim.json
 splot-studio-engine measure reference.ivf candidate.ivf --metric ms-ssim --json
+splot-studio-engine measure reference.ivf candidate.ivf --metric vmaf --json --report vmaf.json
+splot-studio-engine measure reference.ivf candidate.ivf --metric vmaf-neg --write-baseline vmaf-baseline.json --max-vmaf-loss 0.5
 ```
+
+VMAF evaluates native 8-bit or 10-bit SDR visible luma (`Y`) through static
+`libvmaf` with local SHA-256-verified JSON models. It requires at least 34 × 34
+visible luma samples and refuses HDR (PQ/HLG), linear, log, and SMPTE 428
+transfers without tone mapping or resampling. The engine never downloads models.
+JSON reports include the exact model identifier, verified model SHA-256,
+`libvmaf` build version, execution policy (`cpumask`, `threads`), per-frame
+scores, and temporal pools (`mean`, `harmonic_mean`, `min`, `max`).
 
 The structural variants use 11 × 11 Gaussian windows with σ = 1.5. They
 include only windows that fit inside the plane. They measure native code
@@ -52,7 +65,8 @@ of the same file retain their content identity. If the candidate file changes,
 create a baseline for the new pair.
 
 Supply exactly one threshold when you create a baseline. `--max-mse-increase N`
-uses squared code values. `--max-psnr-loss N` uses decibels. Both accept finite,
+uses squared code values. `--max-psnr-loss N` uses decibels. `--max-vmaf-loss N`
+uses pooled mean VMAF points (with a VMAF `--metric`). All accept finite,
 nonnegative numbers. The MSE check uses the exact ratio of error increase to
 sample count. Displayed MSE is rounded. Equality at an exact MSE threshold
 or a multiple of 10 dB passes. For other dB limits, the engine adds a relative

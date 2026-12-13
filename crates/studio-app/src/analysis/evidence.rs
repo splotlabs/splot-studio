@@ -59,6 +59,14 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
+    pub(crate) fn selected_finding(&self) -> Option<(usize, &Finding)> {
+        let pick @ Pick::Finding { index, .. } = self.selected? else {
+            return None;
+        };
+        self.has_finding(pick)
+            .then(|| (index, &self.findings[index]))
+    }
+
     pub(super) fn has_finding(&self, pick: Pick) -> bool {
         matches!(pick, Pick::Finding { report, index } if self.validation.as_ref().is_some_and(|(current, _)| *current == report)
             && self.findings.get(index).is_some())

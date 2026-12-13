@@ -992,6 +992,7 @@ impl Reader {
             domain: Some(self.domain),
             clock: self.rate.map_or(Clock::Absent, Clock::constant),
             operating_points: Vec::new(),
+            file: None,
         }
     }
 

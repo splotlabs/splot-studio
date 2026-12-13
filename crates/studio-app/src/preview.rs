@@ -280,8 +280,9 @@ pub struct Preview {
     filmstrip: FilmstripState,
     reference: Option<ReferencePreview>,
     /// The Analyze file that the engine found changed after its read, for
-    /// the record of changed files.
-    changed_file: Option<WirePath>,
+    /// the record of changed files: the document, the path that Studio
+    /// asked for and the canonical path of the file that the engine opened.
+    changed_file: Option<(u64, WirePath, Option<WirePath>)>,
     dirty: Dirty,
 }
 
@@ -350,7 +351,7 @@ impl Preview {
 
     /// The Analyze file that a picture answer found changed after the read
     /// of its document, once.
-    pub(crate) const fn take_changed_file(&mut self) -> Option<WirePath> {
+    pub(crate) const fn take_changed_file(&mut self) -> Option<(u64, WirePath, Option<WirePath>)> {
         self.changed_file.take()
     }
 

@@ -127,6 +127,8 @@ impl std::fmt::Debug for Picture {
 pub struct PairPictures {
     /// The generation of the request they answer.
     pub generation: u64,
+    /// For paired playback, the row index in the verified mapping.
+    pub row: Option<u64>,
     /// The picture of side A.
     pub a: Option<Picture>,
     /// The picture of side B.
@@ -171,6 +173,7 @@ impl PairPictures {
         };
         Some(Self {
             generation: header.generation,
+            row: header.row,
             a: side(header.a, first)?,
             b: side(header.b, second)?,
             difference: header.difference.map(|header| DifferencePicture {
@@ -262,8 +265,12 @@ pub enum Delivery {
     Advanced(AdvancedReply),
     /// A related job source and settings preflight finished.
     Related(crate::state::RelatedResolution),
-    /// What a check of a file found.
-    Fingerprint(crate::recovery::FileState),
+    /// What a check of a file found, and the canonical path of the file
+    /// that it checked when the check resolved the path first.
+    Fingerprint(
+        crate::recovery::FileState,
+        Option<studio_domain::job::WirePath>,
+    ),
     /// The bytes that the user can write in a folder, or why Studio could
     /// not read them.
     FreeSpace(Result<u64, String>),
@@ -710,7 +717,7 @@ impl EngineStatus {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -820,6 +827,7 @@ mod tests {
                 analysis_framings: Vec::new(),
                 analysis_evidence: None,
                 options: None,
+                vmaf: None,
             },
         };
         assert!(capable.summary().ends_with("encodes AV2 IVF"));
@@ -913,6 +921,7 @@ mod tests {
         let slot = PairSlot::default();
         let row = || PairPictures {
             generation: 1,
+            row: None,
             a: None,
             b: None,
             difference: None,

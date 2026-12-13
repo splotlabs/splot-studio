@@ -64,9 +64,7 @@ pub(super) fn generate(
             "The first-pass artifact changed during verification.",
         ));
     }
-    if !control.claim_publish() {
-        return Err(Stop::Cancelled);
-    }
+    super::claim_publication(job, source, control)?;
     report(Event::Stage {
         stage: Stage::Publishing,
     });

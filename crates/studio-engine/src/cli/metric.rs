@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use studio_domain::compare::baseline::{CoveragePolicy, Threshold};
-use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, MetricRange, StructuralMetric};
+use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, MetricRange, StructuralMetric, VmafModel};
 use studio_domain::preview::GrainPolicy;
 
 use super::{Cli, TaskOutput, UsageError, task_path};
@@ -54,6 +54,8 @@ pub struct MetricCommand {
     pub range: MetricRange,
     /// Also compute this structural metric from the native samples.
     pub structural: Option<StructuralMetric>,
+    /// Also compute this pinned VMAF model from the native visible luma plane.
+    pub vmaf: Option<VmafModel>,
     /// The output and cancellation options common to task commands.
     pub output: TaskOutput,
 }
@@ -77,6 +79,7 @@ pub(super) fn parse(
         grain: GrainPolicy::default(),
         range: MetricRange::All,
         structural: None,
+        vmaf: None,
         output: TaskOutput::default(),
     };
     let mut baseline = None;
@@ -112,11 +115,9 @@ pub(super) fn parse(
                     "--offset" => result.offset = Some(text.parse().map_err(|_| invalid())?),
                     "--range" => result.range = range(text).ok_or_else(invalid)?,
                     "--metric" => {
-                        result.structural = Some(match text {
-                            "ssim" => StructuralMetric::SsimWang2004Gaussian11V1,
-                            "ms-ssim" => StructuralMetric::MsSsimWang2003Gaussian11V1,
-                            _ => return Err(invalid()),
-                        });
+                        let (structural, vmaf) = parse_metric_name(text).ok_or_else(invalid)?;
+                        result.structural = structural;
+                        result.vmaf = vmaf;
                     }
                     "--expected-sse" => expected_sse = Some(text.parse().map_err(|_| invalid())?),
                     "--coverage" => {
@@ -130,22 +131,16 @@ pub(super) fn parse(
                         if threshold.is_some() {
                             return Err(UsageError::MetricOptions("Supply one threshold."));
                         }
-                        let amount = text
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|value| value.is_finite() && *value >= 0.0)
-                            .ok_or_else(invalid)?;
-                        threshold = Some(if flag == "--max-mse-increase" {
-                            Threshold::MaxMseIncrease {
-                                squared_code_values: amount,
-                            }
-                        } else {
-                            Threshold::MaxPsnrLoss { decibels: amount }
-                        });
+                        threshold = Some(parse_threshold(flag, text).ok_or_else(invalid)?);
                     }
                 }
             }
         }
+    }
+    if matches!(threshold, Some(Threshold::MaxVmafLoss { .. })) && result.vmaf.is_none() {
+        return Err(UsageError::MetricOptions(
+            "Use --max-vmaf-loss only with a VMAF --metric option.",
+        ));
     }
     result.operation = match command {
         "compare" => MetricOperation::Compare,
@@ -162,6 +157,32 @@ pub(super) fn parse(
         ));
     }
     Ok(Cli::Metric(result))
+}
+
+fn parse_metric_name(text: &str) -> Option<(Option<StructuralMetric>, Option<VmafModel>)> {
+    Some(match text {
+        "ssim" => (Some(StructuralMetric::SsimWang2004Gaussian11V1), None),
+        "ms-ssim" => (Some(StructuralMetric::MsSsimWang2003Gaussian11V1), None),
+        "vmaf" | "vmaf_v0.6.1" => (None, Some(VmafModel::VmafV061)),
+        "vmaf-neg" | "vmaf_v0.6.1neg" => (None, Some(VmafModel::VmafV061Neg)),
+        "vmaf-4k" | "vmaf_4k_v0.6.1" => (None, Some(VmafModel::Vmaf4kV061)),
+        "vmaf-4k-neg" | "vmaf_4k_v0.6.1neg" => (None, Some(VmafModel::Vmaf4kV061Neg)),
+        _ => return None,
+    })
+}
+
+fn parse_threshold(flag: &str, text: &str) -> Option<Threshold> {
+    let amount = text
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.0)?;
+    Some(match flag {
+        "--max-mse-increase" => Threshold::MaxMseIncrease {
+            squared_code_values: amount,
+        },
+        "--max-vmaf-loss" => Threshold::MaxVmafLoss { points: amount },
+        _ => Threshold::MaxPsnrLoss { decibels: amount },
+    })
 }
 
 fn measure(
@@ -201,6 +222,7 @@ fn flag(arg: OsString, command: &str) -> Result<&'static str, UsageError> {
         Some("--expected-sse") if command == "measure" => "--expected-sse",
         Some("--max-mse-increase") if command == "measure" => "--max-mse-increase",
         Some("--max-psnr-loss") if command == "measure" => "--max-psnr-loss",
+        Some("--max-vmaf-loss") if command == "measure" => "--max-vmaf-loss",
         _ => return Err(UsageError::Unknown(arg)),
     })
 }

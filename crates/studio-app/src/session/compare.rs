@@ -68,6 +68,7 @@ impl Session {
                     None => outcome,
                 };
             }
+            Input::Semantic(action) => return self.semantic_input(action, now),
             Input::Analyze(side) => return self.analyze_compared(side, now),
             Input::CloneSettings(side) => {
                 return self.reuse_compared(side, RelatedAction::CloneSettings, now);
@@ -228,16 +229,29 @@ impl Session {
         };
         let selection = input.selection;
         let digest = facts.digest.clone();
-        let mut target = OutputTarget::new(output, selection, facts.fingerprint, digest.clone());
+        let target = OutputTarget::new(output, selection, facts.fingerprint, digest);
         let origin = self
             .state
             .publisher(input)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
+        self.analyze_output(&path, origin, target, sample, now)
+    }
+
+    /// Compare and offline navigation both request a fresh native sample.
+    pub(super) fn analyze_output(
+        &mut self,
+        path: &std::path::Path,
+        origin: Origin,
+        mut target: OutputTarget,
+        sample: Option<(SamplePoint, GrainPolicy)>,
+        now: Instant,
+    ) -> Outcome {
+        let (output, selection, digest) = (target.output, target.selection, target.digest.clone());
         if let Some((point, grain)) = sample {
             target.set_sample_view(grain, super::difference::plane_surface(point.plane));
         }
-        let effects = self.analysis.open_output(&path, origin, target);
+        let effects = self.analysis.open_output(path, origin, target);
         if let Some((point, grain)) = sample
             && let Some(digest) = digest
             && let Some(doc) = self.analysis.shown().filter(|doc| doc.path() == path)
@@ -362,7 +376,7 @@ impl Session {
         match self.compare.status() {
             Status::Ready(session) => session
                 .identity()
-                .is_some_and(|identity| self.changed_files.changed(&identity, 0)),
+                .is_some_and(|identity| self.changed_files.changed(&identity, &session.files(), 0)),
             _ => false,
         }
     }
@@ -388,19 +402,15 @@ impl Session {
                     requests
                 }
                 Effect::Stop => continue,
-                Effect::Verified { inputs, since } => {
-                    for input in &inputs {
-                        self.changed_files.verify(input, since);
-                    }
+                effect @ Effect::Verified { .. } => {
+                    self.compare_found(&effect);
                     if self.shown_pair_changed() {
                         self.compare.changed_during_check();
                     }
                     continue;
                 }
-                Effect::Changed(files) => {
-                    for file in &files {
-                        self.changed_files.observe(file);
-                    }
+                effect @ Effect::Changed { .. } => {
+                    self.compare_found(&effect);
                     continue;
                 }
             };
@@ -443,6 +453,7 @@ mod tests {
     use studio_domain::compare::Position;
 
     use super::*;
+    use crate::compare::tests::Reply;
     use crate::journal::{self, Writer};
     use crate::metrics::tests::{compared, facts};
     use crate::state::AppState;
@@ -632,8 +643,8 @@ mod tests {
         let [Effect::Read(sides)] = read.as_slice() else {
             return Err("expected the reference and stream requests".into());
         };
-        session.compare.event(sides[0].0, facts(800, 5, 8));
-        let check = session.compare.event(sides[1].0, facts(700, 5, 8));
+        session.compare.reply(sides[0].0, facts(800, 5, 8));
+        let check = session.compare.reply(sides[1].0, facts(700, 5, 8));
         let [Effect::Read(reference)] = check.as_slice() else {
             return Err("expected the reference confirmation".into());
         };
@@ -643,7 +654,7 @@ mod tests {
             .as_ref()
             .ok_or("expected a writer")?
             .submissions();
-        let effects = session.compare.event(reference[0].0, facts(800, 5, 8));
+        let effects = session.compare.reply(reference[0].0, facts(800, 5, 8));
         session.perform_compare(effects);
         let replacement = session.compare.saved().ok_or("expected a comparison")?;
         assert!(matches!(replacement.setup.a, Reference::External(_)));

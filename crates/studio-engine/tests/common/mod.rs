@@ -292,6 +292,12 @@ pub fn raw_decode(source: &Path, stream: u32, clip: &Clip) -> Result<Vec<u8>, Bo
     Ok(raw)
 }
 
+/// The key by which the engine names the file at `path` now.
+pub fn key(path: &Path) -> Option<WirePath> {
+    let file = studio_domain::file_key::file_key(path, fs::canonicalize(path), || true).ok()?;
+    Some(WirePath::from_path(&file))
+}
+
 /// The file's fingerprint now, or a placeholder for a missing file.
 pub fn fingerprint(path: &Path) -> SourceFingerprint {
     fs::metadata(path).map_or(

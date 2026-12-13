@@ -369,6 +369,7 @@ mod tests {
                 sha256: "ab".repeat(DIGEST_BYTES),
                 facts: SourceFacts {
                     reader: SourceReader::Y4m,
+                    file: None,
                     fingerprint: SourceFingerprint {
                         len: 4096,
                         modified: Some((1, 0)),

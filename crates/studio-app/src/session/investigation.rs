@@ -8,6 +8,8 @@
 
 use std::time::Instant;
 
+mod offline;
+
 use studio_domain::compare::scan::ScanOutcome;
 
 use super::{Intent, Outcome, Session, analysis, int};
@@ -34,7 +36,7 @@ impl Session {
 
     /// The Splot revision of the engine, when it has answered. All roles
     /// of one engine executable have the same revision.
-    fn codec_revision(&self) -> Option<&str> {
+    pub(crate) fn codec_revision(&self) -> Option<&str> {
         self.state
             .capabilities()?
             .options
@@ -66,6 +68,16 @@ impl Session {
             return outcome;
         }
         match input {
+            Input::PreviewReport(open) => {
+                self.investigation.preview = None;
+                if open {
+                    match self.offline_report() {
+                        Ok(report) => self.investigation.preview = Some(Box::new(report)),
+                        Err(error) => self.investigation.say(error.to_string(), true),
+                    }
+                }
+                return outcome;
+            }
             Input::Notes(text) => self.investigation.set_notes(&text),
             Input::Note(index, text) => self.investigation.set_note(index, &text),
             Input::Remove(index) => self.investigation.remove(index),
@@ -275,8 +287,10 @@ impl Session {
     /// What a save writes: the view as the journal records it.
     #[must_use]
     pub fn investigation_snapshot(&self) -> Snapshot {
+        let view = self.view();
         Snapshot {
-            view: self.view(),
+            semantic: self.saved_semantic(view.comparison.as_ref()),
+            view,
             codec_revision: self.codec_revision().map(str::to_owned),
             first_difference: self.first_difference().cloned().map(Box::new),
         }
@@ -309,7 +323,7 @@ impl Session {
     /// The report of the investigation as this session knows it.
     #[must_use]
     pub fn investigation_report(&self) -> String {
-        report(
+        let mut text = report(
             self.investigation.record(),
             &self.analysis,
             &self.decisions,
@@ -323,6 +337,48 @@ impl Session {
                 app_version: env!("CARGO_PKG_VERSION"),
                 codec_revision: self.codec_revision(),
             },
+        );
+        crate::render::semantic::append(&mut text, self);
+        text
+    }
+
+    /// Freeze the current report and the evidence selected in Compare or Analyze.
+    ///
+    /// # Errors
+    /// Returns an error if the evidence exceeds the portable format limits.
+    pub fn offline_report(
+        &self,
+    ) -> Result<crate::investigation::offline::Report, crate::investigation::FileError> {
+        use studio_domain::compare::Side;
+        let mut text = self.investigation_report();
+        let mut locator = None;
+        if self.state.workspace() == Workspace::Compare
+            && let Some((selection, evidence)) = self.semantic_evidence()
+        {
+            let (side, index) = if selection.position.a.is_some() {
+                (Side::A, 0)
+            } else {
+                (Side::B, 1)
+            };
+            if let Some(offset) = evidence.byte(side, selection.row as usize) {
+                use std::fmt::Write as _;
+                let _ = writeln!(text, "Report link · Side {side} · File byte {offset}");
+                locator = Some(crate::investigation::offline::Locator {
+                    source: evidence.headers.sources[index].digest.clone(),
+                    codec: evidence.headers.codec_revision.clone(),
+                    offset: Some(offset),
+                    finding: None,
+                    sample: None,
+                });
+            }
+        }
+        crate::investigation::offline::Report::capture(
+            text,
+            self.investigation.record(),
+            &self.analysis,
+            &self.preview,
+            self.codec_revision(),
+            locator,
         )
     }
 
@@ -344,6 +400,10 @@ impl Session {
             return Outcome::nothing();
         }
         match opened {
+            OpenFile::Offline(opened) => {
+                self.investigation.import_offline(opened);
+                Outcome::nothing()
+            }
             OpenFile::Investigation(loaded) => self.investigation_opened(*loaded, now),
             OpenFile::Result(imported) => {
                 self.investigation.import(imported);
@@ -382,6 +442,7 @@ impl Session {
             mut view,
             codec_revision,
             first_difference,
+            semantic,
             refused,
             relocated,
         } = loaded;
@@ -425,6 +486,7 @@ impl Session {
         self.compare_dialog = None;
         let effects = self.analysis.replace(view);
         self.send_inspect(effects);
+        self.restore_semantic(semantic, comparison.as_ref());
         self.compare_pictures.restore(comparison.as_ref());
         let effects = self.compare.replace(comparison);
         self.restore_first_difference(first_difference.map(|result| *result));

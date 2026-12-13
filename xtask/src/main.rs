@@ -22,6 +22,7 @@ mod release_inputs;
 mod run;
 mod sha256;
 mod smoke;
+mod ui_guard;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -29,7 +30,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
     cargo xtask ci            full gate: fmt, repo checks, clippy, all tests, doc tests
-    cargo xtask ci --fast     fmt, repo checks, clippy, lib/bin unit tests + visual regression
+    cargo xtask ci --fast     fmt, repo/UI checks, clippy, unit tests + fast UI behavioral & visual regression tests
     cargo xtask doctor        check the toolchain and native build prerequisites
     cargo xtask run           build the app and its engine together, then start the app
     cargo xtask run --release the same, optimized (encoding is far faster)
@@ -128,13 +129,15 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
     Some((dir, smoke))
 }
 
-/// The CI gate. `fast` runs unit tests plus the deterministic headless visual
-/// regression suite while skipping the remaining integration, process and doc
-/// tests; it does not skip or soften any other step.
+/// The CI gate. `fast` runs unit tests plus fast headless UI behavioral and
+/// visual regression tests (`gallery`, `sheet`, `shell`, `visual_regression`)
+/// while skipping the remaining integration, process and doc tests; it does not
+/// skip or soften any other step.
 fn ci(fast: bool) -> Result<(), String> {
     run::cargo(&["fmt", "--all", "--", "--check"])?;
     checks::headers()?;
     checks::design_contract()?;
+    ui_guard::check()?;
     let metadata = run::cargo_metadata()?;
     checks::dependency_direction(&metadata)?;
     release_inputs::check(&metadata)?;
@@ -163,6 +166,12 @@ fn ci(fast: bool) -> Result<(), String> {
             "--locked",
             "-p",
             "studio-app",
+            "--test",
+            "gallery",
+            "--test",
+            "sheet",
+            "--test",
+            "shell",
             "--test",
             "visual_regression",
         ])?;

@@ -198,3 +198,164 @@ plane. Output 1 has the lowest score. The combined score weights Y, U
 and V in the ratio 4:1:1. The stream score averages the three output
 scores with equal weight. Both metrics refuse the `tiny` fixture
 because its chroma planes are 8 × 8.
+
+## C07 header differences
+
+The `c07-header-diff` recipe uses the two lossless baseline streams in
+[the C01 fixture notes](../../../../../tests/fixtures/c01-reference-layout/AV2.md).
+Those notes give the synthetic source formula, AVM revision, licence, encoder
+settings, input and output hashes and reference samples. Each stream has four
+64 × 48 4:2:0 outputs. There is no random input.
+
+Run `cargo test --locked -p studio-engine --test inspect headers::`. The test
+writes the following IVF files in a private test directory.
+
+1. For B, change the packet timestamps to 1, 2, 3 and 4. Keep the 1/24 s tick.
+2. For A, insert a copy of the original first packet at tick 0 before the four
+   packets of B. Set the IVF count to 5. Keep all AV2 payloads intact.
+
+| Depth | A SHA-256 | B SHA-256 |
+| --- | --- | --- |
+| 8 | `94049fce644279a576773b2ada3c96945dc82bed850ba96ab9a12b332c01b73d` | `60e792977c2139f6a282342a32af9ea6cc30f48d6c9c07e23e90e2881190e29d` |
+| 10 | `5cf3f9eadc2e2b794fa57e4300f7a5b4d7bbe24f717e7d0e23ebf8db871d4a9e` | `c0d22dfef830b856b54090fcfe5f1832480a920415828ded9ce35e28fe05b079` |
+
+At tick 1, A output 1 and B output 0 use the same picture and sequence
+syntax. The sequence starts at file byte 47 in B. In A it starts at byte
+265 at 8 bits and byte 488 at 10 bits. The extra packet contains 218 or
+441 bytes. The five bits of `obu_type` start one bit after that header
+starts. The key frame OBU header byte `10` (hexadecimal) follows the
+two-byte length prefix `ac 01` at 8 bits or `8c 03` at 10 bits. It is at
+byte 78 or 77 in B and byte 296 or 518 in A.
+A output 0 has no timestamp match. An explicit offset of +1
+leaves A output 4 unmatched.
+
+The bridge fixture above has no unique timestamp match. With a zero
+output offset, its second output uses coded frame 2 at file byte 90.
+Coded frame 1 at byte 85 has no display output.
+
+The unit tests in `inspect::headers` also use synthetic observation pairs.
+They change one signaled mode and the provenance of a zero flag, reverse
+loop order and test opaque, repeated and missing observations. These
+observations test the comparison rules. They make no decoding claim.
+
+## c07-block-diff
+
+Use the original files from [Block records](#block-records),
+[Layer and metadata fixtures](#layer-and-metadata-fixtures) and
+[Structural quality metrics](#structural-quality-metrics). Those sections give
+the source revisions, recipes and input hashes. Use the default operating
+point, skip grain and align output zero to zero. The rectangles below use
+luma samples. Splot block evidence supplies the native facts. The overlap
+expectations follow from the listed rectangles, independently of the matcher.
+
+| Inputs and output | Expected comparison |
+| --- | --- |
+| `syn-output-ci-2frame` and `syn-hrect`, 8-bit I420, output 0 | At coded offsets 83 and 60, one 64 × 64 leaf at (0, 0) overlaps two 64 × 32 leaves at (0, 0) and (0, 32). Qindex changes from 21 to 120. Segment 0 stays the same. Reverse the inputs to check two to one. The transform shapes differ. No coefficient pair is valid. |
+| Same pair, U plane | The separate chroma leaf overlaps both shared leaves. All 32 × 32 reference samples equal 128 on both sides. |
+| `syn-lossless-sdp` and `syn-hrect`, output 0 | The 10-bit I420 luma and chroma trees cover the same area. Each selected tree has two overlaps with the 8-bit shared tree. Compare structure only. |
+| `c03-ui-metrics-a` and `-b`, output 1 | At (0, 0), the 64 × 64 luma mode changes from D45 to Dc. Qindex stays at 0. |
+| `syn-2frame-sameref-compound`, output 1 | Change the second observed reference slot from 0 to 1 in one reply. Only the reference comparison changes. Duplicate that leaf to make its ownership ambiguous. |
+| `syn-mrl-padded`, 10-bit 4:4:4, output 0 | The 16 × 8 leaf at (32, 64) covers 16 × 3 visible samples. |
+| `syn-gdf-xtile`, output 0 | The 512 × 256 request exceeds the 64-record limit. All relations remain unknown. |
+
+For the cell tests, open the same input as two documents. Select Y at
+(64, 0) on output 0 of the 8-bit two-tile fixture. The 32 × 32 grid starts
+with −1 and −312 before and after dequantization. Select U at luma (128, 0)
+on output 1 of the [10-bit 4:2:2 fixture](../../preview/fixtures/README.md)
+`syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` (input SHA-256
+`81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad`).
+The 4 × 16 grid starts with −18 and −27072. These are the native values
+from the coefficient replay tests. Both pairs have zero changed cells.
+The tests also alter individual reply fields to isolate scan, scale,
+coverage and signed arithmetic checks. These changes do not modify media.
+
+## c08-accounting
+
+Use the project fixtures and SHA-256 values in **Layer and metadata fixtures**
+and **Block records** above. Use default layer selection and skip grain.
+The two I420 streams each have two coded frames and two outputs. Both use a
+sequence header at byte 47. Read the IVF packet lengths at offsets 32 and
+44 plus the first packet length. The 32-byte file header and two 12-byte
+packet headers total 56 bytes. Each OBU has a one-byte length prefix and a
+one-byte header. OBU sizes below include the header and exclude the prefix.
+
+| Fixture | File | Packet payloads | OBU sizes by packet | OBU payloads | Assigned / unassigned OBU bytes |
+| --- | ---: | --- | --- | ---: | --- |
+| 8-bit syn-output-ci | 118 | 50, 12 | 1, 23, 11, 11 / 1, 9 | 50 | 20 / 36 |
+| 10-bit syn-2frame-sameref-compound | 298 | 148, 94 | 1, 22, 122 / 1, 91 | 232 | 213 / 24 |
+
+Read coding leaves individually with Splot at
+`f0481eb702e8ad7ceb354927b671687b8f5d3c46`. For each leaf, request block
+entropy in pages of 53 operations. Advance by the bypass width or one for
+an adaptive read. Sum each operation once. This checks the aggregation with
+a different page size and the same decoder. The estimates exclude termination
+and non-block syntax. There is no separate byte count for those costs.
+
+| Coded offset | Coding leaves | Operations | Estimated millionths of a bit | Bypass bits |
+| ---: | --- | ---: | ---: | ---: |
+| 83 | One intra leaf in each of the luma and chroma trees | 14 | 31823100 | 16 |
+| 109 | One shared NEARMV leaf | 6 | 5728377 | 0 |
+| 70 | Three intra luma leaves at x = 0, 32, 48 and three intra chroma leaves at y = 0, 8, 16 | 820 | 898946006 | 178 |
+| 207 | Two shared leaves, NEW_NEWMV at y = 0 and Paeth at y = 16 | 627 | 656608337 | 157 |
+
+Both sequences enable adaptive MVD. Only the inter leaf at byte 207 uses it.
+The 8-bit sequence enables BAWP and CfL. Neither tool occurs in the observed
+predictions. One unavailable prediction contributes no tool denominator.
+For the synthetic continuation, charge a two-bit bypass once, reject its
+duplicate, then count the unpriced joint U/V operation at ordinal 2.
+
+For the reset test, keep the 10-bit IVF header, set the packet count to 128
+and append 64 copies of bytes 32 through 297. The resulting SHA-256 is
+`b10d25036cfdeae7fdcae32f5468fa031943d8933051e72e4c4d494df405d2a3`.
+Each of four ranges covers 16 complete sequences. The raw extended-layer
+fixture alternates sequences at offsets 14 and 2473. The bridge fixture
+has three coded identities but only two outputs. Its middle coded frame
+has no block evidence, so the aggregate has partial coverage.
+
+For the combined synthetic test, use the two coded identities of the 8-bit
+file. Supply two adjacent 4 × 4 coding leaves in a truncated frame. Only
+the leaf at x = 0 has a prediction (intra block copy). Leave the second
+frame unavailable. Feed the bypass, duplicate and joint operation above
+to the first frame. Expect partial coverage, two leaves, one known
+prediction and two operations with only one estimate. For the input
+limit test, leave 84 bytes in the aggregate replay budget. The first
+coded header starts at 83. No complete entropy page fits.
+
+## c08-query
+
+Use the I420 files, hashes, decoder and 53-operation recipe in
+**c08-accounting**. Reset the cost sum for each coding leaf. The table
+lists tile 0 in capture order. All dimensions use coded luma samples.
+The last column is the estimate in millionths of a bit for the entire leaf.
+
+| Offset | Tree | Origin | Size | Prediction | Qindex | Estimate |
+| ---: | --- | --- | --- | --- | ---: | ---: |
+| 83 | Luma | 0,0 | 64 × 64 | DC | 21 | 29210735 |
+| 83 | Chroma | 0,0 | 64 × 64 | DC | 21 | 2612365 |
+| 109 | Shared | 0,0 | 64 × 64 | NEARMV | 80 | 5728377 |
+| 70 | Luma | 0,0 | 32 × 32 | DC | 198 | 315734093 |
+| 70 | Luma | 32,0 | 16 × 32 | Paeth | 198 | 114091688 |
+| 70 | Luma | 48,0 | 16 × 32 | Paeth | 198 | 98433568 |
+| 70 | Chroma | 0,0 | 64 × 8 | DC | 198 | 228768749 |
+| 70 | Chroma | 0,8 | 64 × 8 | Paeth | 198 | 67856376 |
+| 70 | Chroma | 0,16 | 64 × 16 | Vertical | 198 | 74061532 |
+| 207 | Shared | 0,0 | 64 × 16 | NEW_NEWMV | 198 | 443821527 |
+| 207 | Shared | 0,16 | 64 × 16 | Paeth | 198 | 212786810 |
+
+For width at least 64 and cost at least 220 bits, expect two 10-bit hits.
+The first chroma leaf at 70 and the inter leaf at 207 match. Only the
+latter uses adaptive MVD. The 8-bit stream has no matches. With entropy
+disabled, the cost is unknown for five width candidates at 10 bits and
+three at 8 bits. The synthetic 16 × 8 leaf at (8, 0) in tile 1 tests
+unknown prediction and cost independently at an inclusive threshold.
+
+For the raw 10-bit extended-layer fixture above, default selection gives
+157, 231, 61, 77, 80 and 104 leaves. Zero-based matches 156 and 157
+belong to layers 3 and 7 respectively. The index retains the first
+512 locators. The count still includes all 710 leaves.
+
+The first luma and chroma leaves in both streams have recorded transform
+owners on Y and U respectively. Replay each observed transform by its full
+ID. In the extended-layer test, hits 255 and 256 are separate chroma leaves
+at (16, 24) and (24, 24) in the frame at byte 2505. Reading 37 entries at
+a time must preserve the order of the larger pages.

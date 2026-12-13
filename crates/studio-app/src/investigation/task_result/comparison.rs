@@ -19,7 +19,8 @@ use studio_domain::task::TaskReport;
 use super::{Evidence, FileError, Imported, Source};
 use crate::present::compare::{domain_lines, sample_mismatch_text};
 use crate::present::metrics::{
-    psnr_text, structural_label, structural_policy_lines, structural_text,
+    psnr_text, structural_label, structural_policy_lines, structural_text, vmaf_policy_lines,
+    vmaf_text,
 };
 
 #[cfg(test)]
@@ -161,6 +162,8 @@ fn accepts_failure(command: Command, diagnostic: MetricDiagnostic) -> bool {
         | MetricDiagnostic::MeasurementLimit
         | MetricDiagnostic::UnsupportedMeasurement
         | MetricDiagnostic::StructuralSize { .. }
+        | MetricDiagnostic::VmafSize { .. }
+        | MetricDiagnostic::VmafUnsupportedTransfer { .. }
         | MetricDiagnostic::RangeIncomplete => {
             matches!(command, Command::Measure | Command::Regress)
         }
@@ -186,6 +189,14 @@ fn describe_failure(diagnostic: MetricDiagnostic) -> String {
         MetricDiagnostic::StructuralSize { minimum } => {
             format!("The metric needs at least {minimum} × {minimum} samples in each native plane.")
         }
+        MetricDiagnostic::VmafSize { minimum } => {
+            format!("VMAF needs at least {minimum} × {minimum} visible luma samples.")
+        }
+        MetricDiagnostic::VmafUnsupportedTransfer { transfer } => {
+            format!(
+                "VMAF SDR models do not support transfer characteristic {transfer}. Studio applies no tone mapping."
+            )
+        }
         MetricDiagnostic::RangeIncomplete => {
             "The engine could not measure the requested range.".into()
         }
@@ -194,9 +205,17 @@ fn describe_failure(diagnostic: MetricDiagnostic) -> String {
         MetricDiagnostic::BaselineMetric {
             expected,
             requested,
+            expected_vmaf,
+            requested_vmaf,
         } => {
-            let expected = expected.map_or("no structural metric", structural_label);
-            let requested = requested.map_or("no structural metric", structural_label);
+            let expected = expected_vmaf
+                .map(studio_domain::compare::metrics::VmafModel::id)
+                .or_else(|| expected.map(structural_label))
+                .unwrap_or("MSE/PSNR");
+            let requested = requested_vmaf
+                .map(studio_domain::compare::metrics::VmafModel::id)
+                .or_else(|| requested.map(structural_label))
+                .unwrap_or("MSE/PSNR");
             format!(
                 "The baseline requires {expected}. The command requested {requested}. Use the same --metric option that created the baseline."
             )
@@ -283,7 +302,19 @@ fn measured(
     );
     let implementation = &measurement.identity.metric_implementation;
     let schema = measurement.identity.metric_schema;
-    let policy_details = if let Some(metric) = measurement.identity.structural {
+    let policy_details = if let Some(vmaf_req) = measurement.identity.vmaf {
+        describe_vmaf_policy(
+            &mut text,
+            implementation,
+            schema,
+            measurement.scores,
+            measurement.identity.native_domains,
+            measurement.vmaf,
+            vmaf_req,
+            measurement.identity.vmaf_runtime.as_ref(),
+            &format,
+        )
+    } else if let Some(metric) = measurement.identity.structural {
         let _ = write!(text, "\n{} aggregate", metric.name());
         if let Some(scores) = measurement.structural {
             append_structural_scores(&mut text, scores);
@@ -329,6 +360,52 @@ fn measured(
             policy_details,
         },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn describe_vmaf_policy(
+    text: &mut String,
+    implementation: &str,
+    schema: u32,
+    scores: MeasurementScores,
+    native_domains: Option<[SampleDomain; 2]>,
+    pooled: Option<studio_domain::compare::metrics::VmafPooledScores>,
+    vmaf_req: studio_domain::compare::metrics::VmafRequest,
+    vmaf_runtime: Option<&studio_domain::compare::metrics::VmafRuntimeIdentity>,
+    format: &PictureFormat,
+) -> String {
+    let _ = write!(text, "\n{} (luma Y) pooled", vmaf_req.model.name());
+    if let Some(pooled) = pooled {
+        let _ = write!(
+            text,
+            "\nMean {} · Harmonic mean {} · Min {} · Max {}",
+            vmaf_text(pooled.mean.value()),
+            vmaf_text(pooled.harmonic_mean.value()),
+            vmaf_text(pooled.min.value()),
+            vmaf_text(pooled.max.value()),
+        );
+    } else {
+        text.push_str("\nVMAF scores are unavailable.");
+    }
+    let mut details = format!("Native sample error\n{implementation} (schema {schema}).");
+    append_native_scores(&mut details, scores);
+    if let Some(domains) = native_domains {
+        details.push_str("\n\nNative sample domains");
+        for (side, domain) in ["A", "B"].into_iter().zip(&domains) {
+            let _ = write!(details, "\nSide {side}");
+            for line in domain_lines(Some(domain)) {
+                let _ = write!(details, "\n{line}");
+            }
+            if !domain.film_grain {
+                details.push_str("\nThe stream does not signal film grain.");
+            }
+        }
+    }
+    details.push_str("\n\nVMAF policy");
+    for line in vmaf_policy_lines(vmaf_req, vmaf_runtime, format) {
+        let _ = write!(details, "\n{line}");
+    }
+    details
 }
 
 fn append_native_scores(text: &mut String, scores: MeasurementScores) {
@@ -400,6 +477,7 @@ fn describe_baseline(
             squared_code_values,
         } => format!("Maximum MSE increase {squared_code_values} squared code values"),
         Threshold::MaxPsnrLoss { decibels } => format!("Maximum PSNR loss {decibels} dB"),
+        Threshold::MaxVmafLoss { points } => format!("Maximum VMAF loss {points} points"),
     };
     let title = if delivery_override {
         "Recorded baseline decision"
@@ -414,6 +492,9 @@ fn describe_baseline(
 
 pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> (String, String) {
     let mut text = String::new();
+    if let Some(vmaf) = row.vmaf {
+        let _ = write!(text, "VMAF (Y) · {}", vmaf_text(vmaf.value()));
+    }
     if let Some(scores) = row.structural {
         append_structural_scores(&mut text, scores);
     }

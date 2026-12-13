@@ -295,6 +295,12 @@ pub struct SourceFacts {
     pub frame_count: Option<u64>,
     /// Things the user must know before encoding this source.
     pub disclosures: Vec<Disclosure>,
+    /// The canonical path of the file that the probe read. The engine
+    /// resolves the path first and reads the file at the resolved path, so
+    /// every other fact here is about this file. `None` when the engine did
+    /// not resolve the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<WirePath>,
 }
 
 /// A property of a job that is true but easy to assume otherwise.

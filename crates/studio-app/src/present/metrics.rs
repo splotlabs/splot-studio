@@ -9,13 +9,14 @@ use std::fmt::Write as _;
 
 use studio_domain::compare::metrics::{
     MetricEnd, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores,
-    StructuralMetric, StructuralScore, StructuralScores, policy, scope,
+    StructuralMetric, StructuralScore, StructuralScores, VmafModel, VmafPooledScores, VmafRequest,
+    VmafRuntimeIdentity, policy, scope,
 };
 use studio_domain::compare::{ComparisonSession, DescribeInput, InputIdentity};
 
 use super::{chroma, file_name};
 use crate::compare::{Compare, Status};
-use crate::metrics::{Measurement, Metrics, Phase, SavedMetrics, TABLE_ROWS};
+use crate::metrics::{Measurement, MetricChoice, Metrics, Phase, SavedMetrics, TABLE_ROWS};
 
 /// The width of the graph in logical pixels. The path uses this scale.
 pub const GRAPH_WIDTH: f32 = 692.0;
@@ -92,8 +93,12 @@ pub struct View {
     pub partial: bool,
     /// The selected metric cannot measure this pair.
     pub refusal: String,
+    /// Actionable VMAF runtime or model availability notice when VMAF is unavailable or partial.
+    pub vmaf_status: String,
     /// The metric used by the current structural result.
     pub structural: Option<StructuralMetric>,
+    /// The VMAF model used by the current VMAF result.
+    pub vmaf: Option<VmafModel>,
     /// The user can select the pair with the lowest score of a complete measurement.
     pub can_select_lowest: bool,
     /// The aggregate of the measured rows.
@@ -168,14 +173,37 @@ pub(crate) fn structural_text(value: f64) -> String {
     format!("{value:.6}")
 }
 
+/// Formats a VMAF score for display.
+pub(crate) fn vmaf_text(value: f64) -> String {
+    format!("{value:.4}")
+}
+
+/// Short column header label for a VMAF result.
+pub(crate) const fn vmaf_label(model: VmafModel) -> &'static str {
+    match model {
+        VmafModel::VmafV061 => "VMAF 0.6.1",
+        VmafModel::VmafV061Neg => "VMAF 0.6.1 NEG",
+        VmafModel::Vmaf4kV061 => "VMAF 4K 0.6.1",
+        VmafModel::Vmaf4kV061Neg => "VMAF 4K 0.6.1 NEG",
+    }
+}
+
 pub(crate) fn aggregate(
     scores: &Scores,
     format: &PictureFormat,
     structural: Option<StructuralScores>,
+    vmaf: Option<(VmafModel, VmafPooledScores)>,
 ) -> Vec<ValueText> {
-    let line = |plane, error: &SampleError, score: Option<StructuralScore>| {
-        let structural_value =
-            score.map_or_else(String::new, |score| structural_text(score.value()));
+    let line = |plane, error: &SampleError, score: Option<StructuralScore>, is_luma: bool| {
+        let extra_value = if let Some((_, pooled)) = vmaf {
+            if is_luma {
+                vmaf_text(pooled.mean.value())
+            } else {
+                "–".to_owned()
+            }
+        } else {
+            score.map_or_else(String::new, |score| structural_text(score.value()))
+        };
         let psnr = error.psnr(format.peak());
         let mut label = format!(
             "{plane}. Mean squared error: {}. PSNR: {}.",
@@ -185,15 +213,27 @@ pub(crate) fn aggregate(
         if let Some(measure) = structural {
             let _ = write!(
                 label,
-                " {}: {structural_value}.",
+                " {}: {extra_value}.",
                 structural_label(measure.metric)
+            );
+        } else if let Some((model, pooled)) = vmaf
+            && is_luma
+        {
+            let _ = write!(
+                label,
+                " {} (luma Y) mean: {} (harmonic mean {}, min {}, max {}).",
+                model.name(),
+                vmaf_text(pooled.mean.value()),
+                vmaf_text(pooled.harmonic_mean.value()),
+                vmaf_text(pooled.min.value()),
+                vmaf_text(pooled.max.value()),
             );
         }
         ValueText {
             plane,
             mse: mse_text(error),
             psnr: psnr_text(psnr),
-            structural: structural_value,
+            structural: extra_value,
             label,
         }
     };
@@ -203,6 +243,7 @@ pub(crate) fn aggregate(
                 PLANES[plane],
                 &scores.planes[plane],
                 structural.and_then(|scores| scores.planes[plane]),
+                plane == 0,
             )
         })
         .collect();
@@ -210,11 +251,37 @@ pub(crate) fn aggregate(
         "All planes",
         &scores.all,
         structural.map(|scores| scores.all),
+        false,
     ));
     lines
 }
 
-fn frame(index: usize, row: &MetricRow, format: &PictureFormat) -> FrameText {
+fn frame(
+    index: usize,
+    row: &MetricRow,
+    format: &PictureFormat,
+    vmaf_model: Option<VmafModel>,
+) -> FrameText {
+    if let (Some(model), Some(vmaf)) = (vmaf_model, row.vmaf) {
+        let scores = Scores::of(std::slice::from_ref(row), format);
+        let y_psnr = scores.planes[0].psnr(format.peak());
+        let score = vmaf_text(vmaf.value());
+        let label = format!(
+            "Picture {} of side A and picture {} of side B. {} (luma Y): {score}. Y PSNR: {}.",
+            row.a,
+            row.b,
+            model.name(),
+            psnr_words(y_psnr),
+        );
+        return FrameText {
+            index,
+            a: row.a.to_string(),
+            b: row.b.to_string(),
+            values: [psnr_text(y_psnr), "–".to_owned(), "–".to_owned(), score],
+            mse: mse_text(&scores.all),
+            label,
+        };
+    }
     if let Some(scores) = row.structural {
         let label = structural_label(scores.metric);
         let all = structural_text(scores.all.value());
@@ -292,7 +359,15 @@ pub(crate) fn worst_row(
     rows: &[MetricRow],
     request: &MetricRequest,
 ) -> Option<usize> {
-    if request.structural.is_some() {
+    if request.vmaf.is_some() {
+        let score = |at: usize| {
+            rows[at].vmaf.map_or(
+                f64::INFINITY,
+                studio_domain::compare::metrics::VmafScore::value,
+            )
+        };
+        range.min_by(|a, b| score(*a).total_cmp(&score(*b)))
+    } else if request.structural.is_some() {
         let score = |at: usize| rows[at].structural.map_or(f64::INFINITY, |s| s.all.value());
         range.min_by(|a, b| score(*a).total_cmp(&score(*b)))
     } else {
@@ -332,43 +407,19 @@ pub fn row_at(metrics: &Metrics, share: f32) -> Option<usize> {
     )
 }
 
-#[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
-fn graph(rows: &[MetricRow], request: &MetricRequest, selected: Option<usize>) -> Graph {
-    let columns = rows.len().min(GRAPH_COLUMNS);
-    if columns == 0 {
-        return Graph::default();
-    }
-    let psnr = |row: &MetricRow| {
-        let score = Scores::of(std::slice::from_ref(row), &request.format)
-            .all
-            .psnr(request.format.peak());
-        match score {
-            Psnr::Decibels(value) => Some(value),
-            Psnr::Infinite => Some(f64::INFINITY),
-            Psnr::Unavailable => None,
-        }
-    };
-    let values: Option<Vec<f64>> = (0..columns)
-        .map(|column| {
-            let row = &rows[worst_row(column_rows(column, columns, rows.len()), rows, request)?];
-            if request.structural.is_some() {
-                row.structural.map(|scores| scores.all.value())
-            } else {
-                psnr(row)
-            }
-        })
-        .collect();
-    let Some(values) = values else {
-        return Graph::default();
-    };
-    let (low, high) = values
-        .iter()
-        .copied()
-        .filter(|value| value.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-            (low.min(value), high.max(value))
-        });
-    let (mut caption, bottom, top) = if let Some(metric) = request.structural {
+fn graph_scale(request: &MetricRequest, low: f64, high: f64) -> (String, f64, f64) {
+    if let Some(vmaf_req) = request.vmaf {
+        let bottom = low.floor().clamp(0.0, 99.0);
+        let top = high.ceil().clamp(bottom + 1.0, 100.0);
+        let name = vmaf_req.model.name();
+        (
+            format!(
+                "{name} (luma Y) for each measured pair. Bottom edge: {bottom:.2}. Top edge: {top:.2}."
+            ),
+            bottom,
+            top,
+        )
+    } else if let Some(metric) = request.structural {
         let maximum = 1.0;
         let bottom = ((low * 100.0).floor() / 100.0).min(maximum - 0.01);
         let top = ((high * 100.0).ceil() / 100.0).max(bottom + 0.01);
@@ -395,11 +446,57 @@ fn graph(rows: &[MetricRow], request: &MetricRequest, selected: Option<usize>) -
             0.0,
             1.0,
         )
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
+fn graph(rows: &[MetricRow], request: &MetricRequest, selected: Option<usize>) -> Graph {
+    let columns = rows.len().min(GRAPH_COLUMNS);
+    if columns == 0 {
+        return Graph::default();
+    }
+    let psnr = |row: &MetricRow| {
+        let score = Scores::of(std::slice::from_ref(row), &request.format)
+            .all
+            .psnr(request.format.peak());
+        match score {
+            Psnr::Decibels(value) => Some(value),
+            Psnr::Infinite => Some(f64::INFINITY),
+            Psnr::Unavailable => None,
+        }
     };
+    let values: Option<Vec<f64>> = (0..columns)
+        .map(|column| {
+            let row = &rows[worst_row(column_rows(column, columns, rows.len()), rows, request)?];
+            if request.vmaf.is_some() {
+                row.vmaf
+                    .map(studio_domain::compare::metrics::VmafScore::value)
+            } else if request.structural.is_some() {
+                row.structural.map(|scores| scores.all.value())
+            } else {
+                psnr(row)
+            }
+        })
+        .collect();
+    let Some(values) = values else {
+        return Graph::default();
+    };
+    let (low, high) = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        });
+    let (mut caption, bottom, top) = graph_scale(request, low, high);
     if columns < rows.len() {
         caption.push_str(" Each column shows the lowest value of its pairs.");
     }
-    if request.structural.is_none() && low.is_finite() && values.contains(&f64::INFINITY) {
+    if request.structural.is_none()
+        && request.vmaf.is_none()
+        && low.is_finite()
+        && values.contains(&f64::INFINITY)
+    {
         caption.push_str(" Identical pictures have an infinite PSNR. They are at the top edge.");
     }
     let mut commands = String::new();
@@ -530,11 +627,84 @@ pub(crate) fn structural_policy_lines(
     lines
 }
 
-fn policy_summary(request: &MetricRequest) -> String {
+pub(crate) fn vmaf_policy_lines(
+    req: VmafRequest,
+    runtime: Option<&VmafRuntimeIdentity>,
+    format: &PictureFormat,
+) -> Vec<String> {
+    let threads = runtime.map_or(req.threads, |rt| rt.threads);
+    let policy = req.model.policy(format, req.cpumask, threads);
+    let mut lines = vec![
+        format!("{} · {}", policy.model_name, policy.model_id),
+        format!("Model file: {}.", policy.model_file),
+        format!("Model SHA-256: {}.", policy.model_sha256),
+        format!("Viewing condition: {}.", policy.viewing_condition),
+        format!("Enhancement gain: {}.", policy.enhancement_gain),
+        format!(
+            "Score range: {} to {}. Evaluated planes: {} (luma only). Subsample: {}.",
+            policy.score_range[0], policy.score_range[1], policy.evaluated_planes, policy.subsample
+        ),
+        format!(
+            "Execution: cpumask = {}, threads = {}, GPU = {}.",
+            policy.cpumask,
+            policy.threads,
+            if policy.gpu_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ),
+        format!("Pooling: {}.", policy.pooling),
+        policy.preprocessing.to_owned(),
+        policy.hdr_policy.to_owned(),
+        policy.grain_policy.to_owned(),
+    ];
+    if let Some(rt) = runtime {
+        lines.push(format!(
+            "Runtime: libvmaf {} (source tag {}, archive SHA-256 {}, static library SHA-256 {}).",
+            rt.build.library_version,
+            rt.build.source_tag,
+            rt.build.source_archive_sha256,
+            rt.build.library_sha256,
+        ));
+    }
+    lines
+}
+
+fn policy_summary(
+    request: &MetricRequest,
+    vmaf_scores: Option<VmafPooledScores>,
+    vmaf_runtime: Option<&VmafRuntimeIdentity>,
+) -> String {
+    let format = request.format;
+    if let Some(req) = request.vmaf {
+        let sha_prefix = req.model.sha256().get(..12).unwrap_or(req.model.sha256());
+        let mut summary = format!(
+            "{} · {} × {} · {}-bit {} · luma Y · SHA-256 {sha_prefix}",
+            req.model.name(),
+            format.width,
+            format.height,
+            format.bit_depth,
+            chroma(format.chroma)
+        );
+        if let Some(rt) = vmaf_runtime {
+            let _ = write!(summary, " · libvmaf {}", rt.build.library_version);
+        }
+        if let Some(pooled) = vmaf_scores {
+            let _ = write!(
+                summary,
+                " · Mean {} · Harmonic {} · Min {} · Max {}",
+                vmaf_text(pooled.mean.value()),
+                vmaf_text(pooled.harmonic_mean.value()),
+                vmaf_text(pooled.min.value()),
+                vmaf_text(pooled.max.value()),
+            );
+        }
+        return summary;
+    }
     let metric = request
         .structural
         .map_or("MSE / PSNR", StructuralMetric::name);
-    let format = request.format;
     format!(
         "{metric} · {} × {} · {}-bit {}",
         format.width,
@@ -544,7 +714,10 @@ fn policy_summary(request: &MetricRequest) -> String {
     )
 }
 
-pub(crate) fn policy_lines(request: &MetricRequest) -> Vec<String> {
+pub(crate) fn policy_lines(
+    request: &MetricRequest,
+    vmaf_runtime: Option<&VmafRuntimeIdentity>,
+) -> Vec<String> {
     let format = &request.format;
     let policy = policy(format);
     let mut lines = vec![
@@ -556,24 +729,29 @@ pub(crate) fn policy_lines(request: &MetricRequest) -> Vec<String> {
         policy.aggregation.to_owned(),
         policy.area.to_owned(),
     ];
+    if (request.structural.is_some() || request.vmaf.is_some())
+        && let Some([a, b]) = request.native_domains
+    {
+        let range = |full_range| match full_range {
+            Some(true) => "full range",
+            Some(false) => "limited range",
+            None => "range not declared",
+        };
+        lines.push(format!(
+            "Native format: {} × {}, {}-bit, {}. Side A: {}. Side B: {}.",
+            format.width,
+            format.height,
+            format.bit_depth,
+            chroma(format.chroma),
+            range(a.full_range),
+            range(b.full_range)
+        ));
+    }
     if let Some(metric) = request.structural {
-        if let Some([a, b]) = request.native_domains {
-            let range = |full_range| match full_range {
-                Some(true) => "full range",
-                Some(false) => "limited range",
-                None => "range not declared",
-            };
-            lines.push(format!(
-                "Native format: {} × {}, {}-bit, {}. Side A: {}. Side B: {}.",
-                format.width,
-                format.height,
-                format.bit_depth,
-                chroma(format.chroma),
-                range(a.full_range),
-                range(b.full_range)
-            ));
-        }
         lines.extend(structural_policy_lines(metric, format));
+    }
+    if let Some(vmaf_req) = request.vmaf {
+        lines.extend(vmaf_policy_lines(vmaf_req, vmaf_runtime, format));
     }
     lines
 }
@@ -594,12 +772,14 @@ fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession)
         "Saved measurement. {status} Measure again to see each pair or to export a report."
     );
     view.problem = problem;
-    view.policy_summary = policy_summary(request);
-    view.policy = policy_lines(request);
+    view.policy_summary = policy_summary(request, saved.vmaf, saved.vmaf_runtime.as_ref());
+    view.policy = policy_lines(request, saved.vmaf_runtime.as_ref());
     view.structural = request.structural;
+    view.vmaf = request.vmaf.map(|req| req.model);
     if saved.measured > 0 {
         (view.scope, view.partial) = scope_text(request, saved.measured, Some(&saved.end));
-        view.aggregate = aggregate(&saved.scores(), format, saved.structural);
+        let vmaf_agg = request.vmaf.map(|req| req.model).zip(saved.vmaf);
+        view.aggregate = aggregate(&saved.scores(), format, saved.structural, vmaf_agg);
     }
     view
 }
@@ -629,11 +809,50 @@ pub fn job(measurement: &Measurement) -> (String, String, Option<f32>) {
     (name, detail, Some(share))
 }
 
+fn vmaf_capability_notice(metrics: &Metrics) -> String {
+    let Some(cap) = metrics.vmaf_capability() else {
+        return String::new();
+    };
+    if !cap.available {
+        return format!(
+            "VMAF unavailable: {}",
+            cap.unavailable_reason.as_deref().unwrap_or(
+                "runtime or pinned models missing. MSE, PSNR, SSIM and MS-SSIM remain available."
+            )
+        );
+    }
+    let missing: Vec<&str> = VmafModel::ALL
+        .iter()
+        .filter(|model| !cap.available_models.contains(model))
+        .map(|model| model.id())
+        .collect();
+    if missing.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Unavailable VMAF models (missing or failed SHA-256 verification): {}.",
+            missing.join(", ")
+        )
+    }
+}
+
+fn next_refusal(metrics: &Metrics, session: &ComparisonSession) -> Result<MetricRequest, String> {
+    if let Some(model) = metrics.vmaf()
+        && let Some(reason) = metrics.vmaf_unavailable_reason(model)
+    {
+        return Err(reason);
+    }
+    metrics
+        .request(session)
+        .map_err(|refusal| refusal.to_string())
+}
+
 /// The text of the metrics section.
 #[must_use]
 pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     let mut view = View {
         notice: metrics.notice().unwrap_or_default().to_owned(),
+        vmaf_status: vmaf_capability_notice(metrics),
         ..View::default()
     };
     let Status::Ready(session) = compare.status() else {
@@ -641,12 +860,10 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     };
     view.available = true;
     let Some(measurement) = metrics.measurement() else {
-        let next = metrics.request(session);
+        let next = next_refusal(metrics, session);
         view.can_measure = next.is_ok();
         if let Some(saved) = metrics.saved() {
-            view.refusal = next
-                .err()
-                .map_or_else(String::new, |refusal| refusal.to_string());
+            view.refusal = next.err().unwrap_or_default();
             return saved_view(view, saved, session);
         }
         match next {
@@ -664,11 +881,12 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
         return view;
     };
     let request = measurement.request();
-    if request.structural != metrics.structural() {
-        view.refusal = metrics
-            .request(session)
-            .err()
-            .map_or_else(String::new, |refusal| refusal.to_string());
+    if MetricChoice::from_request(request) != metrics.choice()
+        || metrics
+            .vmaf()
+            .is_some_and(|model| metrics.vmaf_unavailable_reason(model).is_some())
+    {
+        view.refusal = next_refusal(metrics, session).err().unwrap_or_default();
     }
     let (rows, format) = (measurement.rows(), &request.format);
     (view.status, view.problem) = status(measurement);
@@ -684,17 +902,22 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
         view.progress = rows.len() as f32 / request.coverage.pairs.max(1) as f32;
     }
     view.can_export = metrics.can_export();
-    view.policy_summary = policy_summary(request);
-    view.policy = policy_lines(request);
+    let vmaf_scores = measurement.vmaf_scores();
+    let vmaf_runtime = measurement.vmaf_runtime();
+    view.policy_summary = policy_summary(request, vmaf_scores, vmaf_runtime);
+    view.policy = policy_lines(request, vmaf_runtime);
     view.structural = request.structural;
+    view.vmaf = request.vmaf.map(|req| req.model);
     if rows.is_empty() {
         return view;
     }
     (view.scope, view.partial) = scope_text(request, rows.len() as u64, measurement.end());
+    let vmaf_agg = request.vmaf.map(|req| req.model).zip(vmaf_scores);
     view.aggregate = aggregate(
         &Scores::of(rows, format),
         format,
         measurement.structural_scores(),
+        vmaf_agg,
     );
     view.can_select_lowest = measurement.end() == Some(&MetricEnd::Complete);
     let selected = metrics.selected().filter(|at| *at < rows.len());
@@ -702,7 +925,7 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     let first = selected.unwrap_or(0) / TABLE_ROWS * TABLE_ROWS;
     let last = (first + TABLE_ROWS).min(rows.len());
     view.frames = (first..last)
-        .map(|at| frame(at, &rows[at], format))
+        .map(|at| frame(at, &rows[at], format, view.vmaf))
         .collect();
     view.page = format!("Rows {} to {last} of {}", first + 1, rows.len());
     view.earlier = first > 0;
@@ -715,7 +938,7 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
                 "Selected pair {} of {}. {}",
                 at + 1,
                 rows.len(),
-                frame(at, &rows[at], format).label
+                frame(at, &rows[at], format, view.vmaf).label
             )
         },
     );

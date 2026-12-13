@@ -142,7 +142,7 @@ fn event(rx: &Receiver<Delivery>, id: u64, timeout: Duration) -> Event {
         Delivery::Advanced(_)
         | Delivery::Related(_)
         | Delivery::JournalSaved(_)
-        | Delivery::Fingerprint(_)
+        | Delivery::Fingerprint(..)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
         | Delivery::PartialCleaned { .. }
@@ -166,7 +166,7 @@ fn expect_clean_end(rx: &Receiver<Delivery>) -> Ending {
         Delivery::Advanced(_)
         | Delivery::Related(_)
         | Delivery::JournalSaved(_)
-        | Delivery::Fingerprint(_)
+        | Delivery::Fingerprint(..)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
         | Delivery::PartialCleaned { .. }
@@ -256,7 +256,7 @@ fn settings(output: OutputKind) -> EncoderSettings {
 
 fn facts(source: &Path) -> SourceFacts {
     match probe(source) {
-        Event::Probed { facts } => facts,
+        Event::Probed { facts } => *facts,
         other => unreachable!("probe of {} failed: {other:?}", source.display()),
     }
 }
@@ -412,7 +412,7 @@ fn probe_refuses_a_file_that_is_not_video() {
     fs::write(&source, b"RIFF\0\0\0\0WAVEfmt ").unwrap_or_else(|e| unreachable!("{e}"));
     let answer = probe(&source);
     assert!(
-        matches!(&answer, Event::Failed { failure }
+        matches!(&answer, Event::Failed { failure, .. }
             if matches!(failure.code, FailureCode::InvalidSource | FailureCode::UnsupportedSource)),
         "{answer:?}"
     );
@@ -586,7 +586,7 @@ fn shutdown_mid_job_stops_and_reaps_the_worker() {
                 Delivery::Advanced(_)
                 | Delivery::Related(_)
                 | Delivery::JournalSaved(_)
-                | Delivery::Fingerprint(_)
+                | Delivery::Fingerprint(..)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
                 | Delivery::PartialCleaned { .. }
@@ -633,7 +633,7 @@ fn a_killed_worker_ends_without_a_terminal_event() {
                 Delivery::Advanced(_)
                 | Delivery::Related(_)
                 | Delivery::JournalSaved(_)
-                | Delivery::Fingerprint(_)
+                | Delivery::Fingerprint(..)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
                 | Delivery::PartialCleaned { .. }
@@ -780,7 +780,7 @@ fn inspect_documents_end_with_their_process() {
     assert!(first.send(1, open).is_ok());
     let opened = event(&rx, 1, ANSWER_TIMEOUT);
     assert!(
-        matches!(opened, Event::AnalysisOpened { document: 1, ref summary } if summary.framing == Framing::AnnexB && summary.obus == 1),
+        matches!(opened, Event::AnalysisOpened { document: 1, ref summary, .. } if summary.framing == Framing::AnnexB && summary.obus == 1),
         "{opened:?}"
     );
     first.kill();

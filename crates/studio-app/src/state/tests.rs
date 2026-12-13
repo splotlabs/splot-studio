@@ -54,6 +54,7 @@ fn track(stream: u32, attached_picture: bool) -> VideoTrack {
 
 fn facts(frame_count: Option<u64>) -> SourceFacts {
     SourceFacts {
+        file: None,
         reader: SourceReader::Y4m,
         fingerprint: PRINT,
         video_stream: 0,
@@ -103,6 +104,7 @@ fn capabilities(media_tool: bool) -> Capabilities {
         analysis_framings: Vec::new(),
         analysis_evidence: None,
         options: None,
+        vmaf: None,
     }
 }
 
@@ -211,6 +213,7 @@ impl App {
         self.event(
             id,
             Event::Failed {
+                file: None,
                 failure: Failure {
                     code,
                     message: "it went wrong".into(),
@@ -434,6 +437,7 @@ fn encode_needs_a_probe_a_free_destination_and_engine_support() {
         analysis_framings: Vec::new(),
         analysis_evidence: None,
         options: None,
+        vmaf: None,
     };
     app.apply(Intent::EngineAnswered(Ok(ivf_only)));
     app.apply(Intent::OutputSelected(1));

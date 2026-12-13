@@ -258,6 +258,17 @@ pub enum PictureTarget {
     },
 }
 
+impl PictureTarget {
+    /// The file that the picture is read from, to change.
+    pub const fn path_mut(&mut self) -> &mut WirePath {
+        match self {
+            Self::Source { source } => &mut source.path,
+            Self::Reference { reference, .. } => &mut reference.path,
+            Self::Document { path, .. } | Self::Result { path, .. } => path,
+        }
+    }
+}
+
 /// Which frame to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

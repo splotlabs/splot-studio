@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::baseline::{Baseline, ComparisonIdentity, Measurement, MeasurementEnd, Regression};
-use super::metrics::{Coverage, MetricRow, Scope, StructuralMetric};
+use super::metrics::{Coverage, MetricRow, Scope, StructuralMetric, VmafModel};
 use super::{Compatibility, SampleDomain, Side};
 use crate::analysis::AnalysisFailure;
 use crate::task::TaskStatus;
@@ -51,18 +51,34 @@ pub enum MetricDiagnostic {
         /// The smallest width and height in samples.
         minimum: u32,
     },
+    /// The visible luma plane is too small for VMAF.
+    VmafSize {
+        /// The smallest visible luma width and height in samples.
+        minimum: u32,
+    },
+    /// The declared transfer characteristic is HDR or outside SDR VMAF support.
+    VmafUnsupportedTransfer {
+        /// The unsupported H.273 transfer code.
+        transfer: u8,
+    },
     /// The requested range extends past the alignment or contains no matched pair.
     RangeIncomplete,
     /// The file does not exist.
     MissingBaseline,
     /// The file cannot be read or does not conform to the baseline schema.
     InvalidBaseline,
-    /// The requested structural metric differs from the baseline.
+    /// The requested metric differs from the baseline.
     BaselineMetric {
         /// The structural metric in the baseline, if any.
         expected: Option<StructuralMetric>,
         /// The structural metric in the request, if any.
         requested: Option<StructuralMetric>,
+        /// The VMAF model in the baseline, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_vmaf: Option<VmafModel>,
+        /// The VMAF model in the request, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        requested_vmaf: Option<VmafModel>,
     },
     /// The measurement cannot create a baseline under the chosen policy.
     BaselineCoverage,
@@ -159,7 +175,9 @@ impl MetricResult {
                 | MetricDiagnostic::BaselineCoverage => TaskStatus::Partial,
                 MetricDiagnostic::BaselineExpectation => TaskStatus::UsageError,
                 MetricDiagnostic::UnsupportedMeasurement
-                | MetricDiagnostic::StructuralSize { .. } => TaskStatus::Unsupported,
+                | MetricDiagnostic::StructuralSize { .. }
+                | MetricDiagnostic::VmafSize { .. }
+                | MetricDiagnostic::VmafUnsupportedTransfer { .. } => TaskStatus::Unsupported,
                 MetricDiagnostic::MissingBaseline => TaskStatus::MissingBaseline,
                 MetricDiagnostic::Cancelled => TaskStatus::Cancelled,
                 MetricDiagnostic::InvalidBaseline

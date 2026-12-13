@@ -265,7 +265,7 @@ impl Activity {
                 self.phase = Phase::Cancelled;
                 Step::phase(Effect::CloseInput)
             }
-            Event::Failed { failure } => {
+            Event::Failed { failure, .. } => {
                 self.phase = Phase::Failed(failure);
                 Step::phase(Effect::CloseInput)
             }
@@ -293,6 +293,8 @@ impl Activity {
             | Event::PictureSample { .. }
             | Event::ComparePictures { .. }
             | Event::CompareSample { .. }
+            | Event::ComparePlaybackStatus { .. }
+            | Event::ComparePlaybackEnded { .. }
             | Event::PlaybackEnded { .. }
             | Event::AnalysisOpened { .. }
             | Event::AnalysisChanged { .. }
@@ -331,6 +333,11 @@ impl Activity {
             | Event::CompareDescribed { .. }
             | Event::CompareProgress { .. }
             | Event::CompareFailed { .. }
+            | Event::StatisticsPage { .. }
+            | Event::StatisticsProgress { .. }
+            | Event::StatisticsReady { .. }
+            | Event::HeadersCompared { .. }
+            | Event::HeaderComparisonFailed { .. }
             | Event::CompareScanProgress { .. }
             | Event::CompareScanned { .. }
             | Event::CompareMetricRows { .. }
@@ -479,6 +486,7 @@ mod tests {
 
     fn failed() -> Input {
         Input::Event(Event::Failed {
+            file: None,
             failure: Failure {
                 code: FailureCode::Output,
                 message: "disk full".into(),

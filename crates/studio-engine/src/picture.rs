@@ -79,6 +79,20 @@ impl<'a> Plane<'a> {
         (self.width, self.height)
     }
 
+    /// Returns the visible samples of row `y` (`0..height`), respecting crop offset and stride.
+    #[must_use]
+    pub fn row(&self, y: usize) -> Option<Samples<'a>> {
+        if y >= self.height {
+            return None;
+        }
+        let start = self.offset.checked_add(y.checked_mul(self.stride)?)?;
+        let end = start.checked_add(self.width)?;
+        match self.samples {
+            Samples::Narrow(samples) => samples.get(start..end).map(Samples::Narrow),
+            Samples::Wide(samples) => samples.get(start..end).map(Samples::Wide),
+        }
+    }
+
     /// Reads one sample at a visible coordinate.
     #[must_use]
     pub fn sample(&self, x: u32, y: u32) -> Option<u16> {

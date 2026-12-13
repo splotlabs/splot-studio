@@ -58,6 +58,13 @@ fn read_only(field: &OptionDescription) -> Option<&'static str> {
         OptionClass::Setting if field.key == "preset" => {
             Some("Select the preset in Simple settings.")
         }
+        // Verification expects one picture of the configured size per frame.
+        OptionClass::Setting if matches!(field.key, "resize_schedule" | "bridge_frames") => {
+            Some("Studio cannot verify streams that change the picture size between frames yet.")
+        }
+        OptionClass::Setting if field.key == "embedded_layers" => {
+            Some("Studio cannot verify streams with more than one embedded layer yet.")
+        }
         OptionClass::Setting | OptionClass::Mixed => None,
     }
 }

@@ -95,6 +95,29 @@ jobs:
         shell: msys2 {0}
         run: native/ffmpeg/build.sh ${{ matrix.name }}
 
+      - name: Cache the VMAF build
+        id: vmaf-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: native/vmaf/out/${{ matrix.name }}
+          key: vmaf-${{ matrix.name }}-${{ matrix.runner }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh', 'native/vmaf/msvc/*', '.github/scripts/build-vmaf.cmd') }}
+
+      - name: Build static libvmaf from source (Linux, macOS)
+        if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: native/vmaf/build.sh ${{ matrix.name }}
+
+      - name: Build static libvmaf from source (Windows)
+        if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: cmd
+        run: call .github\scripts\build-vmaf.cmd
+
+      - name: Cache the public Windows installer for the upgrade test
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/studio-v0.2.0
+          key: studio-windows-public-v0.2.0-afc327784e650e5e
+
       - name: Test native installed updates
         shell: bash
         run: |

@@ -4,6 +4,7 @@
 //! The request queue of the preview process: what is sent next, and which
 //! answers are kept.
 
+use studio_domain::job::WirePath;
 use studio_domain::preview::{
     PictureBox, PictureFailure, PictureFrame, PictureOptions, PictureTarget, PictureView,
 };
@@ -149,16 +150,19 @@ impl Preview {
         }
     }
 
-    /// The preview process could not produce a requested picture.
+    /// The preview process could not produce a requested picture. `file`
+    /// is the canonical path of the file that changed, when the engine
+    /// resolved it.
     pub fn unavailable(
         &mut self,
         generation: u64,
         code: PictureFailure,
         message: &str,
+        file: Option<WirePath>,
     ) -> Vec<Effect> {
         if code == PictureFailure::SourceChanged {
             self.changed_file = self.target_of(generation).and_then(|target| match target {
-                PictureTarget::Document { path, .. } => Some(path),
+                PictureTarget::Document { document, path, .. } => Some((document, path, file)),
                 _ => None,
             });
         }

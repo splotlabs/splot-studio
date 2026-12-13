@@ -36,6 +36,10 @@ pub(super) fn open(rig: &mut Rig, scratch: &Scratch, name: &str, bytes: &[u8]) {
     while rig.session.analysis().shown().is_some() {
         rig.session.analysis_input(Input::Close);
     }
+    append(rig, scratch, name, bytes);
+}
+
+pub(super) fn append(rig: &mut Rig, scratch: &Scratch, name: &str, bytes: &[u8]) {
     let path = scratch.0.join(name);
     fs::write(&path, bytes).unwrap_or_else(|error| unreachable!("{error}"));
     rig.session.analysis_input(Input::Open(vec![path]));

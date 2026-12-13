@@ -9,6 +9,9 @@ on:
       - "**/Cargo.toml"
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
+      - "native/vmaf/**"
+      - ".github/scripts/build-vmaf.cmd"
+      - "xtask/**"
       - ".github/workflows/pr-package-checks.yml"
 
 permissions:
@@ -19,6 +22,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-vmaf:
+    name: Windows libvmaf build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build both MSVC runtime variants without a cache
+        shell: cmd
+        run: call .github\scripts\build-vmaf.cmd
+
   smoke:
     name: Linux package smoke test
     runs-on: ubuntu-24.04
@@ -39,6 +54,14 @@ jobs:
           key: ffmpeg-linux-x86_64-ubuntu-24.04-${{ hashFiles('native/ffmpeg/versions.env', 'native/ffmpeg/build.sh') }}
       - if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: native/ffmpeg/build.sh linux-x86_64
+      - name: Cache the VMAF build
+        id: vmaf
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: native/vmaf/out/linux-x86_64
+          key: vmaf-linux-x86_64-ubuntu-24.04-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh') }}
+      - if: steps.vmaf.outputs.cache-hit != 'true'
+        run: native/vmaf/build.sh linux-x86_64
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:

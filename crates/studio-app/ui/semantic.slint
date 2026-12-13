@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+import { ComboBox, TextEdit } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, Label, PanelCard } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+export enum SemanticAction {
+    sequence, coded, showing, blocks, transforms, block-point, transform-point,
+    previous, next, cells, locate, syntax-a, syntax-b, picture-a, picture-b, stop,
+}
+
+export struct SemanticView {
+    streams: bool, available: bool, running: bool, matched: bool,
+    notice: string, context: string, title: string, detail: string,
+    previous: bool, next: bool, locate: bool, cells: bool,
+    has-a: bool, has-b: bool,
+    region-x: float, region-y: float, region-width: float, region-height: float,
+}
+
+export global Semantic {
+    in property <SemanticView> view;
+    in-out property <int> scope-index;
+    in-out property <bool> single;
+    callback request(SemanticAction);
+}
+
+component Destination inherits HorizontalLayout {
+    in property <string> side;
+    in property <bool> other;
+    in property <bool> available;
+    spacing: Tokens.space-2;
+    horizontal-stretch: 0;
+    ActionButton {
+        text: "Syntax " + root.side;
+        description: "Open the field byte or its OBU header in Analyze.";
+        enabled: root.available;
+        clicked => { Semantic.request(root.other ? SemanticAction.syntax-b : SemanticAction.syntax-a); }
+    }
+    ActionButton {
+        text: "Picture " + root.side;
+        description: "Open the output picture of this side in Analyze.";
+        enabled: root.available;
+        clicked => { Semantic.request(root.other ? SemanticAction.picture-b : SemanticAction.picture-a); }
+    }
+}
+
+export component SemanticPanel inherits PanelCard {
+    accessible-role: groupbox;
+    accessible-label: "AV2 evidence";
+    private property <bool> regional: scope.current-index >= 3;
+    private property <bool> running: Semantic.view.running;
+    VerticalLayout {
+        padding: Tokens.space-3;
+        spacing: Tokens.space-2;
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+            Label {
+                text: "AV2 evidence";
+                vertical-alignment: center;
+            }
+            scope := ComboBox {
+                width: 184px;
+                current-index <=> Semantic.scope-index;
+                accessible-label: "Evidence to compare";
+                model: ["Sequence header", "Coded header", "Showing header", "Blocks", "Transforms"];
+                enabled: !root.running;
+            }
+            point := CheckField {
+                text: "Sample only";
+                checked <=> Semantic.single;
+                visible: root.regional;
+                enabled: !root.running;
+                description: "Restrict the region to the selected picture sample.";
+            }
+            ActionButton {
+                text: root.running ? "Stop" : "Inspect";
+                enabled: root.running || (Semantic.view.available && (!root.regional || Semantic.view.matched));
+                description: root.running ? "Stop reading both streams." : "Check both AV2 streams at this output.";
+                clicked => {
+                    Semantic.request(root.running ? SemanticAction.stop
+                        : scope.current-index == 0 ? SemanticAction.sequence
+                        : scope.current-index == 1 ? SemanticAction.coded
+                        : scope.current-index == 2 ? SemanticAction.showing
+                        : scope.current-index == 3 ? (point.checked ? SemanticAction.block-point : SemanticAction.blocks)
+                        : point.checked ? SemanticAction.transform-point : SemanticAction.transforms);
+                }
+            }
+        }
+        if root.regional: Caption {
+            text: !Semantic.view.matched ? "Select a matched output to compare regions."
+                : "Pick a sample in the picture. Inspection starts there or at (0, 0) and covers up to 64 × 64 luma samples.";
+            wrap: word-wrap;
+        }
+        if Semantic.view.notice != "": Caption {
+            text: Semantic.view.notice;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+        if Semantic.view.context != "": VerticalLayout {
+            spacing: Tokens.space-2;
+            Caption { text: Semantic.view.context; wrap: word-wrap; accessible-role: text; }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Label {
+                    text: Semantic.view.title;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-live-region: polite;
+                }
+                ActionButton {
+                    text: "Previous";
+                    description: "Select the previous field or region.";
+                    enabled: Semantic.view.previous;
+                    clicked => { Semantic.request(SemanticAction.previous); }
+                }
+                ActionButton {
+                    text: "Next";
+                    description: "Select the next field or region.";
+                    enabled: Semantic.view.next;
+                    clicked => { Semantic.request(SemanticAction.next); }
+                }
+            }
+            TextEdit {
+                height: 142px;
+                read-only: true;
+                wrap: word-wrap;
+                text: Semantic.view.detail;
+                accessible-label: "Observed values and coverage for A and B";
+            }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: start;
+                Destination { side: "A"; available: Semantic.view.has-a; }
+                Destination { side: "B"; other: true; available: Semantic.view.has-b; }
+                if Semantic.view.locate: ActionButton {
+                    text: "Locate";
+                    description: "Show the region outline and select its first sample.";
+                    clicked => { Semantic.request(SemanticAction.locate); }
+                }
+                if Semantic.view.cells: ActionButton {
+                    text: "Cells";
+                    description: "Read this pair of coefficient grids and compare compatible cells.";
+                    clicked => { Semantic.request(SemanticAction.cells); }
+                }
+            }
+        }
+    }
+}

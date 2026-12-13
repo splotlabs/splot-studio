@@ -58,6 +58,7 @@ mod metrics;
 mod preflight;
 mod record;
 mod related;
+pub(crate) mod semantic;
 mod trace;
 
 pub use experiment::{Input as ExperimentInput, Plan as ExperimentPlan};
@@ -92,6 +93,8 @@ pub enum Route {
     Metrics(u64),
     /// The process that scans a comparison for its first difference.
     Difference(u64),
+    /// A semantic query on the selected comparison row.
+    Semantic(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
     /// The process that checks a decision trace, by spawn number.
@@ -289,6 +292,9 @@ pub struct Session {
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
     metrics_workers_started: u64,
+    semantic: semantic::Inspector,
+    semantic_worker: Option<(u64, Worker)>,
+    semantic_generation: u64,
     difference: difference::Difference,
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
@@ -400,6 +406,9 @@ impl Session {
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
+            semantic: semantic::Inspector::default(),
+            semantic_worker: None,
+            semantic_generation: 0,
             difference: difference::Difference::default(),
             difference_worker: None,
             difference_workers_started: 0,
@@ -560,6 +569,11 @@ impl Session {
                 capabilities,
             } => {
                 self.engine_version = Some(engine.version.clone());
+                let vmaf_cap = capabilities.vmaf.as_deref().cloned();
+                self.metrics.set_vmaf_capability(vmaf_cap.clone());
+                if let Some(measuring) = &mut self.lab.measuring {
+                    measuring.metrics.set_vmaf_capability(vmaf_cap);
+                }
                 Ok(capabilities.clone())
             }
             EngineStatus::NotFound(path) => Err(format!(
@@ -572,6 +586,8 @@ impl Session {
             EngineStatus::Failed(why) => Err(format!("The encoding engine did not start: {why}.")),
         };
         let mut outcome = self.dispatch(Intent::EngineAnswered(answer), now);
+        outcome.compare |= self.metrics.take_dirty();
+        outcome.experiment = true;
         outcome.ui.insert(0, UiEffect::Engine(status));
         outcome
     }
@@ -1177,7 +1193,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1282,6 +1298,7 @@ impl Session {
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
+            Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
@@ -1306,7 +1323,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1321,8 +1338,8 @@ impl Session {
                 return nothing;
             }
             Delivery::Event(e) => match e.body {
-                Event::Probed { facts } => Ok(facts),
-                Event::Failed { failure } => Err(ProbeFailure::from(failure)),
+                Event::Probed { facts } => Ok(*facts),
+                Event::Failed { failure, .. } => Err(ProbeFailure::from(failure)),
                 Event::Error { message, .. } => Err(ProbeFailure::other(format!(
                     "The engine refused: {message}"
                 ))),
@@ -1349,20 +1366,27 @@ impl Session {
     fn deliver_job(&mut self, id: u64, delivery: Delivery, now: Instant) -> Outcome {
         let nothing = Outcome::nothing();
         // A job that found its source changed may be about the experiment source.
-        if matches!(&delivery, Delivery::Event(Envelope {
-            body: Event::Failed { failure }, ..
-        }) if failure.code == FailureCode::SourceChanged)
+        if let Delivery::Event(Envelope {
+            body: Event::Failed { failure, file },
+            ..
+        }) = &delivery
+            && failure.code == FailureCode::SourceChanged
         {
             self.check_experiment_source();
-            // The engine found that the source is not the file of the job.
+            // The engine found that the source is not the file of the job:
+            // the file that the probe of the source read.
             let source = self
                 .state
                 .items()
                 .iter()
                 .find(|item| item.attempt().is_some_and(|attempt| attempt.request == id))
-                .map(|item| WirePath::from_path(item.source()));
-            if let Some(source) = source {
-                self.changed_files.observe(&source);
+                .map(|item| {
+                    let probed = item.facts().and_then(|facts| facts.file.clone());
+                    (WirePath::from_path(item.source()), probed)
+                });
+            if let Some((source, probed)) = source {
+                self.changed_files
+                    .observe(&source, file.as_ref(), probed.as_ref(), 0);
             }
         }
         let reaped = matches!(delivery, Delivery::Ended(_))
@@ -1381,7 +1405,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1454,7 +1478,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1491,7 +1515,9 @@ impl Session {
                     generation,
                     code,
                     message,
-                } => self.preview.unavailable(generation, code, &message),
+                    file,
+                    ..
+                } => self.preview.unavailable(generation, code, &message, file),
                 Event::PlaybackEnded { generation, frame } => {
                     self.preview.playback_ended(generation, frame)
                 }
@@ -1527,8 +1553,8 @@ impl Session {
     fn preview_answer(&mut self, effects: Vec<preview::Effect>) -> Outcome {
         self.send_preview(effects);
         let mut outcome = self.preview_outcome();
-        if let Some(path) = self.preview.take_changed_file() {
-            outcome.merge(self.file_changed(&path));
+        if let Some((document, path, file)) = self.preview.take_changed_file() {
+            outcome.merge(self.file_changed(document, &path, file.as_ref()));
         }
         outcome
     }
@@ -1801,6 +1827,7 @@ impl Session {
             || self.compare_worker.is_some()
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
+            || self.semantic_worker().is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -1839,6 +1866,7 @@ impl Session {
             self.trace_worker.as_mut(),
             self.batch_worker.as_mut(),
             self.metrics_worker.as_mut(),
+            self.semantic_worker.as_mut(),
         ]
         .into_iter()
         .flatten()
@@ -1911,6 +1939,7 @@ impl Session {
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
             self.metrics_worker.take().map(|(_, w)| w),
+            self.semantic_worker.take().map(|(_, w)| w),
             self.difference_worker.take().map(|(_, w)| w),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),

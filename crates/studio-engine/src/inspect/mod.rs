@@ -20,11 +20,13 @@ mod batch;
 pub(crate) mod blocks;
 pub(crate) mod compare;
 pub mod document;
+mod headers;
 mod identity;
 mod layers;
 mod metrics;
 mod references;
 pub(crate) mod report;
+mod statistics;
 mod syntax;
 mod trace;
 pub(crate) mod validation;
@@ -46,7 +48,7 @@ use studio_domain::analysis::{
 use studio_domain::blocks::{BlockEvidence, BlockQuery};
 use studio_domain::compare::DescribeInput;
 use studio_domain::identity::IdentityKind;
-use studio_domain::job::WirePath;
+use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
@@ -62,9 +64,9 @@ use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, Validatio
 
 use self::document::{Document, OpeningDocument, Refusal};
 use crate::job::{JOB_STACK_BYTES, Stop};
-use crate::output;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
+use crate::{output, source};
 
 /// Documents open at once; another open is refused until one is closed.
 pub const MAX_DOCUMENTS: usize = 4;
@@ -138,6 +140,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Headers(Box<studio_domain::compare::headers::HeaderQuery>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
     TraceRead(TraceQuery),
@@ -148,6 +151,11 @@ enum Request {
 /// Reads the selected document on the work thread.
 #[derive(Debug, Clone, Copy)]
 enum Query {
+    Hits {
+        job: u64,
+        first: u64,
+        count: u32,
+    },
     Page {
         filter: RowFilter,
         first: u64,
@@ -208,6 +216,7 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 
 #[derive(Debug)]
 enum EvidenceRequest {
+    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
     Validate(ValidationSettings),
@@ -224,6 +233,7 @@ enum EvidenceRequest {
 impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
+            Self::Statistics(_) => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -246,6 +256,7 @@ impl EvidenceRequest {
 
     fn prepare(self, doc: &mut Document, id: u64) -> Result<EvidenceTask, Refusal> {
         Ok(match self {
+            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
             }
@@ -292,6 +303,7 @@ impl EvidenceRequest {
 }
 
 enum EvidenceTask {
+    Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
     References {
@@ -314,9 +326,10 @@ enum EvidenceTask {
 }
 
 impl EvidenceTask {
-    fn run(self, cancellation: Cancellation) -> EvidenceResult {
+    fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
+            Self::Statistics(task) => EvidenceResult::Statistics(task.run(&cancellation, progress)),
             Self::Validate(mut file, settings) => EvidenceResult::Validation(Box::new(
                 validation::validate(&mut file, &settings, cancelled),
             )),
@@ -350,6 +363,7 @@ impl EvidenceTask {
 
 #[derive(Debug)]
 enum EvidenceResult {
+    Statistics(statistics::Outcome),
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
     Layers(Box<Result<layers::Report, Refusal>>),
@@ -359,8 +373,14 @@ enum EvidenceResult {
 }
 
 impl EvidenceResult {
-    fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
-        match self {
+    fn finish(
+        self,
+        doc: &mut Document,
+        document: u64,
+        id: u64,
+    ) -> Result<(Event, Option<statistics::Index>), Refusal> {
+        let event = match self {
+            Self::Statistics(outcome) => return outcome.finish(doc, id),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -407,7 +427,8 @@ impl EvidenceResult {
                     "The evidence thread stopped.",
                 ))
             }
-        }
+        }?;
+        Ok((event, None))
     }
 }
 
@@ -434,6 +455,8 @@ enum Pending {
     BatchValidation(u64),
     Metrics(u64),
     CompareScan(u64),
+    Headers(u64),
+    Statistics { document: u64, job: u64 },
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -444,7 +467,8 @@ enum Pending {
 impl Pending {
     fn belongs_to(self, member: u64) -> bool {
         match self {
-            Self::Validation { document, .. }
+            Self::Statistics { document, .. }
+            | Self::Validation { document, .. }
             | Self::Identity { document, .. }
             | Self::Layers { document, .. }
             | Self::References { document, .. }
@@ -459,6 +483,7 @@ impl Pending {
 struct Ledger {
     /// The newest document id an open was queued for.
     newest: u64,
+    newest_statistics: Option<u64>,
     /// At most the queued requests and active scans and evidence pass.
     pending: Vec<(Pending, Arc<AtomicBool>)>,
     /// The temporary report file that the work thread announced and the
@@ -639,15 +664,40 @@ impl<W: Write> Shared<W> {
     }
 }
 
-fn failed(document: u64, refusal: Refusal) -> Event {
+/// The failure of a request on `document`. `file` is the canonical path
+/// of the file that an open read, as [`source::resolve`] gives it, and
+/// `None` for every other request. Another file than the expected file is
+/// also at that path.
+fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     match refusal.found {
-        Some(found) => Event::AnalysisChanged { document, found },
+        Some(found) => Event::AnalysisChanged {
+            document,
+            found,
+            file,
+        },
         None => Event::AnalysisFailed {
             document,
             code: refusal.code,
             message: refusal.message,
+            file,
         },
     }
+}
+
+/// The refusal of an open whose path names another file at its end. `now`
+/// is the key of the file at the path then. That file is not the file that
+/// the open read, so the answer is [`Event::AnalysisChanged`] with it: it is
+/// no change of the bytes of a file. The fingerprint is read through `now`,
+/// not through the path, so both describe one file even if the path moves
+/// again. A path that names no file is a change.
+fn retargeted(now: Option<&WirePath>) -> Refusal {
+    let mut refusal = Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED);
+    refusal.found = now
+        .and_then(|key| key.to_path_buf().ok())
+        .and_then(|path| std::fs::metadata(path).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| SourceFingerprint::of(&metadata));
+    refusal
 }
 
 fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
@@ -714,6 +764,8 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::StatisticsCancel { document, job } => Pending::Statistics { document, job },
+        Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
     })
@@ -819,7 +871,7 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         Command::TraceRead { query } => {
             queue_trace(shared, requests, id, Request::TraceRead(query));
         }
-        command => queue_query(shared, requests, id, &command),
+        command => queue_query(shared, requests, id, command),
     }
 }
 
@@ -838,6 +890,12 @@ fn queue_trace<W: Write>(
     }
 }
 
+/// Reports VMAF runtime and verified local model availability.
+#[must_use]
+pub fn vmaf_capability() -> studio_domain::compare::metrics::VmafCapability {
+    metrics::vmaf::capability()
+}
+
 fn analysis_hello() -> Event {
     Event::Hello {
         engine: build_identity(),
@@ -852,17 +910,64 @@ fn analysis_hello() -> Event {
     }
 }
 
+fn queue_comparison<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+    operation: Option<Pending>,
+) {
+    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let queued = (id, 0, request);
+    if let Some(operation) = operation {
+        let mut ledger = shared.ledger();
+        if ledger.contains(operation) {
+            drop(ledger);
+            shared.send(
+                id,
+                refusal(
+                    ErrorCode::WrongState,
+                    "This comparison operation is already pending.",
+                ),
+            );
+        } else if requests.try_send(queued).is_ok() {
+            ledger.queue(operation);
+        } else {
+            drop(ledger);
+            shared.send(id, busy());
+        }
+    } else if requests.try_send(queued).is_err() {
+        shared.send(id, busy());
+    }
+}
+
 fn queue_query<W: Write>(
     shared: &Shared<W>,
     requests: &SyncSender<Queued>,
     id: u64,
-    command: &Command,
+    command: Command,
 ) {
-    if let Some(request) = batch::Request::from_command(command) {
+    if let Command::Statistics { query } = command {
+        queue_evidence(
+            shared,
+            requests,
+            id,
+            query.key.document,
+            EvidenceRequest::Statistics(query),
+        );
+    } else if let Command::CompareHeaders { query } = command {
+        queue_comparison(
+            shared,
+            requests,
+            id,
+            Request::Headers(query),
+            Some(Pending::Headers(id)),
+        );
+    } else if let Some(request) = batch::Request::from_command(&command) {
         batch::queue(shared, requests, id, request);
-    } else if let Some(request) = metrics::Request::from_command(command) {
+    } else if let Some(request) = metrics::Request::from_command(&command) {
         metrics::queue(shared, requests, id, request);
-    } else if let Some((document, request)) = queued_request(command) {
+    } else if let Some((document, request)) = queued_request(&command) {
         if requests.try_send((id, document, request)).is_err() {
             busy(shared, id, document);
         }
@@ -879,6 +984,15 @@ fn queue_query<W: Write>(
 
 fn queued_request(command: &Command) -> Option<(u64, Request)> {
     Some(match *command {
+        Command::StatisticsPage {
+            document,
+            job,
+            first,
+            count,
+        } => (
+            document,
+            Request::Inspect(Query::Hits { job, first, count }),
+        ),
         Command::AnalysisPage {
             document,
             filter,
@@ -1016,6 +1130,7 @@ fn queue_open<W: Write>(
             failed(
                 document,
                 Refusal::new(AnalysisFailure::InvalidRequest, message),
+                None,
             ),
         );
         return;
@@ -1048,22 +1163,31 @@ fn queue_evidence<W: Write>(
 ) {
     let operation = request.pending(document, id);
     let mut ledger = shared.ledger();
-    if ledger.contains(operation) {
+    let statistics = matches!(operation, Pending::Statistics { .. });
+    if ledger.contains(operation)
+        || (statistics && ledger.newest_statistics.is_some_and(|last| id <= last))
+    {
         drop(ledger);
+        let message = if statistics {
+            "Use a statistics request ID greater than the last one."
+        } else {
+            "This request ID is already pending."
+        };
         shared.send(
             id,
             failed(
                 document,
-                Refusal::new(
-                    AnalysisFailure::InvalidRequest,
-                    "This request ID is already pending.",
-                ),
+                Refusal::new(AnalysisFailure::InvalidRequest, message),
+                None,
             ),
         );
     } else if requests
         .try_send((id, document, Request::Evidence(request)))
         .is_ok()
     {
+        if statistics {
+            ledger.newest_statistics = Some(id);
+        }
         ledger.queue(operation);
     } else {
         drop(ledger);
@@ -1079,6 +1203,7 @@ fn busy<W: Write>(shared: &Shared<W>, id: u64, document: u64) {
         failed(
             document,
             Refusal::new(AnalysisFailure::LimitReached, message),
+            None,
         ),
     );
 }
@@ -1091,6 +1216,10 @@ struct Scan {
     request: u64,
     document: u64,
     reported: Instant,
+    /// The path that the app asked to open.
+    asked: WirePath,
+    /// The canonical path of the file that the open reads.
+    file: Option<WirePath>,
 }
 
 fn work<'scope, W: Write + Send>(
@@ -1176,6 +1305,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.batch.work(shared, id, request);
                 return;
             }
+            Request::Headers(query) => {
+                self.compare_headers(id, &query);
+                return;
+            }
             Request::Metrics(request) => {
                 self.metrics.work(shared, id, request);
                 return;
@@ -1208,7 +1341,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 let operation = request.pending(document, id);
                 if let Err(error) = self.begin_evidence(id, document, request) {
                     let answer = self.fail_document(document, error);
-                    settle_evidence(shared, id, operation, answer);
+                    settle_evidence(shared, id, operation, answer, None);
                 }
                 return;
             }
@@ -1236,7 +1369,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     );
                     Event::AnalysisClosed { document }
                 } else {
-                    failed(document, unknown_document(document))
+                    failed(document, unknown_document(document), None)
                 }
             }
             Request::Inspect(query) => {
@@ -1261,6 +1394,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
     ) {
         let shared = self.shared;
         let cancelled = move || shared.cancelled(Pending::Open(document));
+        let asked = source.clone();
+        let mut source = source.clone();
+        let file = source::resolve(&mut source);
+        let source = &source;
         let opened = if cancelled() {
             Err(cancelled_open())
         } else if self.documents.len() >= MAX_DOCUMENTS {
@@ -1270,23 +1407,46 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         } else {
             Document::open_complete(source, expected, cancelled)
         };
+        let (opened, file) = match opened {
+            // A progressive open checks the path at the end of its scan.
+            Ok(doc) if doc.summary().outcome == ScanOutcome::Scanning => (Ok(doc), file),
+            Err(error) if error.code == AnalysisFailure::Cancelled => (Err(error), file),
+            // A whole read or a failure ends here: the path must still name
+            // its file.
+            opened => match source::still_names(&asked, file.as_ref()) {
+                Ok(()) => (opened, file),
+                Err(now) => (Err(retargeted(now.as_ref())), now),
+            },
+        };
         let answer = match opened {
             Ok(doc) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
                 self.documents.push((document, doc));
                 if summary.outcome == ScanOutcome::Scanning {
-                    self.shared
-                        .send(id, Event::AnalysisOpenProgress { document, summary });
+                    self.shared.send(
+                        id,
+                        Event::AnalysisOpenProgress {
+                            document,
+                            summary,
+                            file: file.clone(),
+                        },
+                    );
                     self.scans.push_back(Scan {
                         request: id,
                         document,
                         reported: Instant::now(),
+                        asked,
+                        file,
                     });
                     return;
                 }
-                Event::AnalysisOpened { document, summary }
+                Event::AnalysisOpened {
+                    document,
+                    summary,
+                    file,
+                }
             }
-            Err(error) => failed(document, error),
+            Err(error) => failed(document, error, file),
         };
         settle_open(self.shared, id, document, answer);
     }
@@ -1295,12 +1455,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let Scan {
             request, document, ..
         } = scan;
+        let file = scan.file.clone();
         let Some(at) = self.document_index(document) else {
             settle_open(
                 self.shared,
                 request,
                 document,
-                failed(document, unknown_document(document)),
+                failed(document, unknown_document(document), file),
             );
             return;
         };
@@ -1308,12 +1469,23 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let doc = &mut self.documents[at].1;
         match doc.advance() {
             Ok(true) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
+                // The read ends here: the path must still name its file.
+                if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
+                    let refusal = retargeted(now.as_ref());
+                    self.remove_document(at, document, &refusal);
+                    settle_open(shared, request, document, failed(document, refusal, now));
+                    return;
+                }
                 settle_open(
                     shared,
                     request,
                     document,
-                    Event::AnalysisOpened { document, summary },
+                    Event::AnalysisOpened {
+                        document,
+                        summary,
+                        file,
+                    },
                 );
             }
             Ok(false) => {
@@ -1322,7 +1494,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                         request,
                         Event::AnalysisOpenProgress {
                             document,
-                            summary: doc.summary().clone(),
+                            summary: Box::new(doc.summary().clone()),
+                            file,
                         },
                     );
                     scan.reported = Instant::now();
@@ -1330,8 +1503,15 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.scans.push_back(scan);
             }
             Err(error) => {
+                // A failure can be about a file that the path no longer names.
+                let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
+                    Err(now) if error.code != AnalysisFailure::Cancelled => {
+                        (retargeted(now.as_ref()), now)
+                    }
+                    _ => (error, file),
+                };
                 self.remove_document(at, document, &error);
-                settle_open(shared, request, document, failed(document, error));
+                settle_open(shared, request, document, failed(document, error, file));
             }
         }
     }
@@ -1380,13 +1560,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             requested,
         };
         let replies = self.replies;
+        let shared = self.shared;
         let job = thread::Builder::new()
             .name("studio-inspect-evidence".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(self.scope, move || {
                 // Always wake the scheduler, even if the codec unwinds.
-                let result = catch_unwind(AssertUnwindSafe(|| task.run(cancellation)))
-                    .unwrap_or(EvidenceResult::Aborted(operation));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    task.run(cancellation, |event| shared.send(id, event))
+                }))
+                .unwrap_or(EvidenceResult::Aborted(operation));
                 let _ = replies.send((id, document, Request::EvidenceDone(result)));
             })
             .map_err(|error| {
@@ -1407,12 +1590,21 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             return;
         };
         let _ = job.join();
-        let answer = self
+        let result = self
             .document_index(document)
             .ok_or_else(|| unknown_document(document))
-            .and_then(|at| result.finish(self.documents[at].1.document_mut(), document, id))
-            .unwrap_or_else(|error| self.fail_document(document, error));
-        settle_evidence(self.shared, id, operation, answer);
+            .and_then(|at| {
+                let doc = self.documents[at].1.document_mut();
+                let (event, index) = result.finish(doc, document, id)?;
+                Ok((event, index.map(|index| (doc, index))))
+            });
+        match result {
+            Ok((answer, pending)) => settle_evidence(self.shared, id, operation, answer, pending),
+            Err(error) => {
+                let answer = self.fail_document(document, error);
+                settle_evidence(self.shared, id, operation, answer, None);
+            }
+        }
     }
 
     fn fail_document(&mut self, document: u64, error: Refusal) -> Event {
@@ -1421,7 +1613,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         {
             self.remove_document(at, document, &error);
         }
-        failed(document, error)
+        failed(document, error, None)
     }
 
     fn remove_document(&mut self, at: usize, document: u64, reason: &Refusal) {
@@ -1448,8 +1640,28 @@ fn unknown_document(document: u64) -> Refusal {
     )
 }
 
-fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, answer: Event) {
+fn settle_evidence<W: Write>(
+    shared: &Shared<W>,
+    id: u64,
+    operation: Pending,
+    mut answer: Event,
+    pending: Option<(&mut Document, statistics::Index)>,
+) {
     let mut ledger = shared.ledger();
+    // Publish the index and settle the job under the same lock as cancellation.
+    // A late stop preserves the observations and the previously selected index.
+    if let Some((doc, index)) = pending {
+        if ledger.is_cancelled(operation) {
+            if let Event::StatisticsReady { report } = &mut answer
+                && let Some(hits) = &mut report.hits
+            {
+                hits.retained = 0;
+                hits.indexed = false;
+            }
+        } else {
+            doc.keep_hits(index);
+        }
+    }
     ledger.settle(operation);
     shared.send(id, answer);
     drop(ledger);
@@ -1462,6 +1674,9 @@ fn serve_document(
     query: Query,
 ) -> Result<Event, Refusal> {
     Ok(match query {
+        Query::Hits { job, first, count } => Event::StatisticsPage {
+            page: Box::new(doc.hit_page(job, first, count)?),
+        },
         Query::Page {
             filter,
             first,
@@ -1621,7 +1836,7 @@ fn abandon_scan<W: Write>(
             shared,
             scan.request,
             document,
-            failed(document, Refusal::new(code, message)),
+            failed(document, Refusal::new(code, message), scan.file),
         );
     }
 }
@@ -1633,6 +1848,46 @@ mod cancellation_tests;
 mod tests {
     use super::{Command, Ledger, Pending, Request, Shared, route};
     use std::sync::mpsc;
+
+    /// #387: an open whose path names another file at its end answers that
+    /// the file at the path is not the file that it read, and names that
+    /// file. That is no change of the bytes of a file. A path that names no
+    /// file is a change.
+    #[test]
+    fn an_open_of_a_moved_path_names_the_file_at_the_path() -> std::io::Result<()> {
+        use studio_domain::analysis::AnalysisFailure;
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::protocol::Event;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("b.ivf");
+        std::fs::write(&path, b"bytes")?;
+        // The fingerprint is read through the key, not through the path.
+        let now = Some(WirePath::from_path(&path));
+        let answer = super::failed(1, super::retargeted(now.as_ref()), now.clone());
+        assert_eq!(
+            answer,
+            Event::AnalysisChanged {
+                document: 1,
+                found: SourceFingerprint::of(&std::fs::metadata(&path)?),
+                file: now,
+            }
+        );
+        std::fs::remove_file(&path)?;
+        let answer = super::failed(1, super::retargeted(None), None);
+        assert!(
+            matches!(
+                answer,
+                Event::AnalysisFailed {
+                    code: AnalysisFailure::SourceChanged,
+                    file: None,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        Ok(())
+    }
 
     /// Queues `document` as the reader does when the queue takes it.
     fn queued(ledger: &mut Ledger, document: u64) -> bool {

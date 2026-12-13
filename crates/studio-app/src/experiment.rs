@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
     Coverage, MAX_PICTURE_SIDE, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat,
-    Psnr, StructuralMetric,
+    Psnr, StructuralMetric, VmafRequest, VmafRuntimeIdentity,
 };
 use studio_domain::compare::{
     AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, SampleDomain,
@@ -43,7 +43,7 @@ use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::OptionsIdentity;
 
 use crate::compare::Compare;
-use crate::metrics::{Metrics, SavedMetrics};
+use crate::metrics::{MetricChoice, Metrics, SavedMetrics};
 use crate::present::metrics::worst_row;
 use crate::queue::{Ending, Item, ItemId};
 
@@ -152,10 +152,27 @@ pub struct Experiment {
     /// The structural policy selected at queue time. Old experiments use MSE and PSNR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural: Option<StructuralMetric>,
+    /// The VMAF policy selected at queue time, when chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafRequest>,
     /// The upper storage estimate of all outputs, in bytes. See [`estimate`].
     pub estimate: Option<u64>,
     /// The trials: each speed preset from the fastest, with each rate factor.
     pub trials: Vec<Trial>,
+}
+
+impl Experiment {
+    /// The quality metric policy of this experiment.
+    #[must_use]
+    pub const fn metric_choice(&self) -> MetricChoice {
+        if let Some(vmaf) = self.vmaf {
+            MetricChoice::Vmaf(vmaf)
+        } else if let Some(structural) = self.structural {
+            MetricChoice::Structural(structural)
+        } else {
+            MetricChoice::SampleError
+        }
+    }
 }
 
 /// The unit of an estimate: the uncompressed pictures of the source.
@@ -262,7 +279,7 @@ fn outcome_of(item: &Item, ending: &Ending, now: Instant) -> TrialOutcome {
 /// The measured pair with the lowest quality of all planes.
 #[must_use]
 pub(crate) fn lowest(rows: &[MetricRow], request: &MetricRequest) -> Option<Position> {
-    let row = if request.structural.is_some() {
+    let row = if request.structural.is_some() || request.vmaf.is_some() {
         rows.get(worst_row(0..rows.len(), rows, request)?)
     } else {
         // Legacy experiments select the last pair when the error is the same.
@@ -298,6 +315,12 @@ impl Experiment {
         }
         if self.trials.is_empty() || self.trials.len() > MAX_TRIALS {
             return Err("an experiment with too many or no trials");
+        }
+        if self.structural.is_some() && self.vmaf.is_some() {
+            return Err("an experiment with both structural and VMAF policies");
+        }
+        if let Some(vmaf) = self.vmaf {
+            vmaf.validate()?;
         }
         let long = |text: &str| text.chars().nth(MAX_MESSAGE).is_some();
         // The settings of a trial without its axes: the same for every trial.
@@ -492,7 +515,7 @@ impl Experiment {
         };
         let coverage = &metrics.request.coverage;
         metrics.request.validate()?;
-        if metrics.request.structural != self.structural {
+        if metrics.request.structural != self.structural || metrics.request.vmaf != self.vmaf {
             Err("Another metric policy measured it.".into())
         } else if trial.job.identity.as_ref() != Some(&self.codec) {
             Err("Another encoder revision encoded it.".into())
@@ -512,6 +535,9 @@ impl Experiment {
                 "The measurement covers {} of {} pairs.",
                 metrics.measured, coverage.pairs
             ))
+        } else if self.vmaf.is_some() && (metrics.vmaf.is_none() || metrics.vmaf_runtime.is_none())
+        {
+            Err("The VMAF measurement did not produce a verified score.".into())
         } else if coverage.pairs == 0
             || frames != Some(coverage.pairs)
             || metrics.request.range != MetricRange::All
@@ -583,8 +609,15 @@ fn measured_pair(metrics: &SavedMetrics, position: Position) -> bool {
     })
 }
 
-/// The saved aggregate of all planes under the recorded metric policy.
+/// The saved aggregate under the recorded metric policy.
 pub(crate) fn quality_value(metrics: &SavedMetrics) -> Option<f64> {
+    if metrics.request.vmaf.is_some() {
+        return metrics
+            .vmaf_runtime
+            .as_ref()
+            .and(metrics.vmaf)
+            .map(|score| score.mean.value());
+    }
     if let Some(metric) = metrics.request.structural {
         return metrics
             .structural
@@ -608,13 +641,15 @@ fn comparable(metrics: &SavedMetrics) -> Comparable<'_> {
         (identity.grain, identity.basis),
         identity.codec_revision.as_str(),
         metrics.request.structural,
+        metrics.request.vmaf,
+        metrics.vmaf_runtime.as_ref(),
         &metrics.request.native_domains,
         metrics.request.coverage,
     )
 }
 
 /// The metric version, the source, the picture format, the policies,
-/// the measuring codec and the coverage.
+/// the measuring codec, verified VMAF runtime identity and the coverage.
 type Comparable<'a> = (
     u32,
     &'a InputIdentity,
@@ -622,6 +657,8 @@ type Comparable<'a> = (
     (GrainPolicy, AlignmentBasis),
     &'a str,
     Option<StructuralMetric>,
+    Option<VmafRequest>,
+    Option<&'a VmafRuntimeIdentity>,
     &'a Option<[SampleDomain; 2]>,
     Coverage,
 );
@@ -684,7 +721,7 @@ pub struct Lab {
     /// The matrix as typed: rate factors, then speed presets.
     pub(crate) typed: (String, String),
     /// The selected policy for the next experiment.
-    pub(crate) next_structural: Option<StructuralMetric>,
+    pub(crate) next_metric: MetricChoice,
     pub(crate) shown: bool,
     pub(crate) sort: Sort,
     /// The index of the selected trial.
@@ -712,7 +749,9 @@ impl Lab {
     #[must_use]
     pub fn restored(experiment: Option<Experiment>) -> Self {
         Self {
-            next_structural: experiment.as_ref().and_then(|e| e.structural),
+            next_metric: experiment
+                .as_ref()
+                .map_or(MetricChoice::SampleError, Experiment::metric_choice),
             experiment,
             typed: ("24, 32, 40".into(), "10".into()),
             ..Self::default()

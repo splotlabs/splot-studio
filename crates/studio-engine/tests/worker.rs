@@ -76,7 +76,7 @@ fn worker_requires_an_option_identity_before_opening_the_source() -> TestResult 
     assert!(result.status.success());
     assert!(matches!(
         events(&result)?.as_slice(),
-        [Envelope { body: Event::Failed { failure }, .. }]
+        [Envelope { body: Event::Failed { failure, .. }, .. }]
             if failure.code == FailureCode::InvalidSettings && failure.message.starts_with("identity:")
     ));
     assert_eq!(dir.path().read_dir()?.count(), 0);
@@ -349,7 +349,7 @@ fn resolve_options_pages_fit_the_control_budget() -> TestResult {
                 request_id,
                 Command::ResolveOptions {
                     schema: OPTIONS_SCHEMA_VERSION,
-                    source: Box::new(facts.clone()),
+                    source: facts.clone(),
                     settings: request.clone(),
                     first,
                     count: MAX_OPTIONS_PAGE_ITEMS,
@@ -390,7 +390,7 @@ fn resolve_options_pages_fit_the_control_budget() -> TestResult {
             }
         }
         assert!(saw_requested_value && saw_content);
-        check_resolve_at_eof(live, facts, request)?;
+        check_resolve_at_eof(live, *facts, request)?;
     }
     Ok(())
 }
@@ -608,7 +608,7 @@ fn probe_answers_facts_or_failure() -> TestResult {
     );
     assert!(matches!(
         &got[1].body,
-        Event::Failed { failure } if failure.code == FailureCode::InvalidSource
+        Event::Failed { failure, .. } if failure.code == FailureCode::InvalidSource
     ));
     Ok(())
 }
@@ -651,7 +651,7 @@ fn a_fifo_probe_is_refused_without_waiting() -> TestResult {
     assert!(
         matches!(
             &got[0],
-            Envelope { request_id: 1, body: Event::Failed { failure }, .. }
+            Envelope { request_id: 1, body: Event::Failed { failure, .. }, .. }
                 if failure.code == FailureCode::InvalidSource
         ),
         "{got:?}"
@@ -1026,7 +1026,7 @@ fn a_refused_temporary_file_fails_the_job_and_is_removed() -> TestResult {
     assert!(
         matches!(
             rest.last().map(|e| &e.body),
-            Some(Event::Failed { failure })
+            Some(Event::Failed { failure, .. })
                 if failure.code == FailureCode::Output && failure.message == UNKNOWN
         ),
         "{rest:?}"
@@ -1493,7 +1493,7 @@ fn without_a_tool_only_y4m_is_read() -> TestResult {
         "{got:?}"
     );
     assert!(
-        matches!(&got[1].body, Event::Failed { failure } if failure.code == FailureCode::MediaToolMissing),
+        matches!(&got[1].body, Event::Failed { failure, .. } if failure.code == FailureCode::MediaToolMissing),
         "{got:?}"
     );
     assert!(matches!(&got[2].body, Event::Probed { .. }), "{got:?}");
@@ -1511,7 +1511,7 @@ fn without_a_tool_only_y4m_is_read() -> TestResult {
     )?;
     let got = events(&output)?;
     assert!(
-        matches!(&got.last().map(|e| &e.body), Some(Event::Failed { failure }) if failure.code == FailureCode::MediaToolMissing),
+        matches!(&got.last().map(|e| &e.body), Some(Event::Failed { failure, .. }) if failure.code == FailureCode::MediaToolMissing),
         "{got:?}"
     );
     assert!(!dst.exists());

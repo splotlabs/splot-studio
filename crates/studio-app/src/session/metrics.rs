@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use studio_domain::compare::Position;
+use studio_domain::compare::{Position, SideFiles};
 use studio_domain::protocol::{Command, Event};
 
 use super::files::Notice;
@@ -42,8 +42,16 @@ impl Session {
             Input::Select(_) | Input::SelectAt(_) | Input::SelectLowest | Input::Step(_)
         );
         let effects = match input {
-            Input::ChooseStructural(metric) => {
-                self.metrics.choose_structural(metric);
+            Input::Choose(choice) => {
+                self.metrics.choose(choice);
+                Vec::new()
+            }
+            Input::ChooseIndex(index) => {
+                let choices =
+                    crate::metrics::MetricChoice::available(self.metrics.vmaf_capability());
+                if let Some(&choice) = choices.get(index) {
+                    self.metrics.choose(choice);
+                }
                 Vec::new()
             }
             Input::Measure => {
@@ -118,11 +126,13 @@ impl Session {
     /// Drops a measurement that the comparison no longer owns. Every change
     /// of the comparison calls this.
     pub(super) fn sync_metrics(&mut self) {
-        let identity = match self.compare.status() {
-            Status::Ready(session) => session.identity(),
-            _ => None,
+        let (identity, read) = match self.compare.status() {
+            Status::Ready(session) => (session.identity(), session.files()),
+            _ => (None, SideFiles::default()),
         };
-        let effects = self.metrics.sync(identity.as_ref(), &self.changed_files);
+        let effects = self
+            .metrics
+            .sync(identity.as_ref(), &read, &self.changed_files);
         self.run_metrics(effects);
     }
 

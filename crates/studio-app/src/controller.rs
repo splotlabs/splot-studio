@@ -442,6 +442,11 @@ impl Controller {
                 .borrow_mut()
                 .preview_input(Input::Visible(visible));
             self.handle(outcome);
+            let compare = self
+                .session
+                .borrow_mut()
+                .compare_pictures_input(crate::compare::pictures::Input::Visible(visible));
+            self.handle(compare);
         }
     }
 

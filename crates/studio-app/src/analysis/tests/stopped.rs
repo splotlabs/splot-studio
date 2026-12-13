@@ -9,6 +9,7 @@ use super::*;
 
 fn failure(code: AnalysisFailure) -> Event {
     Event::AnalysisFailed {
+        file: None,
         document: 1,
         code,
         message: "the engine refused the request".into(),
@@ -84,4 +85,27 @@ fn other_answers_of_a_stopped_capture_are_ignored() {
         let _ = analysis.event(capture, failure(AnalysisFailure::SourceChanged));
         assert!(!doc(&analysis).changed_on_disk(), "{code:?}");
     }
+}
+
+/// #387: a stop of an open does not stop its request. The answer that the
+/// file changed fails the document and keeps the canonical path of the
+/// file that the open read, for the record of changed files.
+#[test]
+fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
+    let file = WirePath::Utf8("/media/real.obu".into());
+    let mut analysis = Analysis::new();
+    let open = analysis.input(Input::Open(vec![PathBuf::from("/media/link.obu")]));
+    let _ = analysis.input(Input::CancelDocument(0));
+    assert_eq!(*doc(&analysis).phase(), Phase::Cancelling);
+    let _ = analysis.event(
+        open[0].request_id,
+        Event::AnalysisFailed {
+            file: Some(file.clone()),
+            document: 1,
+            code: AnalysisFailure::SourceChanged,
+            message: "The file changed.".into(),
+        },
+    );
+    assert!(doc(&analysis).changed_on_disk());
+    assert_eq!(doc(&analysis).file(), Some(&file));
 }

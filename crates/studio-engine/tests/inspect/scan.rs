@@ -162,7 +162,7 @@ fn scan(inspect: &mut Inspect, request: &ScanRequest) -> Result<ScanEnd, Box<dyn
                 assert_eq!(scanned_pairs, scanned_samples / per_pair);
                 previous = scanned_samples;
             }
-            Event::CompareScanned { end } => return Ok(end),
+            Event::CompareScanned { end, .. } => return Ok(end),
             other => return Err(format!("{other:?}").into()),
         }
     }
@@ -505,6 +505,7 @@ fn scan_and_cancel_replies_agree_on_which_finished_first() -> TestResult {
             Event::CancelRequested,
             Event::CompareScanned {
                 end: ScanEnd::Cancelled,
+                ..
             },
         ) => {
             assert_eq!((first_id, second_id), (cancel, scan));
@@ -512,6 +513,7 @@ fn scan_and_cancel_replies_agree_on_which_finished_first() -> TestResult {
         (
             Event::CompareScanned {
                 end: ScanEnd::Verified { result },
+                ..
             },
             Event::Error {
                 code: ErrorCode::WrongState,

@@ -17,3 +17,4 @@ xtask = "run --locked --package xtask --"
 # directly never sees this and uses only the FFmpeg shipped beside it.
 [env]
 SPLOT_STUDIO_SYSTEM_FFMPEG = "1"
+SPLOT_STUDIO_DEV_VMAF = "1"

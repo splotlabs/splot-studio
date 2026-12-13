@@ -11,7 +11,7 @@ pub use studio_domain::analysis::same_file;
 use studio_domain::analysis::{
     DocumentSummary, Element, ExpectedFile, Row, RowFilter, SourceDigest, Span,
 };
-use studio_domain::job::{PublishedFile, SourceFingerprint};
+use studio_domain::job::{PublishedFile, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineSelection;
@@ -309,6 +309,8 @@ pub struct Document {
     /// The view to restore when the file is read again; while open, a
     /// restored view the read could not apply.
     pub(super) restore: Option<Restore>,
+    /// While relinking, wait for the engine to confirm the held file or a new read.
+    pub(crate) relinking: Option<SourceDigest>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,
     /// Zero-click open initialization state for this read.
@@ -324,6 +326,9 @@ pub struct Document {
     pub(super) found: Option<SourceDigest>,
     /// The engine found that the file changed during or after its last read.
     pub(super) changed_on_disk: bool,
+    /// The canonical path of the file that the last open of the engine
+    /// read. Every fact of the read is about this file.
+    pub(super) file: Option<WirePath>,
 }
 
 impl Document {
@@ -367,6 +372,7 @@ impl Document {
             notice: None,
             caution: None,
             restore,
+            relinking: None,
             output_target: None,
             auto_init: AutoInit::Pending,
             user_selected: false,
@@ -374,6 +380,7 @@ impl Document {
             shown_picture: None,
             found: None,
             changed_on_disk: false,
+            file: None,
         }
     }
 
@@ -490,6 +497,8 @@ impl Document {
     /// The read ended without facts: keeps the view for the next read.
     pub(super) fn fail(&mut self, message: String, by: ReadEnd) {
         self.pending_batch = None;
+        // A late failure can precede the reply to a pending relink check.
+        // Only that check or termination of the read can end the relink.
         self.stages = super::stages::Stages::default();
         self.blocks = super::blocks::Blocks::default();
         self.references = super::references::References::default();
@@ -563,6 +572,13 @@ impl Document {
     #[must_use]
     pub const fn found_digest(&self) -> Option<&SourceDigest> {
         self.found.as_ref()
+    }
+
+    /// The canonical path of the file that the last open of the engine
+    /// read.
+    #[must_use]
+    pub const fn file(&self) -> Option<&WirePath> {
+        self.file.as_ref()
     }
 
     /// Whether the engine found that the file changed during or after its

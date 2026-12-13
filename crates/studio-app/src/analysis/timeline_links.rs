@@ -267,13 +267,16 @@ impl Analysis {
                 | Input::TimelineStep(_)
         );
         if selects {
-            self.cancel_timeline_location(at);
-        }
-        // The user chose another element, or stopped the timeline that the
-        // output Compare asked for needs.
-        if selects || matches!(input, Input::TimelineCancel) {
+            self.cancel_pending_selection(at);
+        } else if matches!(input, Input::TimelineCancel) {
             self.documents[at].output_target = None;
         }
+    }
+
+    /// The user's selection takes precedence over a delayed Compare output.
+    pub(super) fn cancel_pending_selection(&mut self, at: usize) {
+        self.cancel_timeline_location(at);
+        self.documents[at].output_target = None;
     }
 
     pub(super) fn invalidate_timeline_policy(&mut self, at: usize, out: &mut Vec<Effect>) {

@@ -150,26 +150,47 @@ pub fn stage_build(
     let placeholder = ffmpeg_dir.is_some();
     let tools_from = ffmpeg_dir.unwrap_or_else(|| root.join("native/ffmpeg/out").join(target.name));
     let ffmpeg = Ffmpeg::inspect(target, &tools_from, placeholder)?;
+    let vmaf_from = resolve_vmaf_dir(&root, target)?;
+    let vmaf = VmafPayload::inspect(target, &vmaf_from)?;
 
     let build_commit = if dirty {
         format!("{commit}-dirty")
     } else {
         commit.clone()
     };
-    let app = build(target, "studio-app", "splot-studio", None, &build_commit)?;
-    let engine = build(
+    let app = build_with_vmaf(
+        target,
+        "studio-app",
+        "splot-studio",
+        None,
+        &build_commit,
+        None,
+    )?;
+    let engine = build_with_vmaf(
         target,
         "studio-engine",
         "splot-studio-engine",
         target.engine_cpu,
         &build_commit,
+        vmaf.as_ref().map(|payload| payload.dir.as_path()),
     )?;
     let app_version = release::executable_version(&app, "splot-studio")?;
     release::executable_version(&engine, "splot-studio-engine")?;
     check_cpu_list(target, &app_version)?;
 
-    let (layout, written, signing) = stage_folder(target, stage, [&app, &engine], &ffmpeg)?;
+    let (layout, written, signing) =
+        stage_folder(target, stage, [&app, &engine], &ffmpeg, vmaf.as_ref())?;
     let (executables, platform) = executables(target, stage, &layout, placeholder)?;
+    let vmaf_record = match &vmaf {
+        Some(payload) => payload.record(&root),
+        None => json!({
+            "available": false,
+            "reason": format!(
+                "native/vmaf/out/{} was not present during package build",
+                target.name
+            ),
+        }),
+    };
     let build = json!({
         "name": "Splot Studio",
         "version": VERSION,
@@ -190,6 +211,7 @@ pub fn stage_build(
         "executables": executables,
         "platform": platform,
         "ffmpeg": ffmpeg.record(&root),
+        "vmaf": vmaf_record,
         "rust_crates": written.crates,
         "rust_crates_without_licence_file": written.without_text,
     });
@@ -208,6 +230,7 @@ fn stage_folder(
     stage: &Path,
     [app, engine]: [&Path; 2],
     ffmpeg: &Ffmpeg,
+    vmaf: Option<&VmafPayload>,
 ) -> Result<(Layout, notices::Written, &'static str), String> {
     let root = root();
     if stage.exists() {
@@ -218,8 +241,14 @@ fn stage_folder(
         mkdir(dir)?;
     }
     copy(app, &layout.bin.join(target.exe("splot-studio")))?;
-    copy(engine, &layout.bin.join(target.exe("splot-studio-engine")))?;
+    let staged_engine = layout.bin.join(target.exe("splot-studio-engine"));
+    copy(engine, &staged_engine)?;
     ffmpeg.stage(target, &layout)?;
+    if let Some(vmaf) = vmaf {
+        vmaf.stage(&layout)?;
+        // Verify the staged engine executable itself links libvmaf and resolves the staged models.
+        vmaf.verify_linked(&staged_engine, &layout.resources.join("vmaf/models"))?;
+    }
     copy(
         &root.join("LICENSE.md"),
         &layout.resources.join("LICENSE.md"),
@@ -396,6 +425,17 @@ pub fn build(
     cpu: Option<&str>,
     commit: &str,
 ) -> Result<PathBuf, String> {
+    build_with_vmaf(target, package, bin, cpu, commit, None)
+}
+
+fn build_with_vmaf(
+    target: &Target,
+    package: &str,
+    bin: &str,
+    cpu: Option<&str>,
+    commit: &str,
+    vmaf_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
     let root = root();
     let flavour = cpu.unwrap_or("portable");
     let dir = root
@@ -444,6 +484,9 @@ pub fn build(
     };
     if target.os == Os::Macos {
         command.env("MACOSX_DEPLOYMENT_TARGET", MIN_MACOS);
+    }
+    if let Some(vmaf_dir) = vmaf_dir {
+        command.env("SPLOT_STUDIO_VMAF_DIR", vmaf_dir);
     }
     let status = command
         .status()
@@ -669,6 +712,233 @@ impl Ffmpeg {
             "version": self.version,
             "configuration": self.configuration,
             "manifest_sha256": digest(&self.manifest),
+        })
+    }
+}
+
+const PINNED_VMAF_MODELS: &[(&str, &str)] = &[
+    (
+        "vmaf_v0.6.1.json",
+        "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+    ),
+    (
+        "vmaf_v0.6.1neg.json",
+        "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+    ),
+    (
+        "vmaf_4k_v0.6.1.json",
+        "73b187001309703c89d57cf58baab01660bd11e4ea6fac62bc064c5f5da6dac8",
+    ),
+    (
+        "vmaf_4k_v0.6.1neg.json",
+        "f92048bf94401a5b915f551eb248709275c61df5f20d062a3ae010dcf4d4e8fc",
+    ),
+];
+
+const PINNED_VMAF_NOTICES: &[&str] = &["SOURCE.md", "vmaf/LICENSE", "vmaf/THIRD-PARTY.txt"];
+
+fn resolve_vmaf_dir(root: &Path, target: &Target) -> Result<PathBuf, String> {
+    let raw = std::env::var_os("SPLOT_STUDIO_VMAF_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || root.join("native/vmaf/out").join(target.name),
+            PathBuf::from,
+        );
+    let resolved = if raw.is_absolute() {
+        raw
+    } else {
+        root.join(raw)
+    };
+    std::path::absolute(&resolved)
+        .map_err(|e| format!("cannot resolve VMAF dir {}: {e}", resolved.display()))
+}
+
+fn require_regular_file(path: &Path, what: &str) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("missing {what} {}: {e}", path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "{what} {} must be a regular file (symlinks are refused)",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Pinned VMAF models, manifest and licence notices staged from `native/vmaf/out/<target>/`.
+struct VmafPayload {
+    dir: PathBuf,
+    manifest: PathBuf,
+    models: PathBuf,
+    licenses: PathBuf,
+    tag: String,
+    version: String,
+    reported_version: String,
+    manifest_sha256: String,
+}
+
+impl VmafPayload {
+    fn inspect(target: &Target, dir: &Path) -> Result<Option<Self>, String> {
+        let manifest = dir.join("MANIFEST.json");
+        match fs::symlink_metadata(&manifest) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "VMAF manifest {} must be a regular file (symlinks are refused)",
+                    manifest.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect VMAF manifest {}: {error}",
+                    manifest.display()
+                ));
+            }
+        }
+        let bytes =
+            fs::read(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+        let manifest_sha256 = sha256::hex(&bytes);
+        let parsed: Value = serde_json::from_slice(&bytes)
+            .map_err(|e| format!("{} is not JSON: {e}", manifest.display()))?;
+        let field = |ptr: &str| -> Result<String, String> {
+            parsed
+                .pointer(ptr)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| format!("{} is missing {ptr}", manifest.display()))
+        };
+        let tag = field("/vmaf/tag")?;
+        let version = field("/vmaf/version")?;
+        let reported_version = field("/vmaf/reported_version")?;
+        // Verify the exact static library Cargo links (+crt-static uses vmaf-mt.lib on Windows).
+        let lib_file = match target.os {
+            Os::Windows => "vmaf-mt.lib",
+            Os::Linux | Os::Macos => "libvmaf.a",
+        };
+        let lib_path = dir.join("lib").join(lib_file);
+        require_regular_file(&lib_path, "VMAF static library")?;
+        let expected_lib_sha = field(&format!("/libraries/{lib_file}/sha256"))?;
+        let actual_lib_sha = sha256::file(&lib_path)?;
+        if actual_lib_sha != expected_lib_sha {
+            return Err(format!(
+                "VMAF static library {} has SHA-256 {actual_lib_sha}, expected {expected_lib_sha}",
+                lib_path.display()
+            ));
+        }
+
+        let models = dir.join("models");
+        for &(filename, expected_sha) in PINNED_VMAF_MODELS {
+            let path = models.join(filename);
+            require_regular_file(&path, "pinned VMAF model")?;
+            let actual_sha = sha256::file(&path)?;
+            if actual_sha != expected_sha {
+                return Err(format!(
+                    "VMAF model {} has SHA-256 {actual_sha}, expected {expected_sha}",
+                    path.display()
+                ));
+            }
+        }
+        let licenses = dir.join("licenses");
+        for &required in PINNED_VMAF_NOTICES {
+            require_regular_file(&licenses.join(required), "VMAF notice file")?;
+        }
+        Ok(Some(Self {
+            dir: dir.to_path_buf(),
+            manifest,
+            models,
+            licenses,
+            tag,
+            version,
+            reported_version,
+            manifest_sha256,
+        }))
+    }
+
+    fn verify_linked(&self, engine: &Path, models_dir: &Path) -> Result<(), String> {
+        let output = Command::new(engine)
+            .arg("--version")
+            .env("SPLOT_STUDIO_VMAF_MODELS_DIR", models_dir)
+            .output()
+            .map_err(|e| format!("cannot run {} --version: {e}", engine.display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{} --version exited with {}",
+                engine.display(),
+                output.status
+            ));
+        }
+        let version = String::from_utf8_lossy(&output.stdout);
+        if !version.contains(&format!(
+            "vmaf: libvmaf {} ({})",
+            self.reported_version, self.tag
+        )) {
+            return Err(format!(
+                "VMAF payload at {} was verified, but splot-studio-engine did not link libvmaf {} ({}):\n{version}",
+                self.dir.display(),
+                self.reported_version,
+                self.tag,
+            ));
+        }
+        Ok(())
+    }
+
+    fn stage(&self, layout: &Layout) -> Result<(), String> {
+        let resources = layout.resources.join("vmaf");
+        mkdir(&resources)?;
+        require_regular_file(&self.manifest, "VMAF manifest")?;
+        let staged_manifest = resources.join("MANIFEST.json");
+        copy(&self.manifest, &staged_manifest)?;
+        let staged_sha = sha256::file(&staged_manifest)?;
+        if staged_sha != self.manifest_sha256 {
+            return Err(format!(
+                "VMAF manifest changed during package build (inspected {}, staged {staged_sha})",
+                self.manifest_sha256
+            ));
+        }
+        let staged_models = resources.join("models");
+        mkdir(&staged_models)?;
+        for &(filename, expected_sha) in PINNED_VMAF_MODELS {
+            let src = self.models.join(filename);
+            let dst = staged_models.join(filename);
+            require_regular_file(&src, "pinned VMAF model")?;
+            copy(&src, &dst)?;
+            let actual_sha = sha256::file(&dst)?;
+            if actual_sha != expected_sha {
+                return Err(format!(
+                    "staged VMAF model {} has SHA-256 {actual_sha}, expected {expected_sha}",
+                    dst.display()
+                ));
+            }
+        }
+        let staged_licenses = resources.join("licenses");
+        mkdir(&staged_licenses)?;
+        for &required in PINNED_VMAF_NOTICES {
+            let src = self.licenses.join(required);
+            let dst = staged_licenses.join(required);
+            require_regular_file(&src, "VMAF notice file")?;
+            if let Some(parent) = dst.parent() {
+                mkdir(parent)?;
+            }
+            copy(&src, &dst)?;
+        }
+        Ok(())
+    }
+
+    fn record(&self, root: &Path) -> Value {
+        let models: BTreeMap<&str, &str> = PINNED_VMAF_MODELS.iter().copied().collect();
+        json!({
+            "available": true,
+            "from": self.dir.strip_prefix(root).map_or_else(
+                |_| "a directory given with SPLOT_STUDIO_VMAF_DIR".to_owned(),
+                |p| p.display().to_string().replace('\\', "/"),
+            ),
+            "tag": self.tag,
+            "version": self.version,
+            "reported_version": self.reported_version,
+            "manifest_sha256": self.manifest_sha256,
+            "models": models,
         })
     }
 }

@@ -72,6 +72,11 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_wipe(view.wipe);
     global.set_row(int(view.row));
     global.set_rows(int(view.rows));
+    global.set_can_play(view.can_play);
+    global.set_playing(view.playing);
+    global.set_buffering(view.buffering);
+    global.set_playback_status(view.playback_status.into());
+    global.set_playback_problem(view.playback_problem);
     global.set_row_text(view.row_text.into());
     global.set_row_status(view.row_status.into());
     global.set_row_unmatched(view.row_unmatched);

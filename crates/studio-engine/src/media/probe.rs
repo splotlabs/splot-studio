@@ -296,6 +296,7 @@ fn accept(
         facts: SourceFacts {
             reader: SourceReader::Ffmpeg,
             fingerprint,
+            file: None,
             video_stream: selected.index,
             video_tracks,
             omissions,

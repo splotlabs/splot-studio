@@ -22,7 +22,7 @@ use studio_engine::source;
 
 fn code(end: &Event) -> Option<FailureCode> {
     match end {
-        Event::Failed { failure } => Some(failure.code),
+        Event::Failed { failure, .. } => Some(failure.code),
         _ => None,
     }
 }

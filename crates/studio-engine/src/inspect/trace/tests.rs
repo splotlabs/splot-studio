@@ -879,7 +879,7 @@ fn a_cancelled_or_failed_encode_leaves_no_output_and_no_trace() -> TestResult {
         .insert("single_picture".into(), OptionValue::Bool(true));
     let end = run(&failing, &AtomicBool::new(false), &mut |_| {});
     assert!(
-        matches!(&end, Event::Failed { failure } if failure.code == FailureCode::Encoder),
+        matches!(&end, Event::Failed { failure, .. } if failure.code == FailureCode::Encoder),
         "{end:?}"
     );
     assert_eq!(names(dir.path())?, ["source.y4m"]);
@@ -889,7 +889,7 @@ fn a_cancelled_or_failed_encode_leaves_no_output_and_no_trace() -> TestResult {
     pass.purpose = JobPurpose::FirstPass;
     let end = run(&pass, &AtomicBool::new(false), &mut |_| {});
     assert!(
-        matches!(&end, Event::Failed { failure } if failure.code == FailureCode::InvalidSettings
+        matches!(&end, Event::Failed { failure, .. } if failure.code == FailureCode::InvalidSettings
             && failure.message.starts_with("trace:")),
         "{end:?}"
     );
@@ -902,7 +902,7 @@ fn a_cancelled_or_failed_encode_leaves_no_output_and_no_trace() -> TestResult {
     }));
     let end = run(&invalid, &AtomicBool::new(false), &mut |_| {});
     assert!(
-        matches!(&end, Event::Failed { failure } if failure.code == FailureCode::InvalidSettings
+        matches!(&end, Event::Failed { failure, .. } if failure.code == FailureCode::InvalidSettings
             && failure.message.starts_with("trace:")),
         "{end:?}"
     );

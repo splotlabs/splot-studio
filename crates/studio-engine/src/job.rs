@@ -141,13 +141,40 @@ impl Control for AtomicBool {
 /// [`Event::Cancelled`] or [`Event::Failed`]. Every other event goes to
 /// `report` as it happens.
 pub fn run(job: &JobSpec, control: &dyn Control, report: &mut (dyn FnMut(Event) + Send)) -> Event {
-    let end = execute(job, control, report);
+    let mut file = None;
+    let end = execute(job, &mut file, control, report);
     // `execute` has dropped or published the temporary file by now.
     control.release_temp();
     match end {
         Ok(report) => Event::Completed { report },
         Err(Stop::Cancelled) => Event::Cancelled,
-        Err(Stop::Failed(failure)) => Event::Failed { failure },
+        Err(Stop::Failed(mut failure)) => {
+            // A failure can be about a file that the path no longer names:
+            // then the path names another file, and the failure names it.
+            if let Err(now) = source::still_names(&job.source, file.as_ref()) {
+                failure = Failure {
+                    code: FailureCode::SourceChanged,
+                    message: source::RETARGETED.into(),
+                };
+                file = now;
+            }
+            Event::Failed { failure, file }
+        }
+    }
+}
+
+/// Claims publication, after a check that the source path still names the
+/// file that the job read.
+///
+/// # Errors
+/// [`FailureCode::SourceChanged`], or [`Stop::Cancelled`] when a cancel
+/// was accepted first.
+fn claim_publication(job: &JobSpec, source: &Source, control: &dyn Control) -> Result<(), Stop> {
+    source.named_by(&job.source)?;
+    if control.claim_publish() {
+        Ok(())
+    } else {
+        Err(Stop::Cancelled)
     }
 }
 
@@ -164,20 +191,25 @@ pub fn spawn<T: Send + 'static>(
         .spawn(body)
 }
 
+/// Runs `job` on the file that its source path names. Sets `file` to the
+/// canonical path of that file when the job resolves the path to open it,
+/// so a failure before the open names no file.
 fn execute(
     job: &JobSpec,
+    file: &mut Option<WirePath>,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
 ) -> Result<JobReport, Stop> {
     validate_policy_request(job)?;
-    let source_path = job
-        .source
-        .to_path_buf()
-        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
     let destination = job
         .destination
         .to_path_buf()
         .map_err(|e| output::output(e.to_string()))?;
+    let mut source = job.source.clone();
+    *file = source::resolve(&mut source);
+    let source_path = source
+        .to_path_buf()
+        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
     let mut source = source::open(
         &source_path,
         Selection {
@@ -305,9 +337,7 @@ fn execute_encode(
             })
         })
         .transpose()?;
-    if !control.claim_publish() {
-        return Err(Stop::Cancelled);
-    }
+    claim_publication(job, &source, control)?;
     report(Event::Stage {
         stage: Stage::Publishing,
     });
@@ -952,7 +982,7 @@ mod tests {
             spec.settings.values.insert(key.into(), value);
             let end = run(&spec, &AtomicBool::new(false), &mut |_| {});
             assert!(
-                matches!(&end, Event::Failed { failure } if failure.code == code
+                matches!(&end, Event::Failed { failure, .. } if failure.code == code
                     && failure.message.starts_with(message)),
                 "{key}: {end:?}"
             );
@@ -990,7 +1020,7 @@ mod tests {
             assert!(
                 matches!(
                     &end,
-                    Event::Failed { failure } if failure.code == FailureCode::InvalidSettings
+                    Event::Failed { failure, .. } if failure.code == FailureCode::InvalidSettings
                         && failure.message.starts_with(field)
                 ),
                 "{end:?}"
@@ -998,6 +1028,88 @@ mod tests {
             assert_eq!(events, [] as [Event; 0]);
             assert_eq!(dir.path().read_dir()?.count(), 1);
         }
+        Ok(())
+    }
+
+    /// #387: a failure names the file of the source only when the job
+    /// opened it. A refusal before the open names no file.
+    #[test]
+    fn a_failure_names_the_source_file_only_after_the_open() -> TestResult {
+        let (_dir, spec) = job()?;
+        let failed_file = |spec: &JobSpec| match run(spec, &AtomicBool::new(false), &mut |_| {}) {
+            Event::Failed { failure, file } => Ok((failure.code, file)),
+            other => Err(format!("{other:?}")),
+        };
+        let mut stale = spec.clone();
+        stale.identity = Some(OptionsIdentity {
+            codec_revision: "old".into(),
+            ..options_identity()
+        });
+        assert_eq!(failed_file(&stale)?, (FailureCode::InvalidSettings, None));
+        let mut changed = spec.clone();
+        changed.fingerprint.len += 1;
+        let source = spec.source.to_path_buf()?;
+        let key = studio_domain::file_key::file_key(&source, fs::canonicalize(&source), || true)?;
+        assert_eq!(
+            failed_file(&changed)?,
+            (FailureCode::SourceChanged, Some(WirePath::from_path(&key)))
+        );
+        Ok(())
+    }
+
+    /// Moves a link to another file when the encode starts.
+    #[cfg(unix)]
+    struct MoveLink {
+        flag: AtomicBool,
+        link: std::path::PathBuf,
+        target: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Control for MoveLink {
+        fn cancel_flag(&self) -> &AtomicBool {
+            &self.flag
+        }
+
+        fn stream_started(&self, _stream: live::Stream) {
+            assert!(fs::remove_file(&self.link).is_ok());
+            assert!(std::os::unix::fs::symlink(&self.target, &self.link).is_ok());
+        }
+    }
+
+    /// #387: a link that moves to another file during an encode fails the
+    /// job before it publishes. The failure names the file that the path
+    /// names now.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_during_an_encode_fails_the_job() -> TestResult {
+        let (dir, mut spec) = job()?;
+        let first = spec.source.to_path_buf()?;
+        let second = dir.path().join("second.y4m");
+        fs::copy(&first, &second)?;
+        let link = dir.path().join("link.y4m");
+        std::os::unix::fs::symlink(&first, &link)?;
+        spec.source = WirePath::from_path(&link);
+        let control = MoveLink {
+            flag: AtomicBool::new(false),
+            link,
+            target: second.clone(),
+        };
+        let end = run(&spec, &control, &mut |_| {});
+        let Event::Failed { failure, file } = end else {
+            return Err(format!("{end:?}").into());
+        };
+        assert_eq!(
+            failure.code,
+            FailureCode::SourceChanged,
+            "{}",
+            failure.message
+        );
+        assert_eq!(file, Some(WirePath::from_path(&fs::canonicalize(&second)?)));
+        assert!(
+            !dir.path().join("output.ivf").exists(),
+            "nothing is published"
+        );
         Ok(())
     }
 }

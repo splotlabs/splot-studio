@@ -20,6 +20,7 @@ mod investigation;
 pub(crate) mod layers;
 mod metrics;
 mod references;
+pub(crate) mod semantic;
 pub(crate) mod stages;
 pub(crate) mod timeline;
 mod trace;

@@ -159,7 +159,8 @@ fn container_encode_source_keeps_measurement_without_a_verified_scan() -> TestRe
         matches!(
             event,
             Event::CompareScanned {
-                end: ScanEnd::Failed { code: AnalysisFailure::Unsupported, ref message }
+                end: ScanEnd::Failed { code: AnalysisFailure::Unsupported, ref message },
+                ..
             } if message.contains("native Y4M encode source")
         ),
         "{event:?}"

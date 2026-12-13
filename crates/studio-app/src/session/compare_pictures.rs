@@ -66,13 +66,15 @@ impl Session {
             return Outcome::nothing();
         }
         let before = self.compare_pictures.position();
+        let was_playing = self.compare_pictures.is_playing();
         let effects = self.compare_pictures.input(input);
         let mut outcome = self.run_compare_pictures(effects);
         let position = self.compare_pictures.position();
-        if position != before {
-            // A step in the picture views selects the metric row of the pair.
+        let playing = self.compare_pictures.is_playing();
+        if !playing && (position != before || was_playing) {
+            // A step or pause in the picture views selects the metric row of the pair.
             self.metrics.follow(position);
-            outcome.compare = self.metrics.take_dirty();
+            outcome.compare |= self.metrics.take_dirty();
         }
         outcome
     }
@@ -92,11 +94,14 @@ impl Session {
         outcome
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn deliver_compare_pictures(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
         let current = self
             .compare_previewer
             .as_ref()
             .is_some_and(|(n, _)| *n == spawn);
+        let before = self.compare_pictures.position();
+        let was_playing = self.compare_pictures.is_playing();
         let effects = match delivery {
             // The slot is emptied also for a process that was let go.
             Delivery::Pairs(slot) => match slot.take() {
@@ -119,6 +124,26 @@ impl Session {
                 } => self
                     .compare_pictures
                     .sample_answer(generation, point, a, b, difference),
+                Event::ComparePlaybackStatus {
+                    generation,
+                    row,
+                    state,
+                    displayed,
+                    dropped,
+                } => {
+                    self.compare_pictures
+                        .playback_status(generation, row, state, displayed, dropped);
+                    Vec::new()
+                }
+                Event::ComparePlaybackEnded {
+                    generation,
+                    row,
+                    reason,
+                    displayed,
+                    dropped,
+                } => self
+                    .compare_pictures
+                    .playback_ended(generation, row, reason, displayed, dropped),
                 Event::PictureProgress {
                     generation,
                     stage,
@@ -133,9 +158,11 @@ impl Session {
                     generation,
                     code,
                     message,
+                    file,
+                    side,
                 } => self
                     .compare_pictures
-                    .unavailable(generation, code, &message),
+                    .unavailable(generation, code, &message, (file, side)),
                 Event::Error { message, .. } => self.compare_pictures.refused(&message),
                 _ => Vec::new(),
             },
@@ -158,14 +185,21 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_) => Vec::new(),
         };
-        self.picture_answer(effects)
+        let mut outcome = self.picture_answer(effects);
+        let position = self.compare_pictures.position();
+        let playing = self.compare_pictures.is_playing();
+        if !playing && (position != before || was_playing) {
+            self.metrics.follow(position);
+            outcome.compare |= self.metrics.take_dirty();
+        }
+        outcome
     }
 
     /// Carries out what the picture area asked for after an answer of the
@@ -173,8 +207,13 @@ impl Session {
     pub(super) fn picture_answer(&mut self, effects: Vec<Effect>) -> Outcome {
         let mut outcome = self.run_compare_pictures(effects);
         if let Some(files) = self.compare_pictures.take_change_report() {
-            for file in &files {
-                self.changed_files.observe(file);
+            for found in &files {
+                self.changed_files.observe(
+                    &found.asked,
+                    found.file.as_ref(),
+                    found.expected.as_ref(),
+                    0,
+                );
             }
             outcome.merge(self.sync_evidence());
         }
@@ -213,6 +252,7 @@ impl Session {
             }
         }
         Outcome {
+            compare: self.sync_semantic(),
             pictures: self.compare_pictures.take_dirty(),
             ..Outcome::nothing()
         }

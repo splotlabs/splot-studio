@@ -21,6 +21,7 @@
 mod report;
 mod scan;
 mod structural;
+pub(super) mod vmaf;
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
@@ -34,11 +35,11 @@ use splot_decode::{DataProps, Decoder, FilmGrainState, Picture, SendStatus};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
-    StructuralScore, StructuralScores,
+    StructuralScore, StructuralScores, VmafPooledScores, VmafRuntimeIdentity,
 };
 use studio_domain::compare::scan::ScanRequest;
 use studio_domain::compare::{
-    DescribeInput, ExternalReference, InputIdentity, ReferenceFormat, SampleDomain, Side,
+    DescribeInput, ExternalReference, InputIdentity, ReferenceFormat, SampleDomain, Side, SideFiles,
 };
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -94,33 +95,18 @@ pub(super) fn queue<W: Write>(
     id: u64,
     request: Request,
 ) {
-    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
     let operation = match &request {
         Request::Measure(..) => Some(Pending::Metrics(id)),
         Request::Scan(_) => Some(Pending::CompareScan(id)),
         Request::Export { .. } => None,
     };
-    let queued = (id, 0, super::Request::Metrics(request));
-    if let Some(operation) = operation {
-        let mut ledger = shared.ledger();
-        if ledger.contains(operation) {
-            drop(ledger);
-            shared.send(
-                id,
-                refusal(
-                    ErrorCode::WrongState,
-                    "This comparison operation is already pending.",
-                ),
-            );
-        } else if requests.try_send(queued).is_ok() {
-            ledger.queue(operation);
-        } else {
-            drop(ledger);
-            shared.send(id, busy());
-        }
-    } else if requests.try_send(queued).is_err() {
-        shared.send(id, busy());
-    }
+    super::queue_comparison(
+        shared,
+        requests,
+        id,
+        super::Request::Metrics(request),
+        operation,
+    );
 }
 
 /// The newest measurement. An older one is dropped before the next starts,
@@ -135,6 +121,7 @@ struct Measured {
     rows: Vec<MetricRow>,
     end: MetricEnd,
     inputs_verified: bool,
+    vmaf_runtime: Option<VmafRuntimeIdentity>,
 }
 
 impl Archive {
@@ -145,8 +132,10 @@ impl Archive {
                 let operation = Pending::Metrics(id);
                 self.newest = None;
                 let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
+                // Keep `request` for the report. Read the files it names now.
+                let (read, files) = resolved(&request);
                 let measured = measure(
-                    &request,
+                    &read,
                     y4m_header_proof,
                     &|| shared.stopped() || stop.load(Ordering::Relaxed),
                     &|| shared.stopped(),
@@ -161,15 +150,32 @@ impl Archive {
                         );
                     },
                 );
-                let Some((rows, mut end, inputs_verified)) = measured else {
+                let Some((mut rows, mut end, mut inputs_verified, mut vmaf_runtime)) = measured
+                else {
                     // The process ends. The inputs were not checked, so no end is sent.
                     shared.ledger().settle(operation);
                     return;
                 };
+                let mut files = files;
+                if let Some(now) = retargeted(&request, &files) {
+                    // The rows are of files that the paths no longer name.
+                    rows.clear();
+                    inputs_verified = false;
+                    vmaf_runtime = None;
+                    end = MetricEnd::Failed {
+                        code: AnalysisFailure::SourceChanged,
+                        message: source::RETARGETED.into(),
+                    };
+                    files = now;
+                }
                 // A cancellation that precedes the terminal answer prevents a complete result.
                 let mut ledger = shared.ledger();
                 if end == MetricEnd::Complete && ledger.is_cancelled(operation) {
                     end = MetricEnd::Cancelled;
+                    if request.vmaf.is_some() {
+                        rows.clear();
+                        vmaf_runtime = None;
+                    }
                 }
                 ledger.settle(operation);
                 let measured = rows.len() as u64;
@@ -182,10 +188,19 @@ impl Archive {
                             rows,
                             end: end.clone(),
                             inputs_verified,
+                            vmaf_runtime: vmaf_runtime.clone(),
                         },
                     ));
                 }
-                shared.send(id, Event::CompareMeasured { measured, end });
+                shared.send(
+                    id,
+                    Event::CompareMeasured {
+                        measured,
+                        end,
+                        files,
+                        vmaf_runtime: vmaf_runtime.map(Box::new),
+                    },
+                );
                 drop(ledger);
             }
             Request::Export {
@@ -219,6 +234,7 @@ impl Archive {
             rows: &measured.rows,
             end: &measured.end,
             inputs_verified: measured.inputs_verified,
+            vmaf_runtime: measured.vmaf_runtime.as_ref(),
         };
         let prepared = |partial: &std::path::Path| {
             let event = Event::CompareMetricsExportPrepared {
@@ -234,6 +250,38 @@ impl Archive {
             Err(error) => refusal(ErrorCode::WrongState, error.to_string()),
         }
     }
+}
+
+/// A copy of `request` that reads the files that its paths name now, and
+/// the canonical paths of those files. See [`source::resolve`].
+pub(super) fn resolved(request: &MetricRequest) -> (MetricRequest, SideFiles) {
+    let mut read = request.clone();
+    let identity = &mut read.identity;
+    let files = [
+        source::resolve(identity.a.input.path_mut()),
+        source::resolve(identity.b.input.path_mut()),
+    ];
+    (read, files)
+}
+
+/// The keys that the paths of `request` name now, when a path no longer
+/// names its key in `files`, as [`resolved`] gave them at the start of the
+/// read. `None` when every path still names its file.
+pub(super) fn retargeted(request: &MetricRequest, files: &SideFiles) -> Option<SideFiles> {
+    let identity = &request.identity;
+    let now = [&identity.a, &identity.b]
+        .into_iter()
+        .zip(files)
+        .map(|(side, file)| source::still_names(side.input.path(), file.as_ref()));
+    let mut changed = false;
+    let mut keys = files.clone();
+    for (key, now) in keys.iter_mut().zip(now) {
+        if let Err(now) = now {
+            *key = now;
+            changed = true;
+        }
+    }
+    changed.then_some(keys)
 }
 
 /// Measures the pairs of `request` in order. `emit` receives the index of
@@ -252,7 +300,7 @@ pub(super) fn measure(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     emit: &mut dyn FnMut(u64, &[MetricRow]),
-) -> Option<(Vec<MetricRow>, MetricEnd, bool)> {
+) -> Option<(Vec<MetricRow>, MetricEnd, bool, Option<VmafRuntimeIdentity>)> {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
     let rows_per_message = request.rows_per_message();
@@ -283,8 +331,12 @@ pub(super) fn measure(
     if !inputs_verified {
         rows.clear();
     }
+    let mut vmaf_runtime = None;
     let end = match outcome.and_then(std::convert::identity) {
-        Ok(()) => MetricEnd::Complete,
+        Ok(runtime) => {
+            vmaf_runtime = runtime;
+            MetricEnd::Complete
+        }
         // A stop during reference preflight has no rows. Later stops retain only verified rows.
         Err(Refusal {
             code: AnalysisFailure::Cancelled,
@@ -292,6 +344,10 @@ pub(super) fn measure(
         }) => MetricEnd::Cancelled,
         Err(Refusal { code, message, .. }) => MetricEnd::Failed { code, message },
     };
+    if request.vmaf.is_some() && end != MetricEnd::Complete {
+        rows.clear();
+        vmaf_runtime = None;
+    }
     for page in rows
         .get(sent..)
         .unwrap_or_default()
@@ -300,7 +356,7 @@ pub(super) fn measure(
         emit(sent as u64, page);
         sent += page.len();
     }
-    Some((rows, end, inputs_verified))
+    Some((rows, end, inputs_verified, vmaf_runtime))
 }
 
 /// Returns the measurement outcome only after both inputs pass verification.
@@ -311,17 +367,35 @@ fn run(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_row: &mut dyn FnMut(MetricRow),
-) -> Result<Result<(), Refusal>, Refusal> {
+) -> Result<Result<Option<VmafRuntimeIdentity>, Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
     let mut ms_ssim = structural::MsSsim::default();
-    read_pairs(
+    let mut vmaf_runner: Option<vmaf::Runner> = None;
+    let mut pending_vmaf_rows: Vec<MetricRow> = Vec::new();
+    let read_outcome = read_pairs_with_setup(
         request,
         y4m_header_proof,
         cancelled,
         ended,
         stop,
-        &mut |(a, b), frame_a, frame_b| {
+        || {
+            if let Some(vmaf_req) = request.vmaf {
+                if cancelled() {
+                    return Err(cancelled_read());
+                }
+                return vmaf::Runner::start(
+                    vmaf_req,
+                    request.format.width,
+                    request.format.height,
+                    request.format.bit_depth,
+                )
+                .map(Some)
+                .map_err(|error| if cancelled() { cancelled_read() } else { error });
+            }
+            Ok(None)
+        },
+        &mut |runner_slot: &mut Option<vmaf::Runner>, (a, b), frame_a, frame_b| {
             let sse = pair_error(frame_a, frame_b)?;
             let structural = request
                 .structural
@@ -336,18 +410,87 @@ fn run(
                     )
                 })
                 .transpose()?;
-            on_row(MetricRow {
-                a,
-                b,
-                sse,
-                structural,
-            });
+            if let Some(runner) = runner_slot.as_mut() {
+                runner.push_pair(&frame_a.luma, &frame_b.luma)?;
+                pending_vmaf_rows.push(MetricRow {
+                    a,
+                    b,
+                    sse,
+                    structural,
+                    vmaf: None,
+                });
+            } else {
+                on_row(MetricRow {
+                    a,
+                    b,
+                    sse,
+                    structural,
+                    vmaf: None,
+                });
+            }
             Ok(true)
         },
-    )
+        &mut vmaf_runner,
+    )?;
+
+    match (read_outcome, vmaf_runner) {
+        (Err(error), _) => Ok(Err(error)),
+        (Ok(()), None) => Ok(Ok(None)),
+        (Ok(()), Some(runner)) => Ok(finish_vmaf(runner, pending_vmaf_rows, cancelled, on_row)),
+    }
+}
+
+fn finish_vmaf(
+    runner: vmaf::Runner,
+    mut pending: Vec<MetricRow>,
+    cancelled: &dyn Fn() -> bool,
+    on_row: &mut dyn FnMut(MetricRow),
+) -> Result<Option<VmafRuntimeIdentity>, Refusal> {
+    if cancelled() {
+        drop(runner);
+        return Err(cancelled_read());
+    }
+    let (scores, pooled, runtime) = runner.finish(cancelled)?;
+    if scores.len() != pending.len() {
+        return Err(Refusal::new(
+            AnalysisFailure::Unsupported,
+            "VMAF score count did not match the measured pairs.",
+        ));
+    }
+    for (row, score) in pending.iter_mut().zip(scores) {
+        row.vmaf = Some(score);
+    }
+    let computed = VmafPooledScores::of(&pending).ok_or_else(|| {
+        Refusal::new(
+            AnalysisFailure::Unsupported,
+            "Cannot aggregate VMAF scores.",
+        )
+    })?;
+    let agrees = (computed.min.value() - pooled.min.value()).abs() <= 1e-6
+        && (computed.max.value() - pooled.max.value()).abs() <= 1e-6
+        && (computed.mean.value() - pooled.mean.value()).abs() <= 1e-6
+        && (computed.harmonic_mean.value() - pooled.harmonic_mean.value()).abs() <= 1e-6;
+    if !agrees {
+        return Err(Refusal::new(
+            AnalysisFailure::Unsupported,
+            "Pooled VMAF scores disagreed with per-frame values.",
+        ));
+    }
+    for row in pending {
+        if cancelled() {
+            return Err(cancelled_read());
+        }
+        on_row(row);
+    }
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    Ok(Some(runtime))
 }
 
 type ReadPair<'a> = dyn FnMut((u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
+type ReadPairWith<'a, S> =
+    dyn FnMut(&mut Option<S>, (u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
 
 /// Reads the matched pictures and checks the full identities of the inputs.
 /// Returning false from `on_pair` stops sample work, but still verifies both inputs.
@@ -358,6 +501,30 @@ fn read_pairs(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_pair: &mut ReadPair<'_>,
+) -> Result<Result<(), Refusal>, Refusal> {
+    let mut state = None;
+    read_pairs_with_setup(
+        request,
+        y4m_header_proof,
+        cancelled,
+        ended,
+        stop,
+        || Ok(None),
+        &mut |_: &mut Option<()>, pair, a, b| on_pair(pair, a, b),
+        &mut state,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn read_pairs_with_setup<S>(
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+    cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    before_pairs: impl FnOnce() -> Result<Option<S>, Refusal>,
+    on_pair: &mut ReadPairWith<'_, S>,
+    state_out: &mut Option<S>,
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
@@ -381,15 +548,23 @@ fn read_pairs(
     };
     let mut hashed_b = file_b.hashed(ended);
     let outcome = match (&mut reference_a, &mut source_a) {
-        (Ok(reader), Ok(source_a)) => pairs(
-            request,
-            hashed_a.as_mut(),
-            &mut hashed_b,
-            reader.as_mut(),
-            cancelled,
-            source_a.as_mut(),
-            on_pair,
-        ),
+        (Ok(reader), Ok(source_a)) => match before_pairs() {
+            Ok(state) => {
+                *state_out = state;
+                let mut pair_fn =
+                    |pair, a: &Frame<'_>, b: &Frame<'_>| on_pair(state_out, pair, a, b);
+                pairs(
+                    request,
+                    hashed_a.as_mut(),
+                    &mut hashed_b,
+                    reader.as_mut(),
+                    cancelled,
+                    source_a.as_mut(),
+                    &mut pair_fn,
+                )
+            }
+            Err(error) => Err(error),
+        },
         (Ok(_), Err(error)) => Err(error.clone()),
         (Err((error, _)), _) => Err(reference_refusal(error)),
     };
@@ -607,7 +782,7 @@ fn pairs(
                 reference::check_pair(reader.domain(), picture)
                     .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
             }
-            if request.structural.is_some()
+            if (request.structural.is_some() || request.vmaf.is_some())
                 && identity.grain == GrainPolicy::Apply
                 && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
             {

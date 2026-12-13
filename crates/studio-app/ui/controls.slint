@@ -921,7 +921,9 @@ export component IconButton inherits KeyboardFocus {
     }
     key-pressed(event) => {
         if root.enabled && (event.text == Key.Return || event.text == " ") {
-            root.clicked();
+            if !event.repeat {
+                root.clicked();
+            }
             return accept;
         }
         reject

@@ -23,6 +23,7 @@ use studio_domain::compare::{AlignmentBasis, ComparisonSession};
 use studio_domain::preview::GrainPolicy;
 use studio_domain::validation::ValidationCompletion;
 
+use super::offline::{redact, redact_notes};
 use super::{
     Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, mismatch_location,
     trace_of,
@@ -58,7 +59,7 @@ pub struct Verified<'a> {
 fn name(path: &Path) -> String {
     path.file_name().map_or_else(
         || "(no file name)".to_owned(),
-        |name| clean(&name.to_string_lossy(), MAX_LABEL, false),
+        |name| redact_notes(&clean(&name.to_string_lossy(), MAX_LABEL, false)),
     )
 }
 
@@ -169,58 +170,63 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
     let identity = session.identity();
     let not_applicable = "Metrics: not applicable. The files, the codec, the film grain policy \
                           or the alignment changed after the measurement. Measure again.";
-    let (state, request, scores, structural, end) = match (metrics.measurement(), metrics.saved()) {
-        (Some(m), _) if identity.as_ref() == Some(&m.request().identity) => {
-            let request = m.request();
-            let measured = m.rows().len() as u64;
-            let total = compare_metrics::pairs(request.coverage.pairs);
-            let state = match m.phase() {
-                Measuring::Running | Measuring::Stopping => format!(
-                    "in progress. {measured} of {total} are measured in this session. These \
+    let (state, request, scores, structural, vmaf, vmaf_runtime, end) =
+        match (metrics.measurement(), metrics.saved()) {
+            (Some(m), _) if identity.as_ref() == Some(&m.request().identity) => {
+                let request = m.request();
+                let measured = m.rows().len() as u64;
+                let total = compare_metrics::pairs(request.coverage.pairs);
+                let state = match m.phase() {
+                    Measuring::Running | Measuring::Stopping => format!(
+                        "in progress. {measured} of {total} are measured in this session. These \
                      values are not a result."
-                ),
-                Measuring::Ended(end) => {
-                    format!("{} Measured in this session.", ended(end, measured, &total))
-                }
-                // It keeps no row, so no Scope and no Aggregate line follows.
-                Measuring::Interrupted(_) => format!(
-                    "interrupted. The engine did not end the measurement. {}",
-                    compare_metrics::UNCHECKED
-                ),
-            };
-            (
-                state,
-                request,
-                Scores::of(m.rows(), &request.format),
-                m.structural_scores(),
-                m.end(),
-            )
-        }
-        (None, Some(saved)) if saved.applies_to(identity.as_ref()) => {
-            let total = compare_metrics::pairs(saved.request.coverage.pairs);
-            let state = format!(
-                "{} Saved measurement. It applies: the files, the codec, the film grain policy \
+                    ),
+                    Measuring::Ended(end) => {
+                        format!("{} Measured in this session.", ended(end, measured, &total))
+                    }
+                    // It keeps no row, so no Scope and no Aggregate line follows.
+                    Measuring::Interrupted(_) => format!(
+                        "interrupted. The engine did not end the measurement. {}",
+                        compare_metrics::UNCHECKED
+                    ),
+                };
+                (
+                    state,
+                    request,
+                    Scores::of(m.rows(), &request.format),
+                    m.structural_scores(),
+                    m.vmaf_scores(),
+                    m.vmaf_runtime(),
+                    m.end(),
+                )
+            }
+            (None, Some(saved)) if saved.applies_to(identity.as_ref()) => {
+                let total = compare_metrics::pairs(saved.request.coverage.pairs);
+                let state = format!(
+                    "{} Saved measurement. It applies: the files, the codec, the film grain policy \
                  and the alignment are the same. Studio did not measure it in this session.",
-                ended(&saved.end, saved.measured, &total)
-            );
-            (
-                state,
-                &saved.request,
-                saved.scores(),
-                saved.structural,
-                Some(&saved.end),
-            )
-        }
-        (None, None) => {
-            let _ = writeln!(text, "    Metrics: not computed.");
-            return;
-        }
-        // A measurement of another identity.
-        _ => {
-            let _ = writeln!(text, "    {not_applicable}");
-            return;
-        }
-    };
+                    ended(&saved.end, saved.measured, &total)
+                );
+                (
+                    state,
+                    &saved.request,
+                    saved.scores(),
+                    saved.structural,
+                    saved.vmaf,
+                    saved.vmaf_runtime.as_ref(),
+                    Some(&saved.end),
+                )
+            }
+            (None, None) => {
+                let _ = writeln!(text, "    Metrics: not computed.");
+                return;
+            }
+            // A measurement of another identity.
+            _ => {
+                let _ = writeln!(text, "    {not_applicable}");
+                return;
+            }
+        };
     let _ = writeln!(text, "    Metrics: {state}");
     let range = match request.range {
         MetricRange::All => "all rows of the alignment.".to_owned(),
@@ -237,11 +243,12 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
     if scores.pairs > 0 {
         let (scope, _) = compare_metrics::scope_text(request, scores.pairs, end);
         let _ = writeln!(text, "    Scope: {scope}");
-        for line in compare_metrics::aggregate(&scores, &request.format, structural) {
+        let vmaf_agg = request.vmaf.map(|req| req.model).zip(vmaf);
+        for line in compare_metrics::aggregate(&scores, &request.format, structural, vmaf_agg) {
             let _ = writeln!(text, "    Aggregate. {}", line.label);
         }
     }
-    for line in compare_metrics::policy_lines(request) {
+    for line in compare_metrics::policy_lines(request, vmaf_runtime) {
         let _ = writeln!(text, "    Policy: {line}");
     }
     if let Some(metric) = request.structural {
@@ -257,10 +264,12 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
 
 fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics, changed: bool) {
     let mut view = compare_text::view(compare);
+    // The status of a pending read can include a private path.
+    view.notice.clear();
     // The exact values of a side are its digest and its path.
     for side in [&mut view.a, &mut view.b] {
         side.exact.retain(|value| value.starts_with("SHA-256 "));
-        side.name = clean(&side.name, MAX_LABEL, false);
+        side.name = redact_notes(&clean(&side.name, MAX_LABEL, false));
     }
     match compare.status() {
         Status::Empty(_) => {
@@ -269,7 +278,11 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics, changed: 
         Status::Ready(session) if !changed => {
             let _ = writeln!(text, "    Read and verified in this session.");
             for line in compare_text::summary(&view).lines() {
-                let _ = writeln!(text, "    {}", clean(line, MAX_NOTES, false));
+                let _ = writeln!(
+                    text,
+                    "    {}",
+                    redact(&clean(line, MAX_NOTES, false), false)
+                );
             }
             measurement(text, session, metrics);
         }
@@ -376,8 +389,8 @@ fn bookmark(
 ) {
     let (name, element) = bookmark.target.labels();
     let (name, element) = (
-        clean(name, MAX_LABEL, false),
-        clean(element.unwrap_or_default(), MAX_LABEL, false),
+        redact_notes(&clean(name, MAX_LABEL, false)),
+        redact_notes(&clean(element.unwrap_or_default(), MAX_LABEL, false)),
     );
     let evidence = match &bookmark.target {
         Target::Stream {
@@ -426,7 +439,7 @@ fn bookmark(
         }
     };
     let _ = writeln!(text, "    Evidence: {evidence}");
-    let note = clean(&bookmark.note, MAX_NOTES, false);
+    let note = redact_notes(&clean(&bookmark.note, MAX_NOTES, false));
     if !note.is_empty() {
         let _ = writeln!(text, "    Note: {note}");
     }
@@ -454,10 +467,10 @@ pub fn report(
         )
     );
     text.push_str(
-        "This report names each file by its file name only. It includes no media.\n\
+        "This text names each file by its file name only. It includes no media.\n\
          A value is verified only where the report says so.\n\nNotes\n",
     );
-    let notes = clean(&record.notes, MAX_NOTES, true);
+    let notes = redact_notes(&clean(&record.notes, MAX_NOTES, true));
     if notes.trim().is_empty() {
         text.push_str("    (none)\n");
     }
@@ -472,6 +485,14 @@ pub fn report(
     for (at, doc) in analysis.documents().iter().enumerate() {
         let _ = writeln!(text, "{}. {}", at + 1, name(doc.path()));
         stream(&mut text, doc);
+        if let Some((index, item)) = doc.evidence.selected_finding() {
+            let (heading, detail) = super::task_result::show_finding(item);
+            let _ = writeln!(
+                text,
+                "    Finding {index}. {heading}\n    {}",
+                redact_notes(&detail).replace('\n', "\n    ")
+            );
+        }
     }
 
     text.push_str("\nComparison\n");

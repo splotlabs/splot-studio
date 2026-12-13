@@ -4,7 +4,11 @@
 //! What the picture area of Compare shows, as plain values and strings.
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
-use studio_domain::compare::{PairContent, Position, Side};
+use studio_domain::blocks::BlockRect;
+use studio_domain::compare::{
+    PairClockSource, PairContent, PairPlaybackState, Position, Side, WaitingSide,
+};
+use studio_domain::job::Rational;
 use studio_domain::preview::{PictureSurface, PictureView, SamplePlane};
 
 use super::{GAINS, Mode, Pictures, SampleState, WIPE_STEPS};
@@ -96,8 +100,21 @@ pub struct PicturesView {
     pub wipe: f32,
     /// The index of the selected row.
     pub row: u64,
+    /// The generation and mapped outputs of the visible pixels. The selected row
+    /// can change before its pictures arrive.
+    pub presented: Option<(u64, Position)>,
     /// The number of rows.
     pub rows: u64,
+    /// Whether continuous paired playback can start from the current state.
+    pub can_play: bool,
+    /// Whether continuous paired playback is currently active.
+    pub playing: bool,
+    /// Whether paired playback is buffering past a presentation deadline.
+    pub buffering: bool,
+    /// Playback status, buffering state, assumed timing note, or stop reason.
+    pub playback_status: String,
+    /// Whether `playback_status` highlights buffering or a stop/error condition.
+    pub playback_problem: bool,
     /// "Row 3 of 10".
     pub row_text: String,
     /// Which outputs the row holds and whether they match.
@@ -179,7 +196,65 @@ fn fraction(at: u32, origin: u32, visible: u32) -> Option<f32> {
     Some((offset as f32 + 0.5) / visible as f32)
 }
 
+fn format_rate(rate: Rational) -> String {
+    if rate.den == 1 {
+        format!("{} fps", rate.num)
+    } else {
+        format!("{}/{} fps", rate.num, rate.den)
+    }
+}
+
+fn skipped_phrase(dropped: u64) -> String {
+    match dropped {
+        0 => String::new(),
+        1 => " 1 late pair skipped to stay aligned.".to_owned(),
+        n => format!(" {n} late pairs skipped to stay aligned."),
+    }
+}
+
 impl Pictures {
+    fn playback_status_line(&self) -> (bool, String, bool) {
+        let (_, dropped) = self.playback_counts();
+        let clock = self.clock_source();
+        let timing = match clock {
+            Some(PairClockSource::SideClock {
+                side,
+                fallback_rate: Some(rate),
+            }) => format!(
+                " Side {side} sets the timing. Only rows without {side} use an assumed {}.",
+                format_rate(rate)
+            ),
+            Some(PairClockSource::AssumedRate { rate }) => format!(
+                " Studio uses an assumed {} because stream timing is unavailable.",
+                format_rate(rate)
+            ),
+            _ => String::new(),
+        };
+        if self.is_playing() {
+            let skipped = skipped_phrase(dropped);
+            if let Some(PairPlaybackState::Buffering { waiting_for }) = self.playback_state() {
+                let side = match waiting_for {
+                    WaitingSide::SideA => "side A",
+                    WaitingSide::SideB => "side B",
+                    WaitingSide::Both => "both sides",
+                };
+                return (true, format!("Buffering {side}.{timing}{skipped}"), true);
+            }
+            return (
+                false,
+                format!("Playing paired outputs.{timing}{skipped}"),
+                false,
+            );
+        }
+        if let Some(note) = self.playback_note() {
+            return (false, note.to_owned(), true);
+        }
+        if self.can_play() {
+            return (false, timing.trim_start().to_owned(), false);
+        }
+        (false, String::new(), false)
+    }
+
     fn notes(&self) -> Vec<String> {
         let mut notes: Vec<String> = self.view_note.iter().cloned().collect();
         let Some(plan) = &self.plan else {
@@ -277,27 +352,56 @@ impl Pictures {
         }
     }
 
-    fn marker(&self) -> Option<(f32, f32)> {
-        let point = self.sample.as_ref()?.point;
+    // Keep both markers off the previous row while the new pictures decode.
+    fn viewport(&self, plane: SamplePlane) -> Option<BlockRect> {
         let shown = self.shown.as_ref()?;
         let (view, frame, size) = shown.geometry()?;
-        // The pictures of the previous row stay on screen while the
-        // selected row decodes. The sample is not on them.
-        if point.plane != super::plane(shown.key.surface)
-            || Some(shown.key.position) != self.position()
-        {
+        if plane != super::plane(shown.key.surface) || Some(shown.key.position) != self.position() {
             return None;
         }
-        let (origin, visible) = match view {
+        let ((x, y), (width, height)) = match view {
             PictureView::Fit => ((0, 0), frame),
             PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
                 ((x, y), (u32::from(size.0), u32::from(size.1)))
             }
         };
+        Some(BlockRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    fn marker(&self) -> Option<(f32, f32)> {
+        let point = self.sample.as_ref()?.point;
+        let v = self.viewport(point.plane)?;
         Some((
-            fraction(point.x, origin.0, visible.0)?,
-            fraction(point.y, origin.1, visible.1)?,
+            fraction(point.x, v.x, v.width)?,
+            fraction(point.y, v.y, v.height)?,
         ))
+    }
+
+    /// The selected luma rectangle in units of the displayed plane. Leave
+    /// offscreen edges outside the pane so clipping cannot invent an edge.
+    pub(crate) fn outline(&self, plane: SamplePlane, rect: BlockRect) -> Option<[f32; 4]> {
+        let v = self.viewport(plane)?;
+        let (sx, sy) = super::sample_scale(self.plan.as_ref()?.domains[0]?, plane)?;
+        let x = rect.x / sx;
+        let y = rect.y / sy;
+        let right = (rect.x + rect.width).div_ceil(sx);
+        let bottom = (rect.y + rect.height).div_ceil(sy);
+        if right <= v.x || bottom <= v.y || x >= v.x + v.width || y >= v.y + v.height {
+            return None;
+        }
+        // Display coordinates only. The report retains the integer edges.
+        #[allow(clippy::cast_precision_loss)]
+        Some([
+            (x as f32 - v.x as f32) / v.width as f32,
+            (y as f32 - v.y as f32) / v.height as f32,
+            (right - x) as f32 / v.width as f32,
+            (bottom - y) as f32 / v.height as f32,
+        ])
     }
 
     /// The pictures on screen in their arrangement. The labels name the
@@ -381,6 +485,7 @@ impl Pictures {
         let modes = self.modes();
         let surfaces = self.surfaces();
         let (sample_lines, sample_problem) = self.sample_lines();
+        let (buffering, playback_status, playback_problem) = self.playback_status_line();
         let mut view = PicturesView {
             available: true,
             mode: modes
@@ -423,6 +528,11 @@ impl Pictures {
             wipe: f32::from(self.wipe) / f32::from(WIPE_STEPS),
             row: self.row,
             rows,
+            can_play: self.can_play(),
+            playing: self.is_playing(),
+            buffering,
+            playback_status,
+            playback_problem,
             notes: self.notes(),
             sample_lines,
             sample_problem,
@@ -505,6 +615,10 @@ pub fn view(pictures: &Pictures) -> PicturesView {
         view.message = message;
     } else if usable {
         view.stage = Stage::Picture;
+        view.presented = pictures
+            .shown
+            .as_ref()
+            .map(|shown| (shown.pictures.generation, shown.key.position));
         if !current {
             view.message = waiting();
         }
@@ -531,13 +645,22 @@ pub fn view(pictures: &Pictures) -> PicturesView {
                 .map(|pane| pane.label.trim_end_matches('.'))
                 .filter(|label| !label.is_empty())
                 .collect();
+            let playback = if view.playing || view.buffering {
+                view.playback_status.as_str()
+            } else {
+                ""
+            };
             format!(
-                "{}. {}. {} {}",
+                "{}. {}. {} {} {}",
                 view.row_text,
                 labels.join(". "),
                 view.row_status,
+                playback,
                 view.message
             )
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
         }
         _ => view.message.clone(),
     };

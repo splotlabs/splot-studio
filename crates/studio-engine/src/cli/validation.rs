@@ -188,11 +188,13 @@ fn analyze(
         Event::AnalysisOpened {
             document: DOCUMENT,
             summary,
-        } => Ok(Ok(summary)),
+            ..
+        } => Ok(Ok(*summary)),
         Event::AnalysisFailed {
             document: DOCUMENT,
             code,
             message,
+            ..
         } => {
             note(message);
             Ok(Err(failure(code)))
