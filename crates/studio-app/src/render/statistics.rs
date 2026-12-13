@@ -49,17 +49,17 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
             select(Input::Statistics(StatisticsInput::Select(index)));
         }
     });
+    let configure = send.clone();
+    ui.on_configure(move |tool, budget| {
+        if let Some((tool, pages)) = settings(tool, budget) {
+            configure(Input::Statistics(StatisticsInput::Configure(tool, pages)));
+        }
+    });
     ui.on_read(move |start, tool, budget| {
-        let Some((_, tool)) = usize::try_from(tool).ok().and_then(|i| TOOLS.get(i)) else {
+        let Some((tool, cost_pages)) = settings(tool, budget) else {
             return;
         };
         let Ok(first) = start.parse() else { return };
-        let cost_pages = match budget {
-            0 => 0,
-            1 => 1,
-            2 => MAX_COST_PAGES,
-            _ => return,
-        };
         send(Input::Statistics(StatisticsInput::Read(
             CapturePolicy {
                 first,
@@ -67,11 +67,17 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
                 ..CapturePolicy::default()
             },
             BlockFilter {
-                tool: *tool,
+                tool,
                 ..BlockFilter::default()
             },
         )));
     });
+}
+
+fn settings(tool: i32, budget: i32) -> Option<(Option<Tool>, u32)> {
+    let (_, tool) = *TOOLS.get(usize::try_from(tool).ok()?)?;
+    let pages = *[0, 1, MAX_COST_PAGES].get(usize::try_from(budget).ok()?)?;
+    Some((tool, pages))
 }
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
@@ -94,12 +100,16 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         return;
     };
     let policy = key.policy;
-    let tool = TOOLS
-        .iter()
-        .position(|(_, t)| *t == key.filter.and_then(|f| f.tool))
-        .unwrap_or_default();
-    ui.set_tool(i32::try_from(tool).unwrap_or_default());
-    ui.set_budget(match policy.cost_pages {
+    let tool = key.filter.and_then(|f| f.tool);
+    let (draft, pages) = view.draft.unwrap_or((tool, policy.cost_pages));
+    let index = |choice| {
+        TOOLS
+            .iter()
+            .position(|(_, t)| *t == choice)
+            .unwrap_or_default()
+    };
+    ui.set_tool(i32::try_from(index(draft)).unwrap_or_default());
+    ui.set_budget(match pages {
         0 => 0,
         1 => 1,
         _ => 2,
@@ -146,7 +156,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
             report.frames.len(),
             report.coded,
             report.coverage(),
-            TOOLS[tool].0,
+            TOOLS[index(tool)].0,
             view.notice
         )
         .into(),

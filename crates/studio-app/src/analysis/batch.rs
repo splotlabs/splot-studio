@@ -17,7 +17,7 @@ impl Analysis {
             .iter()
             .position(|doc| doc.path == report.path);
         let at = if let Some(at) = existing {
-            self.shown = at;
+            self.switch_document(at, &mut effects);
             let doc = &self.documents[at];
             if doc.evidence.running.is_some() {
                 self.documents[at].notice =

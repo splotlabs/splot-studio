@@ -22,8 +22,8 @@ export global StatisticsUi {
     in property <string> next;
     in property <string> previous;
     in property <[string]> tools;
-    in property <int> tool;
-    in property <int> budget;
+    in-out property <int> tool;
+    in-out property <int> budget;
     in property <string> status;
     in property <string> bytes;
     in property <string> usage;
@@ -38,6 +38,7 @@ export global StatisticsUi {
     in-out property <bool> exporting;
     in-out property <string> export-status;
     callback toggle();
+    callback configure(int, int);
     callback read(string, int, int);
     callback cancel();
     callback select-hit(int);
@@ -54,16 +55,18 @@ export component StatisticsPane inherits PanelCard {
 
         HorizontalLayout {
             spacing: Tokens.space-2;
-            tool := ComboBox {
+            ComboBox {
                 model: StatisticsUi.tools;
                 accessible-label: "Match coding tool";
-                current-index: StatisticsUi.tool;
+                current-index <=> StatisticsUi.tool;
+                selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
                 enabled: !StatisticsUi.busy;
                 horizontal-stretch: 1;
             }
-            costs := ComboBox {
+            ComboBox {
                 model: ["No cost replay", "1 cost page", "Up to 256 pages"];
-                current-index: StatisticsUi.budget;
+                current-index <=> StatisticsUi.budget;
+                selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
                 accessible-label: "Entropy replay limit";
                 enabled: !StatisticsUi.busy;
                 horizontal-stretch: 1;
@@ -74,7 +77,7 @@ export component StatisticsPane inherits PanelCard {
                 compact: true;
                 enabled: StatisticsUi.available && !StatisticsUi.busy;
                 description: "Read up to 32 coded frames. The filter selects matches only.";
-                clicked => { StatisticsUi.read(StatisticsUi.first, tool.current-index, costs.current-index); }
+                clicked => { StatisticsUi.read(StatisticsUi.first, StatisticsUi.tool, StatisticsUi.budget); }
             }
             if StatisticsUi.can-cancel: ActionButton {
                 text: "Cancel";
@@ -88,13 +91,13 @@ export component StatisticsPane inherits PanelCard {
                 compact: true;
                 text: "Previous Range";
                 enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
-                clicked => { StatisticsUi.read(StatisticsUi.previous, tool.current-index, costs.current-index); }
+                clicked => { StatisticsUi.read(StatisticsUi.previous, StatisticsUi.tool, StatisticsUi.budget); }
             }
             ActionButton {
                 compact: true;
                 text: "Next Range";
                 enabled: !StatisticsUi.busy && StatisticsUi.next != "";
-                clicked => { StatisticsUi.read(StatisticsUi.next, tool.current-index, costs.current-index); }
+                clicked => { StatisticsUi.read(StatisticsUi.next, StatisticsUi.tool, StatisticsUi.budget); }
             }
             Rectangle { horizontal-stretch: 1; }
             ActionButton {

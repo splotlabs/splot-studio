@@ -668,7 +668,6 @@ impl Analysis {
                 self.open(path, Origin::Result(result), &mut out);
             }
             Input::Show(index) => {
-                self.cancel_timeline_location(self.shown);
                 if let Some(index) = usize::try_from(index)
                     .ok()
                     .filter(|i| *i < self.documents.len())
@@ -1068,11 +1067,16 @@ impl Analysis {
         }
     }
 
-    fn show_document(&mut self, at: usize, out: &mut Vec<Effect>) {
+    fn switch_document(&mut self, at: usize, out: &mut Vec<Effect>) {
         if at != self.shown
             && let Some(document) = self.documents.get(self.shown)
         {
             let (references, blocks) = (document.references.busy(), document.blocks.busy());
+            if document.timeline.statistics.jump.is_some() {
+                self.cancel_pending_selection(self.shown);
+            } else {
+                self.cancel_timeline_location(self.shown);
+            }
             if references {
                 self.cancel_references(self.shown, out);
             }
@@ -1082,6 +1086,10 @@ impl Analysis {
             self.cancel_stages(self.shown, out);
         }
         self.shown = at;
+    }
+
+    fn show_document(&mut self, at: usize, out: &mut Vec<Effect>) {
+        self.switch_document(at, out);
         if at < self.documents.len() {
             self.fetch_bytes(at, out);
         }
@@ -2077,7 +2085,9 @@ impl Analysis {
             .timeline
             .filter(|(scan, _)| Some(*scan) == doc.timeline.scan());
         doc.timeline.restore_selection(timeline);
-        if let Some(block) = place.block {
+        if let Some(statistics::History::Query { playback, .. }) = place.statistics {
+            self.restore_query_picture(at, playback, place.view);
+        } else if let Some(block) = place.block {
             self.timeline_picture = Some((doc.id, Some(block.output)));
             self.reference_view = block.view.or(place.view).map(|view| (doc.id, view));
         } else if let Some((_, selection)) = timeline {
@@ -2096,7 +2106,7 @@ impl Analysis {
         } else if let Some(view) = place.view {
             self.reference_view = Some((doc.id, view));
         }
-        doc.evidence.reveal_selection();
+        self.documents[at].evidence.reveal_selection();
         self.restore_statistics(at, place.statistics, out);
         if let Some(filter) = filter {
             self.refilter(at, filter, out);

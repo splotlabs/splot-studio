@@ -111,7 +111,9 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     unchanged_preview_after_supersession(rig);
     change_pending_hit(rig);
     replace_pending_jumps(rig);
+    check_document_switch(rig, scratch);
     check_symbols(rig, scratch);
+    check_viewport(rig);
     repeated(rig, scratch);
 }
 
@@ -252,6 +254,137 @@ fn change_pending_hit(rig: &mut Rig) {
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Toggle));
     rig.idle("the restored timeline");
+}
+
+fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
+    let before = rig.selected();
+    for action in [
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(0),
+        StatisticsInput::Timeline,
+    ] {
+        rig.session.analysis_input(Input::Statistics(action));
+    }
+    overlays::append(rig, scratch, "second coding document.ivf", TEN);
+    rig.session.analysis_input(Input::ChooseTask(2));
+    rig.idle("the second timeline");
+    rig.window.global::<StatisticsUi>().invoke_toggle();
+    rig.idle("the second coding query");
+    rig.window.global::<StatisticsUi>().invoke_configure(6, 2);
+    rig.idle("the second document's draft");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert_eq!((ui.get_tool(), ui.get_budget()), (6, 2));
+    rig.session.analysis_input(Input::Show(0));
+    rig.idle("the first document after the cancelled jump");
+    assert_eq!(rig.selected(), before);
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the original query after reopening the document");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert!(ui.get_shown());
+    assert_eq!(ui.get_selected(), 0);
+    assert_eq!((ui.get_tool(), ui.get_budget()), (0, 0));
+    ui.invoke_configure(1, 1);
+    rig.idle("the first document's draft");
+    for (index, settings) in [(1, (6, 2)), (0, (1, 1))] {
+        rig.session.analysis_input(Input::Show(index));
+        rig.idle("the requested document's own settings");
+        let ui = rig.window.global::<StatisticsUi>();
+        assert!(ui.get_shown());
+        assert_eq!((ui.get_tool(), ui.get_budget()), settings);
+    }
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_status()
+            .contains("All blocks")
+    );
+
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Timeline));
+    rig.session.analysis_input(Input::Show(0));
+    rig.idle("the jump in the same document");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    rig.session.analysis_input(Input::TogglePlayback);
+    rig.idle("the closed picture");
+    assert!(
+        !rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::playback_open)
+    );
+    for action in [
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(2),
+        StatisticsInput::Timeline,
+    ] {
+        rig.session.analysis_input(Input::Statistics(action));
+    }
+    rig.idle("the other output");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back to the query with playback closed");
+    assert!(
+        !rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::playback_open)
+    );
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward to the open picture");
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::playback_open)
+    );
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+}
+
+fn check_viewport(rig: &mut Rig) {
+    use studio_app::preview::Input as PreviewInput;
+    use studio_domain::preview::PictureView;
+
+    rig.session.preview_input(PreviewInput::Zoom(16));
+    rig.settle("zoom on the second output", |session| {
+        let view = session.preview().view();
+        view.viewer.can_sample && view.viewer.magnification == 16
+    });
+    rig.session
+        .preview_input(PreviewInput::Pan { dx: 0, dy: 1024 });
+    rig.settle("the crop below the adaptive MVD block", |session| {
+        let view = session.preview().view();
+        view.viewer.can_sample
+            && view
+                .picture
+                .is_some_and(|p| matches!(p.header.view, PictureView::Zoom {y, ..} if y >= 16))
+    });
+    let crop = rig.session.preview().view().picture.map(|p| p.header.view);
+    rig.session.analysis_input(Input::ChooseTask(2));
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.idle("the query over a cropped picture");
+    rig.window.global::<StatisticsUi>().invoke_symbols();
+    rig.settle(
+        "the adaptive MVD block outside the original viewport",
+        |session| session.analysis().selected_block().is_some() && !session.analysis().waiting(),
+    );
+    assert!(rig.window.global::<EntropyView>().get_can_read());
+    assert_eq!(
+        rig.session.preview().view().picture.map(|p| p.header.view),
+        Some(PictureView::Fit)
+    );
+    rig.session.analysis_input(Input::Back);
+    rig.settle("the original zoom and crop", |session| {
+        session.preview().view().picture.map(|p| p.header.view) == crop
+            && !session.analysis().waiting()
+    });
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    rig.session.analysis_input(Input::Forward);
+    rig.settle("the visible block on Forward", |session| {
+        session.analysis().selected_block().is_some() && !session.analysis().waiting()
+    });
+    assert!(rig.window.global::<EntropyView>().get_can_read());
 }
 
 fn check_symbols(rig: &mut Rig, scratch: &Scratch) {

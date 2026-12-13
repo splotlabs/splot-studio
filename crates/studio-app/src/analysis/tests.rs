@@ -2407,6 +2407,7 @@ fn cancelled_query_keeps_its_neighbours_in_full_history() {
         origin.statistics = Some(statistics::History::Query {
             job: 1,
             selected: 2,
+            playback: true,
         });
         doc.restore_query_origin(origin.clone());
         doc.restore_query_origin(origin.clone());

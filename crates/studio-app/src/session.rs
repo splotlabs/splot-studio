@@ -788,6 +788,10 @@ impl Session {
                 .set_document_playback_open(document, output.is_some());
         }
         let restored = self.analysis.take_reference_view();
+        if matches!(navigation, Some((_, Some(_)))) && restored.is_none() {
+            self.analysis
+                .reveal_statistics_block(self.preview.block_picture());
+        }
         if let Some((document, view)) = restored {
             let (grain, surface, zoom) = view.picture();
             self.analysis

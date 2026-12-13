@@ -10,7 +10,7 @@ use studio_domain::preview::SamplePlane;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::statistics::{
     BlockFilter, BlockHit, CapturePolicy, HIT_PAGE_SIZE, HitPage, MAX_STATISTICS_FRAMES,
-    Statistics, StatisticsKey, StatisticsQuery,
+    Statistics, StatisticsKey, StatisticsQuery, Tool,
 };
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
@@ -22,6 +22,8 @@ use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose,
 pub enum StatisticsInput {
     /// Switch between coding tools and the file timeline.
     Toggle,
+    /// Change the tool and cost limit for the next capture in this document.
+    Configure(Option<Tool>, u32),
     /// Capture one range of coding decisions.
     Read(CapturePolicy, BlockFilter),
     /// Stop the active capture.
@@ -36,7 +38,11 @@ pub enum StatisticsInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum History {
-    Query { job: u64, selected: u64 },
+    Query {
+        job: u64,
+        selected: u64,
+        playback: bool,
+    },
     Timeline(TimelineRange),
     Inspect(InspectDetail),
 }
@@ -54,6 +60,7 @@ pub(super) struct Jump {
 pub(crate) struct View {
     pub(crate) visible: bool,
     pub(super) jump: Option<Box<Jump>>,
+    pub(crate) draft: Option<(Option<Tool>, u32)>,
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
     pub(crate) report: Option<Box<Statistics>>,
@@ -113,6 +120,7 @@ impl Analysis {
             StatisticsInput::Toggle => view.visible = !view.visible,
             StatisticsInput::Cancel => self.stop_statistics(at, out),
             _ if view.pending.is_some() => {}
+            StatisticsInput::Configure(tool, pages) => view.draft = Some((tool, pages)),
             StatisticsInput::Read(policy, filter) => {
                 let Some(key) = &mut view.key else { return };
                 if !policy.is_valid() || policy.first >= view.coded {
@@ -297,7 +305,11 @@ impl Analysis {
         doc.user_selected = true;
         let mut origin = doc.current_place();
         origin.view = doc.history.get(doc.at).and_then(|place| place.view);
-        origin.statistics = Some(History::Query { job, selected });
+        origin.statistics = Some(History::Query {
+            job,
+            selected,
+            playback: doc.playback_open(),
+        });
         self.cancel_pending_selection(at);
         let view = &mut self.documents[at].timeline.statistics;
         view.visible = false;
@@ -348,15 +360,12 @@ impl Analysis {
         let (Some(hit), Some(job), Some(key)) = (view.hit(), view.job, view.key.as_ref()) else {
             return false;
         };
-        let origin = History::Query {
-            job,
-            selected: view.selected,
-        };
         let Some(jump) = &view.jump else { return false };
         if jump.destination != Some(History::Inspect(self.workbench.inspect_detail))
             || at != self.shown
             || self.workbench.task != AnalyzeTask::Inspect
-            || jump.origin.statistics != Some(origin)
+            || !matches!(jump.origin.statistics, Some(History::Query { job: original, selected, .. })
+                if original == job && selected == view.selected)
             || doc.layer_decode_selection() != key.selection
         {
             return false;
@@ -397,6 +406,51 @@ impl Analysis {
         true
     }
 
+    /// Keep a zoomed crop only when it shows the linked coding block.
+    pub(crate) fn reveal_statistics_block(
+        &mut self,
+        picture: Option<crate::preview::BlockPicture>,
+    ) {
+        let Some(doc) = self.documents.get_mut(self.shown) else {
+            return;
+        };
+        let Some(place) = doc.history.get(doc.at) else {
+            return;
+        };
+        let (Some(History::Inspect(_)), Some(block)) = (place.statistics, place.block) else {
+            return;
+        };
+        let Key::Coding(id) = block.key else { return };
+        if !picture.is_some_and(|p| {
+            p.document == block.document
+                && p.selection == block.policy
+                && p.output.ordinal == block.output
+                && p.viewport
+                    .project(block_overlay::sample_rect(id.coded))
+                    .is_some()
+        }) {
+            doc.zoom = 0;
+        }
+    }
+
+    pub(super) fn restore_query_picture(
+        &mut self,
+        at: usize,
+        playback: bool,
+        view: Option<crate::preview::HistoryView>,
+    ) {
+        let doc = &mut self.documents[at];
+        let output = view
+            .and_then(crate::preview::HistoryView::output)
+            .or_else(|| doc.timeline.selection()?.output_ordinal);
+        if playback && output.is_none() {
+            doc.playback = super::document::ViewerVisibility::Open;
+        } else {
+            self.timeline_picture = Some((doc.id, output.filter(|_| playback)));
+        }
+        self.reference_view = view.map(|view| (doc.id, view));
+    }
+
     pub(super) fn restore_statistics(
         &mut self,
         at: usize,
@@ -407,10 +461,11 @@ impl Analysis {
         view.jump = None;
         view.visible = false;
         match history {
-            Some(History::Query { job, selected })
+            Some(History::Query { job, selected, .. })
                 if view.job == Some(job) && view.report.is_some() =>
             {
                 view.visible = true;
+                view.draft = None;
                 if let Some(request) = view.pending.take() {
                     self.stop_request(request);
                 }
