@@ -5,8 +5,8 @@
 // save, open and report an investigation. Rust owns every value and string.
 // The window shows the panel in a popup over the shown workspace.
 
-import { Button, CheckBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
+import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, Label, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -113,10 +113,10 @@ component ReportPreview inherits VerticalLayout {
         vertical-stretch: 1;
     }
 
-    crop := CheckBox {
+    crop := CheckField {
         text: "Include the rendered crop in this HTML file";
         enabled: Investigation.crop-fits;
-        accessible-description: Investigation.crop-caption;
+        description: Investigation.crop-caption;
     }
 
     if !Investigation.html-fits || (Investigation.crop-caption != "" && !Investigation.crop-fits): Caption {
@@ -251,7 +251,7 @@ export component InvestigationPanel inherits Rectangle {
     border-width: 1px;
     border-radius: Tokens.radius-large;
     drop-shadow-blur: 24px;
-    drop-shadow-color: #0000004d;
+    drop-shadow-color: Tokens.shadow-overlay;
     drop-shadow-offset-y: 8px;
     accessible-role: groupbox;
     accessible-label: "Investigation";
