@@ -10,6 +10,7 @@
 //! `compare-empty` shows the unpaired Side A / Side B cards (no engine needed).
 //! `compare-reference-setup` shows the external reference import setup
 //! (with a raw-layout validation error when `long` is passed; no engine needed).
+//! `compare-seek` shows the last requested pair after three playback seeks.
 //! `compare-ready` pairs two compatible 8-bit AV2 streams, renders their
 //! decoded pictures side by side, completes the first-difference scan, settles
 //! the mismatch picture and sample readout, and verifies measured native
@@ -73,6 +74,10 @@ fn create_unique_dir() -> Result<PathBuf, String> {
 }
 
 fn find_engine() -> Result<PathBuf, String> {
+    if let Some(app) = option_env!("CARGO_BIN_EXE_splot-studio") {
+        return Ok(PathBuf::from(app)
+            .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX)));
+    }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     exe.parent()
         .and_then(|examples| examples.parent())
@@ -168,6 +173,26 @@ impl Scenario {
         })
     }
 
+    /// Stop at the first displayed pair of this generation, before the end event.
+    pub fn wait_for_seek(&mut self, row: u64) -> Result<(), String> {
+        let generation = self.session.compare_pictures().requests();
+        self.wait_until(|session| {
+            let view = pictures::view(session.compare_pictures());
+            view.presented.is_some_and(|(g, _)| g == generation) || !view.playing
+        })?;
+        let view = pictures::view(self.session.compare_pictures());
+        if !view.playing
+            || !matches!(view.presented, Some((g, position))
+            if g == generation && position.a == Some(row) && position.b == Some(row))
+        {
+            return Err(format!(
+                "Expected the requested pair at row {row}. Got {:?}.",
+                view.presented
+            ));
+        }
+        Ok(())
+    }
+
     /// Renders all Compare workspace globals onto `window`.
     pub fn render(&self, window: &studio_app::AppWindow) {
         studio_app::render(window, self.session.state(), Instant::now());
@@ -190,7 +215,7 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
         "compare-empty" | "compare-reference-setup" => {
             Err("No engine is required for this compare snapshot scenario.".to_owned())
         }
-        "compare-ready" | "compare-incompatible" => Ok(find_engine()?),
+        "compare-ready" | "compare-seek" | "compare-incompatible" => Ok(find_engine()?),
         other => return Err(format!("unknown compare scenario {other:?}")),
     };
     let folder = create_unique_dir()?;
@@ -238,6 +263,22 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
             }
         }
         "compare-ready" => run_ready(&mut scenario)?,
+        "compare-seek" => {
+            scenario.load_pair(
+                ("baseline-8bit.ivf", IVF_8BIT_A),
+                ("candidate-8bit.ivf", IVF_8BIT_B),
+                Some(1),
+            )?;
+            scenario
+                .session
+                .compare_pictures_input(pictures::Input::PlayPause);
+            for row in [1, 0, 3] {
+                scenario
+                    .session
+                    .compare_pictures_input(pictures::Input::Seek(row));
+            }
+            scenario.wait_for_seek(3)?;
+        }
         "compare-incompatible" => run_incompatible(&mut scenario)?,
         other => return Err(format!("unknown compare scenario {other:?}")),
     }
