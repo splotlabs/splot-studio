@@ -96,6 +96,20 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     assert!(ui.get_frame().contains("byte 207"));
     assert!(ui.get_frame().contains("64×16 at 0, 0"));
     assert!(ui.get_costs().contains("1555554343 microbits"));
+    // Back arrives before the session receives the locate reply.
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Inspect(
+            studio_app::analysis::InspectDetail::Entropy,
+        )));
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back before the block locate completes");
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_frame()
+            .contains("byte 207")
+    );
     rig.tab_to(Key::Return, |input| {
         matches!(
             input,
@@ -229,6 +243,10 @@ fn sampled_and_short(rig: &mut Rig) {
             .contains("Coded 62")
     );
 
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward to the sampled bucket");
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
     rig.session.analysis_input(read(CapturePolicy {
         records: 1,
         ..CapturePolicy::default()
@@ -237,4 +255,13 @@ fn sampled_and_short(rig: &mut Rig) {
     let ui = rig.window.global::<StatisticsUi>();
     assert_eq!(ui.get_next(), "1");
     assert!(ui.get_usage().contains("1–127 outside this capture"));
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back to an expired query");
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .and_then(|doc| doc.notice())
+            .is_some_and(|text| text.contains("query expired"))
+    );
 }

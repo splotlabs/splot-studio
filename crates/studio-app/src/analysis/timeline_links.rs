@@ -268,6 +268,9 @@ impl Analysis {
                 | Input::TimelineStep(_)
         );
         if selects {
+            if !matches!(input, Input::Back) {
+                self.documents[at].timeline.statistics.following = false;
+            }
             self.cancel_pending_selection(at);
         } else if matches!(input, Input::TimelineCancel) {
             self.documents[at].output_target = None;
@@ -696,7 +699,7 @@ impl Analysis {
             doc.timeline.notice = Some("The linked OBU offset differs from the index.".into());
             return;
         }
-        let from_query = doc.leaving_statistics();
+        let from_query = doc.timeline.statistics.following;
         let changed = from_query
             || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset

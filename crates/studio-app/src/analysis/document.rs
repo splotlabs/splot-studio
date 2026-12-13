@@ -419,16 +419,8 @@ impl Document {
         }
     }
 
-    pub(super) fn leaving_statistics(&self) -> bool {
-        self.history.get(self.at).is_some_and(|place| {
-            matches!(
-                place.statistics,
-                Some(super::statistics::History::Query { .. })
-            )
-        })
-    }
-
     pub(super) fn remember_selection(&mut self) {
+        self.timeline.statistics.following = false;
         self.history.truncate(self.at.saturating_add(1));
         self.history.push(Place {
             row: self
@@ -671,7 +663,7 @@ impl Document {
     /// Back has somewhere to go.
     #[must_use]
     pub const fn can_go_back(&self) -> bool {
-        self.at > 0
+        self.at > 0 || self.timeline.statistics.following
     }
 
     /// Forward has somewhere to go.

@@ -1952,7 +1952,7 @@ impl Analysis {
         doc.locating = None;
         doc.evidence.selected = None;
         doc.timeline.clear_selection();
-        if !doc.leaving_statistics()
+        if !doc.timeline.statistics.following
             && doc
                 .selected
                 .as_ref()
@@ -1979,7 +1979,7 @@ impl Analysis {
             }
         }
         doc.selected = Some(Selected { row, position });
-        let from_query = doc.leaving_statistics();
+        let from_query = doc.timeline.statistics.following;
         doc.remember_selection();
         if from_query && let Some(place) = doc.history.get_mut(doc.at) {
             place.statistics = Some(statistics::History::Inspect(self.workbench.inspect_detail));
@@ -1997,6 +1997,8 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let to = if forward {
             doc.at + 1
+        } else if doc.timeline.statistics.following {
+            doc.at
         } else {
             match doc.at.checked_sub(1) {
                 Some(to) => to,

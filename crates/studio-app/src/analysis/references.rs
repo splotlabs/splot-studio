@@ -129,6 +129,9 @@ impl Analysis {
         let Some(doc) = self.documents.get_mut(self.shown) else {
             return;
         };
+        if doc.timeline.statistics.following {
+            return;
+        }
         let selection = doc.layer_decode_selection();
         if let Some(place) = doc.history.get_mut(doc.at) {
             place.view = view;

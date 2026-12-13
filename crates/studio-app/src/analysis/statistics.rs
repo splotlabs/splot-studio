@@ -43,6 +43,8 @@ pub(super) enum History {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) visible: bool,
+    // The query is still the current place until its destination resolves.
+    pub(super) following: bool,
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
     pub(crate) report: Option<Box<Statistics>>,
@@ -284,6 +286,7 @@ impl Analysis {
             place.statistics = Some(History::Query { job, selected });
         }
         doc.timeline.statistics.visible = false;
+        doc.timeline.statistics.following = true;
         self.cancel_pending_selection(at);
         if let Some((detail, block)) = link {
             self.choose_inspect_detail(detail, out);
@@ -314,6 +317,7 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         let view = &mut self.documents[at].timeline.statistics;
+        view.following = false;
         view.visible = false;
         match history {
             Some(History::Query { job, selected })
@@ -326,9 +330,15 @@ impl Analysis {
                 self.choose_task(AnalyzeTask::Statistics, out);
                 self.select_hit(at, selected, out);
             }
+            Some(History::Query { .. }) => {
+                self.documents[at].notice = Some(
+                    "This coding query expired. Run the query again in Statistics → Coding Tools."
+                        .into(),
+                );
+            }
             Some(History::Timeline) => self.choose_task(AnalyzeTask::Statistics, out),
             Some(History::Inspect(detail)) => self.choose_inspect_detail(detail, out),
-            _ => {}
+            None => {}
         }
     }
 }
