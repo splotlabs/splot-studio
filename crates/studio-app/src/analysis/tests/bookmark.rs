@@ -523,6 +523,40 @@ fn a_document_older_than_the_compared_file_is_read_again_and_used() {
     assert_eq!(doc(&analysis).notice(), None);
 }
 
+#[test]
+fn semantic_target_uses_the_replacement_length_before_checking_its_digest() {
+    let (mut analysis, _) = opened(40);
+    let current = summary(200).fingerprint;
+    let digest = digest("cd", current.len);
+    let mut target = compared(current);
+    target.digest = Some(digest.clone());
+    target.refresh_path = true;
+    target.set_syntax_byte(83);
+    let effects = analysis.open_output(Path::new("/media/clip.obu"), Origin::File, target);
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect.command {
+            Command::AnalysisOpenProgressive {
+                document: 2,
+                expected: Some(studio_domain::analysis::ExpectedFile::Size { len }),
+                ..
+            } if len == current.len => Some(effect.request_id),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        request,
+        Event::AnalysisOpened {
+            file: None,
+            document: 2,
+            summary: Box::new(read(200, digest.clone())),
+        },
+    );
+    assert_eq!(doc(&analysis).digest(), Some(&digest));
+    assert_eq!(doc(&analysis).tab(), 1);
+    assert_eq!(doc(&analysis).bytes().cursor, 83);
+}
+
 /// With a verified timeline the output is selected only when the engine
 /// locates it. The engine checks the file first: a file that changed after
 /// both reads fails the document, and nothing is selected.

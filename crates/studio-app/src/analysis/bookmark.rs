@@ -209,10 +209,13 @@ impl Analysis {
             doc.output_target = Some(target);
             if older || refresh {
                 doc.notice = None;
+                let verified_target = doc
+                    .output_target
+                    .as_ref()
+                    .is_some_and(|t| t.digest.is_some());
                 self.read_again(at, &mut out);
-                // Keep the previous view through a failed path refresh. A
-                // different target cannot use that older view.
-                if older {
+                // A digest-bound link keeps the previous view until the new read succeeds.
+                if older && !verified_target {
                     self.documents[at].restore = None;
                 }
             }

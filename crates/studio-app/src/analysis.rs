@@ -1232,7 +1232,13 @@ impl Analysis {
             Origin::Result(ResultOf {
                 file: Some(file), ..
             }) => Some(file.expected()),
-            _ => restore.as_ref().map(Restore::expected),
+            // Compare can have verified a replacement at this path. Its
+            // digest must match after the read, before navigation.
+            _ => output_target
+                .as_ref()
+                .and_then(|target| target.digest.as_ref())
+                .map(|digest| studio_domain::analysis::ExpectedFile::Size { len: digest.bytes })
+                .or_else(|| restore.as_ref().map(Restore::expected)),
         };
         let mut doc = Document::new(path, origin, restore);
         doc.output_target = output_target;
@@ -1583,6 +1589,17 @@ impl Analysis {
         }
         if let Some(caution) = result_caution(&doc.origin, &summary) {
             doc.caution = Some(caution);
+        }
+        if let Some(target) = &doc.output_target
+            && let Some(expected) = &target.digest
+            && whole_digest(&summary) == Some(expected)
+            && doc
+                .restore
+                .as_ref()
+                .is_some_and(|view| !view.applies_to(&summary))
+        {
+            // The new content is verified. Discard only the old file's view.
+            doc.restore = None;
         }
         match doc.restore.take() {
             Some(restore) if !restore.applies_to(&summary) => {
