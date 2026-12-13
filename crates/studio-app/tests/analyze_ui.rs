@@ -5,11 +5,15 @@
 //! compact picture stage visibility, dock splitter synchronization, bounded
 //! long notices, `DS01-014` `Cmd+C` copy across `Inspector`, `EvidenceList`,
 //! and `SymbolTable`, pointer/keyboard evidence return focus restoration, and
-//! deliberately slow Analyze operation responsiveness) without spawning an
-//! external engine process.
+//! live UI responsiveness during real in-flight `studio-engine` Analyze and
+//! decode work).
 
 use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -17,11 +21,26 @@ use slint::{
     ComponentHandle, Image, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedPixelBuffer, SharedString, VecModel,
 };
+use studio_app::analysis::{BlockOverlayInput, Input as AnalysisInput};
+use studio_app::engine::ENGINE_NAME;
+use studio_app::preview::{
+    Dirty as PreviewDirty, FilmstripInput, Input as PreviewInput, StageState as PreviewStageState,
+};
+use studio_app::session::Session;
+use studio_app::state::{AppState, Intent};
+use studio_app::workspace::Workspace;
 use studio_app::{
     Analysis, AnalysisState, AppWindow, EntropyTableRow, EntropyView, EvidenceRow,
     FilmstripCellState, FilmstripItem, FilmstripUi, NavStep, Palette, Playback, Property,
     ReferenceLinkRow, References, StageState, TimelineUi, WorkspaceView,
 };
+use studio_domain::preview::PictureBox;
+
+const TIMED_10BIT: &[u8] = include_bytes!(
+    "../../studio-engine/tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"
+);
+const DENSE_8BIT: &[u8] =
+    include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf");
 
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
 
@@ -666,6 +685,157 @@ fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, wind
     assert!(playback.get_decode_work().is_empty());
 }
 
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("studio-app-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("{e}"));
+        Self(dir)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn engine_binary() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
+        .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "build studio-engine first (`cargo build -p studio-engine`): missing {}",
+        path.display()
+    );
+    path
+}
+
+fn render_session_window(platform: &MinimalSoftwareWindow, window: &AppWindow, session: &Session) {
+    studio_app::render_analysis(window, session.analysis());
+    studio_app::render_preview(
+        window,
+        session.state(),
+        session.preview(),
+        PreviewDirty {
+            picture: true,
+            view: true,
+            thumbs: true,
+        },
+    );
+    studio_app::render_filmstrip(window, session.preview());
+    render_once(platform, window);
+}
+
+fn check_real_engine_in_flight_responsiveness(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let scratch = ScratchDir::new("analyze-ui-inflight");
+    let timed = scratch.0.join("timed-10bit.ivf");
+    let dense = scratch.0.join("dense-8bit.ivf");
+    fs::write(&timed, TIMED_10BIT).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(&dense, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
+
+    let (tx, rx) = mpsc::channel();
+    let post = Arc::new(move |route, delivery| {
+        let _ = tx.send((route, delivery));
+    });
+    let mut session = Session::new(AppState::default(), Ok(engine_binary()), post, None);
+    let _ = session.dispatch(
+        Intent::WorkspaceRequested(Workspace::Analyze),
+        Instant::now(),
+    );
+    let _ = session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(640, 400),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    let _ = session.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 8,
+    });
+    let _ = session.analysis_input(AnalysisInput::Open(vec![timed, dense]));
+    let _ = session.analysis_input(AnalysisInput::Validate);
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut in_flight_renders = 0_usize;
+    let mut max_ui_step = Duration::ZERO;
+    let mut picked_frame_one = false;
+
+    loop {
+        let busy = session.analysis().waiting()
+            || session.preview().view().state != PreviewStageState::Picture;
+        let step_start = Instant::now();
+        let compact = in_flight_renders % 2 == 1;
+        let size = if compact { (460, 540) } else { (1320, 840) };
+        window.window().set_size(PhysicalSize::new(size.0, size.1));
+        render_session_window(platform, window, &session);
+        press(window, Key::Tab);
+        render_once(platform, window);
+        let step_elapsed = step_start.elapsed();
+        if busy {
+            in_flight_renders += 1;
+            max_ui_step = max_ui_step.max(step_elapsed);
+            if compact && session.preview().view().state == PreviewStageState::Picture {
+                assert!(
+                    window.get_stage_px_height() >= 180,
+                    "real in-flight work at 460x540 collapsed stage to {}px",
+                    window.get_stage_px_height()
+                );
+            }
+        }
+        if !picked_frame_one
+            && session.preview().filmstrip().available
+            && session.preview().filmstrip().items.len() >= 2
+        {
+            let _ = session.filmstrip_input(FilmstripInput::Pick(1));
+            let _ = session.block_overlay_input(BlockOverlayInput::Mode(1));
+            picked_frame_one = true;
+        }
+        let frame_one_committed = session
+            .preview()
+            .filmstrip()
+            .items
+            .iter()
+            .any(|cell| cell.ordinal == 1 && cell.committed);
+        if picked_frame_one && !busy && frame_one_committed {
+            break;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|e| unreachable!("real engine did not finish Analyze work: {e}"));
+        let _ = session.deliver(route, delivery, Instant::now());
+    }
+    while let Ok((route, delivery)) = rx.try_recv() {
+        let _ = session.deliver(route, delivery, Instant::now());
+    }
+
+    eprintln!(
+        "analyze_ui real in-flight responsiveness: {in_flight_renders} renders, max UI step {} ms",
+        max_ui_step.as_millis()
+    );
+    assert!(
+        in_flight_renders > 0,
+        "expected UI interaction while real engine Analyze/decode work was in flight"
+    );
+    assert!(
+        max_ui_step < Duration::from_secs(2),
+        "UI step blocked during real engine Analyze/decode work: {max_ui_step:?}"
+    );
+    assert!(
+        session
+            .preview()
+            .filmstrip()
+            .items
+            .iter()
+            .any(|cell| cell.ordinal == 1 && cell.committed),
+        "late-arriving engine deliveries must preserve explicitly picked frame ordinal 1"
+    );
+}
+
 #[test]
 fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -684,4 +854,5 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_pointer_and_keyboard_evidence_and_return_restore(&platform, &window);
     check_reference_follow_and_back_focus_restore(&platform, &window);
     check_slow_analyze_work_responsiveness(&platform, &window);
+    check_real_engine_in_flight_responsiveness(&platform, &window);
 }
