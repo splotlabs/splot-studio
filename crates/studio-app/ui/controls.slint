@@ -510,6 +510,7 @@ export component Segmented inherits PressFocus {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? pointer : default;
                     clicked => {
+                        root.pointer-used();
                         root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         root.chosen(i);
                     }

@@ -199,6 +199,8 @@ component DecisionList inherits VerticalLayout {
             touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
+                    records.pointer-used();
+                    root.active-ring = false;
                     records.focus();
                     EncoderDecisions.select(root.which, row.position);
                 }

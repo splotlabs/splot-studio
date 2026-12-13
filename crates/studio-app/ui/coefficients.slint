@@ -52,9 +52,11 @@ export component CoefficientsPane inherits VerticalLayout {
     callback copy(string);
     spacing: Tokens.space-2;
 
-    HorizontalLayout {
-        spacing: Tokens.space-2;
+    FlexboxLayout {
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
         alignment: start;
+        cross-axis-alignment: center;
 
         ActionButton {
             compact: true;
@@ -79,13 +81,12 @@ export component CoefficientsPane inherits VerticalLayout {
             enabled: CoefficientView.report != "" && !CoefficientView.exporting;
             clicked => { CoefficientView.save(); }
         }
+    }
 
-        if CoefficientView.export-status != "": Caption {
-            horizontal-stretch: 1;
-            text: CoefficientView.export-status;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
+    if CoefficientView.export-status != "": Caption {
+        text: CoefficientView.export-status;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
 
     if CoefficientView.active: VerticalLayout {
@@ -158,6 +159,7 @@ export component CoefficientsPane inherits VerticalLayout {
                 hit := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        table.pointer-used();
                         table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         CoefficientView.select(row.index);
                     }

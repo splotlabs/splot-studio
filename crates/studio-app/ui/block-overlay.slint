@@ -171,6 +171,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
                 touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        records.pointer-used();
                         records.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         BlockOverlay.select(BlockOverlay.first-row + index);
                     }

@@ -121,6 +121,7 @@ component SymbolTable inherits PressFocus {
         hit := TouchArea {
             mouse-cursor: pointer;
             clicked => {
+                root.pointer-used();
                 root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 EntropyView.pick(EntropyView.first + index);
             }
@@ -153,17 +154,22 @@ export component EntropyPane inherits ScrollView {
             }
         }
 
-        HorizontalLayout {
-            spacing: Tokens.space-1 + 2px;
+        FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
             if EntropyView.can-read: ActionButton {
                 compact: true;
                 primary: true;
                 text: EntropyView.read-label;
+                description: "Capture entropy symbols for the selected decoder scope.";
                 clicked => { EntropyView.read(); }
             }
             if EntropyView.can-read-block: ActionButton {
                 compact: true;
                 text: "Read Parent Block";
+                description: "Capture entropy symbols for the owning coding block.";
                 clicked => { EntropyView.read-block(); }
             }
             if EntropyView.can-read-next: ActionButton {
@@ -179,11 +185,11 @@ export component EntropyPane inherits ScrollView {
                 description: "Stop entropy capture.";
                 clicked => { EntropyView.stop(); }
             }
-            if EntropyView.copied-capture == "": Rectangle { horizontal-stretch: 1; }
             if EntropyView.copied-capture != "": TextField {
                 compact: true;
                 horizontal-stretch: 1;
                 min-width: 96px;
+                preferred-width: 140px;
                 text <=> EntropyView.query;
                 placeholder: "Search symbols";
                 label: "Search captured symbols";
@@ -227,6 +233,7 @@ export component EntropyPane inherits ScrollView {
                 compact: true;
                 enabled: EntropyView.first > 0;
                 text: "Prev Page";
+                description: "Show the previous page of captured entropy symbols.";
                 clicked => { EntropyView.move(-EntropyView.page-size); }
             }
             Caption {
@@ -239,6 +246,7 @@ export component EntropyPane inherits ScrollView {
                 compact: true;
                 enabled: EntropyView.first + EntropyView.page-size < EntropyView.count;
                 text: "Next Page";
+                description: "Show the next page of captured entropy symbols.";
                 clicked => { EntropyView.move(EntropyView.page-size); }
             }
         }
@@ -260,16 +268,21 @@ export component EntropyPane inherits ScrollView {
             }
         }
 
-        if EntropyView.copied-capture != "": HorizontalLayout {
-            spacing: Tokens.space-2;
+        if EntropyView.copied-capture != "": FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
             if EntropyView.can-read-transform: ActionButton {
                 compact: true;
                 text: "Read Owning Transform";
+                description: "Capture entropy symbols for the owning transform.";
                 clicked => { EntropyView.read-transform(); }
             }
             if EntropyView.copied-symbol != "": ActionButton {
                 compact: true;
                 text: "Copy Symbol";
+                description: "Copy the selected entropy symbol and its estimated cost.";
                 clicked => { root.copy(EntropyView.copied-symbol); }
             }
             ActionButton {
