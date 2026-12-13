@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 51;
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -706,6 +706,17 @@ pub enum Command {
         /// Selection and budgets.
         query: Box<crate::statistics::StatisticsQuery>,
     },
+    /// Read a bounded page of matching coding leaves without decoder replay.
+    StatisticsPage {
+        /// Document generation.
+        document: u64,
+        /// Completed statistics request ID.
+        job: u64,
+        /// First match, starting at zero.
+        first: u64,
+        /// Maximum locators to return.
+        count: u32,
+    },
     /// Stop a statistics request and return its verified prefix.
     StatisticsCancel {
         /// Document generation.
@@ -1276,6 +1287,11 @@ pub enum Event {
         selected: u32,
         /// Entropy pages read.
         pages: u32,
+    },
+    /// Locators and coverage of a filtered statistics request.
+    StatisticsPage {
+        /// Verified page for the requested job.
+        page: Box<crate::statistics::HitPage>,
     },
     /// Verified statistics for the requested range.
     StatisticsReady {

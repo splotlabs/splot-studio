@@ -56,6 +56,7 @@ fn open(engine: &mut Inspect, path: &Path) -> Result<StatisticsQuery, Box<dyn Er
             codec_revision: summary.codec_revision,
             selection,
             grain,
+            filter: None,
             policy: CapturePolicy {
                 first: 0,
                 stride: 1,
@@ -508,3 +509,6 @@ fn foreground_reads_and_close_can_interrupt_a_cost_job() -> TestResult {
     }
     Ok(())
 }
+
+#[path = "statistics/query.rs"]
+mod query;
