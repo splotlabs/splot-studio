@@ -1095,6 +1095,12 @@ impl AppState {
         self.confirmation.as_ref()
     }
 
+    /// Whether a Convert request is still waiting for its destination check.
+    #[must_use]
+    pub const fn convert_waits(&self) -> bool {
+        self.checks.convert_waits()
+    }
+
     /// What the engine can do; `None` until it answered or when it cannot be
     /// used.
     #[must_use]

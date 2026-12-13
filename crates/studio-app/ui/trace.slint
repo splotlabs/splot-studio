@@ -273,11 +273,24 @@ export component TraceResult inherits VerticalLayout {
         }
 
         if EncoderDecisions.can-open: ActionButton {
+            property <int> restore-seq: EncoderDecisions.restore-seq;
+            changed restore-seq => {
+                if EncoderDecisions.invoker-kind == 3 {
+                    EncoderDecisions.invoker-kind = 0;
+                    if EncoderDecisions.invoker-ring {
+                        self.focus-visible();
+                    } else {
+                        self.focus();
+                    }
+                }
+            }
             compact: true;
             primary: true;
             text: "Explore Decisions";
             description: "Show the frame codings, superblock searches and block events of the verified trace";
             clicked => {
+                EncoderDecisions.invoker-kind = 3;
+                EncoderDecisions.invoker-ring = self.ring;
                 EncoderDecisions.open();
             }
         }

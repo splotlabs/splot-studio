@@ -20,11 +20,11 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{
-    EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+    Clipboard, EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
 };
 use slint::{
-    ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
-    SharedString,
+    ComponentHandle, EventLoopError, LogicalPosition, Model, PhysicalSize, PlatformError,
+    Rgb8Pixel, SharedString, VecModel,
 };
 use studio_app::activity::Input as JobInput;
 use studio_app::analysis::Analysis;
@@ -40,7 +40,11 @@ use studio_domain::job::{
 use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
 use studio_domain::settings::OutputKind;
 
-struct Headless(Rc<MinimalSoftwareWindow>, Arc<AtomicUsize>);
+struct Headless(
+    Rc<MinimalSoftwareWindow>,
+    Arc<AtomicUsize>,
+    Rc<RefCell<String>>,
+);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
@@ -49,6 +53,12 @@ impl Platform for Headless {
 
     fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
         Some(Box::new(ExitRequests(Arc::clone(&self.1))))
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            text.clone_into(&mut self.2.borrow_mut());
+        }
     }
 }
 
@@ -73,6 +83,34 @@ fn press(window: &AppWindow, key: impl Into<SharedString>) {
     window
         .window()
         .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn chord(window: &AppWindow, modifier: Key, key: impl Into<SharedString>) {
+    let mod_text: SharedString = modifier.into();
+    window.window().dispatch_event(WindowEvent::KeyPressed {
+        text: mod_text.clone(),
+    });
+    press(window, key);
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: mod_text });
+}
+
+fn click_at(window: &AppWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
 }
 
 struct NoFiles;
@@ -253,9 +291,11 @@ fn workspace(state: &mut AppState, workspace: Workspace) {
 fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let exit_requests = Arc::new(AtomicUsize::new(0));
+    let clipboard = Rc::new(RefCell::new(String::new()));
     slint::platform::set_platform(Box::new(Headless(
         platform.clone(),
         Arc::clone(&exit_requests),
+        Rc::clone(&clipboard),
     )))
     .unwrap_or_else(|e| unreachable!("{e}"));
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
@@ -339,6 +379,12 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
 
     update_controls_use_the_keyboard(&window);
     transients_dismiss_on_escape_and_restore_invoker(&platform, &window);
+    modal_mutual_exclusion_scrim_blocking_and_update_guard(&platform, &window);
+    setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&window);
+    modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
+    jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
+    investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
+    decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
     disabled_convert_cannot_invoke(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
@@ -617,23 +663,37 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
         "Escape on Experiment did not restore focus to standard toolbar invoker"
     );
 
-    // Non-dismissal close (e.g. Clone Settings opens Jobs first, then closes
-    // Experiment without firing ExperimentPanel.close) must keep keyboard focus
-    // inside the destination popup rather than stealing focus back to Experiment.
+    // Non-dismissal close (e.g. Clone Settings closes Experiment without firing
+    // ExperimentPanel.close, then opens Jobs) must keep keyboard focus inside
+    // the destination popup rather than stealing focus back to Experiment.
     let closed_all = animate(platform, window);
     press(window, Key::Return);
     assert!(window.global::<studio_app::Experiment>().get_shown());
-    window.invoke_show_jobs();
     window.global::<studio_app::Experiment>().set_shown(false);
+    window.invoke_show_jobs();
+    let jobs_open = animate(platform, window);
     assert!(
-        animate(platform, window) != closed_all,
+        jobs_open != closed_all,
         "Jobs popup should remain open when Experiment closes for Clone Settings"
+    );
+    assert_ne!(
+        try_spot_in(&jobs_open, SIZE.0 as usize, RING),
+        Some(exp_box),
+        "Experiment non-dismissal close must not steal focus back to the Experiment toolbar button"
     );
     // Escape must reach JobsPanel (proving Experiment close did NOT steal focus back to toolbar).
     press(window, Key::Escape);
+    let after_escape = animate(platform, window);
     assert!(
-        animate(platform, window) == closed_all,
+        after_escape != jobs_open,
         "Escape must dismiss Jobs popup because Experiment non-dismissal close did not steal focus"
+    );
+    let w = SIZE.0 as usize;
+    let jobs_region_cleared = (100..SIZE.1 as usize)
+        .all(|y| after_escape[y * w + 500..y * w + w] == closed_all[y * w + 500..y * w + w]);
+    assert!(
+        jobs_region_cleared,
+        "Jobs popup pixels (x >= 500, y >= 100) remained visible after Escape"
     );
 
     experiment_invoker_restores_in_compact_toolbar_tier(platform, window);
@@ -1368,6 +1428,1199 @@ fn update_controls_use_the_keyboard(window: &AppWindow) {
     press(window, Key::Return);
     assert_eq!(&*events.borrow(), &["notes"]);
     press(window, Key::Escape);
+}
+
+fn modal_mutual_exclusion_scrim_blocking_and_update_guard(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+
+    let workspace_clicks = Rc::new(Cell::new(0_usize));
+    window.on_workspace_chosen({
+        let n = workspace_clicks.clone();
+        move |_| n.set(n.get() + 1)
+    });
+    let sheet_declined = Rc::new(Cell::new(0_usize));
+    window.on_omissions_declined({
+        let n = sheet_declined.clone();
+        move || n.set(n.get() + 1)
+    });
+    let validation_cancelled = Rc::new(Cell::new(0_usize));
+    window.on_validation_cancel({
+        let n = validation_cancelled.clone();
+        move || n.set(n.get() + 1)
+    });
+
+    // DS01-001: Opening a modal sets modal_open and update_draft_open, and
+    // programmatic About / Updates / Investigation / Jobs calls cannot replace it.
+    window.invoke_show_sheet();
+    assert!(window.get_modal_open());
+    assert!(window.get_update_draft_open());
+    let sheet_frame = animate(platform, window);
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    window.invoke_show_investigation();
+    window.invoke_show_jobs();
+    assert_eq!(
+        animate(platform, window),
+        sheet_frame,
+        "non-modal popups must never replace an active confirmation sheet"
+    );
+    assert!(window.get_sheet_open() && window.get_modal_open());
+    press(window, Key::Escape);
+    assert_eq!(
+        sheet_declined.get(),
+        1,
+        "sheet must still receive Escape after blocked popup attempts"
+    );
+    window.invoke_close_sheet();
+    assert!(!window.get_modal_open());
+
+    // ValidationSetup also blocks About / Updates / Investigation / Jobs.
+    window.invoke_show_validation_setup();
+    assert!(window.get_modal_open() && window.get_update_draft_open());
+    let val_frame = animate(platform, window);
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    window.invoke_show_investigation();
+    window.invoke_show_jobs();
+    assert_eq!(
+        animate(platform, window),
+        val_frame,
+        "non-modal popups must never replace an active ValidationSetup modal"
+    );
+    press(window, Key::Escape);
+    assert_eq!(validation_cancelled.get(), 1);
+    window.invoke_close_validation_setup();
+    assert!(!window.get_modal_open());
+
+    assert_modal_scrim_blocks_workspace_switch(platform, window, &workspace_clicks);
+}
+
+fn assert_modal_scrim_blocks_workspace_switch(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    workspace_clicks: &Rc<Cell<usize>>,
+) {
+    // DS01-005: Experiment and Decisions set update_draft_open and cover the top
+    // chrome bar with a full-window ModalScrim that blocks workspace clicks.
+    window.global::<studio_app::Experiment>().set_shown(true);
+    assert!(window.get_modal_open() && window.get_update_draft_open());
+    let exp_frame = animate(platform, window);
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    window.invoke_show_jobs();
+    window.invoke_show_investigation();
+    assert_eq!(
+        animate(platform, window),
+        exp_frame,
+        "About/Updates/Jobs/Investigation must not replace open Experiment modal"
+    );
+    click_at(window, 240.0, 22.0);
+    click_at(window, 330.0, 22.0);
+    assert_eq!(
+        workspace_clicks.get(),
+        0,
+        "ModalScrim over Experiment must block clicks on top WorkspaceSwitch"
+    );
+    window.global::<studio_app::Experiment>().set_shown(false);
+    assert!(!window.get_modal_open());
+
+    window
+        .global::<studio_app::EncoderDecisions>()
+        .set_shown(true);
+    assert!(window.get_modal_open() && window.get_update_draft_open());
+    let dec_frame = animate(platform, window);
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    window.invoke_show_jobs();
+    assert_eq!(
+        animate(platform, window),
+        dec_frame,
+        "About/Updates/Jobs must not replace open Decisions modal"
+    );
+    click_at(window, 240.0, 22.0);
+    click_at(window, 330.0, 22.0);
+    assert_eq!(
+        workspace_clicks.get(),
+        0,
+        "ModalScrim over Decisions must block clicks on top WorkspaceSwitch"
+    );
+    window
+        .global::<studio_app::EncoderDecisions>()
+        .set_shown(false);
+    assert!(!window.get_modal_open());
+}
+
+fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(window: &AppWindow) {
+    let val_cancel = Rc::new(Cell::new(0_usize));
+    let val_choose = Rc::new(Cell::new(0_usize));
+    window.on_validation_cancel({
+        let n = val_cancel.clone();
+        move || n.set(n.get() + 1)
+    });
+    window.on_validation_choose_files({
+        let n = val_choose.clone();
+        move || n.set(n.get() + 1)
+    });
+
+    let export = window.global::<studio_app::DecodeExport>();
+    let exp_cancel = Rc::new(Cell::new(0_usize));
+    let exp_choose = Rc::new(Cell::new(0_usize));
+    export.on_cancel({
+        let n = exp_cancel.clone();
+        move || n.set(n.get() + 1)
+    });
+    export.on_choose_destination({
+        let n = exp_choose.clone();
+        move |_| n.set(n.get() + 1)
+    });
+    export.set_purpose(studio_app::ExportPurpose::Frame);
+    export.set_frame_details("Frame 1 · 1920x1080 · 10-bit 4:2:0".into());
+    export.set_selected_count(1);
+    export.set_busy(false);
+    export.set_checking(false);
+
+    let saved_confirm_first = window.get_confirm_first();
+    for confirm_first in [false, true] {
+        window.set_confirm_first(confirm_first);
+
+        // ValidationSetup: Cancel owns safe initial focus; Tab reaches Choose Files…
+        // under both macOS/Linux (confirm_first=false) and Windows (confirm_first=true).
+        val_cancel.set(0);
+        val_choose.set(0);
+        window.set_validation_busy(false);
+        window.invoke_show_validation_setup();
+        press(window, Key::Return);
+        press(window, " ");
+        press(window, Key::Escape);
+        assert_eq!(
+            (val_cancel.get(), val_choose.get()),
+            (3, 0),
+            "ValidationSetup must default to Cancel (confirm_first={confirm_first})"
+        );
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        assert_eq!(
+            (val_cancel.get(), val_choose.get()),
+            (3, 1),
+            "ValidationSetup Tab+Enter must reach Choose Files… (confirm_first={confirm_first})"
+        );
+        window.invoke_close_validation_setup();
+
+        // ExportSetup: Cancel owns safe initial focus; Tab reaches Choose Destination…
+        // under both macOS/Linux and Windows button orderings.
+        exp_cancel.set(0);
+        exp_choose.set(0);
+        window.invoke_show_export_setup();
+        press(window, Key::Return);
+        press(window, " ");
+        press(window, Key::Escape);
+        assert_eq!(
+            (exp_cancel.get(), exp_choose.get()),
+            (3, 0),
+            "ExportSetup must default to Cancel (confirm_first={confirm_first})"
+        );
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        assert_eq!(
+            (exp_cancel.get(), exp_choose.get()),
+            (3, 1),
+            "ExportSetup Tab+Enter must reach Choose Destination… (confirm_first={confirm_first})"
+        );
+        window.invoke_close_export_setup();
+    }
+    window.set_confirm_first(saved_confirm_first);
+}
+
+fn ready_encode_state(now: Instant, omissions: Omissions) -> AppState {
+    let mut state = AppState::default();
+    state.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: Some(MediaTool {
+                version: "8.0".into(),
+                origin: MediaToolOrigin::System,
+            }),
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+            vmaf: None,
+        })),
+        now,
+    );
+    let mut source_facts = facts();
+    source_facts.omissions = omissions;
+    let mut effects = state
+        .apply(
+            Intent::FilesOpened(vec![PathBuf::from("/media/clip.mp4")]),
+            now,
+        )
+        .effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(source_facts.clone()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
+    }
+    state
+}
+
+fn wire_encode_sheet_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    pending_check: &Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>>,
+    encode_hits: &Rc<Cell<usize>>,
+    now: Instant,
+) {
+    window.on_encode_requested({
+        let weak = window.as_weak();
+        let hits = encode_hits.clone();
+        let state = state.clone();
+        let pending_check = pending_check.clone();
+        move || {
+            hits.set(hits.get() + 1);
+            let mut s = state.borrow_mut();
+            for effect in s.apply(Intent::ConvertRequested, now).effects {
+                if let Effect::CheckDestinations { id, check } = effect {
+                    *pending_check.borrow_mut() = Some((id, check));
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                studio_app::render(&w, &s, now);
+            }
+        }
+    });
+    window.on_omissions_declined({
+        let weak = window.as_weak();
+        let state = state.clone();
+        move || {
+            let mut s = state.borrow_mut();
+            s.apply(Intent::OmissionsDeclined, now);
+            if let Some(w) = weak.upgrade() {
+                studio_app::render(&w, &s, now);
+            }
+        }
+    });
+}
+
+fn modal_invokers_restore_focus_across_invocation_paths(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+
+    // Path 1: Encode Convert CTA -> async destination check -> video-only sheet
+    // -> Escape restores focus + ring to Convert CTA.
+    let now = Instant::now();
+    let state = Rc::new(RefCell::new(ready_encode_state(
+        now,
+        Omissions {
+            audio: 1,
+            ..Omissions::default()
+        },
+    )));
+    studio_app::render(window, &state.borrow(), now);
+
+    let encode_hits = Rc::new(Cell::new(0_usize));
+    let pending_check: Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>> =
+        Rc::new(RefCell::new(None));
+    wire_encode_sheet_callbacks(window, &state, &pending_check, &encode_hits, now);
+
+    // Tab until Return invokes Encode Convert CTA (which enters async destination check).
+    let mut convert_ring = None;
+    for _ in 0..40 {
+        press(window, Key::Tab);
+        let ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
+        press(window, Key::Return);
+        if encode_hits.get() > 0 {
+            convert_ring = ring;
+            break;
+        }
+    }
+    let convert_ring =
+        convert_ring.unwrap_or_else(|| unreachable!("Tab+Return did not reach Encode Convert CTA"));
+    assert_eq!(encode_hits.get(), 1);
+    assert!(
+        !window.get_sheet_open() && state.borrow().convert_waits(),
+        "Convert callback must return while awaiting async destination check"
+    );
+
+    // Complete the delayed destination check; the omissions sheet opens asynchronously.
+    let (id, check) = pending_check
+        .borrow_mut()
+        .take()
+        .unwrap_or_else(|| unreachable!("ConvertRequested must emit CheckDestinations"));
+    {
+        let mut s = state.borrow_mut();
+        s.apply(
+            Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            now,
+        );
+        studio_app::render(window, &s, now);
+    }
+    assert!(
+        window.get_sheet_open(),
+        "delayed destination check must open the omissions confirmation sheet"
+    );
+    press(window, Key::Escape);
+    assert!(!window.get_sheet_open());
+    assert_eq!(
+        spot(platform, window, RING),
+        convert_ring,
+        "Escape from delayed async sheet must restore FocusRing directly to Encode Convert CTA"
+    );
+
+    assert_non_sheet_convert_clears_cta_invoker(
+        platform,
+        window,
+        &state,
+        &pending_check,
+        &encode_hits,
+        convert_ring,
+        now,
+    );
+    assert_analyze_modal_invokers_restore_focus(platform, window, &mut state.borrow_mut(), now);
+
+    // Restore idle Encode workspace for downstream checks (so no indeterminate
+    // running progress bar animation remains active).
+    *state.borrow_mut() = AppState::default();
+    workspace(&mut state.borrow_mut(), Workspace::Encode);
+    studio_app::render(window, &state.borrow(), now);
+}
+
+fn assert_non_sheet_convert_clears_cta_invoker(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    pending_check: &Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>>,
+    encode_hits: &Cell<usize>,
+    convert_ring: (usize, usize, usize, usize),
+    now: Instant,
+) {
+    // Starting a conversion whose destination check resolves without opening a sheet
+    // must clear the CTA invoker so a later automatic confirmation does not steal focus back.
+    *state.borrow_mut() = ready_encode_state(now, Omissions::default());
+    studio_app::render(window, &state.borrow(), now);
+    let hits_before = encode_hits.get();
+    press(window, Key::Return);
+    assert_eq!(encode_hits.get(), hits_before + 1);
+    assert!(!window.get_sheet_open());
+    if let Some((id, check)) = pending_check.borrow_mut().take() {
+        let mut s = state.borrow_mut();
+        s.apply(
+            Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            now,
+        );
+        studio_app::render(window, &s, now);
+    }
+    assert!(!window.get_sheet_open() && !state.borrow().convert_waits());
+    press(window, Key::Tab);
+    let away_ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
+    assert_ne!(away_ring, Some(convert_ring));
+    window.invoke_show_sheet();
+    assert!(window.get_sheet_open());
+    press(window, Key::Escape);
+    assert!(!window.get_sheet_open());
+    assert_ne!(
+        try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING),
+        Some(convert_ring),
+        "automatic sheet after non-sheet Convert must not restore focus to stale Convert CTA"
+    );
+}
+
+fn assert_analyze_modal_invokers_restore_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    state: &mut AppState,
+    now: Instant,
+) {
+    workspace(state, Workspace::Analyze);
+    studio_app::render(window, state, now);
+    let analysis = window.global::<studio_app::Analysis>();
+    analysis.set_state(studio_app::AnalysisState::Open);
+    analysis.set_task(0);
+    analysis.set_inspect_detail(0);
+
+    let export = window.global::<studio_app::DecodeExport>();
+    export.set_can_start(true);
+    export.set_can_frame(true);
+    export.set_selected_count(1);
+    let frame_hits = Rc::new(Cell::new(0_usize));
+    export.on_open({
+        let weak = window.as_weak();
+        let hits = frame_hits.clone();
+        move |purpose| {
+            if purpose == studio_app::ExportPurpose::Frame {
+                hits.set(hits.get() + 1);
+                if let Some(w) = weak.upgrade() {
+                    w.invoke_show_export_setup();
+                }
+            }
+        }
+    });
+    export.on_cancel({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_export_setup();
+            }
+        }
+    });
+
+    let decisions = window.global::<studio_app::EncoderDecisions>();
+    decisions.set_can_open_in_analyze(true);
+    decisions.set_attached(false);
+    let decisions_hits = Rc::new(Cell::new(0_usize));
+    decisions.on_open_from_analyze({
+        let weak = window.as_weak();
+        let hits = decisions_hits.clone();
+        move || {
+            hits.set(hits.get() + 1);
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::EncoderDecisions>().set_shown(true);
+            }
+        }
+    });
+    decisions.on_close({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::EncoderDecisions>().set_shown(false);
+            }
+        }
+    });
+
+    assert_analyze_trigger_restores_focus(
+        platform,
+        window,
+        &frame_hits,
+        || window.get_export_open(),
+        || {
+            if decisions.get_shown() {
+                press(window, Key::Escape);
+            }
+        },
+        "Frame…",
+    );
+    assert_analyze_trigger_restores_focus(
+        platform,
+        window,
+        &decisions_hits,
+        || decisions.get_shown(),
+        || {
+            if window.get_export_open() {
+                press(window, Key::Escape);
+            }
+        },
+        "Decisions",
+    );
+}
+
+fn assert_analyze_trigger_restores_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    hits: &Rc<Cell<usize>>,
+    is_open: impl Fn() -> bool,
+    dismiss_other: impl Fn(),
+    name: &str,
+) {
+    let mut ring = None;
+    for _ in 0..64 {
+        press(window, Key::Tab);
+        let candidate = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
+        press(window, Key::Return);
+        if is_open() {
+            ring = candidate;
+            break;
+        }
+        dismiss_other();
+    }
+    let ring = ring.unwrap_or_else(|| unreachable!("Tab+Return did not reach Analyze {name}"));
+    let before = hits.get();
+    press(window, Key::Escape);
+    assert!(!is_open());
+    assert_eq!(
+        spot(platform, window, RING),
+        ring,
+        "Escape must restore FocusRing directly to Analyze {name} trigger"
+    );
+    press(window, Key::Return);
+    assert!(is_open());
+    assert_eq!(hits.get(), before + 1);
+    press(window, Key::Escape);
+    assert!(!is_open());
+}
+
+fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
+    let mut state = AppState::default();
+    state.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: None,
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+            vmaf: None,
+        })),
+        now,
+    );
+    let mut effects = state
+        .apply(
+            Intent::FilesOpened(vec![PathBuf::from("/media/clip-a.y4m")]),
+            now,
+        )
+        .effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(facts()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
+    }
+    let mut start_effects = state.apply(Intent::ConvertRequested, now).effects;
+    let mut job_id = None;
+    while let Some(effect) = start_effects.pop() {
+        match effect {
+            Effect::CheckDestinations { id, check } => {
+                start_effects.extend(
+                    state
+                        .apply(
+                            Intent::DestinationsChecked {
+                                id,
+                                result: Ok(check.run(&NoFiles)),
+                            },
+                            now,
+                        )
+                        .effects,
+                );
+            }
+            Effect::Start { id, .. } => job_id = Some(id),
+            _ => {}
+        }
+    }
+    (
+        state,
+        job_id.unwrap_or_else(|| unreachable!("expected conversion job to start")),
+    )
+}
+
+fn jobs_panel_background_updates_do_not_steal_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    let (mut state, job_id) = start_single_conversion_job(now);
+    let mut analysis = Analysis::new();
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    window.on_job_show({
+        let shown = shown.clone();
+        move |idx| shown.borrow_mut().push(idx)
+    });
+
+    studio_app::render_jobs(window, &studio_app::jobs::list(&state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 1);
+    window.invoke_show_jobs();
+    // Initial focus is Close; Tab moves to row 0's Show button.
+    press(window, Key::Tab);
+
+    // Background job starts (Analyze read adds row 1, count 1 -> 2) and row 0 advances progress.
+    state.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Stage {
+                stage: Stage::Encoding,
+            }),
+        },
+        now,
+    );
+    state.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Progress {
+                progress: Progress {
+                    frames_read: 6,
+                    frames_encoded: 5,
+                    bytes_written: 4096,
+                    frames_coded_milli: 5000,
+                },
+            }),
+        },
+        now,
+    );
+    let _ = analysis.input(studio_app::analysis::Input::Open(vec![PathBuf::from(
+        "/media/second.ivf",
+    )]));
+    studio_app::render_jobs(window, &studio_app::jobs::list(&state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 2);
+
+    // DS01-004: Focus must stay on row 0's Show button, never stolen to Close.
+    press(window, Key::Return);
+    assert_eq!(
+        &*shown.borrow(),
+        &[0],
+        "background job addition must not steal focus away from row 0 Show to Close"
+    );
+    press(window, Key::Escape);
+    studio_app::render_jobs(window, &[]);
+
+    jobs_panel_preserves_identity_and_non_row_focus(platform, window);
+}
+
+fn jobs_panel_preserves_identity_and_non_row_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    let empty_state = AppState::default();
+    let mut analysis = Analysis::new();
+    let _ = analysis.input(studio_app::analysis::Input::Open(vec![PathBuf::from(
+        "/media/focused-read.ivf",
+    )]));
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    window.on_job_show({
+        let shown = shown.clone();
+        move |idx| shown.borrow_mut().push(idx)
+    });
+    let gen_pass = Rc::new(Cell::new(0_usize));
+    window.on_job_generate_pass({
+        let n = gen_pass.clone();
+        move || n.set(n.get() + 1)
+    });
+
+    // Focus the Analyze read at row 0, then insert a conversion ahead of it (row 0 -> row 1).
+    studio_app::render_jobs(window, &studio_app::jobs::list(&empty_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 1);
+    window.invoke_show_jobs();
+    press(window, Key::Tab);
+
+    let (conv_state, _) = start_single_conversion_job(now);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 2);
+
+    // Pressing Enter must act on the shifted Analyze read (index 1), not the inserted conversion (0).
+    press(window, Key::Return);
+    assert_eq!(
+        &*shown.borrow(),
+        &[1],
+        "inserting a conversion ahead of a focused Analyze read must keep focus on the read"
+    );
+    press(window, Key::Escape);
+
+    // Non-row control ("Generate first pass…") must keep focus when a background job disappears.
+    window.set_job_can_generate_pass(true);
+    window.invoke_show_jobs();
+    press(window, Key::Tab);
+    let _ = analysis.input(studio_app::analysis::Input::Close);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 1);
+    press(window, Key::Return);
+    assert_eq!(
+        gen_pass.get(),
+        1,
+        "removing a job while focus is on a non-row Jobs control must not steal focus to Close"
+    );
+    press(window, Key::Escape);
+    window.set_job_can_generate_pass(false);
+    studio_app::render_jobs(window, &[]);
+
+    jobs_panel_rescues_focus_when_focused_action_disappears(platform, window);
+}
+
+fn jobs_panel_rescues_focus_when_focused_action_disappears(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    let (mut conv_state, job_id) = start_single_conversion_job(now);
+    let analysis = Analysis::new();
+    let cancel_hits = Rc::new(Cell::new(0_usize));
+    let remove_hits = Rc::new(Cell::new(0_usize));
+    window.on_job_cancel({
+        let n = cancel_hits.clone();
+        move |_| n.set(n.get() + 1)
+    });
+    window.on_job_remove({
+        let n = remove_hits.clone();
+        move |_| n.set(n.get() + 1)
+    });
+
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    let closed_frame = pixels(platform, window);
+    window.invoke_show_jobs();
+    // Initial focus is Close -> Tab reaches Show -> Tab reaches Cancel.
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    assert_eq!(
+        window.get_focused_job_action().as_str(),
+        "cancel",
+        "second Tab in Jobs must focus the running conversion's Cancel action"
+    );
+
+    // Job finishes in place: row key stays stable, while Cancel disappears.
+    conv_state.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Cancelled),
+        },
+        now,
+    );
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert!(
+        window.get_focused_job_key().is_empty() && window.get_focused_job_action().is_empty(),
+        "disappearing Cancel control must clear focused row tracking and rescue focus to Close"
+    );
+    let close_ring =
+        try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING).unwrap_or_else(|| {
+            unreachable!("rescued focus on Jobs Close must keep keyboard FocusRing visible")
+        });
+    assert!(
+        close_ring.1 > 120,
+        "rescued FocusRing must be inside the Jobs popup on Close, got {close_ring:?}"
+    );
+    // Return activates Close cleanly without triggering stale Cancel or newly added Remove.
+    press(window, Key::Return);
+    assert_eq!((cancel_hits.get(), remove_hits.get()), (0, 0));
+    let after_close = pixels(platform, window);
+    // Skip the top chrome bar (and in-window MenuBar on Linux/Windows) where
+    // the Jobs button label updates from "Jobs · 1" to "Jobs".
+    let body_start = 120 * SIZE.0 as usize;
+    assert_ne!(
+        try_spot_in(&after_close, SIZE.0 as usize, RING),
+        Some(close_ring),
+        "Return on rescued Jobs Close button must dismiss the Jobs popup and move focus out"
+    );
+    assert!(
+        after_close[body_start..] == closed_frame[body_start..],
+        "Return on rescued Jobs Close button must dismiss the Jobs popup"
+    );
+    studio_app::render_jobs(window, &[]);
+}
+
+fn assert_investigation_starts_at_top_and_edits_notes(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    edited: &Rc<RefCell<Vec<String>>>,
+    over_popover: LogicalPosition,
+    typed: &str,
+) {
+    edited.borrow_mut().clear();
+    window.invoke_show_investigation();
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: over_popover,
+    });
+    let initial = animate(platform, window);
+
+    // Scrolling up from the initial frame must be a no-op because the panel opened at content-y = 0.
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: over_popover,
+            delta_x: 0.0,
+            delta_y: 600.0,
+        });
+    let after_up = animate(platform, window);
+    let up_diff = after_up
+        .iter()
+        .zip(&initial)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        up_diff, 0,
+        "DS01-006: InvestigationPanel with Saved CLI result must open at top (content-y = 0)"
+    );
+
+    // Scrolling down over the Investigation popover body must move content and not be swallowed.
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: over_popover,
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    let scrolled_down = animate(platform, window);
+    assert!(
+        scrolled_down != initial,
+        "DS01-006: InvestigationPanel with Saved CLI result must open scrolled to the top so scrolling down reveals lower content"
+    );
+
+    // Closing while scrolled down and reopening must reset scroll to content-y = 0.
+    press(window, Key::Escape);
+    window.invoke_show_investigation();
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: over_popover,
+    });
+    let reopened = animate(platform, window);
+    let reopen_diff = reopened
+        .iter()
+        .zip(&initial)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        reopen_diff, 0,
+        "DS01-006: reopening InvestigationPanel after scrolling must reset to top (content-y = 0)"
+    );
+
+    // Keyboard focus still resides in Notes for CLI handoff typing, and Escape closes cleanly.
+    press(window, typed);
+    assert!(
+        edited.borrow().iter().any(|text| text.contains(typed)),
+        "typing after opening InvestigationPanel must still edit Notes"
+    );
+    press(window, Key::Escape);
+}
+
+fn investigation_cli_result_starts_at_top_with_notes_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Dark);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+
+    let inv = window.global::<studio_app::Investigation>();
+    inv.set_result_verdict("FAIL — 1 regression above threshold".into());
+    inv.set_result_trust("Saved CLI report · read-only".into());
+    inv.set_result_record("Output A 1 · Output B 1".into());
+    inv.set_result_detail("PSNR dropped by 2.40 dB on luma plane Y.".into());
+    inv.set_result_position("Record 1 of 4".into());
+    inv.set_result_summary(
+        "Compared 120 frames at 1920x1080 10-bit 4:2:0 with deterministic native-plane metrics."
+            .into(),
+    );
+    inv.set_result_build("splot-studio 0.2.0 · splot-core 0.2.0".into());
+    inv.set_result_notes(
+        "Long diagnostic note line 1.\nLong diagnostic note line 2.\nLong diagnostic note line 3.\nLong diagnostic note line 4."
+            .into(),
+    );
+    inv.set_notes("Existing user note.".into());
+
+    let edited = Rc::new(RefCell::new(Vec::new()));
+    inv.on_edit_notes({
+        let edited = edited.clone();
+        move |text| edited.borrow_mut().push(text.to_string())
+    });
+
+    // Case 1: Desktop viewport where Notes already fits inside the visible viewport;
+    // the first user wheel scroll must not be swallowed.
+    assert_investigation_starts_at_top_and_edits_notes(
+        platform,
+        window,
+        &edited,
+        LogicalPosition::new(680.0, 260.0),
+        "z",
+    );
+
+    // Case 2: Compact 460x540 viewport with ResultSourceRow so Notes sits below the fold
+    // (exact DS01-006 condition): initial open must stay pinned at content-y = 0.
+    inv.set_result_sources(
+        Rc::new(VecModel::from(vec![studio_app::ResultSourceRow {
+            label: "Side A · baseline-8bit.ivf".into(),
+            identity: "sha256:c5a084eb6abdad5fa89c76d359e55147".into(),
+            state: "Missing at recorded path — relink to inspect locally".into(),
+            can_relink: true,
+        }]))
+        .into(),
+    );
+    window.window().set_size(PhysicalSize::new(460, 540));
+    assert_investigation_starts_at_top_and_edits_notes(
+        platform,
+        window,
+        &edited,
+        LogicalPosition::new(230.0, 260.0),
+        "q",
+    );
+
+    // Reset Investigation state and window size so subsequent checks run cleanly.
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    inv.set_result_sources(Rc::new(VecModel::from(Vec::new())).into());
+    inv.set_result_verdict("".into());
+    inv.set_result_trust("".into());
+    inv.set_result_record("".into());
+    inv.set_result_detail("".into());
+    inv.set_result_position("".into());
+    inv.set_result_summary("".into());
+    inv.set_result_build("".into());
+    inv.set_result_notes("".into());
+    inv.set_notes("".into());
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+}
+
+fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>, explanation: &str) {
+    decisions.set_title("Encoder Decisions · clip.ivf".into());
+    decisions.set_status("Complete · 1 coding · 1 superblock · 2 events".into());
+    decisions.set_attached(true);
+    decisions.set_can_show_bytes(true);
+    decisions.set_can_bookmark(true);
+    decisions.set_can_filter_node(true);
+    decisions.set_node("SB 0 (0,0)".into());
+    decisions.set_explanation(explanation.into());
+    decisions.set_codings(
+        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
+            label: "Frame 0 · Key".into(),
+            detail: "QP 32".into(),
+            selected: true,
+            position: 0,
+        }]))
+        .into(),
+    );
+    decisions.set_codings_range("1 of 1".into());
+    decisions.set_codings_total(1);
+    decisions.set_superblocks(
+        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
+            label: "SB 0 (0,0)".into(),
+            detail: "2 events".into(),
+            selected: true,
+            position: 0,
+        }]))
+        .into(),
+    );
+    decisions.set_superblocks_range("1 of 1".into());
+    decisions.set_superblocks_total(1);
+    decisions.set_events(
+        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
+            label: "Committed SPLIT".into(),
+            detail: "RD 1420".into(),
+            selected: true,
+            position: 0,
+        }]))
+        .into(),
+    );
+    decisions.set_events_range("1 of 1".into());
+    decisions.set_events_total(1);
+    decisions.set_identity(
+        Rc::new(VecModel::from(vec![studio_app::DecisionFact {
+            label: "Output".into(),
+            value: "clip.ivf".into(),
+            exact: true,
+        }]))
+        .into(),
+    );
+    decisions.set_not_recorded("Source pixels are never written to a trace.".into());
+}
+
+fn decisions_panel_compact_layout_and_cmd_c_copy(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    clipboard: &Rc<RefCell<String>>,
+) {
+    let (compact_w, compact_h) = (460_u32, 540_u32);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+
+    let decisions = window.global::<studio_app::EncoderDecisions>();
+    let explanation = "Output: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT".to_owned();
+    populate_sample_decisions(&decisions, &explanation);
+
+    let footer_hits = Rc::new(RefCell::new(Vec::new()));
+    decisions.on_show_bytes({
+        let h = footer_hits.clone();
+        move || h.borrow_mut().push("bytes")
+    });
+    decisions.on_bookmark({
+        let h = footer_hits.clone();
+        move || h.borrow_mut().push("bookmark")
+    });
+    decisions.on_export({
+        let h = footer_hits.clone();
+        move || h.borrow_mut().push("export")
+    });
+    decisions.on_close({
+        let weak = window.as_weak();
+        let h = footer_hits.clone();
+        move || {
+            h.borrow_mut().push("close");
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::EncoderDecisions>().set_shown(false);
+            }
+        }
+    });
+
+    clipboard.borrow_mut().clear();
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+
+    // Focus the wide coding list, verify Cmd+C copies, then resize across the
+    // compact threshold (< 680px) and verify Cmd+C still works without pressing Tab.
+    for _ in 0..12 {
+        chord(window, Key::Meta, "c");
+        if *clipboard.borrow() == explanation {
+            break;
+        }
+        press(window, Key::Tab);
+    }
+    assert_eq!(
+        *clipboard.borrow(),
+        explanation,
+        "DS01-014: Cmd+C (Meta+C) on wide DecisionList must copy decision explanation"
+    );
+
+    clipboard.borrow_mut().clear();
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    chord(window, Key::Meta, "c");
+    assert_eq!(
+        *clipboard.borrow(),
+        explanation,
+        "DS01-007/014: resizing DecisionsPanel from wide to compact must keep coding list focus so Cmd+C works without Tab"
+    );
+
+    // Also confirm Ctrl+C still copies cleanly at compact size.
+    clipboard.borrow_mut().clear();
+    chord(window, Key::Control, "c");
+    assert_eq!(
+        *clipboard.borrow(),
+        explanation,
+        "Ctrl+C on DecisionList must continue to copy decision explanation"
+    );
+
+    // DS01-007: At compact 460x540, Tab reaches all compact footer buttons including Close.
+    for _ in 0..24 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        if !decisions.get_shown() {
+            break;
+        }
+    }
+    assert!(
+        !decisions.get_shown(),
+        "DS01-007: Close button must remain keyboard-reachable in compact 460x540 DecisionsPanel"
+    );
+    let hits = footer_hits.borrow();
+    assert!(
+        hits.contains(&"bytes")
+            && hits.contains(&"bookmark")
+            && hits.contains(&"export")
+            && hits.contains(&"close"),
+        "DS01-007: all compact footer actions must remain reachable at 460x540, saw: {hits:?}"
+    );
+    drop(hits);
+
+    decisions_panel_resize_preserves_filter_and_close_focus(
+        platform,
+        window,
+        &decisions,
+        &footer_hits,
+        compact_w,
+        compact_h,
+    );
+
+    decisions.set_attached(false);
+    decisions.set_can_show_bytes(false);
+    decisions.set_can_bookmark(false);
+    decisions.set_can_open_in_analyze(false);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn decisions_panel_resize_preserves_filter_and_close_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    decisions: &studio_app::EncoderDecisions<'_>,
+    footer_hits: &Rc<RefCell<Vec<&'static str>>>,
+    compact_w: u32,
+    compact_h: u32,
+) {
+    let kind_toggles = Rc::new(RefCell::new(Vec::<String>::new()));
+    decisions.on_set_kind({
+        let toggles = kind_toggles.clone();
+        move |kind, _| toggles.borrow_mut().push(kind.to_string())
+    });
+
+    // Wide layout: Tab from codings -> superblocks -> Partition trials filter, resize to
+    // compact, then press Space immediately without Tab to confirm filter focus survived.
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, " ");
+    assert!(
+        kind_toggles
+            .borrow()
+            .iter()
+            .any(|k| k == "partition_trials"),
+        "resizing DecisionsPanel from wide to compact must preserve filter CheckField focus, saw: {:?}",
+        kind_toggles.borrow()
+    );
+
+    // Wide layout: focus Close (Backtab from first focusable control codings), resize to
+    // compact, and verify Return activates Close immediately without Tab.
+    decisions.set_shown(false);
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    footer_hits.borrow_mut().clear();
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Backtab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, Key::Return);
+    assert!(
+        !decisions.get_shown() && footer_hits.borrow().contains(&"close"),
+        "resizing DecisionsPanel from wide to compact while Close is focused must preserve Return activation"
+    );
+
+    // Wide layout: focus Close again, resize to compact, and verify Escape dismisses the panel.
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    footer_hits.borrow_mut().clear();
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Backtab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, Key::Escape);
+    assert!(
+        !decisions.get_shown() && footer_hits.borrow().contains(&"close"),
+        "resizing DecisionsPanel from wide to compact while Close is focused must keep Escape dismissal working"
+    );
 }
 
 fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {

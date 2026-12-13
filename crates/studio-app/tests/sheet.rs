@@ -122,11 +122,25 @@ fn the_confirmation_defaults_to_cancel_and_keeps_the_keyboard() {
     press(&window, Key::Return);
     assert_eq!(counts(), (2, 4), "a closed sheet answers nothing");
 
-    // Opened again, Cancel has the focus again.
+    // Opened again under Windows button ordering (`confirm_first = true`),
+    // Cancel still holds initial focus so Enter cancels and Tab+Enter converts.
+    window.set_confirm_first(true);
     window.invoke_show_sheet();
     press(&window, Key::Return);
-    assert_eq!(counts(), (2, 5));
+    assert_eq!(
+        counts(),
+        (2, 5),
+        "Enter must still activate Cancel when confirm_first=true"
+    );
+    press(&window, Key::Tab);
+    press(&window, Key::Return);
+    assert_eq!(
+        counts(),
+        (3, 5),
+        "Tab then Enter must reach Convert Video Only when confirm_first=true"
+    );
     window.invoke_close_sheet();
+    window.set_confirm_first(cfg!(windows));
     // Behind it, the empty state's Open zone takes clicks again.
     click(&window, 232.0, 160.0);
     assert_eq!(
