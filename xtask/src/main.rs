@@ -131,8 +131,8 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
 
 /// The CI gate. `fast` runs unit tests plus fast headless UI behavioral and
 /// visual regression tests (`gallery`, `sheet`, `shell`, `encode_advanced_ui`,
-/// `visual_regression`) while skipping the remaining integration, process and
-/// doc tests; it does not skip or soften any other step.
+/// `analyze_ui`, `visual_regression`) while skipping the remaining integration,
+/// process and doc tests; it does not skip or soften any other step.
 fn ci(fast: bool) -> Result<(), String> {
     run::cargo(&["fmt", "--all", "--", "--check"])?;
     checks::headers()?;
@@ -174,6 +174,8 @@ fn ci(fast: bool) -> Result<(), String> {
             "shell",
             "--test",
             "encode_advanced_ui",
+            "--test",
+            "analyze_ui",
             "--test",
             "visual_regression",
         ])?;

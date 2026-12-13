@@ -10,16 +10,17 @@ import { FirstDifference } from "difference.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
     ActionButton,
     Caption,
+    InlineNotice,
     InspectorTabs,
     PanelCard,
     PrimaryButton,
-    StatusBadge,
+    TextField,
     Tone,
 } from "controls.slint";
 import { IconButton, Playback, StageState } from "stage.slint";
@@ -229,7 +230,7 @@ component Inspector inherits KeyboardFocus {
             root.current = max(0, root.current - 1);
             return accept;
         }
-        if event.modifiers.control && (event.text == "c" || event.text == "C") {
+        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") {
             root.copy(Analysis.properties[min(root.current, root.count - 1)].value);
             return accept;
         }
@@ -339,7 +340,7 @@ component EvidenceList inherits PressFocus {
     accessible-label: Analysis.evidence-tab == 1 ? "Syntax observations" : "Validation findings";
     accessible-description: Analysis.evidence-page-label + ". Use the arrow keys to choose a row.";
     key-pressed(event) => {
-        if event.modifiers.control && (event.text == "c" || event.text == "C") && Analysis.evidence-copy != "" {
+        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && Analysis.evidence-copy != "" {
             root.copy(Analysis.evidence-copy);
             return accept;
         }
@@ -433,12 +434,13 @@ component EvidencePane inherits VerticalLayout {
     HorizontalLayout {
         spacing: Tokens.space-2;
 
-        LineEdit {
+        TextField {
+            compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-query;
-            placeholder-text: root.findings ? "Search findings" : "Search syntax fields";
-            accessible-label: self.placeholder-text;
-            accessible-description: root.findings ? "Search rule IDs and messages." : "Search canonical syntax names.";
+            placeholder: root.findings ? "Search findings" : "Search syntax fields";
+            label: self.placeholder;
+            description: root.findings ? "Search rule IDs and messages." : "Search canonical syntax names.";
             edited(value) => {
                 Analysis.evidence-search(value);
             }
@@ -496,11 +498,12 @@ component EvidencePane inherits VerticalLayout {
             }
         }
 
-        LineEdit {
+        TextField {
+            compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-rule-query;
-            placeholder-text: "Filter by rule ID";
-            accessible-label: self.placeholder-text;
+            placeholder: "Filter by rule ID";
+            label: self.placeholder;
             edited(value) => {
                 Analysis.evidence-rule(value);
             }
@@ -694,6 +697,8 @@ component StateCard inherits PanelCard {
 
 // Bitstream Navigator Card.
 component NavigatorPane inherits PanelCard {
+    property <bool> narrow-filters: root.width < 320px;
+
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -727,7 +732,7 @@ component NavigatorPane inherits PanelCard {
 
             ComboBox {
                 horizontal-stretch: 1;
-                min-width: 110px;
+                min-width: 96px;
                 model: Analysis.type-labels;
                 current-index <=> Analysis.type-index;
                 accessible-label: "Type filter";
@@ -736,10 +741,25 @@ component NavigatorPane inherits PanelCard {
                 }
             }
 
-            ComboBox {
+            if !root.narrow-filters: ComboBox {
                 min-width: 100px;
                 preferred-width: 100px;
                 max-width: 100px;
+                model: Analysis.layer-labels;
+                current-index <=> Analysis.layer-index;
+                accessible-label: "Visible layers";
+                selected => {
+                    Analysis.layer-filter(self.current-index);
+                }
+            }
+        }
+
+        if root.narrow-filters: HorizontalLayout {
+            vertical-stretch: 0;
+
+            ComboBox {
+                horizontal-stretch: 1;
+                min-width: 96px;
                 model: Analysis.layer-labels;
                 current-index <=> Analysis.layer-index;
                 accessible-label: "Visible layers";
@@ -777,11 +797,12 @@ component NavigatorPane inherits PanelCard {
             VerticalLayout {
                 alignment: center;
 
-                goto := LineEdit {
+                goto := TextField {
+                    compact: true;
                     width: 124px;
-                    placeholder-text: "Go to byte…";
-                    accessible-label: "Go to byte offset";
-                    accessible-description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
+                    placeholder: "Go to byte…";
+                    label: "Go to byte offset";
+                    description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
                     accepted(text) => {
                         Analysis.go-to(text);
                     }
@@ -820,6 +841,7 @@ export component AnalyzeView inherits VerticalLayout {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
+    in property <bool> short-viewport: false;
     out property <length> min-content-width: 780px;
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
     property <length> measured-stage-width: 640px;
@@ -829,6 +851,9 @@ export component AnalyzeView inherits VerticalLayout {
     property <bool> compact-header: root.width < 720px;
     property <bool> compact-inspect: root.width < (Analysis.navigator-open && Analysis.inspector-open ? 950px : 680px);
     property <bool> compact-bitstream: root.width < 640px;
+    property <int> dock-min: root.short-viewport ? 104 : 120;
+    property <int> dock-max: root.short-viewport ? 112 : 280;
+    property <int> effective-dock-height: clamp(Analysis.dock-height, root.dock-min, root.dock-max);
     property <int> compact-pane: 0;
     property <bool> restore-focus-btn: false;
     property <bool> show-nav: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.navigator-open && !root.compact-inspect;
@@ -1120,7 +1145,7 @@ export component AnalyzeView inherits VerticalLayout {
         }
     }
 
-    if Analysis.notice != "" && !Analysis.focus-viewer: StatusBadge {
+    if Analysis.notice != "" && !Analysis.focus-viewer: InlineNotice {
         tone: Tone.warning;
         text: Analysis.notice;
     }
@@ -1284,9 +1309,9 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.show-dock: HorizontalSplitter {
             label: "Resize navigation dock";
-            value: clamp(Analysis.dock-height, 120, 280);
-            minimum: 120;
-            maximum: 280;
+            value: root.effective-dock-height;
+            minimum: root.dock-min;
+            maximum: root.dock-max;
             invert: true;
             resize-delta(delta) => { Analysis.resize-dock(round(delta / 1px)); }
             reset => { Analysis.reset-layout(); }
@@ -1294,7 +1319,8 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.show-dock: NavigationDock {
             vertical-stretch: 0;
-            height: clamp(Analysis.dock-height, 120, 280) * 1px;
+            height: root.effective-dock-height * 1px;
+            compact-dock: root.effective-dock-height < 148;
             active: root.visible && root.timeline-active;
         }
     }

@@ -4,7 +4,7 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, TextField } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
@@ -87,7 +87,7 @@ export component ViewerPane inherits PanelCard {
                     spacing: Tokens.space-1;
 
                     ComboBox {
-                        min-width: root.very-narrow-toolbar ? 78px : 92px;
+                        min-width: root.very-narrow-toolbar ? 76px : 92px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                         model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
@@ -97,14 +97,14 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     BlockOverlayMenu {
-                        min-width: root.very-narrow-toolbar ? 112px : 118px;
+                        min-width: root.very-narrow-toolbar ? 108px : 118px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                     }
 
-                    if !root.very-narrow-toolbar: InspectorTabs {
+                    InspectorTabs {
                         horizontal-stretch: 0;
-                        min-width: 96px;
+                        min-width: root.very-narrow-toolbar ? 88px : 96px;
                         options: ["Select", "Pan"];
                         label: "Viewer tool";
                         selected: Playback.tool;
@@ -191,15 +191,6 @@ export component ViewerPane inherits PanelCard {
                     alignment: start;
                     spacing: Tokens.space-1;
 
-                    if root.very-narrow-toolbar: InspectorTabs {
-                        horizontal-stretch: 0;
-                        min-width: 92px;
-                        options: ["Select", "Pan"];
-                        label: "Viewer tool";
-                        selected: Playback.tool;
-                        chosen(index) => { Playback.choose-tool(index); }
-                    }
-
                     if root.very-narrow-toolbar: ActionButton {
                         compact: true;
                         focus-on-tab-navigation: false;
@@ -210,9 +201,9 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     if root.very-narrow-toolbar: ComboBox {
-                        min-width: 68px;
-                        preferred-width: 68px;
-                        max-width: 68px;
+                        min-width: 64px;
+                        preferred-width: 64px;
+                        max-width: 64px;
                         model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
                         current-index <=> Playback.zoom;
                         accessible-label: "Picture zoom";
@@ -236,37 +227,6 @@ export component ViewerPane inherits PanelCard {
                         description: "Fit the full picture inside the viewer.";
                         clicked => { Playback.choose-zoom(0); }
                     }
-
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        active: Playback.zoom == 1;
-                        text: "1:1";
-                        description: "One decoded sample per physical display pixel.";
-                        clicked => { Playback.choose-zoom(1); }
-                    }
-
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        text: "Zoom Sel";
-                        description: "Zoom and center the selected block or sample.";
-                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
-                        clicked => { Playback.zoom-selection(); }
-                    }
-
-                    if !root.very-narrow-toolbar: ToggleChip {
-                        text: "Grain";
-                        label: "Apply film grain";
-                        description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
-                        checked: Playback.grain;
-                        toggled => { Playback.toggle-grain(!Playback.grain); }
-                    }
-                }
-
-                if root.very-narrow-toolbar: HorizontalLayout {
-                    vertical-stretch: 0;
-                    alignment: start;
-                    spacing: Tokens.space-1;
 
                     ActionButton {
                         compact: true;
@@ -599,12 +559,13 @@ export component InspectInspectorPane inherits VerticalLayout {
                     HorizontalLayout {
                         spacing: Tokens.space-1;
 
-                        LineEdit {
+                        TextField {
+                            compact: true;
                             horizontal-stretch: 1;
                             min-width: 88px;
-                            placeholder-text: "Go to output…";
-                            accessible-label: "Go to output number";
-                            accessible-description: "Enter a positive output number.";
+                            placeholder: "Go to output…";
+                            label: "Go to output number";
+                            description: "Enter a positive output number.";
                             enabled: Playback.navigable;
                             accepted(text) => {
                                 Playback.seek-output(text);
@@ -823,6 +784,7 @@ export component InspectInspectorPane inherits VerticalLayout {
 // synchronized compact bit-distribution graph.
 export component NavigationDock inherits PanelCard {
     in property <bool> active: true;
+    in property <bool> compact-dock: false;
     property <int> narrow-tab: 0;
     property <bool> split-mode: root.width >= 960px && FilmstripUi.available && TimelineUi.available;
 
@@ -871,6 +833,7 @@ export component NavigationDock inherits PanelCard {
             spacing: Tokens.space-2;
 
             if FilmstripUi.available && (root.split-mode || root.narrow-tab == 0 || !TimelineUi.available): FilmstripBar {
+                compact: root.compact-dock;
                 horizontal-stretch: 1.5;
                 vertical-stretch: 1;
             }
@@ -931,7 +894,7 @@ export component NavigationDock inherits PanelCard {
 
                 if TimelineUi.built && TimelineUi.bars.length > 0: TimelineGraph {
                     vertical-stretch: 1;
-                    min-height: 64px;
+                    min-height: root.compact-dock ? 34px : 64px;
                 }
 
                 if !TimelineUi.built: HorizontalLayout {
