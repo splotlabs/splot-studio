@@ -1703,6 +1703,7 @@ impl Analysis {
                     .then(|| doc.restore.take())
                     .flatten();
                 if purpose == Purpose::InspectHit && !self.commit_inspect_hit(at, &found, out) {
+                    self.documents[at].timeline.statistics.retire_destination();
                     return;
                 }
                 let from_list = matches!(
@@ -1824,6 +1825,9 @@ impl Analysis {
                     doc.locating = None;
                     if purpose == Purpose::Timeline {
                         doc.timeline.fail_link(message.clone());
+                    }
+                    if matches!(purpose, Purpose::InspectHit | Purpose::Timeline) {
+                        doc.timeline.statistics.retire_destination();
                     }
                 }
                 fail_or_notice(doc, code, &message);

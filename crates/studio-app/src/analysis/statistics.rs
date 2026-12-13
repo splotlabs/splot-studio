@@ -65,6 +65,12 @@ pub(crate) struct View {
 }
 
 impl View {
+    pub(super) fn retire_destination(&mut self) {
+        if let Some(jump) = &mut self.jump {
+            jump.destination = None;
+        }
+    }
+
     pub(crate) fn hit(&self) -> Option<BlockHit> {
         let page = self.page.as_ref()?;
         page.hits

@@ -108,9 +108,56 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("Forward to the matching timeline bucket");
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    unchanged_preview_after_supersession(rig);
     replace_pending_jumps(rig);
     check_symbols(rig, scratch);
     repeated(rig, scratch);
+}
+
+fn unchanged_preview_after_supersession(rig: &mut Rig) {
+    use studio_app::analysis::InspectDetail;
+
+    // Put output 1 in the query origin, with output 0 available via Forward.
+    for action in [
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(0),
+        StatisticsInput::Timeline,
+    ] {
+        rig.session.analysis_input(Input::Statistics(action));
+    }
+    rig.idle("the first output in Forward history");
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query on output 1");
+    let before = rig.selected();
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Inspect(
+            InspectDetail::Entropy,
+        )));
+    rig.session.analysis_input(Input::ChooseInspectDetail(
+        InspectDetail::Summary.as_index(),
+    ));
+    rig.idle("the superseded Symbols reply");
+    rig.session.analysis_input(Input::SyncTimelineOutput(1));
+    rig.idle("the unchanged preview selection");
+    assert_eq!(rig.selected(), before);
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::can_go_forward)
+    );
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query after a superseded Symbols request");
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward after preview synchronization");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query on output 1 again");
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.idle("the frame timeline");
 }
 
 fn replace_pending_jumps(rig: &mut Rig) {

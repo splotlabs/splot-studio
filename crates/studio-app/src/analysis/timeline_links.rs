@@ -278,8 +278,8 @@ impl Analysis {
     pub(super) fn cancel_pending_selection(&mut self, at: usize) {
         self.cancel_timeline_location(at);
         let doc = &mut self.documents[at];
-        if let Some(jump) = &mut doc.timeline.statistics.jump {
-            jump.destination = None;
+        if doc.timeline.statistics.jump.is_some() {
+            doc.timeline.statistics.retire_destination();
             doc.locating = None;
         }
         doc.output_target = None;
@@ -717,7 +717,7 @@ impl Analysis {
         let jump = doc.timeline.statistics.jump.as_ref();
         let from_query = !from_preview
             && jump.and_then(|jump| jump.destination) == Some(super::statistics::History::Timeline);
-        let changed = jump.is_some()
+        let changed = from_query
             || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset
             || doc
