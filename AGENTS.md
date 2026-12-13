@@ -191,11 +191,36 @@ security sandbox; restrict paths/protocols/access deliberately.
 
 ## Design and accessibility
 
-Use the Splot branding and semantic tokens in the design brief. Apple-like means
+Use the Splot branding and semantic tokens in [DESIGN.md](DESIGN.md). Apple-like means
 restraint and behaviour, not copied Apple window chrome or bundled Apple fonts.
 Use `.slint`, not a web framework. Keyboard/IME, focus, accessible names/roles,
 light/dark/high-DPI, clear errors, and responsive cancellation are part of features.
 Use AboutSlint visibly through the top-level About entry. Never hide attribution.
+
+For any user-visible behaviour change—including Rust state, commands, copy, units,
+icons, assets, OS integrations, and `.slint`—follow this workflow directly from
+repository instructions (no vendor-specific skill is required):
+
+1. Read [DESIGN.md](DESIGN.md) before editing.
+2. Inspect the closest production component in `crates/studio-app/ui/controls.slint`
+   and the target workspace view; reuse existing `Tokens.*` and shared primitives
+   rather than adding raw chrome literals or duplicating controls.
+3. Add or extend a `snapshot` scenario (`crates/studio-app/examples/snapshot/`) and
+   a compiled-window behavioral test (`crates/studio-app/tests/`).
+4. Render the affected state in Light and Dark (and compact/narrow viewports when
+   layout changes) and visually review the rendered PNGs before opening the PR.
+5. Run `CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo xtask ci --fast`
+   (including `checks::design_contract`, `ui_guard`, and `visual_regression`).
+
+Changes to approved golden baselines (`crates/studio-app/tests/visual_baselines/**`),
+design tokens (`crates/studio-app/ui/tokens.slint`), design rules (`DESIGN.md`,
+`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`,
+`.github/pull_request_template.md`), static/visual checkers (`xtask/src/ui_guard*`,
+`xtask/src/checks.rs`, `crates/studio-app/tests/visual_regression.rs`,
+`crates/studio-app/examples/snapshot/{headless,png_codec}.rs`), or CI gate workflows
+(`.github/workflows/ci.yml`) require explicit owner approval outside the implementing
+agent before editing or merging. Never modify committed goldens or weaken checkers
+or exceptions to make a failing check pass.
 
 ## Performance
 
@@ -214,6 +239,11 @@ output-equivalent paths correct and report each meaningful regression.
 `cargo xtask ci` is the full gate and `cargo xtask ci --fast` plus touched tests
 is the local loop. Compile real Slint; don't mock it away to pass CI. Check supported
 feature combinations rather than blindly --all-features when backends conflict.
+Pull requests run `linux-x86_64` (fast gate, including `design_contract`, `ui_guard`,
+and zero-tolerance `visual_regression` against committed Linux baselines),
+`linux-x86_64-cli-example`, and `license/cla` on every PR—including Rust-only UX
+and non-UI changes—while `main` and release commits run the full multi-platform
+gate (`linux-x86_64`, `windows-x86_64`, `macos-arm64`).
 
 Tests include malformed input, truncation, delayed flush, both depths, protocol
 errors, worker death, cancellation, file failures, and actual UI behaviour.
