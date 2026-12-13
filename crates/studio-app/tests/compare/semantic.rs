@@ -142,6 +142,23 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Res
     });
     let selected = pictures::view(rig.session.compare_pictures());
     assert_eq!(selected.sample_lines[0], "Y luma (0, 32)");
+    let overlay = rig.window.global::<Semantic>().get_view();
+    for (actual, expected) in [
+        (overlay.region_x, 0.0),
+        (overlay.region_y, 0.5),
+        (overlay.region_width, 1.0),
+        (overlay.region_height, 0.5),
+    ] {
+        assert!(
+            (actual - expected).abs() < f32::EPSILON,
+            "{actual} != {expected}"
+        );
+    }
+    if byte == 83 && std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").is_some() {
+        rig.area().set_focus_viewer(true);
+        rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "region.ppm");
+        rig.area().set_focus_viewer(false);
+    }
     for (side, action) in [(Side::A, Action::PictureA), (Side::B, Action::PictureB)] {
         let expected = rig
             .session()
@@ -383,7 +400,9 @@ fn retarget(rig: &mut Rig, scratch: &Scratch) -> Result {
     rig.settle("alias syntax", ANSWER_TIMEOUT, |s| {
         !s.analysis().waiting() && s.analysis().shown().is_some_and(|doc| doc.tab() == 1)
     });
-    let old = rig.session.analysis().shown().ok_or("Missing source")?.id();
+    let held = rig.session.analysis().shown().ok_or("Missing source")?;
+    let old = held.id();
+    let previous = held.restore().ok_or("Missing view")?;
     back(rig, position);
     fs::remove_file(&alias)?;
     symlink(scratch.media("syn-output-ci-2frame-64x64.ivf"), &alias)?;
@@ -395,6 +414,7 @@ fn retarget(rig: &mut Rig, scratch: &Scratch) -> Result {
     assert_ne!(doc.id(), old);
     assert!(doc.source_changed(), "{:?}", doc.phase());
     assert!(doc.digest().is_none());
+    assert_eq!(doc.restore(), Some(previous));
     assert!(rig.session.investigation_snapshot().semantic.is_none());
     back(rig, position);
     let _ = rig

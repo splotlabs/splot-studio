@@ -210,8 +210,11 @@ impl Analysis {
             if older || refresh {
                 doc.notice = None;
                 self.read_again(at, &mut out);
-                // The output of Compare replaces the view of the older read.
-                self.documents[at].restore = None;
+                // Keep the previous view through a failed path refresh. A
+                // different target cannot use that older view.
+                if older {
+                    self.documents[at].restore = None;
+                }
             }
             self.advance_output(at, &mut out);
         }

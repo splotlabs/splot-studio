@@ -15,6 +15,7 @@ export struct SemanticView {
     notice: string, context: string, title: string, detail: string,
     previous: bool, next: bool, locate: bool, cells: bool,
     has-a: bool, has-b: bool,
+    region-x: float, region-y: float, region-width: float, region-height: float,
 }
 
 export global Semantic {
@@ -138,7 +139,7 @@ export component SemanticPanel inherits PanelCard {
                 Destination { side: "B"; other: true; available: Semantic.view.has-b; }
                 if Semantic.view.locate: ActionButton {
                     text: "Locate";
-                    description: "Center the comparison on the first sample in this region.";
+                    description: "Show the region outline and select its first sample.";
                     clicked => { Semantic.request(SemanticAction.locate); }
                 }
                 if Semantic.view.cells: ActionButton {

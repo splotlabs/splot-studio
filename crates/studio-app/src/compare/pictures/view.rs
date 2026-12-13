@@ -4,6 +4,7 @@
 //! What the picture area of Compare shows, as plain values and strings.
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
+use studio_domain::blocks::BlockRect;
 use studio_domain::compare::{
     PairClockSource, PairContent, PairPlaybackState, Position, Side, WaitingSide,
 };
@@ -351,27 +352,56 @@ impl Pictures {
         }
     }
 
-    fn marker(&self) -> Option<(f32, f32)> {
-        let point = self.sample.as_ref()?.point;
+    // Keep both markers off the previous row while the new pictures decode.
+    fn viewport(&self, plane: SamplePlane) -> Option<BlockRect> {
         let shown = self.shown.as_ref()?;
         let (view, frame, size) = shown.geometry()?;
-        // The pictures of the previous row stay on screen while the
-        // selected row decodes. The sample is not on them.
-        if point.plane != super::plane(shown.key.surface)
-            || Some(shown.key.position) != self.position()
-        {
+        if plane != super::plane(shown.key.surface) || Some(shown.key.position) != self.position() {
             return None;
         }
-        let (origin, visible) = match view {
+        let ((x, y), (width, height)) = match view {
             PictureView::Fit => ((0, 0), frame),
             PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
                 ((x, y), (u32::from(size.0), u32::from(size.1)))
             }
         };
+        Some(BlockRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    fn marker(&self) -> Option<(f32, f32)> {
+        let point = self.sample.as_ref()?.point;
+        let v = self.viewport(point.plane)?;
         Some((
-            fraction(point.x, origin.0, visible.0)?,
-            fraction(point.y, origin.1, visible.1)?,
+            fraction(point.x, v.x, v.width)?,
+            fraction(point.y, v.y, v.height)?,
         ))
+    }
+
+    /// The selected luma rectangle in units of the displayed plane. Leave
+    /// offscreen edges outside the pane so clipping cannot invent an edge.
+    pub(crate) fn outline(&self, plane: SamplePlane, rect: BlockRect) -> Option<[f32; 4]> {
+        let v = self.viewport(plane)?;
+        let (sx, sy) = super::sample_scale(self.plan.as_ref()?.domains[0]?, plane)?;
+        let x = rect.x / sx;
+        let y = rect.y / sy;
+        let right = (rect.x + rect.width).div_ceil(sx);
+        let bottom = (rect.y + rect.height).div_ceil(sy);
+        if right <= v.x || bottom <= v.y || x >= v.x + v.width || y >= v.y + v.height {
+            return None;
+        }
+        // Display coordinates only. The report retains the integer edges.
+        #[allow(clippy::cast_precision_loss)]
+        Some([
+            (x as f32 - v.x as f32) / v.width as f32,
+            (y as f32 - v.y as f32) / v.height as f32,
+            (right - x) as f32 / v.width as f32,
+            (bottom - y) as f32 / v.height as f32,
+        ])
     }
 
     /// The pictures on screen in their arrangement. The labels name the

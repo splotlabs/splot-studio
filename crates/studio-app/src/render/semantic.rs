@@ -347,6 +347,17 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
         view.has_a = evidence.headers.a.is_some();
         view.has_b = evidence.headers.b.is_some();
         view.locate = evidence.regions.is_some();
+        if let (Some(map), Some(area)) = (&evidence.regions, selection.area)
+            && let Some(region) = map.regions().get(selection.row as usize)
+            && let Some(edges) = session.compare_pictures().outline(area.plane, region.rect)
+        {
+            [
+                view.region_x,
+                view.region_y,
+                view.region_width,
+                view.region_height,
+            ] = edges;
+        }
         view.cells = evidence.cells.is_none()
             && evidence
                 .regions
