@@ -151,18 +151,21 @@ component ReportPreview inherits VerticalLayout {
         spacing: Tokens.space-2;
         ActionButton {
             text: "Cancel";
+            description: "Close the report preview without saving";
             init => { self.focus-visible(); }
             clicked => { Investigation.preview-report(false); }
         }
         Rectangle { horizontal-stretch: 1; }
         ActionButton {
             text: "Save Text…";
+            description: "Save this investigation report as plain text";
             enabled: !crop.checked && !Investigation.busy;
             clicked => { Investigation.export-report(); }
         }
         ActionButton {
             primary: true;
             text: "Save HTML…";
+            description: "Save this investigation report as an offline HTML file";
             enabled: !Investigation.busy && Investigation.html-fits && (!crop.checked || Investigation.crop-fits);
             clicked => { Investigation.export-offline(crop.checked); }
         }
@@ -187,9 +190,11 @@ component OfflineEvidence inherits VerticalLayout {
         wrap: char-wrap;
         text: Investigation.offline-notes;
     }
-    if Investigation.can-relink-report: HorizontalLayout {
-        spacing: Tokens.space-2;
+    if Investigation.can-relink-report: FlexboxLayout {
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
         alignment: start;
+        cross-axis-alignment: center;
         ActionButton {
             compact: true;
             text: "Relink…";
@@ -200,6 +205,7 @@ component OfflineEvidence inherits VerticalLayout {
         if Investigation.result-relinking: ActionButton {
             compact: true;
             text: "Stop check";
+            description: "Stop checking the selected local stream";
             clicked => { Investigation.cancel-result-relink(); }
         }
         if Investigation.has-report-element: ActionButton {
@@ -727,6 +733,7 @@ export component InvestigationPanel inherits Rectangle {
                 close-button := ActionButton {
                     compact: root.width < 440px;
                     text: "Close";
+                    description: "Close the investigation panel";
                     clicked => {
                         root.close();
                     }

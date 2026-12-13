@@ -462,6 +462,7 @@ export component ExperimentPanel inherits Rectangle {
                                     touch := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
+                                            table.pointer-used();
                                             table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                             Experiment.select(row.index);
                                         }

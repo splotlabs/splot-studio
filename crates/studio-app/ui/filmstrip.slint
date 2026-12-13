@@ -265,6 +265,7 @@ export component FilmstripBar inherits VerticalLayout {
                 cell-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        strip.pointer-used();
                         strip.focus();
                         FilmstripUi.pick(item.ordinal);
                     }

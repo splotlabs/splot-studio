@@ -110,6 +110,7 @@ component Splitter inherits KeyboardFocus {
         mouse-cursor: root.horizontal ? ns-resize : ew-resize;
         changed pressed => {
             if self.pressed {
+                root.pointer-used();
                 root.focus();
                 root.press-pos = root.horizontal
                     ? (self.absolute-position.y + self.mouse-y)

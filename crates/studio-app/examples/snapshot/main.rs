@@ -1174,6 +1174,7 @@ fn render_headless_case(
         studio_app::render(&window, analyze.session.state(), now);
         analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
+        analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
@@ -1461,6 +1462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         studio_app::render(&window, analyze.session.state(), now);
         analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
+        analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();

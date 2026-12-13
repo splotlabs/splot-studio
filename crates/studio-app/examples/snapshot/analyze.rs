@@ -25,7 +25,8 @@
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
-//! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs.
+//! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
+//! (and with `long` exercises active range buttons and long wrapping match rows).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -120,6 +121,38 @@ impl Scenario {
             self.session.deliver(route, delivery, Instant::now());
         }
         Ok(())
+    }
+
+    pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
+        if name == "analyze-coding-tools" && long {
+            let ui = window.global::<studio_app::StatisticsUi>();
+            ui.set_previous("0".into());
+            ui.set_next("32".into());
+            ui.set_retained(2);
+            ui.set_selected(0);
+            ui.set_bytes(slint::SharedString::new());
+            ui.set_usage(slint::SharedString::new());
+            ui.set_costs(slint::SharedString::new());
+            ui.set_hits(
+                std::rc::Rc::new(slint::VecModel::from(vec![
+                    studio_app::HitRow {
+                        index: 0,
+                        label: "Hit 0".into(),
+                        detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · 443821527 microbits estimated across extended coding-tool replay".into(),
+                    },
+                    studio_app::HitRow {
+                        index: 1,
+                        label: "Hit 1".into(),
+                        detail: format!(
+                            "Coded 1 · output 1 · identifier_{}",
+                            "0123456789abcdef".repeat(4)
+                        )
+                        .into(),
+                    },
+                ]))
+                .into(),
+            );
+        }
     }
 
     pub fn render_picture(
