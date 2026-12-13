@@ -97,6 +97,7 @@ export component PressFocus inherits FocusScope {
         self.press-x = max(0px, min(self.width, x - self.absolute-position.x));
         self.press-y = max(0px, min(self.height, y - self.absolute-position.y));
         self.pressed = true;
+        point.pointer-used();
         point.focus();
     }
 
@@ -107,6 +108,7 @@ export component PressFocus inherits FocusScope {
         self.press-x = x - self.absolute-position.x;
         self.press-y = y - self.absolute-position.y;
         self.pressed = true;
+        point.pointer-used();
         point.focus();
     }
 

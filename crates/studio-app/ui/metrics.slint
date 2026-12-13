@@ -142,9 +142,11 @@ export component MetricsSection inherits VerticalLayout {
         text: "Quality metrics";
     }
 
-    HorizontalLayout {
+    metric-row := FlexboxLayout {
         alignment: start;
-        spacing: Tokens.space-3;
+        cross-axis-alignment: center;
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
 
         Caption {
             text: "Next measurement";
@@ -153,6 +155,7 @@ export component MetricsSection inherits VerticalLayout {
         }
 
         ComboBox {
+            max-width: metric-row.width;
             model: QualityMetrics.metric-choices;
             current-index <=> QualityMetrics.metric-choice;
             accessible-label: "Metric for the next measurement";
@@ -215,9 +218,11 @@ export component MetricsSection inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
-    HorizontalLayout {
+    FlexboxLayout {
         alignment: start;
-        spacing: Tokens.space-4;
+        cross-axis-alignment: center;
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
 
         // One control starts and stops: the keyboard focus stays on it.
         ActionButton {
@@ -367,18 +372,22 @@ export component MetricsSection inherits VerticalLayout {
                 return accept;
             }
             if event.text == Key.PageUp {
+                self.keyboard-used();
                 QualityMetrics.step(2);
                 return accept;
             }
             if event.text == Key.PageDown {
+                self.keyboard-used();
                 QualityMetrics.step(3);
                 return accept;
             }
             if event.text == Key.Home {
+                self.keyboard-used();
                 QualityMetrics.step(4);
                 return accept;
             }
             if event.text == Key.End {
+                self.keyboard-used();
                 QualityMetrics.step(5);
                 return accept;
             }

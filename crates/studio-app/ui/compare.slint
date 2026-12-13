@@ -6,8 +6,8 @@
 // settings differ. The pictures of the pair are in compare-pictures.slint.
 // Rust owns every value and string. This view computes no number.
 
-import { CheckBox, ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
+import { ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
 import { Semantic, SemanticPanel } from "semantic.slint";
 import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
@@ -231,9 +231,11 @@ component SideCard inherits PanelCard {
             wrap: word-wrap;
         }
 
-        if root.paired: HorizontalLayout {
+        if root.paired: FlexboxLayout {
             alignment: start;
-            spacing: Tokens.space-2;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
 
             ActionButton {
                 compact: true;
@@ -368,11 +370,12 @@ component ReferenceSetup inherits Section {
         }
     }
 
-    HorizontalLayout {
-        spacing: Tokens.space-2;
+    format-grid := FlexboxLayout {
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-2;
 
         VerticalLayout {
-            horizontal-stretch: 1;
+            width: format-grid.width < 460px ? format-grid.width : (format-grid.width - Tokens.space-2) / 2;
             spacing: Tokens.space-1;
 
             Caption {
@@ -390,7 +393,7 @@ component ReferenceSetup inherits Section {
         }
 
         VerticalLayout {
-            horizontal-stretch: 1;
+            width: format-grid.width < 460px ? format-grid.width : (format-grid.width - Tokens.space-2) / 2;
             spacing: Tokens.space-1;
 
             Caption {
@@ -444,13 +447,11 @@ component ReferenceSetup inherits Section {
         accessible-live-region: polite;
     }
 
-    HorizontalLayout {
+    FlexboxLayout {
         alignment: end;
-        spacing: Tokens.space-2;
-
-        Rectangle {
-            horizontal-stretch: 1;
-        }
+        cross-axis-alignment: center;
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
 
         if root.format-index == 2: ActionButton {
             text: "Copy Layout Example";
@@ -502,9 +503,107 @@ component ReferenceSetup inherits Section {
     }
 }
 
+// Compact above-the-fold pair identity, alignment, and compatibility summary.
+// Stays single-row when compatible so pictures, transport, and playback status
+// remain above the fold at 1320x840; expands an error InlineNotice when refused.
+// Intentionally contains no focusable controls so keyboard Tab order stays compact.
+component ComparePairBanner inherits PanelCard {
+    background: Tokens.raised;
+    accessible-role: groupbox;
+    accessible-label: "Compared pair: Side A " + Comparison.a.name + " versus Side B " + Comparison.b.name;
+
+    VerticalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        padding-top: Tokens.space-1 + 2px;
+        padding-bottom: Tokens.space-1 + 2px;
+        spacing: Tokens.space-1 + 2px;
+
+        FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+
+            Caption {
+                text: "Side A:";
+                font-weight: Tokens.weight-semibold;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Label {
+                text: Comparison.a.name;
+                font-weight: Tokens.weight-semibold;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-label: "Side A: " + Comparison.a.name;
+            }
+
+            Caption {
+                text: "vs";
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Caption {
+                text: "Side B:";
+                font-weight: Tokens.weight-semibold;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Label {
+                text: Comparison.b.name;
+                font-weight: Tokens.weight-semibold;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-label: "Side B: " + Comparison.b.name;
+            }
+
+            StatusBadge {
+                tone: Comparison.verdict-problem ? Tone.error
+                    : Comparison.alignment-problem ? Tone.warning
+                    : Tone.success;
+                text: Comparison.verdict-problem ? "Incompatible"
+                    : Comparison.alignment-problem ? "Alignment issue"
+                    : "Sample-compatible";
+            }
+
+            if Comparison.alignment != "" && !Comparison.alignment-problem: Caption {
+                text: Comparison.alignment;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: "Alignment: " + Comparison.alignment;
+            }
+        }
+
+        if Comparison.alignment != "" && Comparison.alignment-problem: InlineNotice {
+            tone: Tone.warning;
+            text: Comparison.alignment;
+        }
+
+        if Comparison.verdict-problem && (Comparison.verdict != "" || Comparison.verdict-details.length > 0): InlineNotice {
+            tone: Tone.error;
+            text: Comparison.verdict-details.length > 0
+                ? (Comparison.verdict != "" ? Comparison.verdict + " — " + Comparison.verdict-details[0] : Comparison.verdict-details[0])
+                : Comparison.verdict;
+        }
+    }
+}
+
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
+    property <bool> compact-cards: root.visible-width < 680px;
+    property <CompareState> compare-state: Comparison.state;
+    changed compare-state => {
+        if self.compare-state == CompareState.empty {
+            root.content-y = 0px;
+        }
+    }
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
     property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
         && Comparison.state == CompareState.ready && ComparePictures.available;
@@ -517,7 +616,6 @@ export component CompareView inherits ScrollView {
     // The window copies `text` to the clipboard.
     callback copy(string);
 
-    min-width: 716px;
     content-width: self.visible-width;
     accessible-role: main;
     accessible-label: "Compare";
@@ -527,6 +625,8 @@ export component CompareView inherits ScrollView {
         alignment: start;
         padding: Tokens.space-3;
         spacing: root.focus-active ? 0px : Tokens.space-3;
+
+        if !root.focus-active && Comparison.state == CompareState.ready: ComparePairBanner { }
 
         if !root.focus-active && Comparison.state == CompareState.ready: FirstDifferencePanel { }
 
@@ -545,12 +645,14 @@ export component CompareView inherits ScrollView {
 
         if !root.focus-active && Comparison.state == CompareState.ready && Semantic.view.streams: SemanticPanel { }
 
-        HorizontalLayout {
+        cards-grid := FlexboxLayout {
             visible: !root.focus-active;
             height: root.focus-active ? 0px : self.preferred-height;
-            spacing: Tokens.space-3;
+            spacing-horizontal: Tokens.space-3;
+            spacing-vertical: Tokens.space-3;
 
             SideCard {
+                width: root.compact-cards ? cards-grid.width : (cards-grid.width - Tokens.space-3) / 2;
                 title: "Side A";
                 allow-reference: true;
                 side: Comparison.a;
@@ -558,7 +660,6 @@ export component CompareView inherits ScrollView {
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
                 actions: Comparison.a-actions;
-                horizontal-stretch: 1;
                 pick => {
                     Comparison.pick(0);
                 }
@@ -577,13 +678,13 @@ export component CompareView inherits ScrollView {
             }
 
             SideCard {
+                width: root.compact-cards ? cards-grid.width : (cards-grid.width - Tokens.space-3) / 2;
                 title: "Side B";
                 side: Comparison.b;
                 point <=> Comparison.b-point;
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
                 actions: Comparison.b-actions;
-                horizontal-stretch: 1;
                 pick => {
                     Comparison.pick(1);
                 }
@@ -619,7 +720,7 @@ export component CompareView inherits ScrollView {
             accessible-live-region: polite;
         }
 
-        if !root.focus-active && Comparison.notice != "": StatusBadge {
+        if !root.focus-active && Comparison.notice != "": InlineNotice {
             tone: Comparison.notice-problem ? Tone.warning : Tone.neutral;
             text: Comparison.notice;
         }
@@ -643,15 +744,16 @@ export component CompareView inherits ScrollView {
                 wrap: word-wrap;
             }
 
-            CheckBox {
+            CheckField {
+                compact: true;
                 text: "Apply film grain";
-                accessible-description: Comparison.grain-side-b-only
+                description: Comparison.grain-side-b-only
                     ? "Compare side B with the film grain that its stream signals. Clear it to compare side B before grain. This changes side B only. The reference keeps the variant that you imported."
                     : "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
                 checked <=> Comparison.grain;
                 enabled: !root.busy;
-                toggled => {
-                    Comparison.set-grain(self.checked);
+                toggled(next) => {
+                    Comparison.set-grain(next);
                 }
             }
         }
@@ -661,12 +763,14 @@ export component CompareView inherits ScrollView {
             status: Comparison.alignment;
             problem: Comparison.alignment-problem;
 
-            HorizontalLayout {
+            align-row := FlexboxLayout {
                 alignment: start;
-                spacing: Tokens.space-3;
+                cross-axis-alignment: center;
+                spacing-horizontal: Tokens.space-3;
+                spacing-vertical: Tokens.space-2;
 
                 ComboBox {
-                    width: 260px;
+                    width: min(260px, align-row.width);
                     model: Comparison.basis-labels;
                     current-index <=> Comparison.basis-index;
                     accessible-label: "Alignment basis";
