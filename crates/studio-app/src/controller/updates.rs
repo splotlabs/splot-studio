@@ -29,6 +29,7 @@ pub(super) struct Updates {
     skip_exit_apply: Cell<bool>,
     preference: Cell<Option<PreferenceRequest>>,
     quit_after_preference: Cell<bool>,
+    pending_show: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +242,18 @@ impl Controller {
             "" => description(stage).into(),
             other => other.into(),
         });
+        if !frozen && !window.get_modal_open() && self.updates.pending_show.replace(false) {
+            window.invoke_show_updates();
+        }
+    }
+
+    fn show_updates_when_unblocked(&self, window: &AppWindow) {
+        if window.get_modal_open() {
+            self.updates.pending_show.set(true);
+        } else {
+            self.updates.pending_show.set(false);
+            window.invoke_show_updates();
+        }
     }
 
     fn apply_on_exit(self: &Rc<Self>) -> bool {
@@ -368,7 +381,7 @@ impl Controller {
                     let _ = slint::quit_event_loop();
                 }
             } else if let Some(window) = self.window.upgrade() {
-                window.invoke_show_updates();
+                self.show_updates_when_unblocked(&window);
             }
         }
         let applying = matches!(self.updates.transition.get(), Some(Transition::Applying));
@@ -404,7 +417,7 @@ impl Controller {
         if let Some(window) = self.window.upgrade() {
             self.resize_settle.stop();
             self.preview_input(super::geometry(&window));
-            window.invoke_show_updates();
+            self.show_updates_when_unblocked(&window);
         }
         self.draw_updates();
     }

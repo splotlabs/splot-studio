@@ -669,27 +669,72 @@ export component InspectInspectorPane inherits VerticalLayout {
                         spacing: Tokens.space-1;
 
                         ActionButton {
+                            property <int> restore-seq: DecodeExport.restore-seq;
+                            changed restore-seq => {
+                                if DecodeExport.invoker-kind == 1 {
+                                    DecodeExport.invoker-kind = 0;
+                                    if DecodeExport.invoker-ring {
+                                        self.focus-visible();
+                                    } else {
+                                        self.focus();
+                                    }
+                                }
+                            }
                             compact: true;
                             text: "Export Video…";
                             description: "Export native decoded samples from the open streams.";
                             enabled: DecodeExport.can-start;
-                            clicked => { DecodeExport.open(ExportPurpose.video); }
+                            clicked => {
+                                DecodeExport.invoker-kind = 1;
+                                DecodeExport.invoker-ring = self.ring;
+                                DecodeExport.open(ExportPurpose.video);
+                            }
                         }
 
                         ActionButton {
+                            property <int> restore-seq: DecodeExport.restore-seq;
+                            changed restore-seq => {
+                                if DecodeExport.invoker-kind == 2 {
+                                    DecodeExport.invoker-kind = 0;
+                                    if DecodeExport.invoker-ring {
+                                        self.focus-visible();
+                                    } else {
+                                        self.focus();
+                                    }
+                                }
+                            }
                             compact: true;
                             text: "Frame…";
                             description: "Export the displayed output picture. Pause playback to select a picture.";
                             enabled: DecodeExport.can-frame;
-                            clicked => { DecodeExport.open(ExportPurpose.frame); }
+                            clicked => {
+                                DecodeExport.invoker-kind = 2;
+                                DecodeExport.invoker-ring = self.ring;
+                                DecodeExport.open(ExportPurpose.frame);
+                            }
                         }
 
                         ActionButton {
+                            property <int> restore-seq: DecodeExport.restore-seq;
+                            changed restore-seq => {
+                                if DecodeExport.invoker-kind == 3 {
+                                    DecodeExport.invoker-kind = 0;
+                                    if DecodeExport.invoker-ring {
+                                        self.focus-visible();
+                                    } else {
+                                        self.focus();
+                                    }
+                                }
+                            }
                             compact: true;
                             text: "Hashes…";
                             description: "Export a SHA-256 report for decoded samples.";
                             enabled: DecodeExport.can-start;
-                            clicked => { DecodeExport.open(ExportPurpose.hashes); }
+                            clicked => {
+                                DecodeExport.invoker-kind = 3;
+                                DecodeExport.invoker-ring = self.ring;
+                                DecodeExport.open(ExportPurpose.hashes);
+                            }
                         }
                     }
                 }
@@ -745,10 +790,25 @@ export component InspectInspectorPane inherits VerticalLayout {
                 }
 
                 if EncoderDecisions.can-open-in-analyze: ActionButton {
+                    property <int> restore-seq: EncoderDecisions.restore-seq;
+                    changed restore-seq => {
+                        if EncoderDecisions.invoker-kind == 1 {
+                            EncoderDecisions.invoker-kind = 0;
+                            if EncoderDecisions.invoker-ring {
+                                self.focus-visible();
+                            } else {
+                                self.focus();
+                            }
+                        }
+                    }
                     compact: true;
                     text: "Decisions";
                     description: "Inspect encoder decision traces for this stream.";
-                    clicked => { EncoderDecisions.open-from-analyze(); }
+                    clicked => {
+                        EncoderDecisions.invoker-kind = 1;
+                        EncoderDecisions.invoker-ring = self.ring;
+                        EncoderDecisions.open-from-analyze();
+                    }
                 }
             }
         }

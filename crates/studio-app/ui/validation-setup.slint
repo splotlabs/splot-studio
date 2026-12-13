@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Button, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, ModalScrim, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export component ValidationSetup inherits Rectangle {
@@ -10,34 +10,29 @@ export component ValidationSetup inherits Rectangle {
     in property <bool> busy;
     in property <string> context;
     in property <string> notice;
+    in property <bool> confirm-first;
     callback cancel();
     callback choose-files();
     callback pick-context();
     callback clear-context();
 
-    background: Tokens.scrim;
-    TouchArea { }
+    background: transparent;
 
-    FocusScope {
-        focus-on-tab-navigation: false;
-        focus-on-click: false;
-        key-pressed(event) => {
-            if event.text == Key.Escape {
-                root.cancel();
-                return accept;
-            }
-            reject
-        }
+    ModalScrim {
+        dismissed => { root.cancel(); }
 
         Rectangle {
-            width: min(424px, root.width - 2 * Tokens.space-3);
+            width: min(424px, max(240px, root.width - 2 * Tokens.space-6));
             height: min(root.height - 2 * Tokens.space-3, card.preferred-height);
             x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
             background: Tokens.raised;
-            border-color: Tokens.border;
+            border-color: Tokens.border-strong;
             border-width: 1px;
             border-radius: Tokens.radius-large;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Tokens.shadow-overlay;
+            drop-shadow-offset-y: 8px;
             accessible-role: groupbox;
             accessible-label: "Validate Files";
 
@@ -50,7 +45,7 @@ export component ValidationSetup inherits Rectangle {
                 card := VerticalLayout {
                     width: parent.visible-width;
                     height: self.preferred-height;
-                    padding: Tokens.space-4;
+                    padding: Tokens.space-6;
                     spacing: Tokens.space-3;
 
                     Text {
@@ -103,28 +98,42 @@ export component ValidationSetup inherits Rectangle {
                         wrap: word-wrap;
                     }
 
-                    if root.notice != "": Caption {
+                    if root.notice != "": InlineNotice {
                         text: root.notice;
-                        color: Tokens.error;
-                        wrap: word-wrap;
+                        tone: Tone.error;
                     }
 
                     HorizontalLayout {
                         alignment: end;
-                        spacing: Tokens.space-2;
+                        padding-top: Tokens.space-2;
 
-                        Button {
-                            text: "Cancel";
-                            accessible-description: "Close without starting validation";
-                            init => { self.focus(); }
-                            clicked => { root.cancel(); }
-                        }
+                        Rectangle {
+                            width: cancel-btn.preferred-width + Tokens.space-2 + choose-btn.preferred-width;
+                            height: max(max(cancel-btn.min-height, cancel-btn.preferred-height), max(choose-btn.min-height, choose-btn.preferred-height));
 
-                        Button {
-                            text: "Choose Files…";
-                            accessible-description: "Start validation for the selected files";
-                            enabled: !root.busy;
-                            clicked => { root.choose-files(); }
+                            cancel-btn := ActionButton {
+                                x: root.confirm-first ? choose-btn.preferred-width + Tokens.space-2 : 0px;
+                                y: (parent.height - self.height) / 2;
+                                width: self.preferred-width;
+                                height: max(self.min-height, self.preferred-height);
+                                text: "Cancel";
+                                description: "Close without starting validation";
+                                init => { self.focus-visible(); }
+                                clicked => { root.cancel(); }
+                            }
+
+                            choose-btn := ActionButton {
+                                x: root.confirm-first ? 0px : cancel-btn.preferred-width + Tokens.space-2;
+                                y: (parent.height - self.height) / 2;
+                                width: self.preferred-width;
+                                height: max(self.min-height, self.preferred-height);
+                                primary: true;
+                                busy: root.busy;
+                                text: "Choose Files…";
+                                description: "Start validation for the selected files";
+                                enabled: !root.busy;
+                                clicked => { root.choose-files(); }
+                            }
                         }
                     }
                 }
