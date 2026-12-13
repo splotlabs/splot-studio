@@ -518,6 +518,11 @@ impl Editor {
         let detail =
             selected(catalog, &self.selected).map(|d| advanced::inspect(d, request, policy));
         window.set_advanced_selected(self.selected.as_str().into());
+        window.set_advanced_selected_visible(
+            self.rows
+                .iter()
+                .any(|row| row.key == self.selected.as_str()),
+        );
         let (label, help, effective, origin, screen, fields) = detail.map_or_else(
             || {
                 if request.values.contains_key(&self.selected) {

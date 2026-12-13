@@ -284,6 +284,7 @@ export component AppWindow inherits Window {
     in property <[AdvancedOptionRow]> advanced-options;
     in property <[FieldRow]> advanced-fields;
     in property <string> advanced-selected;
+    in property <bool> advanced-selected-visible: true;
     in property <string> advanced-label;
     in property <string> advanced-help;
     in property <string> advanced-effective;
@@ -934,6 +935,7 @@ export component AppWindow inherits Window {
                 advanced-options: root.advanced-options;
                 advanced-fields: root.advanced-fields;
                 advanced-selected: root.advanced-selected;
+                advanced-selected-visible: root.advanced-selected-visible;
                 advanced-label: root.advanced-label;
                 advanced-help: root.advanced-help;
                 advanced-effective: root.advanced-effective;

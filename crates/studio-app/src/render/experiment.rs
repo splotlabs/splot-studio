@@ -668,6 +668,15 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     };
     global.set_plan(model(plan.into_iter().map(SharedString::from).collect()));
     global.set_plan_problem(problem);
+    let (crfs_err, presets_err) = if lab.shown() {
+        session.experiment_field_errors()
+    } else {
+        (None, None)
+    };
+    global.set_crfs_invalid(crfs_err.is_some());
+    global.set_crfs_error(crfs_err.unwrap_or_default().into());
+    global.set_presets_invalid(presets_err.is_some());
+    global.set_presets_error(presets_err.unwrap_or_default().into());
     global.set_space(space.into());
     global.set_space_problem(space_problem);
     global.set_can_queue(!problem && !state.running());

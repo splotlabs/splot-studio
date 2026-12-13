@@ -552,8 +552,51 @@ fn focus_ring(rig: &Rig) -> Option<(usize, usize, usize, usize)> {
     ))
 }
 
-/// Clicking a `SettingRow` cut by `index-scroll` selects and focuses it
-/// without scrolling the option list (#223).
+/// Tabs to the single roving `AdvancedEditor` option-list Tab stop, verifies
+/// `DownArrow` moves to `options[1]`, and verifies one `Tab` exits directly
+/// into the detail pane (`DS01-013`).
+fn focus_roving_option_list(rig: &Rig, options: &[String]) {
+    let window = rig.window();
+    let mut found = false;
+    for _ in 0..48 {
+        press_key(window, Key::Tab);
+        animate(rig);
+        let Some(r) = focus_ring(rig) else {
+            continue;
+        };
+        let w = r.2.saturating_sub(r.0);
+        let h = r.3.saturating_sub(r.1);
+        if (140..=184).contains(&w) && (24..=80).contains(&h) {
+            press_key(window, Key::DownArrow);
+            animate(rig);
+            if window.get_advanced_selected() == options[1] {
+                found = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        found,
+        "could not Tab to the AdvancedEditor roving option list and step with DownArrow"
+    );
+
+    // DS01-013: Pressing Tab once exits the entire 30+ option index directly
+    // into the detail pane (to the right of the index), and Backtab returns.
+    let row1_ring = focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow 1 focus ring"));
+    press_key(window, Key::Tab);
+    animate(rig);
+    let detail_ring = focus_ring(rig).unwrap_or_else(|| unreachable!("detail pane focus ring"));
+    assert!(
+        detail_ring.0 >= row1_ring.2.saturating_sub(4),
+        "DS01-013: one Tab from option list must exit to detail pane, row={row1_ring:?}, next={detail_ring:?}"
+    );
+    press_key(window, Key::Backtab);
+    animate(rig);
+}
+
+/// `SettingRow` uses a single roving Tab stop with arrow navigation (`DS01-013`),
+/// keeps `-3px` outset focus rings, preserves scroll when clicking a partially
+/// cut row (`#223`), and keeps live focus across compact `460x540` stacking.
 fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
     let window = rig.window();
     window
@@ -567,36 +610,21 @@ fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
     });
     animate(rig);
 
-    // Tab until focus lands on SettingRow 1 (width ~160 px inside the 184 px
-    // index-scroll column) and Return selects options[1], without activating
-    // dialog buttons like Open… or Save preset….
-    let mut found = false;
-    for _ in 0..48 {
-        press_key(window, Key::Tab);
-        animate(rig);
-        let Some(r) = focus_ring(rig) else {
-            continue;
-        };
-        let w = r.2.saturating_sub(r.0);
-        let h = r.3.saturating_sub(r.1);
-        if (140..=184).contains(&w) && (24..=80).contains(&h) {
-            press_key(window, Key::Return);
-            if window.get_advanced_selected() == options[1] {
-                found = true;
-                break;
-            }
-        }
-    }
-    assert!(found, "could not Tab to the second SettingRow");
+    focus_roving_option_list(rig, &options);
     // Focus the next row and return so both rows are already inside the outer
     // ScrollView before measuring coordinates.
-    for stop in [Key::Tab, Key::Backtab] {
-        animate(rig);
-        press_key(window, stop);
-    }
+    press_key(window, Key::DownArrow);
+    rig.until("pre-scroll options[2]", || {
+        window.get_advanced_selected() == options[2]
+    });
+    animate(rig);
+    press_key(window, Key::UpArrow);
+    rig.until("pre-scroll back to options[1]", || {
+        window.get_advanced_selected() == options[1]
+    });
     animate(rig);
 
-    let full = focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow focus ring"));
+    let full = focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow 1 focus ring"));
     let full_height = full.3 - full.1;
     let native = window.window();
     let wheel = |delta: i32| {
@@ -628,20 +656,21 @@ fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
         "index-scroll did not cut SettingRow 1: full={full:?}, cut={cut:?}"
     );
 
-    // Scroll back, move focus to SettingRow 2 below it, then restore the exact cut.
+    // Scroll back, move focus to SettingRow 2 below it via DownArrow, then restore the exact cut.
     wheel(8 * steps);
-    press_key(window, Key::Tab);
-    press_key(window, Key::Return);
-    assert_eq!(window.get_advanced_selected(), options[2]);
+    press_key(window, Key::DownArrow);
+    rig.until("second option selected", || {
+        window.get_advanced_selected() == options[2]
+    });
     animate(rig);
     wheel(-8 * steps);
     animate(rig);
     let ring_next_before =
         focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow 2 focus ring"));
 
-    // Click the visible bottom slice of cut SettingRow 1.
+    // Click the visible bottom slice of cut SettingRow 1 (inset past the -3px outset FocusRing).
     #[allow(clippy::cast_precision_loss)]
-    let position = LogicalPosition::new((cut.0 + 24) as f32, (cut.3 - 6) as f32);
+    let position = LogicalPosition::new((cut.0 + 24) as f32, (cut.3 - 8) as f32);
     native.dispatch_event(WindowEvent::PointerMoved { position });
     native.dispatch_event(WindowEvent::PointerPressed {
         position,
@@ -658,9 +687,12 @@ fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
         "clicking cut SettingRow 1 did not select it"
     );
 
-    // Tab advances from focused SettingRow 1 right back to SettingRow 2; its
-    // focus ring must still sit at the exact same pixel if index-scroll stayed still.
-    press_key(window, Key::Tab);
+    // DownArrow advances from focused SettingRow 1 right back to visible SettingRow 2;
+    // its focus ring sits at the exact same pixel if index-scroll stayed still (#223).
+    press_key(window, Key::DownArrow);
+    rig.until("returned to options[2]", || {
+        window.get_advanced_selected() == options[2]
+    });
     animate(rig);
     assert_eq!(
         focus_ring(rig),
@@ -674,6 +706,63 @@ fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
     // Native AccessKit Action::Focus (FocusReason::PointerClick) targeting a
     // SettingRow PressFocus node must focus that row and accept keyboard input.
     check_accesskit_focus_setting_row(rig, &options[0]);
+
+    check_compact_stacked_preserves_focus(rig, &options);
+}
+
+/// Resizing `AdvancedEditor` across its compact stacking threshold (`600x540`
+/// side-by-side <-> `460x540` stacked) keeps the option index full-width above
+/// the detail pane without recreating controls or losing keyboard focus.
+fn check_compact_stacked_preserves_focus(rig: &Rig, options: &[String]) {
+    let window = rig.window();
+    window.invoke_advanced_select(options[0].clone().into());
+    rig.until("options[0] selected for compact check", || {
+        window.get_advanced_selected() == options[0]
+    });
+    window.window().set_size(LogicalSize::new(600.0, 540.0));
+    animate(rig);
+
+    // Tab onto the side-by-side option index at 600x540 (compact-advanced is true,
+    // AdvancedEditor width > 420px so index is 184px wide).
+    let mut focused = false;
+    for _ in 0..32 {
+        press_key(window, Key::Tab);
+        animate(rig);
+        if let Some(r) = focus_ring(rig)
+            && (140..=184).contains(&r.2.saturating_sub(r.0))
+            && (24..=80).contains(&r.3.saturating_sub(r.1))
+        {
+            focused = true;
+            break;
+        }
+    }
+    assert!(focused, "could not Tab to SettingRow 0 at 600x540");
+
+    // Narrow to minimum 460x540: AdvancedEditor stacks full-width without losing focus.
+    window.window().set_size(LogicalSize::new(460.0, 540.0));
+    animate(rig);
+    let compact_ring =
+        focus_ring(rig).unwrap_or_else(|| unreachable!("compact SettingRow focus ring"));
+    assert!(
+        compact_ring.2.saturating_sub(compact_ring.0) > 260,
+        "DS01-013: compact 460x540 AdvancedEditor must stack option index full-width, got {compact_ring:?}"
+    );
+    press_key(window, Key::DownArrow);
+    rig.until("DownArrow works after compact resize without Tab", || {
+        window.get_advanced_selected() == options[1]
+    });
+
+    // Widen back to 600x540: side-by-side resumes while preserving focus on options[1].
+    window.window().set_size(LogicalSize::new(600.0, 540.0));
+    animate(rig);
+    let side_ring =
+        focus_ring(rig).unwrap_or_else(|| unreachable!("side-by-side SettingRow focus ring"));
+    assert!(
+        side_ring.2.saturating_sub(side_ring.0) <= 184,
+        "widening to 600x540 must restore 184px side-by-side index while preserving focus, got {side_ring:?}"
+    );
+    window.window().set_size(LogicalSize::new(960.0, 680.0));
+    animate(rig);
 }
 
 fn find_accessible_item(

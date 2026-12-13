@@ -112,6 +112,23 @@ impl Session {
         self.lab_worker.is_some()
     }
 
+    /// Per-field validation messages for the typed CRF and speed-preset lists,
+    /// independent of non-field plan blockers (such as missing source or active
+    /// trials).
+    #[must_use]
+    pub fn experiment_field_errors(&self) -> (Option<String>, Option<String>) {
+        let (crfs, presets) = self.lab.typed();
+        let crfs_err = parse_values(crfs, "rate factor", Crf::MIN..=Crf::MAX, MAX_CRF_VALUES).err();
+        let presets_err = parse_values(
+            presets,
+            "speed preset",
+            0..=SpeedPreset::MAX,
+            MAX_PRESET_VALUES,
+        )
+        .err();
+        (crfs_err, presets_err)
+    }
+
     /// The trials that the typed matrix makes for the selected source.
     ///
     /// # Errors
