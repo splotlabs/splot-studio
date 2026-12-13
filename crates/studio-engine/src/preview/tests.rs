@@ -1524,7 +1524,7 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
         let buffering_signal = Arc::clone(&buffering_row3);
         let buffering_wait = Arc::clone(&buffering_row3);
 
-        // Drain the writer side concurrently so single-slot overwrite &
+        // Drain the writer side concurrently so row replacement and
         // coalesced status updates behave exactly like the real preview worker.
         let result = thread::scope(|scope| {
             let drain = scope.spawn(|| {
@@ -1545,8 +1545,7 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
                             Item::Picture(..) => {}
                         }
                         state = shared.lock();
-                    } else if let Some((_, header, _)) = state.pair.take() {
-                        state.pair_sent = Some((header.generation, header.row));
+                    } else if let Some((_, header, _)) = state.take_pair() {
                         drop(state);
                         shared.changed.notify_all();
                         pairs_writer
@@ -1690,6 +1689,112 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
         assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
         assert_eq!(last_row, Some(9), "{label}");
         assert!(displayed >= 1 && displayed + dropped <= 10, "{label}");
+    }
+    Ok(())
+}
+
+/// Keep the writer idle until playback ends. The worker must send the seek
+/// target first and retain only the latest of the following rows.
+#[test]
+fn c05_slow_writer_keeps_the_seek_target_and_the_last_pair()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        align_by_offset,
+    };
+
+    let dir = tempfile::tempdir()?;
+    for (ten_bit, stop) in [(false, false), (true, false), (true, true)] {
+        let path_a = dir.path().join("seek-a.y4m");
+        let path_b = dir.path().join("seek-b.y4m");
+        let bytes = c05_paired_clock_y4m(10, ten_bit);
+        std::fs::write(&path_a, &bytes)?;
+        std::fs::write(&path_b, &bytes)?;
+        let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
+        let request = ComparePlayRequest {
+            generation: 10,
+            a: c05_source_target(&path_a)?,
+            b: c05_source_target(&path_b)?,
+            mapping: align_by_offset(10, 10, 0),
+            clock_a: clock.clone(),
+            clock_b: clock,
+            basis: AlignmentBasis::Timestamps,
+            assumed_rate: ASSUMED_PLAYBACK_RATE,
+            policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+            from: 5,
+            grain: GrainPolicy::Apply,
+            surface: PictureSurface::Rgb,
+            content: PairContent::Sides,
+            view: PictureView::Fit,
+            size: PictureBox::clamped(64, 48),
+        };
+        let shared = Arc::new(Shared::default());
+        if stop {
+            let input = Arc::clone(&shared);
+            compare::BEFORE_PLAY_SIDE.set(Some(Box::new(move |side, ordinal| {
+                if side == Side::A && ordinal == 8 {
+                    input.submit(12, Request::Stop);
+                }
+            })));
+        }
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 11,
+            generation: 10,
+            last_progress: Cell::default(),
+        };
+        Previews::default().serve(
+            &context,
+            Request::PairPlay {
+                request: Box::new(request),
+            },
+        );
+        compare::BEFORE_PLAY_SIDE.set(None);
+        let mut state = shared.lock();
+        if stop {
+            assert!(state.first_pair.is_none() && state.pair.is_none());
+            assert!(matches!(
+                state.queue.pop_front(),
+                Some(Item::Event(Envelope {
+                    request_id: 11,
+                    body: Event::ComparePlaybackEnded {
+                        generation: 10,
+                        row: None,
+                        reason: PairPlaybackEndReason::Stopped,
+                        displayed: 0,
+                        ..
+                    },
+                    ..
+                }))
+            ));
+            assert_eq!(state.queue.len(), 0);
+            continue;
+        }
+        for row in [5, 9] {
+            let Some(Item::Pair(11, header, _)) = state.queue.pop_front() else {
+                return Err(format!("Missing row {row}").into());
+            };
+            assert_eq!(header.generation, 10);
+            assert_eq!(header.row, Some(row));
+            assert_eq!(header.a.as_ref().map(|h| h.frame), Some(row));
+            assert_eq!(header.b.as_ref().map(|h| h.frame), Some(row));
+        }
+        assert!(matches!(
+            state.queue.pop_front(),
+            Some(Item::Event(Envelope {
+                request_id: 11,
+                body: Event::ComparePlaybackEnded {
+                    generation: 10,
+                    row: Some(9),
+                    reason: PairPlaybackEndReason::EndOfMapping,
+                    displayed: 2,
+                    ..
+                },
+                ..
+            }))
+        ));
+        assert_eq!(state.queue.len(), 0);
     }
     Ok(())
 }

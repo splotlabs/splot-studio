@@ -29,6 +29,8 @@
 //! A comparison row ([`compare`]) is one request that decodes one output of
 //! each side. Its answer carries all its pictures, and the two decoded
 //! outputs stay for sample queries until another row replaces them.
+//! During paired playback the writer keeps the requested start row and
+//! the latest subsequent pair. A newer request discards both pending rows.
 //!
 //! Document verification and replay check cancellation between bounded reads.
 //! A media source runs `ffprobe` with a timeout.
@@ -416,6 +418,8 @@ struct State {
     /// The newest picture, not yet written. Replaced, never queued, unless
     /// an event must follow it.
     picture: Option<(u64, PictureHeader, Vec<u8>)>,
+    /// The requested start row must reach the writer before later rows.
+    first_pair: Option<PairAnswer>,
     /// The newest comparison row, not yet written. A newer request drops it.
     pair: Option<PairAnswer>,
     /// Generation and row of the last comparison pair actually queued or written.
@@ -639,8 +643,7 @@ impl Shared {
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
                 write_picture(&mut output, id, header, &pixels)
-            } else if let Some((id, header, pixels)) = state.pair.take() {
-                state.pair_sent = Some((header.generation, header.row));
+            } else if let Some((id, header, pixels)) = state.take_pair() {
                 self.notify(state);
                 write_compare_pictures(&mut output, id, header, &pixels)
             } else if let Some(envelope) = state.progress.take() {
@@ -660,6 +663,7 @@ impl Shared {
                 state.broken = true;
                 state.queue.clear();
                 state.picture = None;
+                state.first_pair = None;
                 state.pair = None;
                 state.progress = None;
                 self.notify(state);
@@ -673,11 +677,20 @@ impl Shared {
 }
 
 impl State {
+    fn take_pair(&mut self) -> Option<PairAnswer> {
+        let pair = self.first_pair.take().or_else(|| self.pair.take())?;
+        self.pair_sent = Some((pair.1.generation, pair.1.row));
+        Some(pair)
+    }
+
     fn discard_pair(&mut self) {
-        if let Some((_, prev, _)) = self.pair.take()
-            && prev.row.is_some()
+        for (_, header, _) in [self.first_pair.take(), self.pair.take()]
+            .into_iter()
+            .flatten()
         {
-            self.note_pair_overwritten(prev.generation);
+            if header.row.is_some() {
+                self.note_pair_overwritten(header.generation);
+            }
         }
     }
 
@@ -710,8 +723,7 @@ impl State {
         if let Some((id, header, pixels)) = self.picture.take() {
             self.queue.push_back(Item::Picture(id, header, pixels));
         }
-        if let Some((id, header, pixels)) = self.pair.take() {
-            self.pair_sent = Some((header.generation, header.row));
+        while let Some((id, header, pixels)) = self.take_pair() {
             self.queue.push_back(Item::Pair(id, header, pixels));
         }
     }
@@ -843,12 +855,17 @@ impl Context<'_> {
         self.shared.notify(state);
     }
 
-    /// Offers the pictures of a comparison row. They replace a row not yet written.
-    fn pair(&self, header: PairHeader, pixels: Vec<u8>) {
+    /// A slow writer can skip intermediate rows after the initial seek.
+    fn pair(&self, header: PairHeader, pixels: Vec<u8>, first: bool) {
         let mut state = self.shared.lock();
         if !state.broken && !self.superseded() {
             state.progress = None;
-            if let Some((_, prev, _)) = state.pair.replace((self.request_id, header, pixels))
+            let slot = if first {
+                &mut state.first_pair
+            } else {
+                &mut state.pair
+            };
+            if let Some((_, prev, _)) = slot.replace((self.request_id, header, pixels))
                 && prev.row.is_some()
             {
                 state.note_pair_overwritten(prev.generation);
@@ -880,8 +897,10 @@ impl Context<'_> {
         let current = || playback_end || !self.superseded();
         let mut state = self.shared.lock();
         loop {
-            let needed =
-                1 + usize::from(state.picture.is_some()) + usize::from(state.pair.is_some());
+            let needed = 1
+                + usize::from(state.picture.is_some())
+                + usize::from(state.first_pair.is_some())
+                + usize::from(state.pair.is_some());
             if state.queue.len() + needed <= REPLY_BACKLOG
                 || state.closed
                 || state.broken
