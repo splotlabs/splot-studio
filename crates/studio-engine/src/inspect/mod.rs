@@ -26,6 +26,7 @@ mod layers;
 mod metrics;
 mod references;
 pub(crate) mod report;
+mod statistics;
 mod syntax;
 mod trace;
 pub(crate) mod validation;
@@ -210,6 +211,7 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 
 #[derive(Debug)]
 enum EvidenceRequest {
+    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
     Validate(ValidationSettings),
@@ -226,6 +228,7 @@ enum EvidenceRequest {
 impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
+            Self::Statistics(_) => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -248,6 +251,7 @@ impl EvidenceRequest {
 
     fn prepare(self, doc: &mut Document, id: u64) -> Result<EvidenceTask, Refusal> {
         Ok(match self {
+            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
             }
@@ -294,6 +298,7 @@ impl EvidenceRequest {
 }
 
 enum EvidenceTask {
+    Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
     References {
@@ -316,9 +321,10 @@ enum EvidenceTask {
 }
 
 impl EvidenceTask {
-    fn run(self, cancellation: Cancellation) -> EvidenceResult {
+    fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
+            Self::Statistics(task) => EvidenceResult::Statistics(task.run(&cancellation, progress)),
             Self::Validate(mut file, settings) => EvidenceResult::Validation(Box::new(
                 validation::validate(&mut file, &settings, cancelled),
             )),
@@ -352,6 +358,7 @@ impl EvidenceTask {
 
 #[derive(Debug)]
 enum EvidenceResult {
+    Statistics(statistics::Outcome),
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
     Layers(Box<Result<layers::Report, Refusal>>),
@@ -363,6 +370,7 @@ enum EvidenceResult {
 impl EvidenceResult {
     fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
         match self {
+            Self::Statistics(outcome) => outcome.finish(doc),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -437,6 +445,7 @@ enum Pending {
     Metrics(u64),
     CompareScan(u64),
     Headers(u64),
+    Statistics { document: u64, job: u64 },
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -447,7 +456,8 @@ enum Pending {
 impl Pending {
     fn belongs_to(self, member: u64) -> bool {
         match self {
-            Self::Validation { document, .. }
+            Self::Statistics { document, .. }
+            | Self::Validation { document, .. }
             | Self::Identity { document, .. }
             | Self::Layers { document, .. }
             | Self::References { document, .. }
@@ -462,6 +472,7 @@ impl Pending {
 struct Ledger {
     /// The newest document id an open was queued for.
     newest: u64,
+    newest_statistics: Option<u64>,
     /// At most the queued requests and active scans and evidence pass.
     pending: Vec<(Pending, Arc<AtomicBool>)>,
     /// The temporary report file that the work thread announced and the
@@ -742,6 +753,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::StatisticsCancel { document, job } => Pending::Statistics { document, job },
         Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
@@ -924,7 +936,15 @@ fn queue_query<W: Write>(
     id: u64,
     command: Command,
 ) {
-    if let Command::CompareHeaders { query } = command {
+    if let Command::Statistics { query } = command {
+        queue_evidence(
+            shared,
+            requests,
+            id,
+            query.key.document,
+            EvidenceRequest::Statistics(query),
+        );
+    } else if let Command::CompareHeaders { query } = command {
         queue_comparison(
             shared,
             requests,
@@ -1123,16 +1143,21 @@ fn queue_evidence<W: Write>(
 ) {
     let operation = request.pending(document, id);
     let mut ledger = shared.ledger();
-    if ledger.contains(operation) {
+    let statistics = matches!(operation, Pending::Statistics { .. });
+    if ledger.contains(operation)
+        || (statistics && ledger.newest_statistics.is_some_and(|last| id <= last))
+    {
         drop(ledger);
+        let message = if statistics {
+            "Use a statistics request ID greater than the last one."
+        } else {
+            "This request ID is already pending."
+        };
         shared.send(
             id,
             failed(
                 document,
-                Refusal::new(
-                    AnalysisFailure::InvalidRequest,
-                    "This request ID is already pending.",
-                ),
+                Refusal::new(AnalysisFailure::InvalidRequest, message),
                 None,
             ),
         );
@@ -1140,6 +1165,9 @@ fn queue_evidence<W: Write>(
         .try_send((id, document, Request::Evidence(request)))
         .is_ok()
     {
+        if statistics {
+            ledger.newest_statistics = Some(id);
+        }
         ledger.queue(operation);
     } else {
         drop(ledger);
@@ -1512,13 +1540,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             requested,
         };
         let replies = self.replies;
+        let shared = self.shared;
         let job = thread::Builder::new()
             .name("studio-inspect-evidence".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(self.scope, move || {
                 // Always wake the scheduler, even if the codec unwinds.
-                let result = catch_unwind(AssertUnwindSafe(|| task.run(cancellation)))
-                    .unwrap_or(EvidenceResult::Aborted(operation));
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    task.run(cancellation, |event| shared.send(id, event))
+                }))
+                .unwrap_or(EvidenceResult::Aborted(operation));
                 let _ = replies.send((id, document, Request::EvidenceDone(result)));
             })
             .map_err(|error| {

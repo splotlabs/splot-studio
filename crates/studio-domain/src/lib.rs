@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod references;
 pub mod settings;
 pub mod stages;
+pub mod statistics;
 pub mod syntax;
 pub mod task;
 pub mod timeline;
