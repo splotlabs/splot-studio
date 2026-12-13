@@ -22,6 +22,7 @@
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
+//! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -123,6 +124,14 @@ impl Scenario {
         window: &studio_app::AppWindow,
         name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if name == "analyze-coding-tools" {
+            studio_app::bind_analysis(window, |_| {});
+            studio_app::render_analysis(window, self.session.analysis());
+            let ui = window.global::<studio_app::StatisticsUi>();
+            if ui.get_retained() != 1 || !ui.get_frame().contains("byte 207") {
+                return Err(format!("Missing adaptive MVD match. {}", ui.get_status()).into());
+            }
+        }
         let mode = overlay_mode(name);
         if mode.is_some()
             || matches!(
@@ -394,6 +403,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() => {}
         "analyze-layers" => layer_evidence(&mut scenario)?,
+        "analyze-coding-tools" => coding_tools(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
         "analyze-opening" => {
             // Asked for, and never answered here.
@@ -461,6 +471,31 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         other => return Err(format!("unknown scenario {other:?}")),
     }
     Ok(Some(scenario))
+}
+
+fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
+    use studio_app::analysis::StatisticsInput;
+    use studio_domain::statistics::{BlockFilter, CapturePolicy, MAX_COST_PAGES, Tool};
+
+    let bytes = include_bytes!(
+        "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
+    );
+    let path = scenario.file("coding tools.ivf", bytes)?;
+    scenario.input(Input::Open(vec![path]));
+    scenario.settle()?;
+    scenario.input(Input::ChooseTask(2));
+    scenario.settle()?;
+    scenario.input(Input::Statistics(StatisticsInput::Read(
+        CapturePolicy {
+            cost_pages: MAX_COST_PAGES,
+            ..CapturePolicy::default()
+        },
+        BlockFilter {
+            tool: Some(Tool::AdaptiveMvd),
+            ..BlockFilter::default()
+        },
+    )));
+    scenario.settle()
 }
 
 fn block_evidence(scenario: &mut Scenario, name: &str) -> Result<(), String> {

@@ -161,6 +161,7 @@ impl Worker {
         write_message(input, &Envelope::new(request, command))?;
         control.cancel = cancel(request);
         control.active = true;
+        control.delivered = false;
         if self.cancelled() {
             control.cancel();
         }

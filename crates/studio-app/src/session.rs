@@ -788,6 +788,10 @@ impl Session {
                 .set_document_playback_open(document, output.is_some());
         }
         let restored = self.analysis.take_reference_view();
+        if matches!(navigation, Some((_, Some(_)))) && restored.is_none() {
+            self.analysis
+                .reveal_statistics_block(self.preview.block_picture());
+        }
         if let Some((document, view)) = restored {
             let (grain, surface, zoom) = view.picture();
             self.analysis
@@ -949,39 +953,53 @@ impl Session {
             }
             return outcome;
         }
-        if matches!(
+        let follows_hit = matches!(
             input,
-            analysis::Input::TimelineSelect(_) | analysis::Input::TimelineStep(_)
-        ) {
+            analysis::Input::Statistics(
+                analysis::StatisticsInput::Timeline | analysis::StatisticsInput::Inspect(_)
+            )
+        );
+        if follows_hit
+            || matches!(
+                input,
+                analysis::Input::TimelineSelect(_) | analysis::Input::TimelineStep(_)
+            )
+        {
             let pause = self.preview.pause_document();
             self.send_preview(pause);
         }
-        if matches!(
-            input,
-            analysis::Input::FollowReference(_)
-                | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
-                | analysis::Input::TimelineSelect(_)
-                | analysis::Input::Back
-                | analysis::Input::Forward
-        ) {
+        let view = if follows_hit
+            || matches!(
+                input,
+                analysis::Input::FollowReference(_)
+                    | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
+                    | analysis::Input::TimelineSelect(_)
+                    | analysis::Input::Back
+                    | analysis::Input::Forward
+            ) {
             let view = self
                 .analysis
                 .shown()
                 .and_then(|document| self.preview.history_view(document.id()));
             self.analysis.save_reference_view(view);
-        }
-        if matches!(
-            input,
-            analysis::Input::TimelineSelect(_)
-                | analysis::Input::TimelineStep(_)
-                | analysis::Input::TimelineCancel
-                | analysis::Input::Back
-                | analysis::Input::Forward
-                | analysis::Input::Show(_)
-        ) {
+            view
+        } else {
+            None
+        };
+        if follows_hit
+            || matches!(
+                input,
+                analysis::Input::TimelineSelect(_)
+                    | analysis::Input::TimelineStep(_)
+                    | analysis::Input::TimelineCancel
+                    | analysis::Input::Back
+                    | analysis::Input::Forward
+                    | analysis::Input::Show(_)
+            )
+        {
             self.mismatch_navigated();
         }
-        let effects = self.analysis.input(input);
+        let effects = self.analysis.input_with_view(input, view);
         self.send_inspect(effects);
         // A document shown now, or relinked, may not be read yet.
         self.read_if_shown();

@@ -109,3 +109,177 @@ fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
     assert!(doc(&analysis).changed_on_disk());
     assert_eq!(doc(&analysis).file(), Some(&file));
 }
+
+fn pending_statistics() -> (Analysis, u64) {
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+    let (mut analysis, _) = opened(40);
+    let policy = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    analysis.documents[0].layers.select(policy);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    let mut event = timeline_finished();
+    if let Event::AnalysisIdentityScanned { summary, .. } = &mut event {
+        summary.selection = policy;
+        summary.matches_structure = true;
+        summary.digest = Some(studio_domain::analysis::SourceDigest {
+            bytes: summary.fingerprint.len,
+            sha256: "0".repeat(64),
+        });
+    }
+    let _ = analysis.event(scan, event);
+    let effects = analysis.input(Input::Statistics(StatisticsInput::Read(
+        studio_domain::statistics::CapturePolicy::default(),
+        studio_domain::statistics::BlockFilter::default(),
+    )));
+    let job = effects[0].request_id;
+    (analysis, job)
+}
+
+#[test]
+fn fatal_statistics_replies_clear_the_query_and_pending_request() {
+    for code in [
+        AnalysisFailure::SourceChanged,
+        AnalysisFailure::UnknownDocument,
+    ] {
+        let (mut analysis, job) = pending_statistics();
+        let _ = analysis.event(job, failure(code));
+        let view = &doc(&analysis).timeline.statistics;
+        assert!(view.pending.is_none() && view.key.is_none());
+        assert!(matches!(doc(&analysis).phase(), Phase::Failed { .. }));
+    }
+}
+
+#[test]
+fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
+    let (mut analysis, job) = pending_statistics();
+    let progress = || Event::StatisticsProgress {
+        frames: 1,
+        selected: 9,
+        pages: 0,
+    };
+    let _ = analysis.event(job, progress());
+    assert!(doc(&analysis).timeline.statistics.running());
+    assert!(doc(&analysis).timeline.statistics.notice.contains("1 of 9"));
+    analysis.documents[0].layers.shown = true;
+    let changed_policy = analysis.input(Input::Layer(LayerInput::DecodeDefault));
+    assert!(
+        changed_policy
+            .iter()
+            .any(|e| matches!(e.command, Command::StatisticsCancel {job: id,..} if id == job))
+    );
+    let _ = analysis.event(job, progress());
+    assert!(doc(&analysis).timeline.statistics.key.is_none());
+    assert_eq!(doc(&analysis).timeline.statistics.notice, "");
+    let _ = analysis.event(job, failure(AnalysisFailure::SourceChanged));
+    assert!(changed(&analysis));
+}
+
+fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
+    use studio_domain::statistics::{
+        Costs, FileAccounting, HitCounts, Statistics, StatisticsEnd, ToolCounts,
+    };
+    use studio_domain::timeline::TimelineFileBytes;
+
+    let view = &doc(analysis).timeline.statistics;
+    let key = view.key.clone().unwrap_or_else(|| unreachable!());
+    let file = key.digest.bytes;
+    let hits = if cancelled {
+        HitCounts::default()
+    } else {
+        HitCounts {
+            examined: 1,
+            matched: 1,
+            retained: 1,
+            indexed: true,
+            unknown: 0,
+        }
+    };
+    Event::StatisticsReady {
+        report: Box::new(Statistics {
+            key,
+            bytes: FileAccounting {
+                timeline: TimelineFileBytes {
+                    file,
+                    obu: file,
+                    assigned_obu: file,
+                    unassigned_obu: 0,
+                    framing: 0,
+                    unclassified: 0,
+                },
+                wrapper: 0,
+                prefixes: 0,
+                headers: 40,
+                payloads: file - 40,
+            },
+            coded: view.coded,
+            outputs: 3,
+            frames: Vec::new(),
+            shared: ToolCounts::default(),
+            luma: ToolCounts::default(),
+            chroma: ToolCounts::default(),
+            records: hits.examined,
+            pages: 0,
+            replay_bytes: 0,
+            costs: Costs::default(),
+            end: if cancelled {
+                StatisticsEnd::Cancelled
+            } else {
+                StatisticsEnd::CaptureStopped
+            },
+            hits: Some(hits),
+        }),
+    }
+}
+
+#[test]
+fn a_refused_hit_page_can_retry_the_same_query_until_the_source_changes() {
+    let (mut analysis, job) = pending_statistics();
+    let reply = statistics_reply(&analysis, false);
+    let page = analysis.event(job, reply)[0].request_id;
+    let _ = analysis.event(page, failure(AnalysisFailure::LimitReached));
+    let view = &doc(&analysis).timeline.statistics;
+    assert_eq!(view.job, Some(job));
+    assert!(view.pending.is_none());
+    assert!(view.notice.contains("Retry"));
+    let report = view.report.as_ref().unwrap_or_else(|| unreachable!());
+    assert_eq!(report.bytes.timeline.file, 360);
+    assert_eq!(
+        report.export(view.page.as_deref(), view.selected).selected,
+        None
+    );
+    let retry = analysis.input(Input::Statistics(StatisticsInput::Select(0)));
+    assert!(
+        matches!(retry[0].command, Command::StatisticsPage {job: original, first: 0, ..} if original == job)
+    );
+    let _ = analysis.event(retry[0].request_id, failure(AnalysisFailure::SourceChanged));
+    assert!(changed(&analysis));
+    assert!(doc(&analysis).timeline.statistics.report.is_none());
+}
+
+#[test]
+fn cancellation_before_the_first_frame_keeps_only_the_partial_report() {
+    use studio_domain::statistics::{StatisticsCoverage, StatisticsEnd};
+    let (mut analysis, job) = pending_statistics();
+    let cancel = analysis.input(Input::Statistics(StatisticsInput::Cancel));
+    assert!(
+        matches!(cancel[0].command, Command::StatisticsCancel {job: original, ..} if original == job)
+    );
+    let _ = analysis.event(cancel[0].request_id, Event::CancelRequested);
+    let reply = statistics_reply(&analysis, true);
+    assert_eq!(analysis.event(job, reply).len(), 0);
+    let view = &doc(&analysis).timeline.statistics;
+    assert!(!view.stopping && view.pending.is_none() && view.page.is_none());
+    let report = view.report.as_ref().unwrap_or_else(|| unreachable!());
+    assert_eq!(report.end, StatisticsEnd::Cancelled);
+    assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+    assert_eq!(report.frames.len(), 0);
+    assert_eq!(
+        analysis
+            .input(Input::Statistics(StatisticsInput::Select(0)))
+            .len(),
+        0
+    );
+}

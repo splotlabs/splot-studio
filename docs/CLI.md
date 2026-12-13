@@ -45,6 +45,56 @@ place. If standard output blocks, drain or close the pipe. To end the process
 while standard output is blocked, terminate the CLI. A terminal interrupt can
 end the process before it writes a result.
 
+## Query coding decisions
+
+In **Analyze → Statistics**, select **Coding Tools**. Choose a tool and a cost
+limit. Select **Run**. Use **Next Range** for the next 32 coded frames. Check
+the coverage of each range. A limit can leave part of the range uncaptured.
+Select a hit to see its coded frame, first output and block location.
+Use **Timeline** to select the exact coded frame. For a displayed output,
+use **Block** to see the picture or **Symbols** to open the entropy inspector.
+Start a symbol read there. Use **Back** to return to the selected hit.
+
+To run the same query from a POSIX shell, use the following command.
+
+```sh
+splot-studio-engine analyze clip.ivf --statistics --first 0 --cost-pages 256 \
+  --filter '{"tool":"adaptive_mvd"}' --json --report coding.json
+```
+
+The CLI uses the default operating point. Each query requires a complete
+verified timeline. It reads up to 32 coded frames and 16,384 structural
+records. The optional entropy replay uses up to 256 pages and 64 MiB of
+cumulative input. The default is zero pages. Use a smaller page limit
+to reduce the work. An incomplete estimate cannot satisfy a cost threshold.
+
+The filter selects matching blocks. All captured leaves contribute to the
+totals. Omit the filter to match every captured coding leaf. Supply one
+JSON object to combine conditions on the same leaf.
+
+- Use `tool` with `intra`, `inter`, `intra_copy`, `cfl`, `bawp`,
+  `adaptive_mvd` or `skip_mode` for actual use.
+- Use `tree` with `shared`, `luma` or `chroma`. Use `plane` with `y`, `u` or `v`.
+- Use `min_width_luma` and `min_height_luma` in positive luma samples,
+  `qindex` for the effective quantizer index or `min_block_microbits` for
+  the minimum estimated cost of a complete block.
+
+The query counts all observed matches and retains the first 512 locations.
+Use `--hit N` to select a retained match and its page of up to 16 locations.
+Hit indices and coded ordinals start at zero. Check `coverage`, `hit_coverage`
+and `cost_coverage` separately. A partial result gives exit code 4. A complete
+range covers the requested start through the end of the stream. Never add
+the whole-file byte counts from different ranges.
+
+The CLI command field is `statistics`. Its `result` has the same fields as the
+desktop **Save JSON** file. Check `statistics.key` for the schema, source
+SHA-256, codec revision, operating point, filter and capture limits. The
+document, scan and job IDs apply only to that worker. The report omits the
+file name. For a refused query, read `result.code` and `result.reason`.
+Use these reports in external tools. Investigation cannot import coding
+statistics. These reports describe coding decisions for one source. They do not set a
+metric regression baseline.
+
 ## Exit status
 
 Handle the process exit code in scripts.
@@ -65,7 +115,7 @@ Check `schema` before you use the JSON fields. The version is currently 1.
 The envelope includes the engine version, exact codec revision, command, status,
 and result. Packaged engines also include the Studio commit in `studio_build_commit`.
 A dirty build adds `-dirty` to that commit. Development builds can omit the field.
-The result uses the source base name. A digest identifies the bytes
+Framing and validation results use the source base name. A digest identifies the bytes
 the engine read. Check the digest's byte count against the source size when a
 scan or validation stopped early.
 

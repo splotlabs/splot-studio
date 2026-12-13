@@ -220,6 +220,7 @@ pub(super) struct Place {
     pub(super) evidence_tab: i32,
     pub(super) bytes_shown: bool,
     pub(super) timeline: Option<(u64, TimelineSelection)>,
+    pub(super) statistics: Option<super::statistics::History>,
     pub(super) reference: Option<super::references::History>,
     pub(super) block: Option<super::block_overlay::History>,
     pub(super) view: Option<crate::preview::HistoryView>,
@@ -418,9 +419,8 @@ impl Document {
         }
     }
 
-    pub(super) fn remember_selection(&mut self) {
-        self.history.truncate(self.at.saturating_add(1));
-        self.history.push(Place {
+    pub(super) fn current_place(&self) -> Place {
+        Place {
             row: self
                 .selected
                 .as_ref()
@@ -431,14 +431,42 @@ impl Document {
             evidence_tab: self.evidence.tab,
             bytes_shown: self.bytes.shown,
             timeline: self.timeline.history(),
+            statistics: None,
             reference: None,
             block: None,
             view: None,
-        });
-        if self.history.len() > HISTORY {
-            self.history.remove(0);
         }
+    }
+
+    pub(super) fn remember_selection(&mut self) {
+        self.history.truncate(self.at.saturating_add(1));
+        if let Some(jump) = self.timeline.statistics.jump.take()
+            && self.history.last() != Some(&jump.origin)
+        {
+            self.history.push(jump.origin);
+        }
+        self.history.push(self.current_place());
+        self.history
+            .drain(..self.history.len().saturating_sub(HISTORY));
         self.at = self.history.len() - 1;
+    }
+
+    /// Back cancelled a jump. Keep the query between the old selection and
+    /// its Forward entries. Repeating the same jump needs no duplicate.
+    pub(super) fn restore_query_origin(&mut self, origin: Place) {
+        if self.history.get(self.at) == Some(&origin) {
+            return;
+        }
+        self.at = (self.at + 1).min(self.history.len());
+        self.history.insert(self.at, origin);
+        if self.history.len() > HISTORY {
+            if self.at > 1 {
+                self.history.remove(0);
+                self.at -= 1;
+            } else {
+                self.history.pop();
+            }
+        }
     }
 
     pub(crate) fn selection_pending(&self) -> bool {
@@ -660,7 +688,7 @@ impl Document {
     /// Back has somewhere to go.
     #[must_use]
     pub const fn can_go_back(&self) -> bool {
-        self.at > 0
+        self.at > 0 || self.timeline.statistics.jump.is_some()
     }
 
     /// Forward has somewhere to go.

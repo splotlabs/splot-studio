@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use slint::ComponentHandle;
 
 use crate::journal::Staging;
-use crate::ui::{AppWindow, CoefficientView, TimelineUi};
+use crate::ui::{AppWindow, CoefficientView, StatisticsUi, TimelineUi};
 
 pub(super) struct ReportWriters {
     tasks: RefCell<Vec<JoinHandle<()>>>,
@@ -35,6 +35,35 @@ impl ReportWriters {
 }
 
 pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
+    let weak = window.as_weak();
+    let coding_writers = Rc::downgrade(writers);
+    window.global::<StatisticsUi>().on_save(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let view = window.global::<StatisticsUi>();
+        let snapshot_id = view.get_snapshot_id().to_string();
+        let snapshot = view.get_report().to_string();
+        if window.get_update_transition() || snapshot.is_empty() || view.get_exporting() {
+            return;
+        }
+        view.set_exporting(true);
+        view.set_export_status("".into());
+        save_report(
+            &window,
+            coding_writers.clone(),
+            snapshot,
+            "Save Coding Statistics",
+            "coding-statistics.json",
+            ("JSON report", "json"),
+            move |window, status| {
+                let view = window.global::<StatisticsUi>();
+                view.set_exporting(false);
+                if view.get_snapshot_id() == snapshot_id {
+                    view.set_export_status(status);
+                }
+            },
+        );
+    });
+
     let timeline_writers = Rc::downgrade(writers);
     let weak = window.as_weak();
     window.global::<TimelineUi>().on_save_statistics(move || {
@@ -95,7 +124,7 @@ fn save_report(
     title: &str,
     file_name: &str,
     filter: (&str, &str),
-    finish: fn(&AppWindow, slint::SharedString),
+    finish: impl Fn(&AppWindow, slint::SharedString) + Clone + Send + 'static,
 ) {
     let dialog = rfd::AsyncFileDialog::new()
         .set_parent(&window.window().window_handle())
@@ -104,6 +133,7 @@ fn save_report(
         .add_filter(filter.0, &[filter.1])
         .save_file();
     let weak = window.as_weak();
+    let start_failed = finish.clone();
     if crate::file_task::spawn_local(async move {
         let Some(chosen) = dialog.await else {
             if let Some(window) = weak.upgrade() {
@@ -117,13 +147,14 @@ fn save_report(
         let path = chosen.path().to_path_buf();
         let completion = weak.clone();
         let staging = writers.staging.clone();
+        let complete = finish.clone();
         let result = crate::file_task::thread()
             .name("analysis-report".into())
             .spawn(move || {
                 let outcome =
                     crate::publish::new_file(&path, snapshot.as_bytes(), staging.as_ref());
                 let _ = completion.upgrade_in_event_loop(move |window| {
-                    finish(&window, save_status(outcome));
+                    complete(&window, save_status(outcome));
                 });
             });
         match result {
@@ -141,7 +172,7 @@ fn save_report(
     })
     .is_err()
     {
-        finish(window, "Cannot open the save dialog.".into());
+        start_failed(window, "Cannot open the save dialog.".into());
     }
 }
 

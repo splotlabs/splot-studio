@@ -9,28 +9,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, LogicalSize, PlatformError, SharedString};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize};
 use studio_app::AppWindow;
 
-struct Headless(Rc<MinimalSoftwareWindow>);
-
-impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
-    }
-}
-
-fn press(window: &AppWindow, key: impl Into<SharedString>) {
-    let text = key.into();
-    window
-        .window()
-        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-    window
-        .window()
-        .dispatch_event(WindowEvent::KeyReleased { text });
-}
+mod window;
+use window::press;
 
 fn shift_tab(window: &AppWindow) {
     window.window().dispatch_event(WindowEvent::KeyPressed {
@@ -63,9 +47,7 @@ fn click(window: &AppWindow, x: f32, y: f32) {
 
 #[test]
 fn the_confirmation_defaults_to_cancel_and_keeps_the_keyboard() {
-    let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(platform.clone())))
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    let _platform = window::headless();
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
     window.window().set_size(LogicalSize::new(464.0, 640.0));
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
