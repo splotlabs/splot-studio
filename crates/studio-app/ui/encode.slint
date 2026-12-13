@@ -721,6 +721,10 @@ component InspectorPane inherits VerticalLayout {
     in property <Tone> encode-status-tone;
     in property <string> primary-text;
     in property <bool> show-primary;
+    in-out property <bool> sheet-invoked-from-cta;
+    in-out property <bool> sheet-invoked-ring;
+    in property <int> sheet-restore-seq;
+    in property <bool> sheet-restore-ring;
     in property <string> run-position;
     in property <string> summary-text;
     in property <bool> can-clear-finished;
@@ -955,10 +959,24 @@ component InspectorPane inherits VerticalLayout {
                 }
 
                 if root.show-primary: PrimaryButton {
+                    property <int> restore-seq: root.sheet-restore-seq;
+                    changed restore-seq => {
+                        if root.can-encode {
+                            if root.sheet-restore-ring {
+                                self.focus-visible();
+                            } else {
+                                self.focus();
+                            }
+                        }
+                    }
                     text: root.primary-text;
                     enabled: root.can-encode;
                     description: root.encode-status;
-                    clicked => { root.encode-requested(); }
+                    clicked => {
+                        root.sheet-invoked-from-cta = true;
+                        root.sheet-invoked-ring = self.ring;
+                        root.encode-requested();
+                    }
                 }
 
                 if !root.can-encode && root.encode-status != "": InlineNotice {
@@ -1489,6 +1507,10 @@ export component EncodeView inherits Rectangle {
     in property <Tone> encode-status-tone;
     in property <string> primary-text;
     in property <bool> show-primary;
+    in-out property <bool> sheet-invoked-from-cta;
+    in-out property <bool> sheet-invoked-ring;
+    in property <int> sheet-restore-seq;
+    in property <bool> sheet-restore-ring;
     in property <string> run-position;
     in property <string> summary-text;
     in property <bool> can-clear-finished;
@@ -1686,6 +1708,10 @@ export component EncodeView inherits Rectangle {
                     encode-status-tone: root.encode-status-tone;
                     primary-text: root.primary-text;
                     show-primary: root.show-primary;
+                    sheet-invoked-from-cta <=> root.sheet-invoked-from-cta;
+                    sheet-invoked-ring <=> root.sheet-invoked-ring;
+                    sheet-restore-seq: root.sheet-restore-seq;
+                    sheet-restore-ring: root.sheet-restore-ring;
                     run-position: root.run-position;
                     summary-text: root.summary-text;
                     can-clear-finished: root.can-clear-finished;
@@ -1855,6 +1881,10 @@ export component EncodeView inherits Rectangle {
                 encode-status-tone: root.encode-status-tone;
                 primary-text: root.primary-text;
                 show-primary: root.show-primary;
+                sheet-invoked-from-cta <=> root.sheet-invoked-from-cta;
+                sheet-invoked-ring <=> root.sheet-invoked-ring;
+                sheet-restore-seq: root.sheet-restore-seq;
+                sheet-restore-ring: root.sheet-restore-ring;
                 run-position: root.run-position;
                 summary-text: root.summary-text;
                 can-clear-finished: root.can-clear-finished;

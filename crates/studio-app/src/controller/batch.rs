@@ -105,10 +105,7 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        if window.get_validation_open()
-            || window.get_sheet_open()
-            || self.session.borrow().batch_active()
-        {
+        if window.get_modal_open() || self.session.borrow().batch_active() {
             return;
         }
         *self.batch_files.draft.borrow_mut() = Some(Arc::new(()));

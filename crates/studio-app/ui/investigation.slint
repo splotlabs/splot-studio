@@ -5,8 +5,8 @@
 // save, open and report an investigation. Rust owns every value and string.
 // The window shows the panel in a popup over the shown workspace.
 
-import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, Label, SectionTitle } from "controls.slint";
+import { ScrollView, TextEdit } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, Label, SectionTitle, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -149,18 +149,19 @@ component ReportPreview inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: Tokens.space-2;
-        Button {
+        ActionButton {
             text: "Cancel";
-            init => { self.focus(); }
+            init => { self.focus-visible(); }
             clicked => { Investigation.preview-report(false); }
         }
         Rectangle { horizontal-stretch: 1; }
-        Button {
+        ActionButton {
             text: "Save Text…";
             enabled: !crop.checked && !Investigation.busy;
             clicked => { Investigation.export-report(); }
         }
-        Button {
+        ActionButton {
+            primary: true;
             text: "Save HTML…";
             enabled: !Investigation.busy && Investigation.html-fits && (!crop.checked || Investigation.crop-fits);
             clicked => { Investigation.export-offline(crop.checked); }
@@ -228,8 +229,22 @@ component OfflineEvidence inherits VerticalLayout {
 export component InvestigationPanel inherits Rectangle {
     callback close();
 
+    // Suppresses Slint's synchronous publish_focus_item smooth auto-scroll
+    // inside notes.focus(), and resets the one-shot instant scroll from
+    // TextInput::align_to_text when non-empty notes initialize on open (DS01-006).
+    private property <bool> suppress-focus-scroll: false;
+    private property <bool> pin-top-on-open:
+        (Investigation.result-verdict != "" || Investigation.offline-status != "")
+        && Investigation.notes != "";
+
     public function focus-notes() {
-        notes.focus();
+        if Investigation.result-verdict != "" || Investigation.offline-status != "" {
+            root.suppress-focus-scroll = true;
+            notes.focus();
+            root.suppress-focus-scroll = false;
+        } else {
+            notes.focus();
+        }
     }
 
     private property <bool> previewing: Investigation.preview-text != "";
@@ -247,7 +262,7 @@ export component InvestigationPanel inherits Rectangle {
     }
 
     background: Tokens.raised;
-    border-color: Tokens.border;
+    border-color: Tokens.border-strong;
     border-width: 1px;
     border-radius: Tokens.radius-large;
     drop-shadow-blur: 24px;
@@ -287,10 +302,22 @@ export component InvestigationPanel inherits Rectangle {
             }
 
             viewport := ScrollView {
+                scrolled => {
+                    root.pin-top-on-open = false;
+                }
+                property <length> tracked-y: self.content-y;
+                changed tracked-y => {
+                    if root.pin-top-on-open
+                        && self.content-y != 0px
+                        && notes.y + notes.height > self.visible-height {
+                        root.pin-top-on-open = false;
+                        self.content-y = 0px;
+                    }
+                }
                 min-height: 0px;
                 vertical-stretch: 1;
                 content-width: self.visible-width;
-                content-height: body.preferred-height;
+                content-height: root.suppress-focus-scroll ? self.visible-height : body.preferred-height;
                 horizontal-scrollbar-policy: always-off;
 
                 body := VerticalLayout {
@@ -303,9 +330,14 @@ export component InvestigationPanel inherits Rectangle {
                         text: "Studio keeps the notes and bookmarks with this window. Save them to an investigation file to keep or share them. The file names your media files. It does not contain them.";
                     }
 
-                    if Investigation.status != "": Caption {
+                    if Investigation.status != "" && Investigation.status-problem: InlineNotice {
                         text: Investigation.status;
-                        color: Investigation.status-problem ? Tokens.error : Tokens.text-secondary;
+                        tone: Tone.error;
+                    }
+
+                    if Investigation.status != "" && !Investigation.status-problem: Caption {
+                        text: Investigation.status;
+                        color: Tokens.text-secondary;
                         accessible-live-region: polite;
                     }
 
@@ -392,14 +424,16 @@ export component InvestigationPanel inherits Rectangle {
                                 spacing: Tokens.space-2;
                                 alignment: start;
 
-                                if Investigation.result-previous || Investigation.result-next: Button {
+                                if Investigation.result-previous || Investigation.result-next: ActionButton {
+                                    compact: true;
                                     text: "Previous";
                                     accessible-label: "Previous result record";
                                     enabled: Investigation.result-previous;
                                     clicked => { Investigation.step-result(false); }
                                 }
 
-                                if Investigation.result-previous || Investigation.result-next: Button {
+                                if Investigation.result-previous || Investigation.result-next: ActionButton {
+                                    compact: true;
                                     text: "Next";
                                     accessible-label: "Next result record";
                                     enabled: Investigation.result-next;
@@ -476,10 +510,11 @@ export component InvestigationPanel inherits Rectangle {
                                         wrap: char-wrap;
                                     }
 
-                                    if source.can-relink: Button {
+                                    if source.can-relink: ActionButton {
+                                        compact: true;
                                         text: "Relink…";
                                         accessible-label: "Relink " + source.label;
-                                        accessible-description: "Choose a local file. Studio checks its SHA-256.";
+                                        description: "Choose a local file. Studio checks its SHA-256.";
                                         enabled: !Investigation.busy;
                                         clicked => { Investigation.relink-result(i); }
                                     }
@@ -505,7 +540,8 @@ export component InvestigationPanel inherits Rectangle {
                                     accessible-live-region: polite;
                                 }
 
-                                Button {
+                                ActionButton {
+                                    compact: true;
                                     text: "Cancel";
                                     accessible-label: "Cancel source check";
                                     clicked => { Investigation.cancel-result-relink(); }
@@ -550,6 +586,7 @@ export component InvestigationPanel inherits Rectangle {
                         placeholder-text: "What you found";
                         accessible-label: "Investigation notes";
                         edited(text) => {
+                            root.pin-top-on-open = false;
                             Investigation.edit-notes(text);
                         }
                     }
@@ -599,10 +636,11 @@ export component InvestigationPanel inherits Rectangle {
                             accessible-role: none;
                         }
 
-                        LineEdit {
+                        TextField {
+                            compact: true;
                             text: mark.note;
-                            placeholder-text: "Note";
-                            accessible-label: "Note of bookmark " + (i + 1);
+                            placeholder: "Note";
+                            label: "Note of bookmark " + (i + 1);
                             edited(text) => {
                                 Investigation.edit-note(i, text);
                             }
@@ -646,30 +684,33 @@ export component InvestigationPanel inherits Rectangle {
             HorizontalLayout {
                 spacing: Tokens.space-2;
 
-                Button {
+                ActionButton {
+                    compact: root.width < 440px;
                     text: "Open…";
                     accessible-label: "Open Investigation";
-                    accessible-description: "Open an investigation, an offline report or a saved CLI result.";
+                    description: "Open an investigation, an offline report or a saved CLI result.";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.open();
                     }
                 }
 
-                Button {
+                ActionButton {
+                    compact: root.width < 440px;
                     text: "Save…";
                     accessible-label: "Save Investigation";
-                    accessible-description: "Save the notes, the bookmarks and the open documents to a new investigation file";
+                    description: "Save the notes, the bookmarks and the open documents to a new investigation file";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.save();
                     }
                 }
 
-                report-button := Button {
+                report-button := ActionButton {
+                    compact: root.width < 440px;
                     text: "Report…";
                     accessible-label: "Export Investigation Report";
-                    accessible-description: "Preview a text or HTML report and choose whether to include a crop";
+                    description: "Preview a text or HTML report and choose whether to include a crop";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.preview-report(true);
@@ -680,7 +721,8 @@ export component InvestigationPanel inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
-                close-button := Button {
+                close-button := ActionButton {
+                    compact: root.width < 440px;
                     text: "Close";
                     clicked => {
                         root.close();

@@ -73,31 +73,6 @@ const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
 /// (`#376`–`#379`). No new entries may be added without explicit maintainer
 /// approval (`DESIGN.md` §9); entries must be removed as each file migrates.
 const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
-    ("crates/studio-app/ui/app-window.slint", "Button", "#376"),
-    ("crates/studio-app/ui/app-window.slint", "CheckBox", "#376"),
-    ("crates/studio-app/ui/jobs-panel.slint", "Button", "#376"),
-    ("crates/studio-app/ui/investigation.slint", "Button", "#376"),
-    (
-        "crates/studio-app/ui/investigation.slint",
-        "LineEdit",
-        "#376",
-    ),
-    (
-        "crates/studio-app/ui/validation-setup.slint",
-        "Button",
-        "#376",
-    ),
-    ("crates/studio-app/ui/export-setup.slint", "Button", "#376"),
-    (
-        "crates/studio-app/ui/export-setup.slint",
-        "CheckBox",
-        "#376",
-    ),
-    (
-        "crates/studio-app/ui/export-setup.slint",
-        "LineEdit",
-        "#376",
-    ),
     ("crates/studio-app/ui/encode.slint", "Button", "#377"),
     ("crates/studio-app/ui/advanced.slint", "Button", "#377"),
     ("crates/studio-app/ui/advanced.slint", "CheckBox", "#377"),
@@ -111,7 +86,6 @@ const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
     ),
     ("crates/studio-app/ui/entropy.slint", "LineEdit", "#378"),
     ("crates/studio-app/ui/timeline.slint", "LineEdit", "#378"),
-    ("crates/studio-app/ui/decisions.slint", "Button", "#378"),
     ("crates/studio-app/ui/trace.slint", "CheckBox", "#378"),
     ("crates/studio-app/ui/trace.slint", "LineEdit", "#378"),
     ("crates/studio-app/ui/compare.slint", "CheckBox", "#379"),

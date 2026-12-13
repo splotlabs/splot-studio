@@ -4,8 +4,8 @@
 // Shared Jobs popup and job list: encodes, stream reads, validations and
 // decoded exports running while the window is open.
 
-import { Button, ScrollView } from "std-widgets.slint";
-import { ActionButton, Bar, Caption, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Bar, Caption, InlineNotice, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
@@ -33,6 +33,7 @@ export component JobList inherits VerticalLayout {
     in property <[JobRow]> jobs;
     in property <bool> actions-enabled;
     in property <string> actions-reason;
+    in-out property <int> focused-row: -1;
     callback show(int);
     callback cancel(int);
     callback export-report(int, bool);
@@ -44,6 +45,7 @@ export component JobList inherits VerticalLayout {
     accessible-label: "Jobs";
 
     for job[i] in root.jobs: Rectangle {
+        width: 100%;
         border-radius: Tokens.radius-medium;
         background: Tokens.surface;
         border-width: 1px;
@@ -105,6 +107,7 @@ export component JobList inherits VerticalLayout {
                         description: job.kind == "Validate" ? "Open validation for " + job.name + " in Analyze"
                             : self.export-file ? "Show the export of " + job.name + " in its folder"
                             : "Show " + job.name + " in its workspace";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => {
                             root.show(i);
                         }
@@ -114,6 +117,7 @@ export component JobList inherits VerticalLayout {
                         compact: true;
                         text: "Cancel";
                         description: "Stop " + job.kind + " · " + job.name;
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => {
                             root.cancel(i);
                         }
@@ -123,6 +127,7 @@ export component JobList inherits VerticalLayout {
                         text: "Remove";
                         quiet: true;
                         description: "Remove this job from the list. Published files stay in their folders.";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.remove(i); }
                     }
                 }
@@ -135,6 +140,7 @@ export component JobList inherits VerticalLayout {
                         text: "Full report JSON…";
                         quiet: true;
                         description: "Save the full validation report for " + job.name + " as JSON";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.export-report(i, true); }
                     }
 
@@ -142,6 +148,7 @@ export component JobList inherits VerticalLayout {
                         text: "Full report text…";
                         quiet: true;
                         description: "Save the full validation report for " + job.name + " as text";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.export-report(i, false); }
                     }
                 }
@@ -154,6 +161,7 @@ export component JobList inherits VerticalLayout {
                         text: "Open in Analyze";
                         quiet: true;
                         description: "Inspect the converted file of " + job.name + " in Analyze";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.action(i, JobAction.analyze); }
                     }
 
@@ -161,6 +169,7 @@ export component JobList inherits VerticalLayout {
                         text: "Compare with Source";
                         quiet: true;
                         description: "Pair the converted file of " + job.name + " with the source that its job read";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.action(i, JobAction.compare); }
                     }
                 }
@@ -174,6 +183,7 @@ export component JobList inherits VerticalLayout {
                         quiet: true;
                         enabled: root.actions-enabled;
                         description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.action(i, JobAction.clone-settings); }
                     }
 
@@ -182,6 +192,7 @@ export component JobList inherits VerticalLayout {
                         quiet: true;
                         enabled: root.actions-enabled;
                         description: "Review a new encode with the settings recorded for " + job.name;
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.action(i, JobAction.reencode); }
                     }
 
@@ -190,6 +201,7 @@ export component JobList inherits VerticalLayout {
                         quiet: true;
                         enabled: root.actions-enabled;
                         description: "Review an encode that uses the first pass for " + job.name;
+                        changed has-focus => { if self.has-focus { root.focused-row = i; } }
                         clicked => { root.action(i, JobAction.final-pass); }
                     }
                 }
@@ -241,11 +253,21 @@ export component JobsPanel inherits Rectangle {
     accessible-label: "Jobs";
 
     property <int> count: root.jobs.length;
+    property <int> prev-count: 0;
+    property <int> focused-job-row: -1;
+    init => {
+        root.prev-count = root.jobs.length;
+    }
     changed count => {
-        jobs-close.focus();
+        let old = root.prev-count;
+        root.prev-count = root.count;
+        if root.count < old && (root.count == 0 || root.focused-job-row >= root.count || root.focused-job-row < 0) {
+            root.focused-job-row = -1;
+            jobs-close.focus();
+        }
     }
 
-    FocusScope {
+    panel-focus := FocusScope {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
@@ -323,10 +345,9 @@ export component JobsPanel inherits Rectangle {
                 }
             }
 
-            if root.report-dialog-error != "": Caption {
+            if root.report-dialog-error != "": InlineNotice {
                 text: root.report-dialog-error;
-                color: Tokens.error;
-                wrap: word-wrap;
+                tone: Tone.error;
             }
 
             ScrollView {
@@ -371,7 +392,9 @@ export component JobsPanel inherits Rectangle {
                                 alignment: start;
                                 spacing: Tokens.space-2;
 
-                                if root.job-related-ready: Button {
+                                if root.job-related-ready: ActionButton {
+                                    compact: true;
+                                    primary: true;
                                     text: "Confirm";
                                     accessible-label: "Confirm " + root.job-related-title;
                                     clicked => { root.related-approve(); }
@@ -398,6 +421,7 @@ export component JobsPanel inherits Rectangle {
                         jobs: root.jobs;
                         actions-enabled: root.job-actions-enabled;
                         actions-reason: root.job-actions-reason;
+                        focused-row <=> root.focused-job-row;
                         show(i) => {
                             root.show(i);
                             root.close();
@@ -423,10 +447,15 @@ export component JobsPanel inherits Rectangle {
             HorizontalLayout {
                 alignment: end;
 
-                jobs-close := Button {
+                jobs-close := ActionButton {
                     text: "Close";
                     init => {
-                        self.focus();
+                        self.focus-visible();
+                    }
+                    changed has-focus => {
+                        if self.has-focus {
+                            root.focused-job-row = -1;
+                        }
                     }
                     clicked => {
                         root.close();

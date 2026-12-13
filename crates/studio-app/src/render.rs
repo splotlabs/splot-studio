@@ -719,11 +719,20 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
         })
         .collect();
     let shown = window.get_jobs();
-    if shown.row_count() == rows.len() {
+    if let Some(vec) = shown.as_any().downcast_ref::<VecModel<JobRow>>() {
+        let new_len = rows.len();
+        let common = vec.row_count().min(new_len);
         for (index, row) in rows.into_iter().enumerate() {
-            if shown.row_data(index).as_ref() != Some(&row) {
-                shown.set_row_data(index, row);
+            if index < common {
+                if vec.row_data(index).as_ref() != Some(&row) {
+                    vec.set_row_data(index, row);
+                }
+            } else {
+                vec.push(row);
             }
+        }
+        while vec.row_count() > new_len {
+            vec.remove(vec.row_count() - 1);
         }
     } else {
         window.set_jobs(model(rows));

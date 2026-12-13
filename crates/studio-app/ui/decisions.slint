@@ -6,8 +6,8 @@
 // facts of the selection. Rust owns every value and string. Each list shows
 // the rows that Rust gives it, and says how many rows the list has.
 
-import { Button, ScrollView } from "std-widgets.slint";
-import { Caption, CheckField, FactRow, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, FactRow, InlineNotice, Label, LinkButton, SectionTitle, Tone } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -79,6 +79,11 @@ export global EncoderDecisions {
     in property <bool> can-explain;
     in property <string> explain-hint;
 
+    // UI-only focus restoration for the button that opened DecisionsPanel.
+    in-out property <int> invoker-kind: 0;
+    in-out property <bool> invoker-ring: false;
+    in-out property <int> restore-seq: 0;
+
     callback open();
     callback open-from-analyze();
     callback close();
@@ -130,9 +135,9 @@ component DecisionList inherits VerticalLayout {
         height: root.shown-rows * 24px;
         accessible-role: list;
         accessible-label: root.title;
-        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Control C to copy the explanation of the selection.";
+        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Command or Control C to copy the explanation of the selection.";
         key-pressed(event) => {
-            if event.modifiers.control && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
+            if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
                 root.copy();
                 return accept;
             }
@@ -229,6 +234,7 @@ component DecisionList inherits VerticalLayout {
 component Facts inherits VerticalLayout {
     in property <string> title;
     in property <[DecisionFact]> facts;
+    in property <length> label-width: 104px;
     spacing: Tokens.space-1;
 
     SectionTitle {
@@ -239,7 +245,168 @@ component Facts inherits VerticalLayout {
         label: fact.label;
         value: fact.value;
         exact: fact.exact;
-        label-width: 104px;
+        label-width: root.label-width;
+    }
+}
+
+component DecisionListsPane inherits VerticalLayout {
+    in property <bool> compact;
+    in property <int> focus-seq;
+    callback copy();
+
+    changed focus-seq => {
+        if EncoderDecisions.attached {
+            codings.focus-list();
+        }
+    }
+
+    spacing: root.compact ? Tokens.space-2 : Tokens.space-3;
+    alignment: start;
+
+    codings := DecisionList {
+        which: 0;
+        title: "FRAME CODINGS";
+        range: EncoderDecisions.codings-range;
+        rows: EncoderDecisions.codings;
+        total: EncoderDecisions.codings-total;
+        shown-rows: root.compact ? 4 : 7;
+        copy => { root.copy(); }
+    }
+
+    DecisionList {
+        which: 1;
+        title: "SUPERBLOCK SEARCHES";
+        range: EncoderDecisions.superblocks-range;
+        rows: EncoderDecisions.superblocks;
+        total: EncoderDecisions.superblocks-total;
+        shown-rows: root.compact ? 4 : 7;
+        copy => { root.copy(); }
+    }
+
+    if !root.compact: HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        CheckField {
+            compact: true;
+            text: "Partition trials";
+            checked <=> EncoderDecisions.partition-trials;
+            enabled: EncoderDecisions.attached;
+            toggled(checked) => {
+                EncoderDecisions.set-kind("partition_trials", checked);
+            }
+        }
+
+        CheckField {
+            compact: true;
+            text: "Mode trials";
+            checked <=> EncoderDecisions.mode-trials;
+            enabled: EncoderDecisions.attached;
+            toggled(checked) => {
+                EncoderDecisions.set-kind("mode_trials", checked);
+            }
+        }
+
+        CheckField {
+            compact: true;
+            text: "Committed";
+            checked <=> EncoderDecisions.committed;
+            enabled: EncoderDecisions.attached;
+            toggled(checked) => {
+                EncoderDecisions.set-kind("committed", checked);
+            }
+        }
+    }
+
+    if root.compact: VerticalLayout {
+        spacing: Tokens.space-1;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            CheckField {
+                compact: true;
+                text: "Partition trials";
+                checked <=> EncoderDecisions.partition-trials;
+                enabled: EncoderDecisions.attached;
+                toggled(checked) => {
+                    EncoderDecisions.set-kind("partition_trials", checked);
+                }
+            }
+
+            CheckField {
+                compact: true;
+                text: "Mode trials";
+                checked <=> EncoderDecisions.mode-trials;
+                enabled: EncoderDecisions.attached;
+                toggled(checked) => {
+                    EncoderDecisions.set-kind("mode_trials", checked);
+                }
+            }
+        }
+
+        CheckField {
+            compact: true;
+            text: "Committed";
+            checked <=> EncoderDecisions.committed;
+            enabled: EncoderDecisions.attached;
+            toggled(checked) => {
+                EncoderDecisions.set-kind("committed", checked);
+            }
+        }
+    }
+
+    CheckField {
+        compact: true;
+        text: EncoderDecisions.only-node ? "Only " + EncoderDecisions.node : "Only the node of the selected event";
+        description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
+        checked <=> EncoderDecisions.only-node;
+        enabled: EncoderDecisions.can-filter-node;
+        toggled(checked) => {
+            EncoderDecisions.filter-node(checked);
+        }
+    }
+
+    DecisionList {
+        which: 2;
+        title: "BLOCK EVENTS";
+        range: EncoderDecisions.events-range;
+        rows: EncoderDecisions.events;
+        total: EncoderDecisions.events-total;
+        shown-rows: root.compact ? 5 : 9;
+        copy => { root.copy(); }
+    }
+}
+
+component DecisionDetailsPane inherits VerticalLayout {
+    in property <bool> compact;
+    spacing: Tokens.space-3;
+
+    if EncoderDecisions.event-facts.length > 0: Facts {
+        title: "EVENT";
+        facts: EncoderDecisions.event-facts;
+        label-width: root.compact ? 84px : 104px;
+    }
+
+    if EncoderDecisions.superblock-facts.length > 0: Facts {
+        title: "SUPERBLOCK SEARCH";
+        facts: EncoderDecisions.superblock-facts;
+        label-width: root.compact ? 84px : 104px;
+    }
+
+    if EncoderDecisions.coding-facts.length > 0: Facts {
+        title: "FRAME CODING";
+        facts: EncoderDecisions.coding-facts;
+        label-width: root.compact ? 84px : 104px;
+    }
+
+    Facts {
+        title: "TRACE";
+        facts: EncoderDecisions.identity;
+        label-width: root.compact ? 84px : 104px;
+    }
+
+    Caption {
+        text: EncoderDecisions.not-recorded;
     }
 }
 
@@ -248,16 +415,20 @@ export component DecisionsPanel inherits Rectangle {
     // The window copies `text` to the clipboard.
     callback copy(string);
 
+    private property <bool> compact: root.width < 680px;
+    property <int> focus-codings-seq: 0;
+    property <int> focus-close-seq: 0;
+
     public function focus-start() {
         if EncoderDecisions.attached {
-            codings.focus-list();
+            root.focus-codings-seq += 1;
         } else {
-            close-button.focus();
+            root.focus-close-seq += 1;
         }
     }
 
     background: Tokens.raised;
-    border-color: Tokens.border;
+    border-color: Tokens.border-strong;
     border-width: 1px;
     border-radius: Tokens.radius-large;
     drop-shadow-blur: 24px;
@@ -279,7 +450,7 @@ export component DecisionsPanel inherits Rectangle {
         }
 
         VerticalLayout {
-            padding: Tokens.space-4;
+            padding: root.compact ? Tokens.space-3 : Tokens.space-4;
             spacing: Tokens.space-2;
 
             Text {
@@ -287,6 +458,7 @@ export component DecisionsPanel inherits Rectangle {
                 color: Tokens.text;
                 font-size: Tokens.type-title * 1rem;
                 font-weight: Tokens.weight-semibold;
+                wrap: word-wrap;
             }
 
             Text {
@@ -297,9 +469,14 @@ export component DecisionsPanel inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            if EncoderDecisions.notice != "": Caption {
+            if EncoderDecisions.notice != "" && EncoderDecisions.notice-problem: InlineNotice {
                 text: EncoderDecisions.notice;
-                color: EncoderDecisions.notice-problem ? Tokens.error : Tokens.text-secondary;
+                tone: Tone.error;
+            }
+
+            if EncoderDecisions.notice != "" && !EncoderDecisions.notice-problem: Caption {
+                text: EncoderDecisions.notice;
+                color: Tokens.text-secondary;
                 accessible-live-region: polite;
             }
 
@@ -309,86 +486,25 @@ export component DecisionsPanel inherits Rectangle {
                 accessible-live-region: polite;
             }
 
-            HorizontalLayout {
+            if !root.compact: HorizontalLayout {
+                min-height: 0px;
                 vertical-stretch: 1;
                 spacing: Tokens.space-4;
 
-                VerticalLayout {
+                ScrollView {
                     horizontal-stretch: 1;
                     min-width: 320px;
-                    spacing: Tokens.space-3;
-                    alignment: start;
+                    min-height: 0px;
+                    content-width: self.visible-width;
+                    content-height: lists-wide.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
 
-                    codings := DecisionList {
-                        which: 0;
-                        title: "FRAME CODINGS";
-                        range: EncoderDecisions.codings-range;
-                        rows: EncoderDecisions.codings;
-                        total: EncoderDecisions.codings-total;
-                        copy => { root.copy(EncoderDecisions.explanation); }
-                    }
-
-                    DecisionList {
-                        which: 1;
-                        title: "SUPERBLOCK SEARCHES";
-                        range: EncoderDecisions.superblocks-range;
-                        rows: EncoderDecisions.superblocks;
-                        total: EncoderDecisions.superblocks-total;
-                        copy => { root.copy(EncoderDecisions.explanation); }
-                    }
-
-                    HorizontalLayout {
-                        spacing: Tokens.space-2;
-
-                        CheckField {
-                            compact: true;
-                            text: "Partition trials";
-                            checked <=> EncoderDecisions.partition-trials;
-                            enabled: EncoderDecisions.attached;
-                            toggled(checked) => {
-                                EncoderDecisions.set-kind("partition_trials", checked);
-                            }
-                        }
-
-                        CheckField {
-                            compact: true;
-                            text: "Mode trials";
-                            checked <=> EncoderDecisions.mode-trials;
-                            enabled: EncoderDecisions.attached;
-                            toggled(checked) => {
-                                EncoderDecisions.set-kind("mode_trials", checked);
-                            }
-                        }
-
-                        CheckField {
-                            compact: true;
-                            text: "Committed";
-                            checked <=> EncoderDecisions.committed;
-                            enabled: EncoderDecisions.attached;
-                            toggled(checked) => {
-                                EncoderDecisions.set-kind("committed", checked);
-                            }
-                        }
-                    }
-
-                    CheckField {
-                        compact: true;
-                        text: EncoderDecisions.only-node ? "Only " + EncoderDecisions.node : "Only the node of the selected event";
-                        description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
-                        checked <=> EncoderDecisions.only-node;
-                        enabled: EncoderDecisions.can-filter-node;
-                        toggled(checked) => {
-                            EncoderDecisions.filter-node(checked);
-                        }
-                    }
-
-                    DecisionList {
-                        which: 2;
-                        title: "BLOCK EVENTS";
-                        range: EncoderDecisions.events-range;
-                        rows: EncoderDecisions.events;
-                        total: EncoderDecisions.events-total;
-                        shown-rows: 9;
+                    lists-wide := DecisionListsPane {
+                        width: parent.visible-width;
+                        height: self.preferred-height;
+                        padding-right: Tokens.space-4;
+                        compact: false;
+                        focus-seq: root.focus-codings-seq;
                         copy => { root.copy(EncoderDecisions.explanation); }
                     }
                 }
@@ -396,79 +512,86 @@ export component DecisionsPanel inherits Rectangle {
                 ScrollView {
                     horizontal-stretch: 1;
                     min-width: 300px;
+                    min-height: 0px;
                     content-width: self.visible-width;
                     content-height: details.preferred-height;
                     horizontal-scrollbar-policy: always-off;
 
-                    details := VerticalLayout {
+                    details := DecisionDetailsPane {
                         width: parent.visible-width;
                         height: self.preferred-height;
-                        spacing: Tokens.space-3;
                         padding-right: Tokens.space-4;
-
-                        if EncoderDecisions.event-facts.length > 0: Facts {
-                            title: "EVENT";
-                            facts: EncoderDecisions.event-facts;
-                        }
-
-                        if EncoderDecisions.superblock-facts.length > 0: Facts {
-                            title: "SUPERBLOCK SEARCH";
-                            facts: EncoderDecisions.superblock-facts;
-                        }
-
-                        if EncoderDecisions.coding-facts.length > 0: Facts {
-                            title: "FRAME CODING";
-                            facts: EncoderDecisions.coding-facts;
-                        }
-
-                        Facts {
-                            title: "TRACE";
-                            facts: EncoderDecisions.identity;
-                        }
-
-                        Caption {
-                            text: EncoderDecisions.not-recorded;
-                        }
+                        compact: false;
                     }
                 }
             }
 
-            HorizontalLayout {
+            if root.compact: ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: stacked-body.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+
+                stacked-body := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: Tokens.space-3;
+                    padding-right: Tokens.space-4;
+
+                    DecisionListsPane {
+                        compact: true;
+                        focus-seq: root.focus-codings-seq;
+                        copy => { root.copy(EncoderDecisions.explanation); }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Tokens.border-subtle;
+                    }
+
+                    DecisionDetailsPane {
+                        compact: true;
+                    }
+                }
+            }
+
+            if !root.compact: HorizontalLayout {
                 spacing: Tokens.space-2;
 
-                Button {
+                ActionButton {
                     text: "Show Bytes in Analyze";
-                    accessible-description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
+                    description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
                     enabled: EncoderDecisions.can-show-bytes;
                     clicked => {
                         EncoderDecisions.show-bytes();
                     }
                 }
 
-                Button {
+                ActionButton {
                     text: "Bookmark";
                     accessible-label: "Bookmark Decision";
-                    accessible-description: "Add the selected coding, superblock and event to the investigation";
+                    description: "Add the selected coding, superblock and event to the investigation";
                     enabled: EncoderDecisions.can-bookmark;
                     clicked => {
                         EncoderDecisions.bookmark();
                     }
                 }
 
-                Button {
+                ActionButton {
                     text: "Copy";
                     accessible-label: "Copy Decision Explanation";
-                    accessible-description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Control C in a list does the same.";
+                    description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Command or Control C in a list does the same.";
                     enabled: EncoderDecisions.explanation != "";
                     clicked => {
                         root.copy(EncoderDecisions.explanation);
                     }
                 }
 
-                Button {
+                ActionButton {
                     text: "Export…";
                     accessible-label: "Export Decision Explanation";
-                    accessible-description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
+                    description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
                     enabled: EncoderDecisions.can-bookmark;
                     clicked => {
                         EncoderDecisions.export();
@@ -479,10 +602,83 @@ export component DecisionsPanel inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
-                close-button := Button {
+                ActionButton {
+                    property <int> focus-seq: root.focus-close-seq;
+                    changed focus-seq => { self.focus-visible(); }
                     text: "Close";
                     clicked => {
                         root.close();
+                    }
+                }
+            }
+
+            if root.compact: VerticalLayout {
+                spacing: Tokens.space-1;
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-1;
+
+                    ActionButton {
+                        compact: true;
+                        text: "Show Bytes";
+                        accessible-label: "Show Bytes in Analyze";
+                        description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
+                        enabled: EncoderDecisions.can-show-bytes;
+                        clicked => {
+                            EncoderDecisions.show-bytes();
+                        }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        text: "Bookmark";
+                        accessible-label: "Bookmark Decision";
+                        description: "Add the selected coding, superblock and event to the investigation";
+                        enabled: EncoderDecisions.can-bookmark;
+                        clicked => {
+                            EncoderDecisions.bookmark();
+                        }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        text: "Copy";
+                        accessible-label: "Copy Decision Explanation";
+                        description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Command or Control C in a list does the same.";
+                        enabled: EncoderDecisions.explanation != "";
+                        clicked => {
+                            root.copy(EncoderDecisions.explanation);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+
+                    ActionButton {
+                        compact: true;
+                        text: "Export…";
+                        accessible-label: "Export Decision Explanation";
+                        description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
+                        enabled: EncoderDecisions.can-bookmark;
+                        clicked => {
+                            EncoderDecisions.export();
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    ActionButton {
+                        property <int> focus-seq: root.focus-close-seq;
+                        changed focus-seq => { self.focus-visible(); }
+                        compact: true;
+                        text: "Close";
+                        clicked => {
+                            root.close();
+                        }
                     }
                 }
             }
