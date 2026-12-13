@@ -92,6 +92,9 @@ pub(crate) fn read_open_with_cancel(
         return Err(FileError::ResultSchema(schema));
     }
     let imported = match header.command.as_deref() {
+        Some("statistics") => {
+            return Err(FileError::Result("coding statistics for external use only"));
+        }
         Some("analyze") => decode(&bytes, analyze)?,
         Some("validate") => decode(&bytes, validate)?,
         Some("compare" | "measure" | "regress") => decode(&bytes, comparison::import)?,

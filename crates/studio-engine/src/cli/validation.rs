@@ -17,6 +17,8 @@ use studio_domain::validation::{
     ValidationSettings,
 };
 
+mod statistics;
+
 use super::task::{self, Cancellation, OutputError, Worker, WorkerError};
 use super::{TaskCommand, TaskOutput};
 use crate::inspect::{report, validation};
@@ -32,6 +34,11 @@ pub fn run(
 ) -> Result<TaskStatus, OutputError> {
     match command {
         TaskCommand::Analyze => run_analyze(source, output),
+        TaskCommand::Statistics {
+            policy,
+            filter,
+            hit,
+        } => statistics::run(source, output, policy, filter, hit),
         TaskCommand::Validate {
             strict,
             external_hls,

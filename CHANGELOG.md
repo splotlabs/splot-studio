@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(analyze)* link bounded coding statistics to exact block evidence ([#419](https://github.com/splotlabs/splot-studio/pull/419))
 - *(inspect)* query coding leaves and page verified block locators ([#418](https://github.com/splotlabs/splot-studio/pull/418))
 - *(inspect)* aggregate bounded tool usage and coding costs ([#416](https://github.com/splotlabs/splot-studio/pull/416))
 - *(compare)* inspect and revisit AV2 header and region differences ([#414](https://github.com/splotlabs/splot-studio/pull/414))

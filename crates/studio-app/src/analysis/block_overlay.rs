@@ -114,7 +114,7 @@ impl Key {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct History {
-    document: u64,
+    pub(super) document: u64,
     pub(crate) frame: BlockFrame,
     pub(super) output: u64,
     pub(super) policy: LayerDecodeSelection,

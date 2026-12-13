@@ -23,6 +23,7 @@ const BUCKETS: u32 = 64;
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<TimelineUi>();
+    super::statistics::render(window, analysis);
     let layout = analysis.layout();
     ui.set_expanded(layout.timeline);
     ui.set_show_table(layout.timeline_table);
