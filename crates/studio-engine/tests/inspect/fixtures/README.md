@@ -320,3 +320,36 @@ to the first frame. Expect partial coverage, two leaves, one known
 prediction and two operations with only one estimate. For the input
 limit test, leave 84 bytes in the aggregate replay budget. The first
 coded header starts at 83. No complete entropy page fits.
+
+## c08-query
+
+Use the I420 files, hashes, decoder and 53-operation recipe in
+**c08-accounting**. Reset the cost sum for each coding leaf. The table
+lists tile 0 in capture order. All dimensions use coded luma samples.
+The last column is the estimate in millionths of a bit for the entire leaf.
+
+| Offset | Tree | Origin | Size | Prediction | Qindex | Estimate |
+| ---: | --- | --- | --- | --- | ---: | ---: |
+| 83 | Luma | 0,0 | 64 × 64 | DC | 21 | 29210735 |
+| 83 | Chroma | 0,0 | 64 × 64 | DC | 21 | 2612365 |
+| 109 | Shared | 0,0 | 64 × 64 | NEARMV | 80 | 5728377 |
+| 70 | Luma | 0,0 | 32 × 32 | DC | 198 | 315734093 |
+| 70 | Luma | 32,0 | 16 × 32 | Paeth | 198 | 114091688 |
+| 70 | Luma | 48,0 | 16 × 32 | Paeth | 198 | 98433568 |
+| 70 | Chroma | 0,0 | 64 × 8 | DC | 198 | 228768749 |
+| 70 | Chroma | 0,8 | 64 × 8 | Paeth | 198 | 67856376 |
+| 70 | Chroma | 0,16 | 64 × 16 | Vertical | 198 | 74061532 |
+| 207 | Shared | 0,0 | 64 × 16 | NEW_NEWMV | 198 | 443821527 |
+| 207 | Shared | 0,16 | 64 × 16 | Paeth | 198 | 212786810 |
+
+For width at least 64 and cost at least 220 bits, expect two 10-bit hits.
+The first chroma leaf at 70 and the inter leaf at 207 match. Only the
+latter uses adaptive MVD. The 8-bit stream has no matches. With entropy
+disabled, the cost is unknown for five width candidates at 10 bits and
+three at 8 bits. The synthetic 16 × 8 leaf at (8, 0) in tile 1 tests
+unknown prediction and cost independently at an inclusive threshold.
+
+For the raw 10-bit extended-layer fixture above, default selection gives
+157, 231, 61, 77, 80 and 104 leaves. Zero-based matches 156 and 157
+belong to layers 3 and 7 respectively. The index retains the first
+512 locators. The count still includes all 710 leaves.

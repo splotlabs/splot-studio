@@ -4,6 +4,8 @@
 //! A bounded coded-order reduction over the existing structure and identity indexes.
 
 mod collect;
+mod hits;
+pub(super) use hits::Index;
 
 use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
 use std::fs::File;
@@ -16,8 +18,8 @@ use studio_domain::identity::{
 };
 use studio_domain::protocol::Event;
 use studio_domain::statistics::{
-    Costs, FileAccounting, STATISTICS_SCHEMA, SequenceFlags, Statistics, StatisticsEnd,
-    StatisticsKey, StatisticsQuery, ToolCounts,
+    BlockHit, Costs, FileAccounting, HitCounts, STATISTICS_SCHEMA, SequenceFlags, Statistics,
+    StatisticsEnd, StatisticsKey, StatisticsQuery, ToolCounts,
 };
 use studio_domain::timeline::TimelineView;
 
@@ -60,20 +62,36 @@ pub(super) struct Task {
     entropy: Option<File>,
     frames: Vec<(u64, BlockFrame, SequenceFlags)>,
     remaining: u64,
+    hits: Vec<BlockHit>,
 }
 
 #[derive(Debug)]
 pub(super) struct Outcome {
     query: Box<StatisticsQuery>,
     result: Result<Box<Statistics>, Refusal>,
+    hits: Vec<BlockHit>,
 }
 
 impl Outcome {
-    pub(super) fn finish(self, doc: &Document) -> Result<Event, Refusal> {
+    pub(super) fn finish(self, doc: &mut Document, job: u64) -> Result<Event, Refusal> {
         verify(doc, &self.query)?;
-        Ok(Event::StatisticsReady {
-            report: self.result?,
-        })
+        let mut report = self.result?;
+        if let Some(counts) = &mut report.hits {
+            if report.end == StatisticsEnd::Cancelled {
+                counts.retained = 0;
+            } else {
+                let mut index = Index {
+                    job,
+                    query: self.query,
+                    counts: *counts,
+                    coverage: report.hit_coverage(),
+                    hits: self.hits,
+                };
+                index.link_outputs(doc)?;
+                doc.keep_hits(index);
+            }
+        }
+        Ok(Event::StatisticsReady { report })
     }
 }
 
@@ -98,6 +116,7 @@ pub(super) fn prepare(
         replay_bytes: 0,
         costs: Costs::default(),
         end: StatisticsEnd::Cancelled,
+        hits: key.filter.map(|_| HitCounts::default()),
     });
     let selected = (scan.coded - policy.first).div_ceil(u64::from(policy.stride));
     let count = u32::try_from(selected.min(u64::from(policy.frames)))
@@ -135,6 +154,7 @@ pub(super) fn prepare(
         report,
         frames,
         remaining: selected,
+        hits: Vec::new(),
         input: doc.open_evidence_source()?,
         entropy: (policy.cost_pages > 0)
             .then(|| doc.open_evidence_source())
@@ -154,6 +174,7 @@ impl Task {
         Outcome {
             query: self.query,
             result: result.map(|()| self.report),
+            hits: self.hits,
         }
     }
 
@@ -177,8 +198,13 @@ impl Task {
             .iter()
             .map(|(_, frame, _)| frame.coded_offset)
             .collect();
-        let mut reducer =
-            collect::Reducer::new(self.entropy.as_mut(), &mut self.report, cancel, &mut update);
+        let mut reducer = collect::Reducer::new(
+            self.entropy.as_mut(),
+            &mut self.report,
+            &mut self.hits,
+            cancel,
+            &mut update,
+        );
         let mut selected = self.frames.iter().copied();
         blocks::walk(
             &self.input,

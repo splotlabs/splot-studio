@@ -42,6 +42,7 @@ pub(super) fn fixture() -> Result<(OpeningDocument<'static>, Box<StatisticsQuery
         codec_revision: summary.codec_revision,
         selection,
         grain,
+        filter: None,
         policy: CapturePolicy {
             first: 0,
             stride: 1,
@@ -161,7 +162,7 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
         if !early {
             shared.cancel(4, operation);
         }
-        let answer = outcome.finish(doc.document_mut())?;
+        let answer = outcome.finish(doc.document_mut(), 3)?;
         crate::inspect::settle_evidence(&shared, 3, operation, answer);
         let output = shared.out();
         let mut bytes = output.writer.as_slice();
@@ -185,5 +186,27 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
             assert_eq!(report.coverage(), StatisticsCoverage::Complete);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn cancelled_replacement_preserves_the_previous_hit_index() -> Result<(), Refusal> {
+    let (mut doc, mut query) = fixture()?;
+    query.key.filter = Some(studio_domain::statistics::BlockFilter::default());
+    let doc = doc.document_mut();
+    let first = prepare(doc, query.clone())?.run(&running(), |_| {});
+    first.finish(doc, 3)?;
+    let selected = doc.hit_page(3, 1, 1)?;
+    let cancel = running();
+    cancel
+        .requested
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let next = prepare(doc, query)?.run(&cancel, |_| {});
+    let Event::StatisticsReady { report } = next.finish(doc, 4)? else {
+        return Err(invalid("Missing cancelled result."));
+    };
+    assert_eq!(report.hit_coverage(), StatisticsCoverage::Partial);
+    assert_eq!(doc.hit_page(3, 1, 1)?, selected);
+    assert!(doc.hit_page(4, 0, 1).is_err());
     Ok(())
 }

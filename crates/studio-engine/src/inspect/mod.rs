@@ -151,6 +151,11 @@ enum Request {
 /// Reads the selected document on the work thread.
 #[derive(Debug, Clone, Copy)]
 enum Query {
+    Hits {
+        job: u64,
+        first: u64,
+        count: u32,
+    },
     Page {
         filter: RowFilter,
         first: u64,
@@ -370,7 +375,7 @@ enum EvidenceResult {
 impl EvidenceResult {
     fn finish(self, doc: &mut Document, document: u64, id: u64) -> Result<Event, Refusal> {
         match self {
-            Self::Statistics(outcome) => outcome.finish(doc),
+            Self::Statistics(outcome) => outcome.finish(doc, id),
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -973,6 +978,15 @@ fn queue_query<W: Write>(
 
 fn queued_request(command: &Command) -> Option<(u64, Request)> {
     Some(match *command {
+        Command::StatisticsPage {
+            document,
+            job,
+            first,
+            count,
+        } => (
+            document,
+            Request::Inspect(Query::Hits { job, first, count }),
+        ),
         Command::AnalysisPage {
             document,
             filter,
@@ -1625,6 +1639,9 @@ fn serve_document(
     query: Query,
 ) -> Result<Event, Refusal> {
     Ok(match query {
+        Query::Hits { job, first, count } => Event::StatisticsPage {
+            page: Box::new(doc.hit_page(job, first, count)?),
+        },
         Query::Page {
             filter,
             first,

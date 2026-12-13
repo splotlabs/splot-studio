@@ -333,6 +333,7 @@ impl Activity {
             | Event::CompareDescribed { .. }
             | Event::CompareProgress { .. }
             | Event::CompareFailed { .. }
+            | Event::StatisticsPage { .. }
             | Event::StatisticsProgress { .. }
             | Event::StatisticsReady { .. }
             | Event::HeadersCompared { .. }

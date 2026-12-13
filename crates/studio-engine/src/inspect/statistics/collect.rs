@@ -14,7 +14,8 @@ use studio_domain::blocks::{
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
-    Cost, Costs, FrameStatistics, MAX_COST_INPUT_BYTES, SequenceFlags, Statistics, ToolCounts,
+    BlockHit, Cost, Costs, FrameStatistics, MAX_COST_INPUT_BYTES, SequenceFlags, Statistics,
+    ToolCounts,
 };
 use studio_domain::syntax::{SyntaxEvent, SyntaxValue};
 
@@ -23,6 +24,7 @@ use super::{Cancellation, Document, Refusal, blocks, invalid};
 pub(super) struct Reducer<'a> {
     entropy: Option<&'a mut File>,
     report: &'a mut Statistics,
+    hits: &'a mut Vec<BlockHit>,
     cancel: &'a Cancellation,
     progress: &'a mut dyn FnMut(u32, u32),
 }
@@ -31,12 +33,14 @@ impl<'a> Reducer<'a> {
     pub fn new(
         entropy: Option<&'a mut File>,
         report: &'a mut Statistics,
+        hits: &'a mut Vec<BlockHit>,
         cancel: &'a Cancellation,
         progress: &'a mut dyn FnMut(u32, u32),
     ) -> Self {
         Self {
             entropy,
             report,
+            hits,
             cancel,
             progress,
         }
@@ -73,6 +77,7 @@ impl<'a> Reducer<'a> {
             let BlockData::Coding {
                 has_chroma,
                 prediction,
+                qindex,
                 ..
             } = record.data
             else {
@@ -86,8 +91,22 @@ impl<'a> Reducer<'a> {
             count(counts, has_chroma, prediction.as_ref());
             count(frame_counts, has_chroma, prediction.as_ref());
             row.blocks += 1;
-            if self.read_cost(&mut row, record.id)? {
-                row.complete_costs += 1;
+            let before = row.cost;
+            let complete = self.read_cost(&mut row, record.id)?;
+            row.complete_costs += u32::from(complete);
+            if self.report.key.filter.is_some() {
+                let priced = row.cost.observed - before.observed == row.cost.priced - before.priced;
+                let hit = BlockHit {
+                    ordinal,
+                    frame,
+                    output: None,
+                    id: record.id,
+                    has_chroma,
+                    qindex,
+                    block_microbits: (complete && priced)
+                        .then_some(row.cost.microbits - before.microbits),
+                };
+                super::hits::observe(self.report, self.hits, hit, prediction.as_ref());
             }
         }
         self.report.frames.push(row);
@@ -299,7 +318,13 @@ mod tests {
         let mut task = super::super::prepare(doc.document_mut(), query)?;
         let cancel = running();
         let mut progress = |_, _| {};
-        let mut reducer = Reducer::new(None, &mut task.report, &cancel, &mut progress);
+        let mut reducer = Reducer::new(
+            None,
+            &mut task.report,
+            &mut task.hits,
+            &cancel,
+            &mut progress,
+        );
         let mut records = [None, Some(BlockPrediction::IntraBlockCopy)]
             .into_iter()
             .enumerate()
