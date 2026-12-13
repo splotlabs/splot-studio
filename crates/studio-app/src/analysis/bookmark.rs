@@ -131,6 +131,8 @@ pub struct OutputTarget {
     pub digest: Option<SourceDigest>,
     /// Studio started the timeline build for this target.
     pub(super) building: bool,
+    pub(crate) refresh_path: bool,
+    syntax_byte: Option<u64>,
     sample_view: Option<(GrainPolicy, PictureSurface)>,
 }
 
@@ -140,7 +142,7 @@ impl OutputTarget {
     fn read_in(&self, summary: &DocumentSummary) -> bool {
         match (&self.digest, whole_digest(summary)) {
             (Some(then), Some(now)) => then == now,
-            _ if self.sample_view.is_some() => false,
+            _ if self.sample_view.is_some() || self.syntax_byte.is_some() => false,
             _ => same_file(self.fingerprint, summary.fingerprint),
         }
     }
@@ -160,8 +162,14 @@ impl OutputTarget {
             fingerprint,
             digest,
             building: false,
+            refresh_path: false,
+            syntax_byte: None,
             sample_view: None,
         }
+    }
+
+    pub(crate) fn set_syntax_byte(&mut self, offset: u64) {
+        self.syntax_byte = Some(offset);
     }
 
     pub(crate) fn set_sample_view(&mut self, grain: GrainPolicy, surface: PictureSurface) {
@@ -187,6 +195,9 @@ impl Analysis {
         let mut out = Vec::new();
         self.dirty = true;
         self.cancel_timeline_location(self.shown);
+        // The previous digest belongs to the held document. Resolve the requested
+        // path again for a semantic link, including a retargeted alias.
+        let refresh = target.refresh_path && self.document_of(path).is_some();
         self.open(path.to_path_buf(), origin, &mut out);
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.document_of(path) {
@@ -196,11 +207,17 @@ impl Analysis {
                     && (summary.outcome != ScanOutcome::Scanning
                         || !same_file(target.fingerprint, summary.fingerprint)));
             doc.output_target = Some(target);
-            if older {
+            if older || refresh {
                 doc.notice = None;
+                let verified_target = doc
+                    .output_target
+                    .as_ref()
+                    .is_some_and(|t| t.digest.is_some());
                 self.read_again(at, &mut out);
-                // The output of Compare replaces the view of the older read.
-                self.documents[at].restore = None;
+                // A digest-bound link keeps the previous view until the new read succeeds.
+                if older && !verified_target {
+                    self.documents[at].restore = None;
+                }
             }
             self.advance_output(at, &mut out);
         }
@@ -227,7 +244,23 @@ impl Analysis {
             }
         };
         let matches = target.read_in(summary);
-        if target.sample_view.is_some() && !matches && summary.outcome == ScanOutcome::Scanning {
+        if (target.sample_view.is_some() || target.syntax_byte.is_some())
+            && !matches
+            && summary.outcome == ScanOutcome::Scanning
+        {
+            return;
+        }
+        if matches && let Some(offset) = target.syntax_byte {
+            doc.output_target = None;
+            if offset >= summary.fingerprint.len {
+                doc.notice = Some("The selected byte is outside this file.".into());
+                return;
+            }
+            doc.bytes.shown = true;
+            self.cancel_pending_selection(at);
+            self.apply_evidence_tab(at, 1, true, out);
+            self.select_byte_at(at, offset, out);
+            self.dirty = true;
             return;
         }
         if matches && let Some((grain, surface)) = target.sample_view {

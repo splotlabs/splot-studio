@@ -353,7 +353,7 @@ fn syntax_row(event: &SyntaxEvent) -> (String, String) {
     }
 }
 
-fn value_text(value: SyntaxValue) -> String {
+pub(super) fn value_text(value: SyntaxValue) -> String {
     match value {
         SyntaxValue::Bool(value) => format!("{} ({value})", u8::from(value)),
         SyntaxValue::Unsigned(value) => value.to_string(),

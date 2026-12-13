@@ -26,6 +26,7 @@ fn snapshot() -> Box<Snapshot> {
         },
         codec_revision: None,
         first_difference: None,
+        semantic: None,
     })
 }
 

@@ -427,6 +427,7 @@ fn snapshot(media: &Path) -> Snapshot {
         },
         codec_revision: Some(CODEC.into()),
         first_difference: None,
+        semantic: None,
     }
 }
 
@@ -525,6 +526,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
             },
             codec_revision: Some(CODEC.into()),
             first_difference: None,
+            semantic: None,
             refused: 0,
             relocated: 0,
         }
@@ -1295,6 +1297,7 @@ fn offline_html_escapes_a_hostile_stream_filename() -> TestResult {
         &analysis,
         &crate::preview::Preview::new(),
         Some(CODEC),
+        None,
     )?;
     offline::Format::Html { crop: false }.save(&report, &path, None)?;
     let html = fs::read_to_string(&path)?;

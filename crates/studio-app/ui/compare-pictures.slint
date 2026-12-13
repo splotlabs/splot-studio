@@ -11,6 +11,7 @@ import { CheckBox, ComboBox } from "std-widgets.slint";
 import { ActionButton, Caption, SectionTitle, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
+import { Semantic } from "semantic.slint";
 import { Tokens } from "tokens.slint";
 
 export enum CompareArrangement { one, two, wipe }
@@ -145,6 +146,24 @@ component Pane inherits Rectangle {
         vertical-alignment: center;
         wrap: word-wrap;
         accessible-role: none;
+    }
+
+    if root.has-picture && Semantic.view.region-width > 0: region := Rectangle {
+        x: root.paint-x + root.paint-width * Semantic.view.region-x;
+        y: root.paint-y + root.paint-height * Semantic.view.region-y;
+        width: max(1phx, root.paint-width * Semantic.view.region-width);
+        height: max(1phx, root.paint-height * Semantic.view.region-height);
+        border-width: 1px;
+        border-color: white;
+        accessible-role: none;
+        if region.width > 4px && region.height > 4px: Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-width: 1px;
+            border-color: black;
+        }
     }
 
     // The selected sample: a ring that both a light and a dark picture show.

@@ -73,6 +73,7 @@ fn actions(actions: &SideActions) -> CompareActions {
 /// Public so UI tests can show a state.
 pub fn render_compare_actions(window: &AppWindow, session: &Session) {
     use studio_domain::compare::Side;
+    super::semantic::render(window, session);
     let global = window.global::<Comparison>();
     global.set_a_actions(actions(&session.compare_actions(Side::A)));
     global.set_b_actions(actions(&session.compare_actions(Side::B)));
@@ -218,6 +219,10 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
             handoff: handoff.unwrap_or_default().into(),
         }
     });
+    let mut details = details;
+    if let Some(side) = session.semantic_return() {
+        details.handoff = format!("AV2 comparison · Side {side}").into();
+    }
     controls.set_details(details);
     controls.set_can_jump(causal_note.is_some());
     controls.set_causal_note(causal_note.unwrap_or_default().into());

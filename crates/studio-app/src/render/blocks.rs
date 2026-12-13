@@ -97,7 +97,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     })));
 }
 
-fn row(record: &BlockRecord) -> BlockTableRow {
+pub(super) fn row(record: &BlockRecord) -> BlockTableRow {
     let tree = match record.id.tree {
         BlockTree::Shared => "Shared",
         BlockTree::Luma => "Luma",
