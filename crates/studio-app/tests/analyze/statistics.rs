@@ -135,6 +135,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     assert!(ui.get_frame().contains("byte 207"));
     assert!(ui.get_frame().contains("64×16 at 0, 0"));
     assert!(ui.get_costs().contains("1555554343 microbits"));
+    replace_pending_inspect(rig);
     // Back arrives before the session receives the locate reply.
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Inspect(
@@ -200,6 +201,48 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis().workbench().task,
         studio_app::analysis::AnalyzeTask::Inspect
     );
+}
+
+fn replace_pending_inspect(rig: &mut Rig) {
+    use studio_app::analysis::InspectDetail;
+    use studio_domain::statistics::{BlockFilter, CapturePolicy, MAX_COST_PAGES, Tool};
+
+    let cursor = |rig: &Rig| rig.session.analysis().shown().map(|doc| doc.bytes().cursor);
+    let before = (rig.selected(), cursor(rig));
+    assert_ne!(before.1, Some(207));
+    for detail in [InspectDetail::Summary, InspectDetail::Entropy] {
+        rig.session
+            .analysis_input(Input::Statistics(StatisticsInput::Inspect(detail)));
+        assert_eq!(cursor(rig), before.1);
+        assert_eq!(rig.session.analysis().selected_block_rect(), None);
+        rig.session.analysis_input(Input::ChooseTask(2));
+        rig.session
+            .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+        rig.session
+            .analysis_input(Input::Statistics(StatisticsInput::Read(
+                CapturePolicy {
+                    cost_pages: MAX_COST_PAGES,
+                    ..CapturePolicy::default()
+                },
+                BlockFilter {
+                    tool: Some(Tool::AdaptiveMvd),
+                    ..BlockFilter::default()
+                },
+            )));
+        rig.idle("the replacement capture after an Inspect jump");
+        assert_eq!((rig.selected(), cursor(rig)), before);
+        assert_eq!(rig.session.analysis().selected_block_rect(), None);
+        assert_eq!(
+            rig.session.preview().view().output.map(|o| o.ordinal),
+            Some(0)
+        );
+        assert!(
+            rig.window
+                .global::<StatisticsUi>()
+                .get_frame()
+                .contains("byte 207")
+        );
+    }
 }
 
 fn repeated(rig: &mut Rig, scratch: &Scratch) {

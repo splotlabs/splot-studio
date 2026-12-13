@@ -3,6 +3,7 @@
 
 //! One statistics range and one verified page per timeline generation.
 
+use studio_domain::analysis::{Element, LocateTarget, Row};
 use studio_domain::blocks::BlockTree;
 use studio_domain::job::WirePath;
 use studio_domain::preview::SamplePlane;
@@ -13,8 +14,8 @@ use studio_domain::statistics::{
 };
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
-use super::block_overlay::{Key, Mode, SavedBlock};
-use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail};
+use super::block_overlay::{self, Key, Mode};
+use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose};
 
 /// Actions on the coding statistics of the shown timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +112,6 @@ impl Analysis {
                 let document = doc.id;
                 if following {
                     self.cancel_pending_selection(at);
-                    self.documents[at].locating = None;
                 }
                 let id = self.send(document, Asked::Statistics, out, |_| Command::Statistics {
                     query,
@@ -251,35 +251,10 @@ impl Analysis {
         let selected = view.selected;
         let width = u64::from(MAX_STATISTICS_FRAMES);
         let first = hit.ordinal.saturating_sub(width - 1).max(key.policy.first);
-        let link = match input {
+        let inspect = match input {
             StatisticsInput::Inspect(
                 detail @ (InspectDetail::Summary | InspectDetail::Entropy),
-            ) => {
-                let Some(output) = hit.output else { return };
-                let rect = hit.id.coded;
-                Some((
-                    detail,
-                    SavedBlock {
-                        codec_revision: key.codec_revision.clone(),
-                        frame: hit.frame,
-                        output,
-                        layer: key.selection,
-                        key: Key::Coding(hit.id),
-                        point: (rect.x, rect.y),
-                        map: Mode::Tools,
-                        plane: Some(
-                            hit.transform
-                                .map(|t| t.plane)
-                                .or_else(|| key.filter.and_then(|filter| filter.plane))
-                                .unwrap_or(if hit.id.tree == BlockTree::Chroma {
-                                    SamplePlane::U
-                                } else {
-                                    SamplePlane::Y
-                                }),
-                        ),
-                    },
-                ))
-            }
+            ) if hit.output.is_some() => Some(detail),
             StatisticsInput::Timeline => None,
             _ => return,
         };
@@ -293,9 +268,16 @@ impl Analysis {
         doc.timeline.statistics.visible = false;
         doc.timeline.statistics.following = true;
         self.cancel_pending_selection(at);
-        if let Some((detail, block)) = link {
+        if let Some(detail) = inspect {
             self.choose_inspect_detail(detail, out);
-            out.extend(self.go_to_block(&block));
+            self.locate(
+                at,
+                LocateTarget::Offset {
+                    offset: hit.frame.coded_offset,
+                },
+                Purpose::InspectHit,
+                out,
+            );
         } else {
             self.timeline_input(
                 at,
@@ -313,6 +295,65 @@ impl Analysis {
                 out,
             );
         }
+    }
+
+    pub(super) fn commit_inspect_hit(
+        &mut self,
+        at: usize,
+        row: &Row,
+        out: &mut Vec<Effect>,
+    ) -> bool {
+        let doc = &mut self.documents[at];
+        let view = &doc.timeline.statistics;
+        let (Some(hit), Some(job), Some(key)) = (view.hit(), view.job, view.key.as_ref()) else {
+            return false;
+        };
+        let origin = History::Query {
+            job,
+            selected: view.selected,
+        };
+        if !view.following
+            || at != self.shown
+            || self.workbench.task != AnalyzeTask::Inspect
+            || doc.history.get(doc.at).and_then(|place| place.statistics) != Some(origin)
+            || doc.layer_decode_selection() != key.selection
+        {
+            return false;
+        }
+        let Some(output) = hit.output else {
+            return false;
+        };
+        if !matches!(&row.element, Element::Obu { obu } if obu.header.offset == hit.frame.coded_offset)
+        {
+            doc.notice =
+                Some("The block does not match the selected frame. Run the query again.".into());
+            return false;
+        }
+        let block = block_overlay::History {
+            document: doc.id,
+            frame: hit.frame,
+            output,
+            policy: key.selection,
+            key: Key::Coding(hit.id),
+            point: (hit.id.coded.x, hit.id.coded.y),
+            mode: Mode::Tools,
+            plane: Some(
+                hit.transform
+                    .map(|t| t.plane)
+                    .or_else(|| key.filter.and_then(|filter| filter.plane))
+                    .unwrap_or(if hit.id.tree == BlockTree::Chroma {
+                        SamplePlane::U
+                    } else {
+                        SamplePlane::Y
+                    }),
+            ),
+            view: None,
+        };
+        doc.layers.shown = false;
+        self.focus_byte(at, hit.frame.coded_offset);
+        self.restore_block_selection(Some(block), out);
+        self.timeline_picture = Some((block.document, Some(output)));
+        true
     }
 
     pub(super) fn restore_statistics(

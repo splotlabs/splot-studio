@@ -277,7 +277,11 @@ impl Analysis {
     /// The user's selection takes precedence over a delayed Compare output.
     pub(super) fn cancel_pending_selection(&mut self, at: usize) {
         self.cancel_timeline_location(at);
-        self.documents[at].output_target = None;
+        let doc = &mut self.documents[at];
+        if doc.timeline.statistics.following {
+            doc.locating = None;
+        }
+        doc.output_target = None;
     }
 
     pub(super) fn invalidate_timeline_policy(&mut self, at: usize, out: &mut Vec<Effect>) {

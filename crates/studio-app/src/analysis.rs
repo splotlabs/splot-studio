@@ -363,6 +363,8 @@ enum Purpose {
     },
     /// Select the OBU for a timeline entry.
     Timeline,
+    /// Apply the query's block and picture only with its matching OBU.
+    InspectHit,
     /// Learn the selection's row under the filter.
     Position,
 }
@@ -1685,7 +1687,7 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let current = generation == doc.filter_generation;
         match purpose {
-            Purpose::Select { .. } | Purpose::Restore => {
+            Purpose::Select { .. } | Purpose::Restore | Purpose::InspectHit => {
                 if doc.locating != Some(request_id) {
                     return;
                 }
@@ -1700,7 +1702,13 @@ impl Analysis {
                 let kept = (purpose == Purpose::Restore)
                     .then(|| doc.restore.take())
                     .flatten();
-                let from_list = !matches!(purpose, Purpose::Select { from_list: false });
+                if purpose == Purpose::InspectHit && !self.commit_inspect_hit(at, &found, out) {
+                    return;
+                }
+                let from_list = matches!(
+                    purpose,
+                    Purpose::Select { from_list: true } | Purpose::Restore
+                );
                 self.select(at, found, position, from_list, out);
                 if kept.is_some() {
                     self.documents[at].restore = kept;
@@ -2116,6 +2124,7 @@ impl Analysis {
             },
         );
         if let Purpose::Select { .. }
+        | Purpose::InspectHit
         | Purpose::Restore
         | Purpose::Evidence { .. }
         | Purpose::Timeline = purpose
