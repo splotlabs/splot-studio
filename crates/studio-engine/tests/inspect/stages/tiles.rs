@@ -115,18 +115,35 @@ fn oracle(bytes: &[u8], capture: &StageRegion) -> Result<Vec<StageEvidence>, Box
     };
     let extent = capture.extent;
     let full = PlaneRect::new(0, 0, extent.width as usize, extent.height as usize)?;
-    let request = BlockEvidenceRequest::new(
-        move |coded| coded.user_data + coded.offset.get() == offset,
-        None,
-        1,
-        5 * 1024 * 1024,
-    )
-    .with_stage_samples(plane, full);
-    let (decoder, observer) = Decoder::new_with_block_evidence(settings, request)?;
-    let with_capture = decode(decoder, bytes)?;
-    assert!(!plain.is_empty() && with_capture == plain);
-    let report = observer.take().ok_or("No full-plane capture")?;
-    assert_eq!(report.status, BlockEvidenceStatus::Complete);
+    let observe = |region, budget| -> Result<_, Box<dyn Error>> {
+        let request = BlockEvidenceRequest::new(
+            move |coded| coded.user_data + coded.offset.get() == offset,
+            None,
+            1,
+            budget,
+        )
+        .with_stage_samples(plane, region);
+        let (decoder, observer) = Decoder::new_with_block_evidence(settings, request)?;
+        let with_capture = decode(decoder, bytes)?;
+        assert!(!plain.is_empty() && with_capture == plain);
+        let report = observer.take().ok_or("Missing capture")?;
+        assert_eq!(report.status, BlockEvidenceStatus::Complete);
+        Ok(report)
+    };
+    let last = capture.tile_count().ok_or("No tiles")? - 1;
+    for index in [0, last] {
+        let r = capture.tile(index).ok_or("Missing edge tile")?;
+        let tile = PlaneRect::new(
+            r.x as usize,
+            r.y as usize,
+            r.width as usize,
+            r.height as usize,
+        )?;
+        let report = observe(tile, super::MAX_STAGE_BYTES as usize)?;
+        assert_eq!(report.stages.len(), 9);
+        assert!(report.stages.iter().all(|s| s.region == Some(tile)));
+    }
+    let report = observe(full, 5 * 1024 * 1024)?;
     assert_eq!(report.stages.len(), 9);
     // Upstream decoder-oracle.toml, avm_raw_sha256 for each complete stream.
     let avm = match offset {
@@ -134,17 +151,21 @@ fn oracle(bytes: &[u8], capture: &StageRegion) -> Result<Vec<StageEvidence>, Box
         7835 => "88ed1eec0b69461416d840c759eaf37570b283d3c02ed18c482aa1a75a4f1a9f",
         _ => return Err("Missing AVM digest".into()),
     };
-    let mut digest = String::new();
-    for byte in Sha256::digest(plain) {
-        write!(digest, "{byte:02x}")?;
-    }
-    assert_eq!(digest, avm);
+    assert_eq!(hex(Sha256::digest(plain))?, avm);
     for stage in &report.stages {
         assert_eq!(stage.plane_extent, full);
         assert_eq!(stage.region, Some(full), "{:?}", stage.stage);
         assert_eq!(stage.bit_depth.bits(), capture.bit_depth);
     }
     Ok(report.stages)
+}
+
+fn hex(bytes: impl IntoIterator<Item = u8>) -> Result<String, std::fmt::Error> {
+    let mut digest = String::new();
+    for byte in bytes {
+        write!(digest, "{byte:02x}")?;
+    }
+    Ok(digest)
 }
 
 fn stitch(engine: &mut Inspect, capture: &StageRegion, expected: &StageEvidence) -> TestResult {
@@ -186,17 +207,16 @@ fn stitch(engine: &mut Inspect, capture: &StageRegion, expected: &StageEvidence)
         assert_eq!(applied, expected.status == StageEvidenceStatus::Applied);
     }
 
+    let mut hash = Sha256::new();
     for y in 0..area.height {
         for x in 0..area.width {
             let at = ((area.y + y) * capture.extent.width + area.x + x) as usize;
-            let sample = expected.samples[at];
-            assert_eq!(
-                stitched[(y * area.width + x) as usize],
-                Some(sample),
-                "{x},{y}"
-            );
+            let sample = stitched[(y * area.width + x) as usize].ok_or("Missing sample")?;
+            assert_eq!(sample, expected.samples[at], "{x},{y}");
+            hash.update(sample.to_le_bytes());
         }
     }
+    assert_eq!(hex(hash.finalize())?, golden(capture)?);
     Ok(())
 }
 
@@ -373,19 +393,28 @@ fn stage_tiles_reject_invalid_identity_bounds_and_source_mutation() -> TestResul
         return Err("Missing first tile".into());
     };
     stream.accept(id, document, &evidence)?;
-    let mut changed = MULTI_TILE.to_vec();
-    changed[60] ^= 1;
-    match fs::write(&path, changed) {
-        Err(error) if cfg!(windows) => assert_eq!(error.raw_os_error(), Some(32)),
-        result => {
-            result?;
-            let next = stream.request(engine.next_id).ok_or("Missing request")?;
-            assert_eq!(
-                failure(&engine.ask(next)?),
-                Some(AnalysisFailure::SourceChanged)
-            );
-        }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // The verified reader denies data writes and deletion. An attribute-only
+        // handle can still change the modification time in the source fingerprint.
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        fs::File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .open(&path)?
+            .set_modified(std::time::UNIX_EPOCH)?;
     }
+    #[cfg(not(windows))]
+    {
+        let mut changed = MULTI_TILE.to_vec();
+        changed[60] ^= 1;
+        fs::write(&path, changed)?;
+    }
+    let next = stream.request(engine.next_id).ok_or("Missing request")?;
+    assert_eq!(
+        failure(&engine.ask(next)?),
+        Some(AnalysisFailure::SourceChanged)
+    );
     let _ = stream.stop();
     assert!(!stream.is_complete());
     assert_eq!(stream.completed(), 1);
@@ -393,7 +422,7 @@ fn stage_tiles_reject_invalid_identity_bounds_and_source_mutation() -> TestResul
 }
 
 #[test]
-fn a_stopped_stream_discards_racing_replies_and_worker_exit_keeps_partial_coverage() -> TestResult {
+fn a_stopped_stream_discards_racing_replies() -> TestResult {
     use studio_domain::protocol::ErrorCode;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("cancel.ivf");
@@ -402,7 +431,7 @@ fn a_stopped_stream_discards_racing_replies_and_worker_exit_keeps_partial_covera
     let mut capture = probe(&mut engine, &path, 74, SamplePlane::Y)?;
     capture.stage = DecodeStage::Gdf;
     capture.region = rect(480, 32, 32, 64);
-    let mut stream = StageStream::new(capture.clone()).ok_or("Invalid region")?;
+    let mut stream = StageStream::new(capture).ok_or("Invalid region")?;
     let id = engine.next_id;
     let Event::AnalysisBlocksReady { document, evidence } =
         engine.ask(stream.request(id).ok_or("Missing request")?)?
@@ -453,13 +482,6 @@ fn a_stopped_stream_discards_racing_replies_and_worker_exit_keeps_partial_covera
     assert!(stream.request(engine.next_id).is_none());
     assert_eq!(stream.completed(), 1);
 
-    let mut interrupted = StageStream::new(capture).ok_or("Invalid region")?;
-    let tile = interrupted.request(engine.next_id).ok_or("Missing tile")?;
-    engine.child.kill()?;
-    engine.child.wait()?;
-    assert!(engine.send(vec![tile]).is_err());
-    let _ = interrupted.stop();
-    assert!(!interrupted.is_complete());
     Ok(())
 }
 
@@ -472,10 +494,12 @@ fn absent_grain_has_no_samples_and_never_completes_the_stream() -> TestResult {
     let mut capture = probe(&mut engine, &path, 60, SamplePlane::Y)?;
     capture.stage = DecodeStage::Grain;
     capture.include_grain = true;
-    let mut stream = StageStream::new(capture).ok_or("Invalid region")?;
+    let mut stream = StageStream::new(capture.clone()).ok_or("Invalid region")?;
     let id = engine.next_id;
-    let Event::AnalysisBlocksReady { document, evidence } =
-        engine.ask(stream.request(id).ok_or("Missing request")?)?
+    let Event::AnalysisBlocksReady {
+        document,
+        mut evidence,
+    } = engine.ask(stream.request(id).ok_or("Missing request")?)?
     else {
         return Err("Missing grain status".into());
     };
@@ -484,6 +508,12 @@ fn absent_grain_has_no_samples_and_never_completes_the_stream() -> TestResult {
         Err(TileError::Unavailable(StageStatus::Skipped))
     );
     assert_eq!(evidence.stages[0].samples, [] as [i32; 0]);
+    evidence.stages[0].region = capture.tile(0);
+    evidence.stages[0].samples = vec![100; 1024];
+    assert_eq!(
+        StageTile { capture, index: 0 }.samples(&evidence),
+        Err(TileError::Mismatch)
+    );
     assert!(!stream.is_complete());
     Ok(())
 }
@@ -515,5 +545,180 @@ fn grain_tiles_use_the_direct_display_without_changing_the_reference() -> TestRe
         }
         assert!(stream.is_complete());
     }
+    Ok(())
+}
+
+// Full-plane Splot v0.4.0 observations cropped to the three documented
+// rectangles. Hash the signed little-endian i32 samples in raster order.
+fn golden(capture: &StageRegion) -> Result<&'static str, Box<dyn Error>> {
+    use DecodeStage::{
+        Ccso, Cdef, Deblock, Gdf, Prediction, Reconstruction, Reference, Residual, Restoration,
+    };
+    use SamplePlane::{U, Y};
+    Ok(match (capture.bit_depth, capture.plane, capture.stage) {
+        (8, Y, Prediction) => "3d292d972d969314ba30c0cd722fb190293f35f5595a9decbef6dd08926967d9",
+        (8, Y, Residual) => "1946fe9ea5ede4f440eaa00624d15eecb666eb679685b518a378b27848d1c9f2",
+        (8, Y, Reconstruction | Deblock | Cdef | Ccso | Restoration | Gdf | Reference) => {
+            "94b82d749580804451cd6c345cc6553c6892b7057f3d8186edc8b05ffab60519"
+        }
+        (10, U, Prediction) => "4b1fe3b3c315311577262a07d8b5b98a82a42e22aa3202d55b471f10126c0304",
+        (10, U, Residual) => "20c02c6fd621d97db6fdc01627960fe5b1b693dce0d60119f64dc81fe2452503",
+        (10, U, Reconstruction) => {
+            "b4030c94186ed4dd0c9efe8f0da20f883460a244fb51e4e7492f206c70a24170"
+        }
+        (10, U, Deblock) => "2a82dd16bdbfdab949c608e07121a9110f29aa4d9aa7c8d23369f5366b5d7d1b",
+        (10, U, Cdef) => "c4cbd2c1c51a704f122090fb207a706ce4b76f5e5f15f340c33d49fba663c9a2",
+        (10, U, Ccso) => "b2c814adb7544d9faf2c0099786f1cceefe4bca37de1b5fedda53b4ff2d2cf90",
+        (10, U, Restoration | Gdf | Reference) => {
+            "046dad4a0e50868da29745f4bda9853c95e32fbb940a38dc766b689c443d5555"
+        }
+        (10, Y, Prediction) => "03b152784d0a485f01f3686d503eb97f4f0181840cec213ce0eac42cbadb98a1",
+        (10, Y, Residual) => "ff6f2fb94daac41c881cabc906e2ba2aa537b979f3fcaee4e6bab474357a64b5",
+        (10, Y, Reconstruction) => {
+            "5feb31af3fe02463257cb9b3bac07ea6487aa238cbe93c2217a36fdeb5402202"
+        }
+        (10, Y, Deblock) => "288c5dfae49cab268e4b2ca7f5b7c11ceab0d863e5f71d6241a09a90afe282d8",
+        (10, Y, Cdef) => "3bc4dd38a3272b90a434b39ab8048c5337f64a59d7bcb862d34ca7e6bd02fffb",
+        (10, Y, Ccso) => "65e321498d41840440d7713e6f2db683c6c5d027a64ccb4eefb6b597020f7690",
+        (10, Y, Restoration | Gdf | Reference) => {
+            "68aefa8afabe52229a7eab683d79b9efd31f3fbc5a0fd5e684915a96a300f333"
+        }
+        _ => return Err("Missing c09-stage-tiles digest".into()),
+    })
+}
+
+#[test]
+fn losing_the_worker_during_the_second_tile_preserves_one_verified_tile() -> TestResult {
+    use std::io::{self, Write};
+    use studio_domain::job::WirePath;
+    use studio_domain::protocol::{Envelope, ProtocolError, read_event, write_message};
+    use studio_engine::worker::SessionError;
+
+    // Close the engine's output after the second tile header reaches the
+    // reader. No scheduling assumptions about the decoder or pipe capacity.
+    struct Disconnect {
+        pipe: Option<io::PipeWriter>,
+        tiles: usize,
+    }
+    impl Write for Disconnect {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() == 32 * 32 * size_of::<i32>() {
+                self.tiles += 1;
+                if self.tiles == 2 {
+                    self.pipe.take();
+                }
+            }
+            self.pipe
+                .as_mut()
+                .ok_or(io::ErrorKind::BrokenPipe)?
+                .write(data)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.pipe.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.flush()
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("interrupted.ivf");
+    fs::write(&path, MULTI_TILE)?;
+    let capture = probe(&mut Inspect::spawn()?, &path, 60, SamplePlane::Y)?;
+    let mut stream = StageStream::new(capture).ok_or("Invalid region")?;
+    let (mut input, mut requests) = io::pipe()?;
+    let (mut replies, output) = io::pipe()?;
+    let worker = std::thread::spawn(move || {
+        studio_engine::inspect::run(
+            &mut input,
+            Disconnect {
+                pipe: Some(output),
+                tiles: 0,
+            },
+        )
+    });
+    write_message(
+        &mut requests,
+        &Envelope::new(
+            1,
+            Command::AnalysisOpen {
+                document: 1,
+                source: WirePath::from_path(&path),
+                expected: None,
+            },
+        ),
+    )?;
+    let (open, _) = read_event(&mut replies)?.ok_or("No document")?;
+    assert!(matches!(
+        open.body,
+        Event::AnalysisOpened { document: 1, .. }
+    ));
+    write_message(
+        &mut requests,
+        &Envelope::new(2, stream.request(2).ok_or("No first tile")?),
+    )?;
+    let (reply, _) = read_event(&mut replies)?.ok_or("No first reply")?;
+    let Event::AnalysisBlocksReady { document, evidence } = reply.body else {
+        return Err("Missing first tile".into());
+    };
+    stream.accept(reply.request_id, document, &evidence)?;
+    write_message(
+        &mut requests,
+        &Envelope::new(3, stream.request(3).ok_or("No second tile")?),
+    )?;
+    assert!(matches!(
+        read_event(&mut replies),
+        Err(ProtocolError::Truncated)
+    ));
+    drop(requests);
+    let result = worker.join().map_err(|_| "Worker panicked")?;
+    assert!(matches!(
+        result, Err(SessionError::Write(ProtocolError::Io(error))) if error.kind() == io::ErrorKind::BrokenPipe
+    ));
+    assert_eq!(
+        stream.stop(),
+        Some(Command::AnalysisCancelBlocks {
+            document: 1,
+            blocks: 3
+        })
+    );
+    assert_eq!(stream.completed(), 1);
+    assert!(!stream.is_complete());
+    assert!(stream.request(4).is_none());
+    Ok(())
+}
+
+#[test]
+fn process_exit_after_the_second_header_cannot_commit_the_tile() -> TestResult {
+    use studio_domain::protocol::read_message;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("exit.ivf");
+    fs::write(&path, MULTI_TILE)?;
+    let mut engine = Inspect::spawn()?;
+    let capture = probe(&mut engine, &path, 60, SamplePlane::Y)?;
+    let mut stream = StageStream::new(capture).ok_or("Invalid region")?;
+    let id = engine.next_id;
+    let Event::AnalysisBlocksReady { document, evidence } =
+        engine.ask(stream.request(id).ok_or("Missing request")?)?
+    else {
+        return Err("Missing first tile".into());
+    };
+    stream.accept(id, document, &evidence)?;
+    let second = engine.next_id;
+    engine.send(vec![stream.request(second).ok_or("Missing request")?])?;
+    let header = read_message::<Event>(&mut engine.stdout)?.ok_or("Missing second header")?;
+    assert_eq!(header.request_id, second);
+    let Event::AnalysisBlocksReady { document, evidence } = header.body else {
+        return Err("Missing second tile header".into());
+    };
+    engine.child.kill()?;
+    assert!(!engine.child.wait()?.success());
+    // The OS may already have buffered some or all of the payload.
+    // Discard it when this worker generation exits.
+    std::io::copy(&mut engine.stdout, &mut std::io::sink())?;
+    assert!(engine.next().is_err());
+    assert!(stream.stop().is_some());
+    assert_eq!(
+        stream.accept(second, document, &evidence),
+        Err(TileError::Stale)
+    );
+    assert_eq!(stream.completed(), 1);
+    assert!(!stream.is_complete());
     Ok(())
 }

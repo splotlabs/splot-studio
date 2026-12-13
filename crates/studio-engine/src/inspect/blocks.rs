@@ -572,7 +572,32 @@ mod tests {
     }
 
     #[test]
+    fn tile_cancellation_during_read_stops_before_decoder_submission() -> Result<(), String> {
+        let scope = StageScope {
+            plane: SamplePlane::Y,
+            include_grain: true,
+            region: studio_domain::preview::SampleRect {
+                x: 32,
+                y: 0,
+                width: 32,
+                height: 32,
+            },
+        };
+        let evidence = interrupt(
+            BlockEvidenceKind::Stages(scope),
+            studio_domain::stages::MAX_STAGE_BYTES,
+        )?;
+        assert_eq!(evidence.stages, []);
+        Ok(())
+    }
+
+    #[test]
     fn cancellation_during_read_stops_before_decoder_submission() -> Result<(), String> {
+        interrupt(BlockEvidenceKind::Structure, MAX_BLOCK_BYTES)?;
+        Ok(())
+    }
+
+    fn interrupt(kind: BlockEvidenceKind, max_bytes: u32) -> Result<BlockEvidence, String> {
         let source =
             include_bytes!("../../tests/inspect/fixtures/syn-2tile-zone1-edge-128x64-q192.ivf");
         let requested = Arc::new(AtomicBool::new(false));
@@ -583,11 +608,11 @@ mod tests {
         let query = BlockQuery {
             coded_offset: 60,
             selection: LayerDecodeSelection::Default,
-            kind: BlockEvidenceKind::Structure,
+            kind,
             region: None,
             detail: None,
             max_events: MAX_BLOCK_RECORDS,
-            max_bytes: MAX_BLOCK_BYTES,
+            max_bytes,
         };
         let evidence = replay(
             input,
@@ -603,6 +628,6 @@ mod tests {
         assert_eq!(evidence.coverage, BlockCoverage::Cancelled);
         assert_eq!(evidence.replayed_through, 0);
         assert_eq!(evidence.records, []);
-        Ok(())
+        Ok(evidence)
     }
 }

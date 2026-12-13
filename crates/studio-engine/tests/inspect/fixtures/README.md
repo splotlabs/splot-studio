@@ -391,8 +391,9 @@ cover the reference regions in row order, without headers or padding.
 | 10-bit Y | `ff6f2fb94daac41c881cabc906e2ba2aa537b979f3fcaee4e6bab474357a64b5` | `68aefa8afabe52229a7eab683d79b9efd31f3fbc5a0fd5e684915a96a300f333` |
 
 For independent checks, the test uses the [AVM raw output hashes][c09-avm]
-from revision `457cd58681a747465661baccb1f32095bc5b7774` with capture on
-and off. It also checks [upstream stage samples][c09-stages]. At 10-bit
+from revision `457cd58681a747465661baccb1f32095bc5b7774`. It compares all
+outputs with capture off and with full-plane, first-tile and short-edge
+capture. It checks fixed region hashes for all nine stages and [upstream stage samples][c09-stages]. At 10-bit
 Y (127, 50), prediction is 375 and residual is 622. Reconstruction,
 deblock, CDEF, CCSO, restoration and reference give 997, 935, 916, 895,
 901 and 901. The decoder skips GDF on this plane. At byte 74 in
@@ -402,8 +403,8 @@ Studio does not run AVM or independently validate every intermediate.
 For the grain check, use byte 2412 of the 10-bit I420 file
 `syn-3frame-filmgrain-inter-64x64-10bit.ivf` (SHA-256
 `a89ec4e25ef1f4c86c86fe8892c8356e24f81d043e3fa51bf568e41697832a51`).
-At Y (3, 5), four tiles cover the 64 × 64 plane with reference 120 and
-presentation 110. A grain request on the 8-bit intra input returns skipped
+Four tiles cover the 64 × 64 plane. At Y (3, 5), the reference sample is
+120 and the presentation sample is 110. A grain request on the 8-bit intra input returns skipped
 with no samples.
 
 [c09-source]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tests/conformance/manifest.toml

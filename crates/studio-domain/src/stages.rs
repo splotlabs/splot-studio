@@ -127,6 +127,7 @@ impl StageSamples {
             return None;
         }
         match (self.status, self.region) {
+            (StageStatus::Skipped, Some(_)) if self.stage == DecodeStage::Grain => None,
             (StageStatus::Applied | StageStatus::Skipped, Some(r)) => {
                 let request = scope.region;
                 let extent = self.plane_extent?;
