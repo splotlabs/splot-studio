@@ -33,6 +33,7 @@ component SettingRow inherits PressFocus {
     in property <int> focus-seq;
     callback chosen();
     callback step(int);
+    callback focus-consumed();
 
     tab-stop: root.selected || root.fallback-tab-stop;
     min-height: words.preferred-height + 2 * Tokens.space-1;
@@ -42,6 +43,7 @@ component SettingRow inherits PressFocus {
     changed focus-seq => {
         if root.focus-seq > 0 {
             self.focus-all-visible();
+            root.focus-consumed();
         }
     }
     key-pressed(event) => {
@@ -264,6 +266,10 @@ export component AdvancedEditor inherits VerticalLayout {
     property <string> key-focus-target;
     property <int> key-focus-seq: 0;
 
+    changed options => {
+        root.key-focus-target = "";
+    }
+
     spacing: Tokens.space-2;
     accessible-role: groupbox;
     accessible-label: "Encoder options";
@@ -336,7 +342,10 @@ export component AdvancedEditor inherits VerticalLayout {
         text <=> root.query;
         placeholder: "Search settings or option keys";
         label: "Search encoder options";
-        edited(value) => { root.search(value); }
+        edited(value) => {
+            root.key-focus-target = "";
+            root.search(value);
+        }
     }
 
     HorizontalLayout {
@@ -347,7 +356,10 @@ export component AdvancedEditor inherits VerticalLayout {
             compact: true;
             text: "Modified only";
             checked <=> root.modified-only;
-            toggled(checked) => { root.modified(checked); }
+            toggled(checked) => {
+                root.key-focus-target = "";
+                root.modified(checked);
+            }
         }
 
         CheckField {
@@ -355,7 +367,10 @@ export component AdvancedEditor inherits VerticalLayout {
             text: "Expert";
             checked <=> root.expert;
             description: "Show research and unstable controls";
-            toggled(checked) => { root.show-expert(checked); }
+            toggled(checked) => {
+                root.key-focus-target = "";
+                root.show-expert(checked);
+            }
         }
     }
 
@@ -446,6 +461,7 @@ export component AdvancedEditor inherits VerticalLayout {
                             count: root.options.length;
                             focus-seq: row.key == root.key-focus-target ? root.key-focus-seq : 0;
                             chosen => { root.select(row.key); }
+                            focus-consumed => { root.key-focus-target = ""; }
                             step(target) => {
                                 if target >= 0 && target < root.options.length {
                                     root.key-focus-target = root.options[target].key;

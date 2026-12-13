@@ -1206,9 +1206,61 @@ fn render_headless_case(
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if name == "list-advanced" {
+        populate_advanced_snapshot(&window, long);
+    }
     window.set_engine_identity("renderer snapshot, no engine ran".into());
     apply_overlays(&window, rest, long);
     Ok(runtime.capture_rgb(&adapter, width, height)?)
+}
+
+fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
+    let rows = vec![
+        studio_app::AdvancedOptionRow {
+            key: "keyint".into(),
+            label: "Keyframe interval".into(),
+            group: "Keyframes & structure".into(),
+            modified: true,
+        },
+        studio_app::AdvancedOptionRow {
+            key: "tune".into(),
+            label: "Tuning metric".into(),
+            group: "Rate control".into(),
+            modified: false,
+        },
+        studio_app::AdvancedOptionRow {
+            key: "enable_cdef".into(),
+            label: "Constrained directional enhancement".into(),
+            group: "Filtering".into(),
+            modified: false,
+        },
+    ];
+    window.set_advanced_options(slint::ModelRc::new(slint::VecModel::from(rows)));
+    window.set_advanced_selected("keyint".into());
+    window.set_advanced_selected_visible(true);
+    window.set_advanced_label("Keyframe interval".into());
+    window.set_advanced_help(
+        "Maximum distance in frames between random-access keyframes. Lower improves seeking; higher improves compression."
+            .into(),
+    );
+    window.set_advanced_effective("120 frames".into());
+    window.set_advanced_origin("explicit override".into());
+    window.set_advanced_fields(slint::ModelRc::new(slint::VecModel::from(vec![
+        studio_app::FieldRow {
+            id: "value".into(),
+            label: "Frames".into(),
+            kind: "text".into(),
+            text: if long { "0".into() } else { "120".into() },
+            choices: slint::ModelRc::default(),
+            help: "Integer between 1 and 9999.".into(),
+        },
+    ])));
+    if long {
+        window.set_advanced_error(
+            "Keyframe interval must be at least 1 frame. Your previous valid override remains active until corrected."
+                .into(),
+        );
+    }
 }
 
 fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -1441,6 +1493,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if name == "list-advanced" {
+        populate_advanced_snapshot(&window, long);
+    }
     window.set_engine_identity("renderer snapshot, no engine ran".into());
     window.show()?;
     apply_overlays(&window, rest, long);

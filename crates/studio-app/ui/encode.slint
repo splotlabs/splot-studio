@@ -530,11 +530,9 @@ component SourcePane inherits VerticalLayout {
             }
 
             HorizontalLayout {
-                alignment: center;
                 padding-top: Tokens.space-1;
 
                 PrimaryButton {
-                    horizontal-stretch: 0;
                     text: "Open…";
                     enabled: root.can-add;
                     description: "Choose a video file (" + root.open-shortcut + ")";

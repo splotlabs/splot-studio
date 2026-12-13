@@ -40,6 +40,10 @@ export global Experiment {
     // The preview of the matrix, or why there is none.
     in property <[string]> plan;
     in property <bool> plan-problem;
+    in property <bool> crfs-invalid;
+    in property <string> crfs-error;
+    in property <bool> presets-invalid;
+    in property <string> presets-error;
     // The free space of the output folder. A warning never blocks Queue.
     in property <string> space;
     in property <bool> space-problem;
@@ -205,7 +209,8 @@ export component ExperimentPanel inherits Rectangle {
                             crf-edit := TextField {
                                 text <=> Experiment.crfs;
                                 label: "Rate factors of the trials, separated by commas";
-                                invalid: Experiment.plan-problem;
+                                invalid: Experiment.crfs-invalid;
+                                error-message: Experiment.crfs-error;
                                 edited(text) => {
                                     Experiment.edited(text, Experiment.presets);
                                 }
@@ -225,7 +230,8 @@ export component ExperimentPanel inherits Rectangle {
                             TextField {
                                 text <=> Experiment.presets;
                                 label: "Speed presets of the trials, separated by commas";
-                                invalid: Experiment.plan-problem;
+                                invalid: Experiment.presets-invalid;
+                                error-message: Experiment.presets-error;
                                 edited(text) => {
                                     Experiment.edited(Experiment.crfs, text);
                                 }
