@@ -29,14 +29,23 @@
 mod png_codec;
 
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fs::{self, DirBuilder};
+use std::io::{ErrorKind, Read as _};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use png_codec::{RgbImage, decode_png, encode_png, read_png, sha256_hex, write_png};
-use serde::Deserialize;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
+
+use png_codec::{
+    RgbImage, decode_png, encode_png, parse_png_dimensions, read_png, read_png_dimensions,
+    sha256_hex, write_png,
+};
+use serde::{Deserialize, Serialize};
 
 const PINNED_FONT_CRATE: &str = "i-slint-common-1.19.1";
 const PINNED_FONT_NAME: &str = "Inter-VariableFont.ttf";
@@ -58,22 +67,51 @@ const EXPECTED_CASES: &[(&str, u32, u32)] = &[
     ("analyze-blocks-8bit-dark", 1320, 840),
 ];
 
-const REPRODUCE_CMD: &str = "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked -p studio-app --example snapshot -- --generate-candidates target/visual-regression-candidates";
+const REPRODUCE_CMD: &str = "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p studio-engine && CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked -p studio-app --example snapshot -- --generate-candidates target/visual-regression-candidates";
+const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(120);
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn host_target() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn create_private_dir_in(parent: &Path, label: &str) -> Result<PathBuf, String> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+
+    let pid = std::process::id();
+    for attempt in 0..64_u32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = parent.join(format!(
+            "splot-visual-test-{label}-{pid}-{seq}-{nanos}-{attempt}"
+        ));
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!(
+                    "cannot create private scratch dir {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "exhausted unique private directory attempts under {}",
+        parent.display()
+    ))
+}
 
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Result<Self, String> {
-        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "splot-visual-test-{label}-{}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path)
-            .map_err(|e| format!("cannot create scratch dir {}: {e}", path.display()))?;
-        Ok(Self(path))
+        create_private_dir_in(&std::env::temp_dir(), label).map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -127,6 +165,31 @@ struct CaseFailure {
     case_id: String,
     detail: String,
     artifact_subdir: PathBuf,
+    artifacts_written: Vec<String>,
+    artifact_errors: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct CaseFailureJson<'a> {
+    case_id: &'a str,
+    detail: &'a str,
+    artifact_subdir: String,
+    artifacts_written: &'a [String],
+    artifact_errors: &'a [String],
+}
+
+#[derive(Serialize)]
+struct SuiteReportJson<'a> {
+    schema_version: u32,
+    tolerance: u32,
+    masks: &'a [&'a str],
+    total_cases: usize,
+    failed_cases: usize,
+    baseline_dir: String,
+    candidate_dir: String,
+    artifact_dir: String,
+    reproduce_command: &'a str,
+    failures: Vec<CaseFailureJson<'a>>,
 }
 
 #[derive(Debug)]
@@ -168,7 +231,7 @@ fn snapshot_exe() -> Result<PathBuf, String> {
     ));
     if !engine.is_file() {
         return Err(format!(
-            "missing engine binary at {}; build first with `cargo build --locked -p studio-engine -p studio-app --example snapshot`",
+            "missing engine binary at {}; build first with `cargo build --locked -p studio-engine`",
             engine.display()
         ));
     }
@@ -177,16 +240,16 @@ fn snapshot_exe() -> Result<PathBuf, String> {
         .join(format!("snapshot{}", std::env::consts::EXE_SUFFIX));
     if !snapshot.is_file() {
         return Err(format!(
-            "missing snapshot example binary at {}; build first with `cargo build --locked -p studio-engine -p studio-app --example snapshot`",
+            "missing snapshot example binary at {}; build first with `cargo build --locked -p studio-app --example snapshot`",
             snapshot.display()
         ));
     }
     Ok(snapshot)
 }
 
-fn run_generate_candidates(out_dir: &Path) -> Result<std::process::Output, String> {
+fn run_generate_candidates(out_dir: &Path) -> Result<Output, String> {
     let exe = snapshot_exe()?;
-    Command::new(&exe)
+    let mut child = Command::new(&exe)
         .arg("--generate-candidates")
         .arg(out_dir)
         .env_remove("DISPLAY")
@@ -195,8 +258,127 @@ fn run_generate_candidates(out_dir: &Path) -> Result<std::process::Output, Strin
         .env_remove("SLINT_SCALE_FACTOR")
         .env_remove("SLINT_STYLE")
         .env_remove("SPLOT_VISUAL_ENV_PINNED")
-        .output()
-        .map_err(|e| format!("failed to run {}: {e}", exe.display()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn {}: {e}", exe.display()))?;
+
+    let mut stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "child stdout was not piped".to_owned())?;
+    let mut stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "child stderr was not piped".to_owned())?;
+
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + CANDIDATE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let stdout = stdout_thread.join().unwrap_or_default();
+                    let stderr = stderr_thread.join().unwrap_or_default();
+                    return Err(format!(
+                        "{} timed out after {}s\nstdout:\n{}\nstderr:\n{}",
+                        exe.display(),
+                        CANDIDATE_TIMEOUT.as_secs(),
+                        String::from_utf8_lossy(&stdout),
+                        String::from_utf8_lossy(&stderr),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed waiting for {}: {err}", exe.display()));
+            }
+        }
+    };
+
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn contains_visual_baselines_component(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            Component::Normal(name) if name == OsStr::new("visual_baselines")
+        )
+    })
+}
+
+fn reject_artifact_dir_in_baselines(dir: &Path) -> Result<(), String> {
+    if contains_visual_baselines_component(dir) {
+        return Err(format!(
+            "refusing to write visual regression artifacts inside {}",
+            dir.display()
+        ));
+    }
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot determine current directory: {e}"))?
+            .join(dir)
+    };
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cursor = abs.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cursor) {
+            if contains_visual_baselines_component(&canon) {
+                return Err(format!(
+                    "refusing to write visual regression artifacts into {} (resolves through {})",
+                    dir.display(),
+                    canon.display()
+                ));
+            }
+            let mut resolved = canon;
+            for segment in tail.iter().rev() {
+                resolved.push(segment);
+            }
+            if contains_visual_baselines_component(&resolved) {
+                return Err(format!(
+                    "refusing to write visual regression artifacts into {} (resolves to {})",
+                    dir.display(),
+                    resolved.display()
+                ));
+            }
+            break;
+        }
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        if parent == cursor {
+            break;
+        }
+        if let Some(name) = cursor.file_name() {
+            tail.push(name.to_os_string());
+        }
+        cursor = parent;
+    }
+    Ok(())
 }
 
 fn directory_sha256_map(dir: &Path) -> Result<BTreeMap<String, String>, String> {
@@ -332,6 +514,14 @@ fn validate_manifest_and_files(
                 case.sha256
             ));
         }
+        let (hdr_w, hdr_h) = parse_png_dimensions(&bytes)
+            .map_err(|e| format!("invalid PNG header in {}: {e}", png_path.display()))?;
+        if hdr_w != expected_w || hdr_h != expected_h {
+            return Err(format!(
+                "PNG header {} is {hdr_w}x{hdr_h}, expected {expected_w}x{expected_h}",
+                png_path.display()
+            ));
+        }
         let decoded = decode_png(&bytes)
             .map_err(|e| format!("failed to decode {}: {e}", png_path.display()))?;
         if decoded.width != expected_w || decoded.height != expected_h {
@@ -346,14 +536,100 @@ fn validate_manifest_and_files(
     Ok(manifest)
 }
 
-fn count_rgb(image: &RgbImage, target: [u8; 3]) -> usize {
-    image
-        .data
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .filter(|&&px| px == target)
-        .count()
+#[derive(Clone, Copy)]
+struct HorizontalRun {
+    y: u32,
+    x0: u32,
+    x1: u32,
+}
+
+#[derive(Clone, Copy)]
+struct VerticalRun {
+    x: u32,
+    y0: u32,
+    y1: u32,
+}
+
+/// Verifies that `image` renders a genuine hollow 4-edge rectangular focus ring
+/// in `ring_rgb` (top, bottom, left, and right runs framing a non-ring center),
+/// rather than a stray pixel or solid color swatch.
+fn has_four_edge_focus_ring(image: &RgbImage, ring_rgb: [u8; 3]) -> bool {
+    const MIN_HORIZ_LEN: u32 = 16;
+    const MIN_VERT_LEN: u32 = 10;
+    const MIN_RING_HEIGHT: u32 = 20;
+    const MAX_RING_HEIGHT: u32 = 96;
+    const MAX_CORNER_INSET: u32 = 16;
+
+    let mut h_runs = Vec::new();
+    for y in 0..image.height {
+        let mut x = 0_u32;
+        while x < image.width {
+            if image.pixel(x, y) == ring_rgb {
+                let x0 = x;
+                while x + 1 < image.width && image.pixel(x + 1, y) == ring_rgb {
+                    x += 1;
+                }
+                if x - x0 + 1 >= MIN_HORIZ_LEN {
+                    h_runs.push(HorizontalRun { y, x0, x1: x });
+                }
+            }
+            x += 1;
+        }
+    }
+
+    let mut v_runs = Vec::new();
+    for x in 0..image.width {
+        let mut y = 0_u32;
+        while y < image.height {
+            if image.pixel(x, y) == ring_rgb {
+                let y0 = y;
+                while y + 1 < image.height && image.pixel(x, y + 1) == ring_rgb {
+                    y += 1;
+                }
+                if y - y0 + 1 >= MIN_VERT_LEN {
+                    v_runs.push(VerticalRun { x, y0, y1: y });
+                }
+            }
+            y += 1;
+        }
+    }
+
+    for &top in &h_runs {
+        for &bottom in &h_runs {
+            if bottom.y <= top.y {
+                continue;
+            }
+            let height = bottom.y - top.y;
+            if !(MIN_RING_HEIGHT..=MAX_RING_HEIGHT).contains(&height) {
+                continue;
+            }
+            if top.x0.abs_diff(bottom.x0) > 4 || top.x1.abs_diff(bottom.x1) > 4 {
+                continue;
+            }
+            let Some(left) = v_runs.iter().copied().find(|v| {
+                v.x <= top.x0
+                    && top.x0 - v.x <= MAX_CORNER_INSET
+                    && v.y0 >= top.y
+                    && v.y1 <= bottom.y
+            }) else {
+                continue;
+            };
+            let Some(right) = v_runs.iter().copied().find(|v| {
+                v.x >= top.x1
+                    && v.x - top.x1 <= MAX_CORNER_INSET
+                    && v.y0 >= top.y
+                    && v.y1 <= bottom.y
+            }) else {
+                continue;
+            };
+            let center_x = u32::midpoint(left.x, right.x);
+            let center_y = u32::midpoint(top.y, bottom.y);
+            if image.pixel(center_x, center_y) != ring_rgb {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn build_diff_image(
@@ -427,6 +703,92 @@ struct DiffStats {
     bbox: Option<(u32, u32, u32, u32)>,
 }
 
+fn build_dimension_mismatch_diff(
+    expected: &RgbImage,
+    actual: &RgbImage,
+) -> Result<(RgbImage, DiffStats), String> {
+    let width = expected.width.max(actual.width);
+    let height = expected.height.max(actual.height);
+    let total_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(3))
+        .ok_or_else(|| format!("diff dimensions overflow: {width}x{height}"))?;
+    let mut diff_data = vec![0_u8; total_bytes];
+    let mut differing_pixels = 0_usize;
+    let mut max_channel_delta = 0_u8;
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0_u32;
+    let mut max_y = 0_u32;
+
+    for y in 0..height {
+        for x in 0..width {
+            let offset = (usize::try_from(y).unwrap_or(0) * usize::try_from(width).unwrap_or(0)
+                + usize::try_from(x).unwrap_or(0))
+                * 3;
+            let in_expected = x < expected.width && y < expected.height;
+            let in_actual = x < actual.width && y < actual.height;
+            match (in_expected, in_actual) {
+                (true, true) => {
+                    let [er, eg, eb] = expected.pixel(x, y);
+                    let [ar, ag, ab] = actual.pixel(x, y);
+                    let delta = er.abs_diff(ar).max(eg.abs_diff(ag)).max(eb.abs_diff(ab));
+                    if delta > 0 {
+                        differing_pixels += 1;
+                        max_channel_delta = max_channel_delta.max(delta);
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                        let marker = if delta <= 8 {
+                            [255, 64, 0]
+                        } else {
+                            [255, 0, 128]
+                        };
+                        diff_data[offset..offset + 3].copy_from_slice(&marker);
+                    } else {
+                        let luma = (u16::from(er) + u16::from(eg) + u16::from(eb)) / 12;
+                        let dim = u8::try_from(luma).unwrap_or(0);
+                        diff_data[offset..offset + 3].copy_from_slice(&[dim, dim, dim]);
+                    }
+                }
+                (true, false) => {
+                    differing_pixels += 1;
+                    max_channel_delta = 255;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    diff_data[offset..offset + 3].copy_from_slice(&[255, 192, 0]);
+                }
+                (false, true) => {
+                    differing_pixels += 1;
+                    max_channel_delta = 255;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    diff_data[offset..offset + 3].copy_from_slice(&[0, 192, 255]);
+                }
+                (false, false) => {
+                    diff_data[offset..offset + 3].copy_from_slice(&[32, 32, 32]);
+                }
+            }
+        }
+    }
+
+    let diff_img = RgbImage::new(width, height, diff_data)?;
+    Ok((
+        diff_img,
+        DiffStats {
+            differing_pixels,
+            max_channel_delta,
+            bbox: (differing_pixels > 0).then_some((min_x, min_y, max_x, max_y)),
+        },
+    ))
+}
+
 fn copy_if_present(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
@@ -437,6 +799,33 @@ fn copy_if_present(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot copy {} to {}: {e}", src.display(), dst.display()))
 }
 
+fn record_copy(
+    src: &Path,
+    dst: &Path,
+    label: &str,
+    written: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    match copy_if_present(src, dst) {
+        Ok(()) => written.push(label.to_owned()),
+        Err(err) => errors.push(format!("{label}: {err}")),
+    }
+}
+
+fn record_png(
+    dst: &Path,
+    img: &RgbImage,
+    label: &str,
+    written: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) {
+    match write_png(dst, img) {
+        Ok(_) => written.push(label.to_owned()),
+        Err(err) => errors.push(format!("{label}: {err}")),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn compare_single_case(
     case_id: &str,
     expected_dir: &Path,
@@ -447,52 +836,148 @@ fn compare_single_case(
     let expected_path = expected_dir.join(&filename);
     let actual_path = actual_dir.join(&filename);
     let case_artifact_dir = artifact_dir.join(case_id);
+    let mut artifacts_written = Vec::new();
+    let mut artifact_errors = Vec::new();
 
     if !expected_path.is_file() {
         if actual_path.is_file() {
-            let _ = copy_if_present(&actual_path, &case_artifact_dir.join("actual.png"));
+            record_copy(
+                &actual_path,
+                &case_artifact_dir.join("actual.png"),
+                "actual.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
         }
         return Some(CaseFailure {
             case_id: case_id.to_owned(),
             detail: format!("missing expected baseline {}", expected_path.display()),
             artifact_subdir: case_artifact_dir,
+            artifacts_written,
+            artifact_errors,
         });
     }
     if !actual_path.is_file() {
-        let _ = copy_if_present(&expected_path, &case_artifact_dir.join("expected.png"));
+        record_copy(
+            &expected_path,
+            &case_artifact_dir.join("expected.png"),
+            "expected.png",
+            &mut artifacts_written,
+            &mut artifact_errors,
+        );
         return Some(CaseFailure {
             case_id: case_id.to_owned(),
             detail: format!("missing rendered candidate {}", actual_path.display()),
             artifact_subdir: case_artifact_dir,
+            artifacts_written,
+            artifact_errors,
         });
     }
+
+    // Validate PNG IHDR dimensions and memory limits before decompressing IDAT.
+    let (ew, eh) = match read_png_dimensions(&expected_path) {
+        Ok(dims) => dims,
+        Err(err) => {
+            record_copy(
+                &actual_path,
+                &case_artifact_dir.join("actual.png"),
+                "actual.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
+            return Some(CaseFailure {
+                case_id: case_id.to_owned(),
+                detail: format!("unreadable expected baseline header: {err}"),
+                artifact_subdir: case_artifact_dir,
+                artifacts_written,
+                artifact_errors,
+            });
+        }
+    };
+    let (aw, ah) = match read_png_dimensions(&actual_path) {
+        Ok(dims) => dims,
+        Err(err) => {
+            record_copy(
+                &expected_path,
+                &case_artifact_dir.join("expected.png"),
+                "expected.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
+            return Some(CaseFailure {
+                case_id: case_id.to_owned(),
+                detail: format!("unreadable candidate PNG header: {err}"),
+                artifact_subdir: case_artifact_dir,
+                artifacts_written,
+                artifact_errors,
+            });
+        }
+    };
 
     let expected = match read_png(&expected_path) {
         Ok(img) => img,
         Err(err) => {
-            let _ = copy_if_present(&actual_path, &case_artifact_dir.join("actual.png"));
+            record_copy(
+                &actual_path,
+                &case_artifact_dir.join("actual.png"),
+                "actual.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
             return Some(CaseFailure {
                 case_id: case_id.to_owned(),
                 detail: format!("unreadable expected baseline: {err}"),
                 artifact_subdir: case_artifact_dir,
+                artifacts_written,
+                artifact_errors,
             });
         }
     };
     let actual = match read_png(&actual_path) {
         Ok(img) => img,
         Err(err) => {
-            let _ = copy_if_present(&expected_path, &case_artifact_dir.join("expected.png"));
+            record_copy(
+                &expected_path,
+                &case_artifact_dir.join("expected.png"),
+                "expected.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
             return Some(CaseFailure {
                 case_id: case_id.to_owned(),
                 detail: format!("unreadable candidate PNG: {err}"),
                 artifact_subdir: case_artifact_dir,
+                artifacts_written,
+                artifact_errors,
             });
         }
     };
 
-    if expected.width != actual.width || expected.height != actual.height {
-        let _ = copy_if_present(&expected_path, &case_artifact_dir.join("expected.png"));
-        let _ = copy_if_present(&actual_path, &case_artifact_dir.join("actual.png"));
+    if (ew, eh) != (aw, ah) || expected.width != actual.width || expected.height != actual.height {
+        record_copy(
+            &expected_path,
+            &case_artifact_dir.join("expected.png"),
+            "expected.png",
+            &mut artifacts_written,
+            &mut artifact_errors,
+        );
+        record_copy(
+            &actual_path,
+            &case_artifact_dir.join("actual.png"),
+            "actual.png",
+            &mut artifacts_written,
+            &mut artifact_errors,
+        );
+        match build_dimension_mismatch_diff(&expected, &actual) {
+            Ok((diff_img, _)) => record_png(
+                &case_artifact_dir.join("diff.png"),
+                &diff_img,
+                "diff.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            ),
+            Err(err) => artifact_errors.push(format!("diff.png: {err}")),
+        }
         return Some(CaseFailure {
             case_id: case_id.to_owned(),
             detail: format!(
@@ -500,6 +985,8 @@ fn compare_single_case(
                 expected.width, expected.height, actual.width, actual.height
             ),
             artifact_subdir: case_artifact_dir,
+            artifacts_written,
+            artifact_errors,
         });
     }
 
@@ -510,17 +997,52 @@ fn compare_single_case(
     let (diff_img, stats) = match build_diff_image(&expected, &actual) {
         Ok(res) => res,
         Err(err) => {
+            record_copy(
+                &expected_path,
+                &case_artifact_dir.join("expected.png"),
+                "expected.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
+            record_copy(
+                &actual_path,
+                &case_artifact_dir.join("actual.png"),
+                "actual.png",
+                &mut artifacts_written,
+                &mut artifact_errors,
+            );
+            artifact_errors.push(format!("diff.png: {err}"));
             return Some(CaseFailure {
                 case_id: case_id.to_owned(),
                 detail: format!("failed to build diff image: {err}"),
                 artifact_subdir: case_artifact_dir,
+                artifacts_written,
+                artifact_errors,
             });
         }
     };
 
-    let _ = copy_if_present(&expected_path, &case_artifact_dir.join("expected.png"));
-    let _ = copy_if_present(&actual_path, &case_artifact_dir.join("actual.png"));
-    let _ = write_png(&case_artifact_dir.join("diff.png"), &diff_img);
+    record_copy(
+        &expected_path,
+        &case_artifact_dir.join("expected.png"),
+        "expected.png",
+        &mut artifacts_written,
+        &mut artifact_errors,
+    );
+    record_copy(
+        &actual_path,
+        &case_artifact_dir.join("actual.png"),
+        "actual.png",
+        &mut artifacts_written,
+        &mut artifact_errors,
+    );
+    record_png(
+        &case_artifact_dir.join("diff.png"),
+        &diff_img,
+        "diff.png",
+        &mut artifacts_written,
+        &mut artifact_errors,
+    );
 
     let bbox_str = stats.bbox.map_or_else(
         || "none".to_owned(),
@@ -533,6 +1055,8 @@ fn compare_single_case(
             stats.differing_pixels, stats.max_channel_delta
         ),
         artifact_subdir: case_artifact_dir,
+        artifacts_written,
+        artifact_errors,
     })
 }
 
@@ -560,20 +1084,80 @@ fn compare_suite(
         EXPECTED_CASES.len()
     );
     for failure in &failures {
+        let written_list = if failure.artifacts_written.is_empty() {
+            "none".to_owned()
+        } else {
+            failure.artifacts_written.join(", ")
+        };
         let _ = writeln!(
             report,
-            "  - {}: {} (artifacts: {})",
+            "  - {}: {} (artifacts in {}: [{}])",
             failure.case_id,
             failure.detail,
-            failure.artifact_subdir.display()
+            failure.artifact_subdir.display(),
+            written_list
         );
+        for err in &failure.artifact_errors {
+            let _ = writeln!(report, "    artifact write error: {err}");
+        }
     }
     let _ = writeln!(report, "Baseline directory: {}", expected_dir.display());
     let _ = writeln!(report, "Candidate directory: {}", actual_dir.display());
     let _ = writeln!(report, "Reproduce candidates:\n  {REPRODUCE_CMD}");
 
-    let _ = fs::create_dir_all(artifact_dir);
-    let _ = fs::write(artifact_dir.join("summary.txt"), &report);
+    if let Err(err) = fs::create_dir_all(artifact_dir) {
+        let _ = writeln!(
+            report,
+            "Artifact directory error (cannot create {}): {err}",
+            artifact_dir.display()
+        );
+    } else {
+        let summary_path = artifact_dir.join("summary.txt");
+        if let Err(err) = fs::write(&summary_path, &report) {
+            let _ = writeln!(
+                report,
+                "Artifact write error (cannot write {}): {err}",
+                summary_path.display()
+            );
+        }
+
+        let report_json = SuiteReportJson {
+            schema_version: 1,
+            tolerance: 0,
+            masks: &[],
+            total_cases: EXPECTED_CASES.len(),
+            failed_cases: failures.len(),
+            baseline_dir: expected_dir.display().to_string(),
+            candidate_dir: actual_dir.display().to_string(),
+            artifact_dir: artifact_dir.display().to_string(),
+            reproduce_command: REPRODUCE_CMD,
+            failures: failures
+                .iter()
+                .map(|f| CaseFailureJson {
+                    case_id: &f.case_id,
+                    detail: &f.detail,
+                    artifact_subdir: f.artifact_subdir.display().to_string(),
+                    artifacts_written: &f.artifacts_written,
+                    artifact_errors: &f.artifact_errors,
+                })
+                .collect(),
+        };
+        match serde_json::to_string_pretty(&report_json) {
+            Ok(json) => {
+                let json_path = artifact_dir.join("report.json");
+                if let Err(err) = fs::write(&json_path, format!("{json}\n")) {
+                    let _ = writeln!(
+                        report,
+                        "Artifact write error (cannot write {}): {err}",
+                        json_path.display()
+                    );
+                }
+            }
+            Err(err) => {
+                let _ = writeln!(report, "Artifact serialization error (report.json): {err}");
+            }
+        }
+    }
 
     Err(SuiteDiff { failures, report })
 }
@@ -649,6 +1233,25 @@ fn verify_focus_ring_and_update_modes(
             }
             let _ = read_png(&p)?;
         }
+    }
+    let focus_json_raw = fs::read_to_string(focus_artifacts.path().join("report.json"))
+        .map_err(|e| format!("missing focus report.json: {e}"))?;
+    let focus_json: serde_json::Value = serde_json::from_str(&focus_json_raw)
+        .map_err(|e| format!("invalid focus report.json: {e}"))?;
+    if focus_json["failed_cases"].as_u64() != Some(2) {
+        return Err(format!(
+            "expected report.json failed_cases == 2, got {focus_json}"
+        ));
+    }
+    if focus_diff
+        .failures
+        .iter()
+        .any(|f| !f.artifact_errors.is_empty())
+    {
+        return Err(format!(
+            "unexpected artifact write errors during focus-ring check:\n{}",
+            focus_diff.report
+        ));
     }
 
     // 5. Reviewed intentional update into expected baseline passes cleanly again.
@@ -729,6 +1332,28 @@ fn verify_comparator_failure_modes(candidate_dir: &Path) -> Result<(), String> {
             size_diff.report
         ));
     }
+    let size_case_dir = wrong_size_artifacts.path().join("confirm-dark");
+    for file in ["expected.png", "actual.png", "diff.png"] {
+        let p = size_case_dir.join(file);
+        if !p.is_file() {
+            return Err(format!(
+                "wrong-size failure did not write {} artifact",
+                p.display()
+            ));
+        }
+    }
+    let size_diff_dims = read_png_dimensions(&size_case_dir.join("diff.png"))?;
+    if size_diff_dims != (1320, 840) {
+        return Err(format!(
+            "expected dimension-mismatch diff.png to be 1320x840, got {}x{}",
+            size_diff_dims.0, size_diff_dims.1
+        ));
+    }
+    if !wrong_size_artifacts.path().join("summary.txt").is_file()
+        || !wrong_size_artifacts.path().join("report.json").is_file()
+    {
+        return Err("wrong-size failure did not write summary.txt and report.json".into());
+    }
 
     verify_focus_ring_and_update_modes(expected_copy.path(), candidate_dir)
 }
@@ -765,6 +1390,32 @@ fn png_codec_roundtrip_corruption_and_slint_parity() {
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(original, slint_rebuilt);
 
+    // Verify IHDR-only dimension pre-check matches and rejects oversized dimensions
+    // (with a valid CRC so the dimension limit itself is exercised before decompression).
+    assert_eq!(
+        read_png_dimensions(&path).unwrap_or_else(|e| unreachable!("{e}")),
+        (width, height)
+    );
+    let mut oversized_hdr = encoded[..33].to_vec();
+    oversized_hdr[16..20].copy_from_slice(&5_000_u32.to_be_bytes());
+    oversized_hdr[20..24].copy_from_slice(&5_000_u32.to_be_bytes());
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &byte in &oversized_hdr[12..29] {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0_u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    oversized_hdr[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    let dim_err = parse_png_dimensions(&oversized_hdr)
+        .err()
+        .unwrap_or_else(|| unreachable!("oversized PNG IHDR must fail before decompression"));
+    assert!(
+        dim_err.contains("invalid image dimensions"),
+        "expected dimension-limit rejection, got: {dim_err}"
+    );
+
     // Flip one byte inside IDAT and verify CRC rejection.
     let mut corrupted = encoded.clone();
     let idx = corrupted.len().saturating_sub(20);
@@ -792,6 +1443,30 @@ fn candidate_generator_refuses_visual_baselines_path() {
         stderr.contains("visual_baselines"),
         "refusal message should explain visual_baselines guard, got: {stderr}"
     );
+
+    #[cfg(unix)]
+    {
+        let scratch = TempDir::new("symlink-guard").unwrap_or_else(|e| unreachable!("{e}"));
+        let symlink_path = scratch.path().join("alias");
+        std::os::unix::fs::symlink(&baseline_dir, &symlink_path)
+            .unwrap_or_else(|e| unreachable!("cannot create test symlink: {e}"));
+        let nested_nonexistent = symlink_path.join("new-child").join("nested");
+        let symlink_out =
+            run_generate_candidates(&nested_nonexistent).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(
+            !symlink_out.status.success(),
+            "candidate generation must refuse nonexistent child beneath symlink to visual_baselines"
+        );
+        let symlink_stderr = String::from_utf8_lossy(&symlink_out.stderr);
+        assert!(
+            symlink_stderr.contains("visual_baselines"),
+            "symlink refusal should explain visual_baselines guard, got: {symlink_stderr}"
+        );
+        assert!(
+            !baseline_dir.join("new-child").exists(),
+            "refused symlinked write must not create any directory inside visual_baselines"
+        );
+    }
 }
 
 #[test]
@@ -859,7 +1534,16 @@ fn visual_regression_determinism_baselines_and_golden_check() {
         });
 
     if let Some(baseline_dir) = active_baseline_dir {
-        let artifact_dir = std::env::var_os("SPLOT_STUDIO_VISUAL_ARTIFACTS").map_or_else(
+        // Enforce same-target provenance even when SPLOT_STUDIO_VISUAL_BASELINE_DIR is set.
+        let target = host_target();
+        let _ = validate_manifest_and_files(&baseline_dir, Some(&target)).unwrap_or_else(|e| {
+            unreachable!(
+                "active baseline directory {} failed validation for host target {target}: {e}",
+                baseline_dir.display()
+            )
+        });
+
+        let artifact_parent = std::env::var_os("SPLOT_STUDIO_VISUAL_ARTIFACTS").map_or_else(
             || {
                 workspace_root()
                     .join("target")
@@ -867,13 +1551,22 @@ fn visual_regression_determinism_baselines_and_golden_check() {
             },
             PathBuf::from,
         );
-        let _ = fs::remove_dir_all(&artifact_dir);
+        reject_artifact_dir_in_baselines(&artifact_parent).unwrap_or_else(|e| unreachable!("{e}"));
+
+        // Never remove_dir_all on SPLOT_STUDIO_VISUAL_ARTIFACTS; write mismatches into
+        // a fresh per-run subdirectory created only if a failure occurs.
+        let run_seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let run_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let artifact_dir =
+            artifact_parent.join(format!("run-{}-{run_seq}-{run_nanos}", std::process::id()));
         if let Err(diff) = compare_suite(&baseline_dir, run_a.path(), &artifact_dir) {
             unreachable!("{}", diff.report);
         }
     }
 
-    // Confirm visible focus rings appear in both gallery and modal confirm surfaces.
+    // Confirm a true 4-edge hollow focus ring renders in both gallery and modal confirm surfaces.
     for (case_id, expected_color) in [
         ("gallery-light", LIGHT_FOCUS_RING),
         ("confirm-light", LIGHT_FOCUS_RING),
@@ -883,8 +1576,8 @@ fn visual_regression_determinism_baselines_and_golden_check() {
         let img = read_png(&run_a.path().join(format!("{case_id}.png")))
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
-            count_rgb(&img, expected_color) > 0,
-            "expected visible focus ring {expected_color:?} in {case_id}.png"
+            has_four_edge_focus_ring(&img, expected_color),
+            "expected visible 4-edge hollow focus ring {expected_color:?} in {case_id}.png"
         );
     }
 

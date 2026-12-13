@@ -10,14 +10,17 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write as _};
 use std::path::Path;
 
 use ring::digest::{SHA256, digest};
 use slint::{Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
-const MAX_DIMENSION: u32 = 16_384;
+const IHDR_HEADER_BYTES: usize = 33;
+const MAX_DIMENSION: u32 = 4_096;
+const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const HASH_BITS: usize = 15;
 const HASH_SIZE: usize = 1 << HASH_BITS;
 const HASH_MASK: usize = HASH_SIZE - 1;
@@ -169,6 +172,61 @@ pub fn write_png(path: &Path, image: &RgbImage) -> Result<Vec<u8>, String> {
     Ok(encoded)
 }
 
+/// Encodes and writes `image` to a brand-new file at `path` (`create_new`),
+/// refusing to follow pre-existing symlinks or overwrite an existing file.
+#[allow(dead_code)]
+pub fn write_png_exclusive(path: &Path, image: &RgbImage) -> Result<Vec<u8>, String> {
+    let encoded = encode_png(image)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    file.write_all(&encoded)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    file.flush()
+        .map_err(|e| format!("cannot flush {}: {e}", path.display()))?;
+    Ok(encoded)
+}
+
+/// Reads and validates only the PNG signature and `IHDR` chunk from `path`
+/// without reading or decompressing `IDAT` payloads.
+#[allow(dead_code)]
+pub fn read_png_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let mut file =
+        fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut header = [0_u8; IHDR_HEADER_BYTES];
+    file.read_exact(&mut header)
+        .map_err(|e| format!("cannot read PNG header of {}: {e}", path.display()))?;
+    parse_png_dimensions(&header).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Validates the PNG signature and leading `IHDR` chunk header + CRC in `bytes`
+/// without decompressing `IDAT`.
+#[allow(dead_code)]
+pub fn parse_png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    if bytes.len() < IHDR_HEADER_BYTES || bytes[..8] != PNG_SIGNATURE {
+        return Err("invalid PNG signature or truncated IHDR".into());
+    }
+    let len = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    let chunk_type = &bytes[12..16];
+    if chunk_type != b"IHDR" || len != 13 {
+        return Err(format!(
+            "expected 13-byte leading IHDR chunk, got {:?} (len={len})",
+            String::from_utf8_lossy(chunk_type)
+        ));
+    }
+    let payload = &bytes[16..29];
+    let expected_crc = u32::from_be_bytes([bytes[29], bytes[30], bytes[31], bytes[32]]);
+    let actual_crc = crc32_chunk(chunk_type, payload);
+    if actual_crc != expected_crc {
+        return Err(format!(
+            "PNG CRC mismatch in chunk \"IHDR\": expected {expected_crc:#010x}, got {actual_crc:#010x}"
+        ));
+    }
+    parse_ihdr(payload)
+}
+
 /// Reads and decodes an 8-bit RGB PNG file from disk.
 #[allow(dead_code)]
 pub fn read_png(path: &Path) -> Result<RgbImage, String> {
@@ -257,13 +315,22 @@ pub fn decode_png(bytes: &[u8]) -> Result<RgbImage, String> {
 
 fn expected_byte_len(width: u32, height: u32) -> Result<usize, String> {
     if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(format!("invalid image dimensions {width}x{height}"));
+        return Err(format!(
+            "invalid image dimensions {width}x{height} (max {MAX_DIMENSION}x{MAX_DIMENSION})"
+        ));
     }
     let w = usize::try_from(width).map_err(|_| "width overflow")?;
     let h = usize::try_from(height).map_err(|_| "height overflow")?;
-    w.checked_mul(h)
+    let bytes = w
+        .checked_mul(h)
         .and_then(|px| px.checked_mul(3))
-        .ok_or_else(|| format!("image dimensions overflow: {width}x{height}"))
+        .ok_or_else(|| format!("image dimensions overflow: {width}x{height}"))?;
+    if bytes > MAX_DECODED_BYTES {
+        return Err(format!(
+            "decoded RGB buffer for {width}x{height} ({bytes} bytes) exceeds {MAX_DECODED_BYTES}-byte limit"
+        ));
+    }
+    Ok(bytes)
 }
 
 #[allow(dead_code)]

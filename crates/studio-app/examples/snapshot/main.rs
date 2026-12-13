@@ -4,7 +4,7 @@
 //! Renders the real window once and writes a renderer snapshot as PNG or PPM.
 //!
 //! ```text
-//! cargo run -p studio-app --example snapshot -- --generate-candidates OUT_DIR
+//! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
 //! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
 //! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
 //! ```
@@ -64,10 +64,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use headless::{
-    CANONICAL_CASES, HeadlessRuntime, ManifestCase, PinnedEnv, ensure_pinned_env_or_reexec,
-    reject_baseline_dir, write_image, write_manifest,
+    CANONICAL_CASES, HeadlessRuntime, ManifestCase, PinnedEnv, TempDirGuard,
+    create_private_temp_dir_in, ensure_pinned_env_or_reexec, reject_baseline_dir, write_image,
+    write_manifest,
 };
-use png_codec::{RgbImage, sha256_hex, write_png};
+use png_codec::{RgbImage, sha256_hex, write_png, write_png_exclusive};
 use slint::{ComponentHandle, LogicalSize, Model, Rgba8Pixel, SharedPixelBuffer};
 use studio_app::activity::Input;
 use studio_app::engine::Picture;
@@ -1210,9 +1211,66 @@ fn render_headless_case(
     Ok(runtime.capture_rgb(&adapter, width, height)?)
 }
 
+fn publish_staged_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(dst) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "refusing to overwrite non-regular destination {}",
+                dst.display()
+            ));
+        }
+        #[cfg(windows)]
+        std::fs::remove_file(dst)
+            .map_err(|e| format!("cannot replace existing file {}: {e}", dst.display()))?;
+    }
+    std::fs::rename(src, dst)
+        .map_err(|e| format!("cannot publish {} to {}: {e}", src.display(), dst.display()))
+}
+
 fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     reject_baseline_dir(out_dir)?;
-    std::fs::create_dir_all(out_dir)?;
+
+    let out_exists = match std::fs::symlink_metadata(out_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to write candidates through symlink {}",
+                    out_dir.display()
+                )
+                .into());
+            }
+            if !meta.is_dir() {
+                return Err(format!(
+                    "candidate output path {} exists and is not a directory",
+                    out_dir.display()
+                )
+                .into());
+            }
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => {
+            return Err(format!("cannot inspect {}: {err}", out_dir.display()).into());
+        }
+    };
+
+    let staging_parent = if out_exists {
+        out_dir.to_path_buf()
+    } else {
+        let parent = match out_dir.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        std::fs::create_dir_all(&parent)?;
+        reject_baseline_dir(out_dir)?;
+        parent
+    };
+
+    let mut staging = TempDirGuard::new(create_private_temp_dir_in(
+        &staging_parent,
+        ".splot-candidates-staging",
+    )?);
+
     let runtime = HeadlessRuntime::install()?;
     let mut entries = Vec::with_capacity(CANONICAL_CASES.len());
 
@@ -1227,7 +1285,7 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             .into());
         }
         let file = format!("{}.png", case.id);
-        let bytes = write_png(&out_dir.join(&file), &image)?;
+        let bytes = write_png_exclusive(&staging.path().join(&file), &image)?;
         entries.push(ManifestCase {
             id: case.id,
             file,
@@ -1241,7 +1299,41 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         });
     }
 
-    write_manifest(out_dir, entries)?;
+    let filenames: Vec<String> = entries.iter().map(|e| e.file.clone()).collect();
+    write_manifest(staging.path(), entries)?;
+
+    // Re-check baseline guard right before publishing staged files.
+    reject_baseline_dir(out_dir)?;
+
+    if out_exists {
+        for name in filenames
+            .iter()
+            .chain(std::iter::once(&"manifest.json".to_owned()))
+        {
+            let dst = out_dir.join(name);
+            if let Ok(meta) = std::fs::symlink_metadata(&dst)
+                && (meta.file_type().is_symlink() || !meta.is_file())
+            {
+                return Err(format!(
+                    "refusing to overwrite non-regular or symlinked candidate path {}",
+                    dst.display()
+                )
+                .into());
+            }
+        }
+        for name in &filenames {
+            publish_staged_file(&staging.path().join(name), &out_dir.join(name))?;
+        }
+        // Publish manifest.json last so consumers never see a partial candidate set.
+        publish_staged_file(
+            &staging.path().join("manifest.json"),
+            &out_dir.join("manifest.json"),
+        )?;
+        // Drop removes the now-empty private staging directory.
+    } else {
+        std::fs::rename(staging.path(), out_dir)?;
+        let _ = staging.disarm();
+    }
     Ok(())
 }
 

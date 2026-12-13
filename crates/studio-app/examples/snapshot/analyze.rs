@@ -25,11 +25,10 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-static FOLDER_SEQ: AtomicU64 = AtomicU64::new(1);
+use crate::headless::{TempDirGuard, create_private_temp_dir};
 
 use slint::ComponentHandle;
 use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input, Origin, Phase, Restore, Saved};
@@ -87,18 +86,12 @@ fn overlay_mode(name: &str) -> Option<i32> {
 pub struct Scenario {
     pub session: Session,
     rx: Receiver<(Route, Delivery)>,
-    folder: PathBuf,
-}
-
-impl Drop for Scenario {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
+    folder: TempDirGuard,
 }
 
 impl Scenario {
     fn file(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-        let path = self.folder.join(name);
+        let path = self.folder.path().join(name);
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(path)
     }
@@ -368,9 +361,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         .map(|profile| profile.join(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX)))
         .filter(|path| path.is_file())
         .ok_or("build the engine first: cargo build -p studio-engine")?;
-    let seq = FOLDER_SEQ.fetch_add(1, Ordering::Relaxed);
-    let folder = std::env::temp_dir().join(format!("studio-snapshot-{}-{seq}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let folder = TempDirGuard::new(create_private_temp_dir("studio-snapshot")?);
     let (tx, rx) = mpsc::channel();
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
@@ -378,8 +369,9 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     // The file at each path was replaced or moved away since.
     let state = match name {
         "analyze-changed" => {
-            std::fs::write(folder.join("park walk.ivf"), ivf()).map_err(|e| e.to_string())?;
-            restored(folder.join("park walk.ivf"))
+            let changed_path = folder.path().join("park walk.ivf");
+            std::fs::write(&changed_path, ivf()).map_err(|e| e.to_string())?;
+            restored(changed_path)
         }
         "analyze-missing" => restored(PathBuf::from("/home/user/Videos/drone over the jetty.ivf")),
         _ => AppState::default(),

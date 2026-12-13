@@ -12,13 +12,17 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use serde::Serialize;
 use slint::language::ColorScheme;
@@ -220,13 +224,130 @@ pub struct ManifestCase {
     pub sha256: String,
 }
 
-/// RAII cleanup for the temporary isolated font/fontconfig directory.
-struct TempEnvDir(PathBuf);
+const AMBIENT_DESKTOP_VARS: &[&str] = &[
+    "SLINT_SCALE_FACTOR",
+    "SLINT_BACKEND",
+    "SLINT_STYLE",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+];
 
-impl Drop for TempEnvDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+/// RAII cleanup for a temporary directory owned by this process.
+pub struct TempDirGuard(Option<PathBuf>);
+
+impl TempDirGuard {
+    /// Creates a guard that removes `path` on drop unless [`Self::disarm`] is called.
+    pub fn new(path: PathBuf) -> Self {
+        Self(Some(path))
     }
+
+    /// Returns the guarded directory path.
+    pub fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    /// Transfers ownership away from this guard so `Drop` leaves the directory intact.
+    pub fn disarm(&mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Atomically creates a brand-new private (`0700` on Unix) temporary directory
+/// directly inside `parent` using non-recursive creation and a unique suffix.
+pub fn create_private_temp_dir_in(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+
+    let pid = std::process::id();
+    for attempt in 0..64_u32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let candidate = parent.join(format!("{prefix}-{pid}-{seq}-{nanos}-{attempt}"));
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!(
+                    "cannot create private directory {}: {err}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "exhausted unique private directory attempts under {}",
+        parent.display()
+    ))
+}
+
+/// Atomically creates a brand-new private (`0700` on Unix) temporary directory
+/// inside `std::env::temp_dir()`.
+pub fn create_private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
+    create_private_temp_dir_in(&std::env::temp_dir(), prefix)
+}
+
+/// Writes `bytes` to a brand-new file (`create_new`, `0600` on Unix), refusing
+/// to follow symlinks or overwrite an existing file.
+pub fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    file.flush()
+        .map_err(|e| format!("cannot flush {}: {e}", path.display()))
+}
+
+fn validate_active_pinned_env() -> Result<(), String> {
+    let font_path = std::env::var_os("SLINT_DEFAULT_FONT")
+        .map(PathBuf::from)
+        .ok_or("SPLOT_VISUAL_ENV_PINNED=1 was set without SLINT_DEFAULT_FONT")?;
+    verify_pinned_font(&font_path)?;
+
+    let fontconfig = std::env::var_os("FONTCONFIG_FILE")
+        .map(PathBuf::from)
+        .ok_or("SPLOT_VISUAL_ENV_PINNED=1 was set without FONTCONFIG_FILE")?;
+    if !fontconfig.is_file() {
+        return Err(format!(
+            "SPLOT_VISUAL_ENV_PINNED=1 requires FONTCONFIG_FILE to point to an existing file, got {}",
+            fontconfig.display()
+        ));
+    }
+
+    for (key, expected) in [("LC_ALL", "C"), ("LANG", "C"), ("TZ", "UTC")] {
+        let actual = std::env::var_os(key);
+        if actual.as_deref() != Some(OsStr::new(expected)) {
+            return Err(format!(
+                "SPLOT_VISUAL_ENV_PINNED=1 requires {key}={expected}, got {actual:?}"
+            ));
+        }
+    }
+
+    for key in AMBIENT_DESKTOP_VARS {
+        if let Some(val) = std::env::var_os(key) {
+            return Err(format!(
+                "SPLOT_VISUAL_ENV_PINNED=1 requires {key} to be unset, got {}",
+                val.to_string_lossy()
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 /// Ensures the process runs with pinned font, isolated fontconfig, `LC_ALL=C`,
@@ -234,65 +355,54 @@ impl Drop for TempEnvDir {
 /// re-execution so `unsafe { std::env::set_var }` is never needed.
 pub fn ensure_pinned_env_or_reexec() -> Result<PinnedEnv, String> {
     if std::env::var_os(ENV_PINNED_MARKER).as_deref() == Some(OsStr::new("1")) {
-        let font_path = std::env::var_os("SLINT_DEFAULT_FONT")
-            .map(PathBuf::from)
-            .ok_or("SPLOT_VISUAL_ENV_PINNED=1 was set without SLINT_DEFAULT_FONT")?;
-        verify_pinned_font(&font_path)?;
+        validate_active_pinned_env()?;
         return Ok(PinnedEnv::Active);
     }
 
     let source_font = locate_pinned_font()?;
-    verify_pinned_font(&source_font)?;
+    let font_bytes = verify_pinned_font(&source_font)?;
+    let source_license = license_path_for(&source_font);
+    let license_bytes = fs::read(&source_license)
+        .map_err(|e| format!("cannot read font license {}: {e}", source_license.display()))?;
 
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp_root =
-        std::env::temp_dir().join(format!("splot-visual-env-{}-{seq}", std::process::id()));
+    let temp_root = create_private_temp_dir("splot-visual-env")?;
+    let _cleanup = TempDirGuard::new(temp_root.clone());
+
+    let mut sub_builder = DirBuilder::new();
+    #[cfg(unix)]
+    sub_builder.mode(0o700);
     let font_dir = temp_root.join("fonts");
     let cache_dir = temp_root.join("cache");
-    fs::create_dir_all(&font_dir)
+    sub_builder
+        .create(&font_dir)
         .map_err(|e| format!("cannot create {}: {e}", font_dir.display()))?;
-    fs::create_dir_all(&cache_dir)
+    sub_builder
+        .create(&cache_dir)
         .map_err(|e| format!("cannot create {}: {e}", cache_dir.display()))?;
-    let _cleanup = TempEnvDir(temp_root.clone());
 
     let isolated_font = font_dir.join(PINNED_FONT_NAME);
-    fs::copy(&source_font, &isolated_font).map_err(|e| {
-        format!(
-            "cannot copy pinned font {} to {}: {e}",
-            source_font.display(),
-            isolated_font.display()
-        )
-    })?;
-    let source_license = license_path_for(&source_font);
+    write_new_file(&isolated_font, &font_bytes)?;
     let isolated_license = license_path_for(&isolated_font);
-    fs::copy(&source_license, &isolated_license).map_err(|e| {
-        format!(
-            "cannot copy font license {} to {}: {e}",
-            source_license.display(),
-            isolated_license.display()
-        )
-    })?;
+    write_new_file(&isolated_license, &license_bytes)?;
 
     let fonts_conf = temp_root.join("fonts.conf");
     let xml = build_fonts_conf(&font_dir, &cache_dir);
-    fs::write(&fonts_conf, xml)
-        .map_err(|e| format!("cannot write {}: {e}", fonts_conf.display()))?;
+    write_new_file(&fonts_conf, xml.as_bytes())?;
 
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate current snapshot executable: {e}"))?;
-    let status = Command::new(exe)
-        .args(std::env::args_os().skip(1))
+    let mut cmd = Command::new(exe);
+    cmd.args(std::env::args_os().skip(1))
         .env(ENV_PINNED_MARKER, "1")
         .env("SLINT_DEFAULT_FONT", &isolated_font)
         .env("FONTCONFIG_FILE", &fonts_conf)
         .env("LC_ALL", "C")
         .env("LANG", "C")
-        .env("TZ", "UTC")
-        .env_remove("SLINT_SCALE_FACTOR")
-        .env_remove("SLINT_BACKEND")
-        .env_remove("SLINT_STYLE")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
+        .env("TZ", "UTC");
+    for key in AMBIENT_DESKTOP_VARS {
+        cmd.env_remove(key);
+    }
+    let status = cmd
         .status()
         .map_err(|e| format!("failed to re-exec snapshot with pinned environment: {e}"))?;
 
@@ -305,7 +415,7 @@ fn license_path_for(font_path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn verify_pinned_font(font_path: &Path) -> Result<(), String> {
+fn verify_pinned_font(font_path: &Path) -> Result<Vec<u8>, String> {
     let bytes = fs::read(font_path)
         .map_err(|e| format!("cannot read pinned font {}: {e}", font_path.display()))?;
     let actual_sha = sha256_hex(&bytes);
@@ -322,7 +432,7 @@ fn verify_pinned_font(font_path: &Path) -> Result<(), String> {
             license_path.display()
         ));
     }
-    Ok(())
+    Ok(bytes)
 }
 
 fn locate_pinned_font() -> Result<PathBuf, String> {
@@ -408,8 +518,9 @@ fn xml_escape(raw: &str) -> String {
     out
 }
 
-/// Refuses output paths inside any `visual_baselines` directory so candidate
-/// generation can never overwrite committed golden reference images.
+/// Refuses output paths inside any `visual_baselines` directory (including via
+/// symlinks or nonexistent subdirectories beneath a symlinked ancestor) so
+/// candidate generation can never overwrite committed golden reference images.
 pub fn reject_baseline_dir(dir: &Path) -> Result<(), String> {
     if contains_visual_baselines_component(dir) {
         return Err(format!(
@@ -417,14 +528,65 @@ pub fn reject_baseline_dir(dir: &Path) -> Result<(), String> {
             dir.display()
         ));
     }
-    if let Ok(canon) = fs::canonicalize(dir)
-        && contains_visual_baselines_component(&canon)
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && meta.file_type().is_symlink()
     {
         return Err(format!(
-            "refusing to write candidates into {} (resolves to {}): candidate generation must target a scratch directory outside visual_baselines",
-            dir.display(),
-            canon.display()
+            "refusing to write candidates through symlink {}: candidate generation must target a real directory outside visual_baselines",
+            dir.display()
         ));
+    }
+
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot determine current directory: {e}"))?
+            .join(dir)
+    };
+
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cursor = abs.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cursor) {
+            if contains_visual_baselines_component(&canon) {
+                return Err(format!(
+                    "refusing to write candidates into {} (ancestor resolves to {}): candidate generation must target a scratch directory outside visual_baselines",
+                    dir.display(),
+                    canon.display()
+                ));
+            }
+            let mut resolved = canon;
+            for segment in tail.iter().rev() {
+                resolved.push(segment);
+            }
+            if contains_visual_baselines_component(&resolved) {
+                return Err(format!(
+                    "refusing to write candidates into {} (resolves to {}): candidate generation must target a scratch directory outside visual_baselines",
+                    dir.display(),
+                    resolved.display()
+                ));
+            }
+            break;
+        }
+        if let Ok(meta) = fs::symlink_metadata(cursor)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "refusing to write candidates through dangling symlink ancestor {}: candidate generation must target a real directory outside visual_baselines",
+                cursor.display()
+            ));
+        }
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        if parent == cursor {
+            break;
+        }
+        if let Some(name) = cursor.file_name() {
+            tail.push(name.to_os_string());
+        }
+        cursor = parent;
     }
     Ok(())
 }
@@ -575,7 +737,8 @@ pub fn write_image(path: &Path, image: &RgbImage) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Writes `manifest.json` for a completed `--generate-candidates` run.
+/// Writes `manifest.json` exclusively (`create_new`) into a staged directory
+/// for a completed `--generate-candidates` run.
 pub fn write_manifest(out_dir: &Path, cases: Vec<ManifestCase>) -> Result<(), String> {
     let manifest = CandidateManifest {
         schema_version: 1,
@@ -600,6 +763,5 @@ pub fn write_manifest(out_dir: &Path, cases: Vec<ManifestCase>) -> Result<(), St
     let json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("cannot serialize visual manifest: {e}"))?;
     let path = out_dir.join("manifest.json");
-    fs::write(&path, format!("{json}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    write_new_file(&path, format!("{json}\n").as_bytes())
 }
