@@ -49,6 +49,12 @@ export component KeyboardFocus inherits FocusScope {
         self.from-keyboard = true;
     }
 
+    // Clears keyboard-ring state when activated by pointer while already holding focus.
+    public function pointer-used() {
+        self.from-keyboard = false;
+        self.show-on-focus = false;
+    }
+
     // Focuses the control and shows its focus ring immediately (e.g. safe
     // initial focus on Cancel when a modal dialog opens), regardless of
     // whether Slint delivers focus-gained synchronously or on the next tick.

@@ -104,7 +104,13 @@ export component BlockOverlayToolbar inherits HorizontalLayout {
 }
 
 export component BlockOverlayPanel inherits VerticalLayout {
-    callback followed();
+    in property <string> current-scope: "";
+    in property <bool> restore-pending: false;
+    in property <int> restore-index: -1;
+    in property <string> restore-scope: "";
+    in property <bool> restore-ring: false;
+    callback followed(int, string, bool);
+    callback consume-restore();
     callback copy(string);
     spacing: Tokens.space-2;
 
@@ -257,7 +263,13 @@ export component BlockOverlayPanel inherits VerticalLayout {
     }
 
     if BlockMotionView.active: BlockMotionPane {
-        followed => { root.followed(); }
+        current-scope: root.current-scope;
+        restore-pending: root.restore-pending;
+        restore-index: root.restore-index;
+        restore-scope: root.restore-scope;
+        restore-ring: root.restore-ring;
+        followed(idx, scope, from-key) => { root.followed(idx, scope, from-key); }
+        consume-restore => { root.consume-restore(); }
     }
 }
 

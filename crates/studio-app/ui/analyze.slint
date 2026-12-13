@@ -7,20 +7,22 @@
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
 import { FirstDifference } from "difference.slint";
+import { References } from "references.slint";
 import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
     ActionButton,
     Caption,
+    InlineNotice,
     InspectorTabs,
     PanelCard,
     PrimaryButton,
-    StatusBadge,
+    TextField,
     Tone,
 } from "controls.slint";
 import { IconButton, Playback, StageState } from "stage.slint";
@@ -230,7 +232,7 @@ component Inspector inherits KeyboardFocus {
             root.current = max(0, root.current - 1);
             return accept;
         }
-        if event.modifiers.control && (event.text == "c" || event.text == "C") {
+        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") {
             root.copy(Analysis.properties[min(root.current, root.count - 1)].value);
             return accept;
         }
@@ -340,7 +342,7 @@ component EvidenceList inherits PressFocus {
     accessible-label: Analysis.evidence-tab == 1 ? "Syntax observations" : "Validation findings";
     accessible-description: Analysis.evidence-page-label + ". Use the arrow keys to choose a row.";
     key-pressed(event) => {
-        if event.modifiers.control && (event.text == "c" || event.text == "C") && Analysis.evidence-copy != "" {
+        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && Analysis.evidence-copy != "" {
             root.copy(Analysis.evidence-copy);
             return accept;
         }
@@ -434,12 +436,13 @@ component EvidencePane inherits VerticalLayout {
     HorizontalLayout {
         spacing: Tokens.space-2;
 
-        LineEdit {
+        TextField {
+            compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-query;
-            placeholder-text: root.findings ? "Search findings" : "Search syntax fields";
-            accessible-label: self.placeholder-text;
-            accessible-description: root.findings ? "Search rule IDs and messages." : "Search canonical syntax names.";
+            placeholder: root.findings ? "Search findings" : "Search syntax fields";
+            label: self.placeholder;
+            description: root.findings ? "Search rule IDs and messages." : "Search canonical syntax names.";
             edited(value) => {
                 Analysis.evidence-search(value);
             }
@@ -497,11 +500,12 @@ component EvidencePane inherits VerticalLayout {
             }
         }
 
-        LineEdit {
+        TextField {
+            compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-rule-query;
-            placeholder-text: "Filter by rule ID";
-            accessible-label: self.placeholder-text;
+            placeholder: "Filter by rule ID";
+            label: self.placeholder;
             edited(value) => {
                 Analysis.evidence-rule(value);
             }
@@ -695,6 +699,8 @@ component StateCard inherits PanelCard {
 
 // Bitstream Navigator Card.
 component NavigatorPane inherits PanelCard {
+    property <bool> narrow-filters: root.width < 320px;
+
     VerticalLayout {
         width: 100%;
         height: 100%;
@@ -728,7 +734,7 @@ component NavigatorPane inherits PanelCard {
 
             ComboBox {
                 horizontal-stretch: 1;
-                min-width: 110px;
+                min-width: 96px;
                 model: Analysis.type-labels;
                 current-index <=> Analysis.type-index;
                 accessible-label: "Type filter";
@@ -737,10 +743,25 @@ component NavigatorPane inherits PanelCard {
                 }
             }
 
-            ComboBox {
+            if !root.narrow-filters: ComboBox {
                 min-width: 100px;
                 preferred-width: 100px;
                 max-width: 100px;
+                model: Analysis.layer-labels;
+                current-index <=> Analysis.layer-index;
+                accessible-label: "Visible layers";
+                selected => {
+                    Analysis.layer-filter(self.current-index);
+                }
+            }
+        }
+
+        if root.narrow-filters: HorizontalLayout {
+            vertical-stretch: 0;
+
+            ComboBox {
+                horizontal-stretch: 1;
+                min-width: 96px;
                 model: Analysis.layer-labels;
                 current-index <=> Analysis.layer-index;
                 accessible-label: "Visible layers";
@@ -778,11 +799,12 @@ component NavigatorPane inherits PanelCard {
             VerticalLayout {
                 alignment: center;
 
-                goto := LineEdit {
+                goto := TextField {
+                    compact: true;
                     width: 124px;
-                    placeholder-text: "Go to byte…";
-                    accessible-label: "Go to byte offset";
-                    accessible-description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
+                    placeholder: "Go to byte…";
+                    label: "Go to byte offset";
+                    description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
                     accepted(text) => {
                         Analysis.go-to(text);
                     }
@@ -821,30 +843,140 @@ export component AnalyzeView inherits VerticalLayout {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
+    in property <length> window-height: 840px;
     out property <length> min-content-width: 780px;
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
     property <length> measured-stage-width: 640px;
     property <length> measured-stage-height: 400px;
     out property <length> stage-width: root.measured-stage-width;
     out property <length> playback-height: root.measured-stage-height;
+    property <bool> short-viewport: root.window-height < 640px;
     property <bool> compact-header: root.width < 720px;
     property <bool> compact-inspect: root.width < (Analysis.navigator-open && Analysis.inspector-open ? 950px : 680px);
     property <bool> compact-bitstream: root.width < 640px;
+    property <bool> dock-available: Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
+    property <bool> compact-dock-tab: root.compact-inspect && root.short-viewport && root.dock-available;
+    property <int> dock-max: root.window-height >= 720px
+        ? 280
+        : max(120, min(280, floor((root.window-height - 120px) * 0.38 / 1px)));
+    property <int> effective-dock-height: clamp(Analysis.dock-height, 120, root.dock-max);
     property <int> compact-pane: 0;
+    property <int> dock-narrow-tab: 0;
     property <bool> restore-focus-btn: false;
     property <bool> show-nav: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.navigator-open && !root.compact-inspect;
     property <bool> show-inspector: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.inspector-open && !root.compact-inspect;
-    property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
+    property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && root.dock-available && !root.compact-dock-tab;
     property <int> nav-max: max(220, min(420, floor(root.width * 0.30 / 1px)));
     property <int> inspector-max: max(260, min(520, floor(root.width * (root.width < 1040px ? 0.36 : 0.42) / 1px)));
     property <int> bitstream-nav-max: max(220, min(420, floor(root.width * 0.44 / 1px)));
     property <int> focus-back-seq: 0;
+    property <bool> focus-back-ring: false;
+    property <bool> follow-restore-pending: false;
+    property <int> follow-origin-kind: 0;
+    property <int> follow-origin-index: -1;
+    property <string> follow-origin-scope: "";
+    property <string> follow-target-scope: "";
+    property <bool> follow-origin-ring: false;
+    // 0 = idle, 1 = waiting for Follow destination, 2 = at destination, 3 = Back armed.
+    property <int> follow-stage: 0;
+    property <string> ref-scope: References.frame;
+    property <string> motion-scope: Playback.output-unit + "|" + Playback.output-coded;
+    property <int> follow-watch-doc: Analysis.document-index;
+    property <int> follow-watch-task: Analysis.task;
+    property <int> follow-watch-detail: Analysis.inspect-detail;
 
-    spacing: Tokens.space-1 + 2px;
+    function current-follow-scope(kind: int) -> string {
+        kind == 1 ? root.ref-scope : kind == 2 ? root.motion-scope : ""
+    }
+
+    function clear-follow-origin() {
+        root.follow-restore-pending = false;
+        root.follow-origin-kind = 0;
+        root.follow-target-scope = "";
+        root.follow-stage = 0;
+    }
+
+    function arm-follow-origin(kind: int, idx: int, scope: string, from-key: bool) {
+        let now = root.current-follow-scope(kind);
+        root.follow-origin-kind = kind;
+        root.follow-origin-index = idx;
+        root.follow-origin-scope = scope;
+        root.follow-origin-ring = from-key;
+        root.follow-restore-pending = false;
+        if now != "" && now != scope {
+            root.follow-target-scope = now;
+            root.follow-stage = 2;
+        } else {
+            root.follow-target-scope = "";
+            root.follow-stage = 1;
+        }
+        root.focus-back-ring = from-key;
+        root.focus-back-seq += 1;
+    }
+
+    function handle-follow-scope-change(kind: int, now: string) {
+        if root.follow-origin-kind != kind || now == "" {
+            return;
+        }
+        if root.follow-stage == 1 {
+            if now != root.follow-origin-scope {
+                root.follow-target-scope = now;
+                root.follow-stage = 2;
+            }
+        } else if root.follow-stage == 2 {
+            // Disarm if the user navigated away from the Follow destination.
+            if now != root.follow-target-scope {
+                root.clear-follow-origin();
+            }
+        } else if root.follow-stage == 3 {
+            // Back arrived on a scope other than the Follow origin: disarm immediately.
+            if now != root.follow-origin-scope {
+                root.clear-follow-origin();
+            }
+        }
+    }
+
+    function trigger-history-back(from-key: bool) {
+        let kind = root.follow-origin-kind;
+        let had-origin = kind != 0 && (root.follow-stage == 1 || root.follow-stage == 2);
+        let scope-before = root.current-follow-scope(kind);
+        if had-origin {
+            root.follow-stage = 3;
+        }
+        Analysis.back();
+        if had-origin {
+            let now = root.current-follow-scope(kind);
+            if now == root.follow-origin-scope {
+                root.follow-origin-ring = from-key;
+                root.follow-restore-pending = true;
+            } else if now != "" && now != scope-before {
+                // Back synchronously landed on a different non-empty scope than the Follow origin.
+                root.clear-follow-origin();
+            } else {
+                // Async Back (or cleared while loading): arm for the next non-empty scope arrival.
+                root.follow-origin-ring = from-key;
+                root.follow-restore-pending = true;
+            }
+        }
+    }
+
+    changed ref-scope => { root.handle-follow-scope-change(1, root.ref-scope); }
+    changed motion-scope => { root.handle-follow-scope-change(2, root.motion-scope); }
+    changed follow-watch-doc => { root.clear-follow-origin(); }
+    changed follow-watch-task => { root.clear-follow-origin(); }
+    changed follow-watch-detail => { root.clear-follow-origin(); }
+
+    changed compact-dock-tab => {
+        if !root.compact-dock-tab && root.compact-pane == 3 {
+            root.compact-pane = 0;
+        }
+    }
+
+    spacing: root.short-viewport ? 4px : Tokens.space-1 + 2px;
     padding-left: Tokens.space-3;
     padding-right: Tokens.space-3;
-    padding-top: Tokens.space-1 + 2px;
-    padding-bottom: Tokens.space-1 + 2px;
+    padding-top: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+    padding-bottom: root.short-viewport ? 4px : Tokens.space-1 + 2px;
     accessible-role: main;
     accessible-label: "Analyze";
 
@@ -971,7 +1103,11 @@ export component AnalyzeView inherits VerticalLayout {
                     spacing: Tokens.space-1;
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        header-back.focus();
+                        if root.focus-back-ring {
+                            header-back.focus-visible();
+                        } else {
+                            header-back.focus();
+                        }
                     }
 
                     header-back := IconButton {
@@ -979,7 +1115,9 @@ export component AnalyzeView inherits VerticalLayout {
                         description: "The previous selection";
                         enabled: Analysis.can-back;
                         icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                        clicked => { Analysis.back(); }
+                        clicked => {
+                            root.trigger-history-back(self.ring);
+                        }
                     }
 
                     IconButton {
@@ -987,7 +1125,10 @@ export component AnalyzeView inherits VerticalLayout {
                         description: "The next selection";
                         enabled: Analysis.can-forward;
                         icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                        clicked => { Analysis.forward(); }
+                        clicked => {
+                            root.clear-follow-origin();
+                            Analysis.forward();
+                        }
                     }
 
                     if !root.compact-inspect: ActionButton {
@@ -1059,13 +1200,19 @@ export component AnalyzeView inherits VerticalLayout {
                 if Analysis.task == 0: IconButton {
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        self.focus();
+                        if root.focus-back-ring {
+                            self.focus-visible();
+                        } else {
+                            self.focus();
+                        }
                     }
                     label: "Back";
                     description: "The previous selection";
                     enabled: Analysis.can-back;
                     icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                    clicked => { Analysis.back(); }
+                    clicked => {
+                        root.trigger-history-back(self.ring);
+                    }
                 }
 
                 if Analysis.task == 0: IconButton {
@@ -1073,7 +1220,10 @@ export component AnalyzeView inherits VerticalLayout {
                     description: "The next selection";
                     enabled: Analysis.can-forward;
                     icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                    clicked => { Analysis.forward(); }
+                    clicked => {
+                        root.clear-follow-origin();
+                        Analysis.forward();
+                    }
                 }
 
                 if Analysis.task == 0 && (FilmstripUi.available || TimelineUi.available): ActionButton {
@@ -1085,7 +1235,9 @@ export component AnalyzeView inherits VerticalLayout {
                 }
             }
 
-            if Analysis.state == AnalysisState.open && (Analysis.outcome-line != "" || Analysis.can-cancel-read || Analysis.can-read-again): HorizontalLayout {
+            if Analysis.state == AnalysisState.open
+                && (Analysis.outcome-line != "" || Analysis.can-cancel-read || Analysis.can-read-again)
+                && !(root.short-viewport && Analysis.task == 0 && !Analysis.outcome-problem && !Analysis.can-cancel-read && !Analysis.can-read-again): HorizontalLayout {
                 spacing: Tokens.space-2;
 
                 Text {
@@ -1121,7 +1273,8 @@ export component AnalyzeView inherits VerticalLayout {
         }
     }
 
-    if Analysis.notice != "" && !Analysis.focus-viewer: StatusBadge {
+    if Analysis.notice != "" && !Analysis.focus-viewer: InlineNotice {
+        compact: Analysis.task == 0;
         tone: Tone.warning;
         text: Analysis.notice;
     }
@@ -1206,7 +1359,9 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer: InspectorTabs {
             vertical-stretch: 0;
-            options: ["Picture", "Inspector", "Navigator"];
+            options: root.compact-dock-tab
+                ? ["Picture", "Inspector", "Navigator", "Dock"]
+                : ["Picture", "Inspector", "Navigator"];
             label: "Inspect pane";
             selected: root.compact-pane;
             chosen(index) => { root.compact-pane = index; }
@@ -1257,8 +1412,18 @@ export component AnalyzeView inherits VerticalLayout {
                 width: clamp(Analysis.inspector-width, 260, root.inspector-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
+                restore-follow-pending: root.follow-restore-pending;
+                restore-follow-kind: root.follow-origin-kind;
+                restore-follow-index: root.follow-origin-index;
+                restore-follow-scope: root.follow-origin-scope;
+                restore-follow-ring: root.follow-origin-ring;
                 copy(text) => { root.copy(text); }
-                focus-history-back => { root.focus-back-seq += 1; }
+                focus-history-back(kind, idx, scope, from-key) => {
+                    root.arm-follow-origin(kind, idx, scope, from-key);
+                }
+                consume-follow-restore => {
+                    root.clear-follow-origin();
+                }
             }
         }
 
@@ -1275,27 +1440,46 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 1: InspectInspectorPane {
             vertical-stretch: 1;
+            restore-follow-pending: root.follow-restore-pending;
+            restore-follow-kind: root.follow-origin-kind;
+            restore-follow-index: root.follow-origin-index;
+            restore-follow-scope: root.follow-origin-scope;
+            restore-follow-ring: root.follow-origin-ring;
             copy(text) => { root.copy(text); }
-            focus-history-back => { root.focus-back-seq += 1; }
+            focus-history-back(kind, idx, scope, from-key) => {
+                root.arm-follow-origin(kind, idx, scope, from-key);
+            }
+            consume-follow-restore => {
+                root.clear-follow-origin();
+            }
         }
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 2: NavigatorPane {
             vertical-stretch: 1;
         }
 
+        if root.compact-inspect && !Analysis.focus-viewer && root.compact-dock-tab && root.compact-pane == 3: NavigationDock {
+            vertical-stretch: 1;
+            compact-dock: false;
+            narrow-tab <=> root.dock-narrow-tab;
+            active: root.visible && root.timeline-active;
+        }
+
         if root.show-dock: HorizontalSplitter {
             label: "Resize navigation dock";
-            value: clamp(Analysis.dock-height, 120, 280);
+            value: root.effective-dock-height;
             minimum: 120;
-            maximum: 280;
+            maximum: root.dock-max;
             invert: true;
-            resize-delta(delta) => { Analysis.resize-dock(round(delta / 1px)); }
+            resize-delta(delta) => { Analysis.resize-dock((self.value - Analysis.dock-height) + round(delta / 1px)); }
             reset => { Analysis.reset-layout(); }
         }
 
         if root.show-dock: NavigationDock {
             vertical-stretch: 0;
-            height: clamp(Analysis.dock-height, 120, 280) * 1px;
+            height: root.effective-dock-height * 1px;
+            compact-dock: root.effective-dock-height < 148;
+            narrow-tab <=> root.dock-narrow-tab;
             active: root.visible && root.timeline-active;
         }
     }

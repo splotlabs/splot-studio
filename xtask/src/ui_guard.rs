@@ -73,14 +73,6 @@ const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
 /// (`#376`–`#379`). No new entries may be added without explicit maintainer
 /// approval (`DESIGN.md` §9); entries must be removed as each file migrates.
 const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
-    ("crates/studio-app/ui/analyze.slint", "LineEdit", "#378"),
-    (
-        "crates/studio-app/ui/analyze-inspect.slint",
-        "LineEdit",
-        "#378",
-    ),
-    ("crates/studio-app/ui/entropy.slint", "LineEdit", "#378"),
-    ("crates/studio-app/ui/timeline.slint", "LineEdit", "#378"),
     ("crates/studio-app/ui/compare.slint", "CheckBox", "#379"),
     (
         "crates/studio-app/ui/compare-pictures.slint",

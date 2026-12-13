@@ -124,7 +124,13 @@ export component MotionDrawing inherits Rectangle {
 }
 
 export component BlockMotionPane inherits VerticalLayout {
-    callback followed();
+    in property <string> current-scope: "";
+    in property <bool> restore-pending: false;
+    in property <int> restore-index: -1;
+    in property <string> restore-scope: "";
+    in property <bool> restore-ring: false;
+    callback followed(int, string, bool);
+    callback consume-restore();
     spacing: Tokens.space-2;
 
     HorizontalLayout {
@@ -211,12 +217,33 @@ export component BlockMotionPane inherits VerticalLayout {
                     clicked => { BlockMotionView.preview-reference(predictor.position); }
                 }
                 ActionButton {
+                    property <bool> pending: root.restore-pending;
+                    property <string> scope-now: root.current-scope;
+                    function try-restore() {
+                        if root.restore-pending
+                            && root.restore-index == predictor.position
+                            && (root.restore-scope == "" || root.current-scope == root.restore-scope)
+                        {
+                            let show-ring = root.restore-ring;
+                            root.consume-restore();
+                            if show-ring {
+                                self.focus-visible();
+                            } else {
+                                self.focus();
+                            }
+                        }
+                    }
+                    init => { self.try-restore(); }
+                    changed pending => { self.try-restore(); }
+                    changed scope-now => { self.try-restore(); }
                     compact: true;
                     text: "Follow";
                     description: "Follow. " + predictor.label;
                     clicked => {
+                        let from-key = self.ring;
+                        let scope = root.current-scope;
                         BlockMotionView.follow-reference(predictor.position);
-                        root.followed();
+                        root.followed(predictor.position, scope, from-key);
                     }
                 }
             }
