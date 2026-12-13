@@ -110,9 +110,19 @@ component DecisionList inherits VerticalLayout {
     in property <int> total;
     // Rust shows as many rows: `SHOWN_ROWS` in render/decisions.rs.
     in property <int> shown-rows: 7;
+    in-out property <int> active-list: -1;
+    in-out property <bool> active-list-ring: false;
 
     public function focus-list() {
         records.focus();
+    }
+
+    public function focus-list-mode(with-ring: bool) {
+        if with-ring {
+            records.focus-visible();
+        } else {
+            records.focus();
+        }
     }
 
     spacing: Tokens.space-1;
@@ -136,6 +146,10 @@ component DecisionList inherits VerticalLayout {
         accessible-role: list;
         accessible-label: root.title;
         accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Command or Control C to copy the explanation of the selection.";
+        focused => {
+            root.active-list = root.which;
+            root.active-list-ring = self.ring;
+        }
         key-pressed(event) => {
             if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
                 root.copy();
@@ -148,6 +162,7 @@ component DecisionList inherits VerticalLayout {
                 return reject;
             }
             records.keyboard-used();
+            root.active-list-ring = true;
             EncoderDecisions.move(root.which, step);
             accept
         }
@@ -252,7 +267,21 @@ component Facts inherits VerticalLayout {
 component DecisionListsPane inherits VerticalLayout {
     in property <bool> compact;
     in property <int> focus-seq;
+    in-out property <int> active-list: -1;
+    in-out property <bool> active-list-ring: false;
     callback copy();
+
+    init => {
+        if EncoderDecisions.attached {
+            if root.active-list == 1 {
+                superblocks.focus-list-mode(root.active-list-ring);
+            } else if root.active-list == 2 {
+                events.focus-list-mode(root.active-list-ring);
+            } else if root.active-list == 0 {
+                codings.focus-list-mode(root.active-list-ring);
+            }
+        }
+    }
 
     changed focus-seq => {
         if EncoderDecisions.attached {
@@ -270,16 +299,20 @@ component DecisionListsPane inherits VerticalLayout {
         rows: EncoderDecisions.codings;
         total: EncoderDecisions.codings-total;
         shown-rows: 7;
+        active-list <=> root.active-list;
+        active-list-ring <=> root.active-list-ring;
         copy => { root.copy(); }
     }
 
-    DecisionList {
+    superblocks := DecisionList {
         which: 1;
         title: "SUPERBLOCK SEARCHES";
         range: EncoderDecisions.superblocks-range;
         rows: EncoderDecisions.superblocks;
         total: EncoderDecisions.superblocks-total;
         shown-rows: 7;
+        active-list <=> root.active-list;
+        active-list-ring <=> root.active-list-ring;
         copy => { root.copy(); }
     }
 
@@ -291,6 +324,7 @@ component DecisionListsPane inherits VerticalLayout {
             text: "Partition trials";
             checked <=> EncoderDecisions.partition-trials;
             enabled: EncoderDecisions.attached;
+            focused => { root.active-list = -1; root.active-list-ring = false; }
             toggled(checked) => {
                 EncoderDecisions.set-kind("partition_trials", checked);
             }
@@ -301,6 +335,7 @@ component DecisionListsPane inherits VerticalLayout {
             text: "Mode trials";
             checked <=> EncoderDecisions.mode-trials;
             enabled: EncoderDecisions.attached;
+            focused => { root.active-list = -1; root.active-list-ring = false; }
             toggled(checked) => {
                 EncoderDecisions.set-kind("mode_trials", checked);
             }
@@ -311,6 +346,7 @@ component DecisionListsPane inherits VerticalLayout {
             text: "Committed";
             checked <=> EncoderDecisions.committed;
             enabled: EncoderDecisions.attached;
+            focused => { root.active-list = -1; root.active-list-ring = false; }
             toggled(checked) => {
                 EncoderDecisions.set-kind("committed", checked);
             }
@@ -328,6 +364,7 @@ component DecisionListsPane inherits VerticalLayout {
                 text: "Partition trials";
                 checked <=> EncoderDecisions.partition-trials;
                 enabled: EncoderDecisions.attached;
+                focused => { root.active-list = -1; root.active-list-ring = false; }
                 toggled(checked) => {
                     EncoderDecisions.set-kind("partition_trials", checked);
                 }
@@ -338,6 +375,7 @@ component DecisionListsPane inherits VerticalLayout {
                 text: "Mode trials";
                 checked <=> EncoderDecisions.mode-trials;
                 enabled: EncoderDecisions.attached;
+                focused => { root.active-list = -1; root.active-list-ring = false; }
                 toggled(checked) => {
                     EncoderDecisions.set-kind("mode_trials", checked);
                 }
@@ -349,6 +387,7 @@ component DecisionListsPane inherits VerticalLayout {
             text: "Committed";
             checked <=> EncoderDecisions.committed;
             enabled: EncoderDecisions.attached;
+            focused => { root.active-list = -1; root.active-list-ring = false; }
             toggled(checked) => {
                 EncoderDecisions.set-kind("committed", checked);
             }
@@ -361,18 +400,21 @@ component DecisionListsPane inherits VerticalLayout {
         description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
         checked <=> EncoderDecisions.only-node;
         enabled: EncoderDecisions.can-filter-node;
+        focused => { root.active-list = -1; root.active-list-ring = false; }
         toggled(checked) => {
             EncoderDecisions.filter-node(checked);
         }
     }
 
-    DecisionList {
+    events := DecisionList {
         which: 2;
         title: "BLOCK EVENTS";
         range: EncoderDecisions.events-range;
         rows: EncoderDecisions.events;
         total: EncoderDecisions.events-total;
         shown-rows: 9;
+        active-list <=> root.active-list;
+        active-list-ring <=> root.active-list-ring;
         copy => { root.copy(); }
     }
 }
@@ -418,11 +460,17 @@ export component DecisionsPanel inherits Rectangle {
     private property <bool> compact: root.width < 680px;
     property <int> focus-codings-seq: 0;
     property <int> focus-close-seq: 0;
+    property <int> active-list: -1;
+    property <bool> active-list-ring: false;
 
     public function focus-start() {
         if EncoderDecisions.attached {
+            root.active-list = 0;
+            root.active-list-ring = false;
             root.focus-codings-seq += 1;
         } else {
+            root.active-list = -1;
+            root.active-list-ring = false;
             root.focus-close-seq += 1;
         }
     }
@@ -505,6 +553,8 @@ export component DecisionsPanel inherits Rectangle {
                         padding-right: Tokens.space-4;
                         compact: false;
                         focus-seq: root.focus-codings-seq;
+                        active-list <=> root.active-list;
+                        active-list-ring <=> root.active-list-ring;
                         copy => { root.copy(EncoderDecisions.explanation); }
                     }
                 }
@@ -542,6 +592,8 @@ export component DecisionsPanel inherits Rectangle {
                     DecisionListsPane {
                         compact: true;
                         focus-seq: root.focus-codings-seq;
+                        active-list <=> root.active-list;
+                        active-list-ring <=> root.active-list-ring;
                         copy => { root.copy(EncoderDecisions.explanation); }
                     }
 
@@ -563,6 +615,7 @@ export component DecisionsPanel inherits Rectangle {
                     text: "Show Bytes in Analyze";
                     description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
                     enabled: EncoderDecisions.can-show-bytes;
+                    focused => { root.active-list = -1; root.active-list-ring = false; }
                     clicked => {
                         EncoderDecisions.show-bytes();
                     }
@@ -573,6 +626,7 @@ export component DecisionsPanel inherits Rectangle {
                     accessible-label: "Bookmark Decision";
                     description: "Add the selected coding, superblock and event to the investigation";
                     enabled: EncoderDecisions.can-bookmark;
+                    focused => { root.active-list = -1; root.active-list-ring = false; }
                     clicked => {
                         EncoderDecisions.bookmark();
                     }
@@ -583,6 +637,7 @@ export component DecisionsPanel inherits Rectangle {
                     accessible-label: "Copy Decision Explanation";
                     description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Command or Control C in a list does the same.";
                     enabled: EncoderDecisions.explanation != "";
+                    focused => { root.active-list = -1; root.active-list-ring = false; }
                     clicked => {
                         root.copy(EncoderDecisions.explanation);
                     }
@@ -593,6 +648,7 @@ export component DecisionsPanel inherits Rectangle {
                     accessible-label: "Export Decision Explanation";
                     description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
                     enabled: EncoderDecisions.can-bookmark;
+                    focused => { root.active-list = -1; root.active-list-ring = false; }
                     clicked => {
                         EncoderDecisions.export();
                     }
@@ -606,6 +662,7 @@ export component DecisionsPanel inherits Rectangle {
                     property <int> focus-seq: root.focus-close-seq;
                     changed focus-seq => { self.focus-visible(); }
                     text: "Close";
+                    focused => { root.active-list = -1; root.active-list-ring = false; }
                     clicked => {
                         root.close();
                     }
@@ -625,6 +682,7 @@ export component DecisionsPanel inherits Rectangle {
                         accessible-label: "Show Bytes in Analyze";
                         description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
                         enabled: EncoderDecisions.can-show-bytes;
+                        focused => { root.active-list = -1; root.active-list-ring = false; }
                         clicked => {
                             EncoderDecisions.show-bytes();
                         }
@@ -636,6 +694,7 @@ export component DecisionsPanel inherits Rectangle {
                         accessible-label: "Bookmark Decision";
                         description: "Add the selected coding, superblock and event to the investigation";
                         enabled: EncoderDecisions.can-bookmark;
+                        focused => { root.active-list = -1; root.active-list-ring = false; }
                         clicked => {
                             EncoderDecisions.bookmark();
                         }
@@ -647,6 +706,7 @@ export component DecisionsPanel inherits Rectangle {
                         accessible-label: "Copy Decision Explanation";
                         description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Command or Control C in a list does the same.";
                         enabled: EncoderDecisions.explanation != "";
+                        focused => { root.active-list = -1; root.active-list-ring = false; }
                         clicked => {
                             root.copy(EncoderDecisions.explanation);
                         }
@@ -662,6 +722,7 @@ export component DecisionsPanel inherits Rectangle {
                         accessible-label: "Export Decision Explanation";
                         description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
                         enabled: EncoderDecisions.can-bookmark;
+                        focused => { root.active-list = -1; root.active-list-ring = false; }
                         clicked => {
                             EncoderDecisions.export();
                         }
@@ -676,6 +737,7 @@ export component DecisionsPanel inherits Rectangle {
                         changed focus-seq => { self.focus-visible(); }
                         compact: true;
                         text: "Close";
+                        focused => { root.active-list = -1; root.active-list-ring = false; }
                         clicked => {
                             root.close();
                         }

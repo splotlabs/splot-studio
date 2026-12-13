@@ -964,7 +964,13 @@ export component AppWindow inherits Window {
                 preset-edited(v) => { root.preset-edited(v); }
                 crf-edited(v) => { root.crf-edited(v); }
                 choose-destination-requested => { root.choose-destination-requested(); }
-                encode-requested => { root.encode-requested(); }
+                encode-requested => {
+                    root.encode-requested();
+                    if !root.sheet-open {
+                        root.sheet-invoked-from-cta = false;
+                        root.sheet-invoked-ring = false;
+                    }
+                }
                 cancel-requested => { root.cancel-requested(); }
                 reveal-requested => { root.reveal-requested(); }
                 reset-requested => { root.reset-requested(); }

@@ -1680,12 +1680,16 @@ fn modal_invokers_restore_focus_across_invocation_paths(
     window.set_can_encode(true);
 
     let encode_hits = Rc::new(Cell::new(0_usize));
+    let open_sheet = Rc::new(Cell::new(true));
     window.on_encode_requested({
         let weak = window.as_weak();
         let hits = encode_hits.clone();
+        let open_sheet = open_sheet.clone();
         move || {
             hits.set(hits.get() + 1);
-            if let Some(w) = weak.upgrade() {
+            if open_sheet.get()
+                && let Some(w) = weak.upgrade()
+            {
                 w.set_sheet_body("Video only confirmation.".into());
                 w.invoke_show_sheet();
             }
@@ -1728,11 +1732,45 @@ fn modal_invokers_restore_focus_across_invocation_paths(
     press(window, Key::Escape);
     assert!(!window.get_sheet_open());
 
+    assert_non_sheet_convert_clears_cta_invoker(
+        platform,
+        window,
+        &open_sheet,
+        &encode_hits,
+        convert_ring,
+    );
     assert_analyze_modal_invokers_restore_focus(platform, window, &mut state, now);
 
     // Restore Encode workspace for downstream checks.
     workspace(&mut state, Workspace::Encode);
     studio_app::render(window, &state, now);
+}
+
+fn assert_non_sheet_convert_clears_cta_invoker(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    open_sheet: &Cell<bool>,
+    encode_hits: &Cell<usize>,
+    convert_ring: (usize, usize, usize, usize),
+) {
+    // Starting a conversion without opening a confirmation sheet must clear the
+    // CTA invoker flag so a later automatic confirmation does not steal focus back.
+    open_sheet.set(false);
+    press(window, Key::Return);
+    assert!(!window.get_sheet_open());
+    assert_eq!(encode_hits.get(), 3);
+    press(window, Key::Tab);
+    let away_ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
+    assert_ne!(away_ring, Some(convert_ring));
+    window.invoke_show_sheet();
+    assert!(window.get_sheet_open());
+    press(window, Key::Escape);
+    assert!(!window.get_sheet_open());
+    assert_ne!(
+        try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING),
+        Some(convert_ring),
+        "automatic sheet after non-sheet Convert must not restore focus to stale Convert CTA"
+    );
 }
 
 fn assert_analyze_modal_invokers_restore_focus(
@@ -2281,10 +2319,12 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
     });
 
     clipboard.borrow_mut().clear();
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     decisions.set_shown(true);
-    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    let _ = pixels(platform, window);
 
-    // DS01-014: Cmd+C (Meta+C) on macOS copies the decision explanation from a focused list.
+    // Focus the wide coding list, verify Cmd+C copies, then resize across the
+    // compact threshold (< 680px) and verify Cmd+C still works without pressing Tab.
     for _ in 0..12 {
         chord(window, Key::Meta, "c");
         if *clipboard.borrow() == explanation {
@@ -2295,10 +2335,22 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
     assert_eq!(
         *clipboard.borrow(),
         explanation,
-        "DS01-014: Cmd+C (Meta+C) on DecisionList must copy decision explanation"
+        "DS01-014: Cmd+C (Meta+C) on wide DecisionList must copy decision explanation"
     );
 
-    // Also confirm Ctrl+C still copies cleanly.
+    clipboard.borrow_mut().clear();
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    chord(window, Key::Meta, "c");
+    assert_eq!(
+        *clipboard.borrow(),
+        explanation,
+        "DS01-007/014: resizing DecisionsPanel from wide to compact must keep coding list focus so Cmd+C works without Tab"
+    );
+
+    // Also confirm Ctrl+C still copies cleanly at compact size.
     clipboard.borrow_mut().clear();
     chord(window, Key::Control, "c");
     assert_eq!(

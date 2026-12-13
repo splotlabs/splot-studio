@@ -695,7 +695,7 @@ fn job_key(job: &Job<'_>) -> SharedString {
         Work::Export(file) => format!("export:{}", file.id).into(),
         Work::Compare(_) => "compare".into(),
         Work::Measure(_) => "measure".into(),
-        Work::Difference(name) => format!("difference:{name}").into(),
+        Work::Difference(_) => "difference".into(),
     }
 }
 
