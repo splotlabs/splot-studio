@@ -391,59 +391,8 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
-    coding_tools_accept_keyboard_cancellation(&platform);
     notice_window_accepts_escape_return_and_space();
     closing_studio_requests_event_loop_exit(&exit_requests);
-}
-
-fn coding_tools_accept_keyboard_cancellation(platform: &MinimalSoftwareWindow) {
-    use studio_app::analysis::{Input, StatisticsInput};
-
-    let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
-    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
-    window.show().unwrap_or_else(|e| unreachable!("{e}"));
-    let mut state = AppState::default();
-    workspace(&mut state, Workspace::Analyze);
-    studio_app::render(&window, &state, Instant::now());
-    let actions = Rc::new(RefCell::new(Vec::new()));
-    studio_app::bind_analysis(&window, {
-        let actions = actions.clone();
-        move |input| {
-            if let Input::Statistics(action) = input {
-                actions.borrow_mut().push(action);
-            }
-        }
-    });
-    let analysis = window.global::<studio_app::Analysis>();
-    analysis.set_state(studio_app::AnalysisState::Open);
-    analysis.set_task(2);
-    window
-        .global::<studio_app::TimelineUi>()
-        .set_available(true);
-    let ui = window.global::<studio_app::StatisticsUi>();
-    ui.set_shown(true);
-    ui.set_available(true);
-    ui.set_busy(true);
-    ui.set_can_cancel(true);
-    ui.set_first("0".into());
-    ui.set_status("Read 1 of 32 coded frames".into());
-    for _ in 0..40 {
-        press(&window, Key::Tab);
-        press(&window, Key::Return);
-        if actions.borrow().contains(&StatisticsInput::Cancel) {
-            break;
-        }
-    }
-    assert_eq!(
-        actions.borrow().as_slice(),
-        [StatisticsInput::Toggle, StatisticsInput::Cancel]
-    );
-    let frame = animate(platform, &window);
-    assert!(frame.contains(&RING) || frame.contains(&DARK_RING));
-    ui.set_can_cancel(false);
-    actions.borrow_mut().clear();
-    press(&window, Key::Return);
-    assert!(actions.borrow().is_empty());
 }
 
 fn notice_window_accepts_escape_return_and_space() {

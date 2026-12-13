@@ -130,7 +130,7 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
 }
 
 /// The CI gate. `fast` runs unit tests plus fast headless UI behavioral and
-/// visual regression tests (`gallery`, `sheet`, `shell`, `visual_regression`)
+/// visual regression tests (`coding_tools`, `gallery`, `sheet`, `shell`, `visual_regression`)
 /// while skipping the remaining integration, process and doc tests; it does not
 /// skip or soften any other step.
 fn ci(fast: bool) -> Result<(), String> {
@@ -166,6 +166,8 @@ fn ci(fast: bool) -> Result<(), String> {
             "--locked",
             "-p",
             "studio-app",
+            "--test",
+            "coding_tools",
             "--test",
             "gallery",
             "--test",
