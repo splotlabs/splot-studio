@@ -269,7 +269,7 @@ component DecisionListsPane inherits VerticalLayout {
         range: EncoderDecisions.codings-range;
         rows: EncoderDecisions.codings;
         total: EncoderDecisions.codings-total;
-        shown-rows: root.compact ? 4 : 7;
+        shown-rows: 7;
         copy => { root.copy(); }
     }
 
@@ -279,7 +279,7 @@ component DecisionListsPane inherits VerticalLayout {
         range: EncoderDecisions.superblocks-range;
         rows: EncoderDecisions.superblocks;
         total: EncoderDecisions.superblocks-total;
-        shown-rows: root.compact ? 4 : 7;
+        shown-rows: 7;
         copy => { root.copy(); }
     }
 
@@ -372,7 +372,7 @@ component DecisionListsPane inherits VerticalLayout {
         range: EncoderDecisions.events-range;
         rows: EncoderDecisions.events;
         total: EncoderDecisions.events-total;
-        shown-rows: root.compact ? 5 : 9;
+        shown-rows: 9;
         copy => { root.copy(); }
     }
 }

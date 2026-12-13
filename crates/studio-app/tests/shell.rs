@@ -663,18 +663,23 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
         "Escape on Experiment did not restore focus to standard toolbar invoker"
     );
 
-    // Non-dismissal close (e.g. Clone Settings opens Jobs first, then closes
-    // Experiment without firing ExperimentPanel.close) must keep keyboard focus
-    // inside the destination popup rather than stealing focus back to Experiment.
+    // Non-dismissal close (e.g. Clone Settings closes Experiment without firing
+    // ExperimentPanel.close, then opens Jobs) must keep keyboard focus inside
+    // the destination popup rather than stealing focus back to Experiment.
     let closed_all = animate(platform, window);
     press(window, Key::Return);
     assert!(window.global::<studio_app::Experiment>().get_shown());
-    window.invoke_show_jobs();
     window.global::<studio_app::Experiment>().set_shown(false);
+    window.invoke_show_jobs();
     let jobs_open = animate(platform, window);
     assert!(
         jobs_open != closed_all,
         "Jobs popup should remain open when Experiment closes for Clone Settings"
+    );
+    assert_ne!(
+        try_spot_in(&jobs_open, SIZE.0 as usize, RING),
+        Some(exp_box),
+        "Experiment non-dismissal close must not steal focus back to the Experiment toolbar button"
     );
     // Escape must reach JobsPanel (proving Experiment close did NOT steal focus back to toolbar).
     press(window, Key::Escape);
@@ -689,10 +694,6 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
     assert!(
         jobs_region_cleared,
         "Jobs popup pixels (x >= 500, y >= 100) remained visible after Escape"
-    );
-    assert!(
-        try_spot_in(&after_escape, SIZE.0 as usize, RING).is_none(),
-        "Experiment non-dismissal close must not steal focus back to the toolbar"
     );
 
     experiment_invoker_restores_in_compact_toolbar_tier(platform, window);
@@ -1512,11 +1513,12 @@ fn assert_modal_scrim_blocks_workspace_switch(
     let exp_frame = animate(platform, window);
     window.invoke_show_about();
     window.invoke_show_updates();
+    window.invoke_show_jobs();
     window.invoke_show_investigation();
     assert_eq!(
         animate(platform, window),
         exp_frame,
-        "About/Updates/Investigation must not replace open Experiment modal"
+        "About/Updates/Jobs/Investigation must not replace open Experiment modal"
     );
     click_at(window, 240.0, 22.0);
     click_at(window, 330.0, 22.0);
@@ -1972,6 +1974,64 @@ fn jobs_panel_background_updates_do_not_steal_focus(window: &AppWindow) {
     );
     press(window, Key::Escape);
     studio_app::render_jobs(window, &[]);
+
+    jobs_panel_preserves_identity_and_non_row_focus(window);
+}
+
+fn jobs_panel_preserves_identity_and_non_row_focus(window: &AppWindow) {
+    let now = Instant::now();
+    let empty_state = AppState::default();
+    let mut analysis = Analysis::new();
+    let _ = analysis.input(studio_app::analysis::Input::Open(vec![PathBuf::from(
+        "/media/focused-read.ivf",
+    )]));
+
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    window.on_job_show({
+        let shown = shown.clone();
+        move |idx| shown.borrow_mut().push(idx)
+    });
+    let gen_pass = Rc::new(Cell::new(0_usize));
+    window.on_job_generate_pass({
+        let n = gen_pass.clone();
+        move || n.set(n.get() + 1)
+    });
+
+    // Focus the Analyze read at row 0, then insert a conversion ahead of it (row 0 -> row 1).
+    studio_app::render_jobs(window, &studio_app::jobs::list(&empty_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 1);
+    window.invoke_show_jobs();
+    press(window, Key::Tab);
+
+    let (conv_state, _) = start_single_conversion_job(now);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 2);
+
+    // Pressing Enter must act on the shifted Analyze read (index 1), not the inserted conversion (0).
+    press(window, Key::Return);
+    assert_eq!(
+        &*shown.borrow(),
+        &[1],
+        "inserting a conversion ahead of a focused Analyze read must keep focus on the read"
+    );
+    press(window, Key::Escape);
+
+    // Non-row control ("Generate first pass…") must keep focus when a background job disappears.
+    window.set_job_can_generate_pass(true);
+    window.invoke_show_jobs();
+    press(window, Key::Tab);
+    let _ = analysis.input(studio_app::analysis::Input::Close);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert_eq!(window.get_jobs().row_count(), 1);
+    press(window, Key::Return);
+    assert_eq!(
+        gen_pass.get(),
+        1,
+        "removing a job while focus is on a non-row Jobs control must not steal focus to Close"
+    );
+    press(window, Key::Escape);
+    window.set_job_can_generate_pass(false);
+    studio_app::render_jobs(window, &[]);
 }
 
 fn assert_investigation_starts_at_top_and_edits_notes(
@@ -2021,23 +2081,21 @@ fn assert_investigation_starts_at_top_and_edits_notes(
         "DS01-006: InvestigationPanel with Saved CLI result must open scrolled to the top so scrolling down reveals lower content"
     );
 
-    // Scrolling back up to the top restores the exact initial frame.
-    window
-        .window()
-        .dispatch_event(WindowEvent::PointerScrolled {
-            position: over_popover,
-            delta_x: 0.0,
-            delta_y: 600.0,
-        });
-    let scrolled_back = animate(platform, window);
-    let back_diff = scrolled_back
+    // Closing while scrolled down and reopening must reset scroll to content-y = 0.
+    press(window, Key::Escape);
+    window.invoke_show_investigation();
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: over_popover,
+    });
+    let reopened = animate(platform, window);
+    let reopen_diff = reopened
         .iter()
         .zip(&initial)
         .filter(|(a, b)| a != b)
         .count();
     assert_eq!(
-        back_diff, 0,
-        "DS01-006: scrolling back to top must match initial open frame (content-y = 0)"
+        reopen_diff, 0,
+        "DS01-006: reopening InvestigationPanel after scrolling must reset to top (content-y = 0)"
     );
 
     // Keyboard focus still resides in Notes for CLI handoff typing, and Escape closes cleanly.

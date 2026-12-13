@@ -685,8 +685,23 @@ pub(crate) const fn tone(tone: ToneText) -> Tone {
     }
 }
 
-/// Pushes the Jobs entry and list. Rows that did not change are not
-/// touched, so a focused Cancel keeps its focus while counts move.
+fn job_key(job: &Job<'_>) -> SharedString {
+    use crate::jobs::Work;
+
+    match job.work {
+        Work::Convert(item) => format!("convert:{}", item.id()).into(),
+        Work::Inspect(_, doc) => format!("inspect:{}", doc.id()).into(),
+        Work::Validate(file) => format!("validate:{}", file.id).into(),
+        Work::Export(file) => format!("export:{}", file.id).into(),
+        Work::Compare(_) => "compare".into(),
+        Work::Measure(_) => "measure".into(),
+        Work::Difference(name) => format!("difference:{name}").into(),
+    }
+}
+
+/// Pushes the Jobs entry and list. Rows are reconciled by stable job identity
+/// so insertions, removals, and updates never rebind a focused row to a
+/// different job, and focus moves to Close only when the focused job disappears.
 ///
 /// Public so renderer snapshots and UI tests can show a state.
 pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
@@ -699,6 +714,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
             let line = present::jobs::line(job);
             let kind = line.kind;
             JobRow {
+                key: job_key(job),
                 accessible: format!("{kind} {}. {}. {}", line.name, line.state, line.detail).into(),
                 kind: kind.into(),
                 name: line.name.into(),
@@ -718,17 +734,25 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
             }
         })
         .collect();
+    let focused_key = window.get_focused_job_key();
+    let focused_removed = !focused_key.is_empty() && !rows.iter().any(|row| row.key == focused_key);
+    let new_len = rows.len();
     let shown = window.get_jobs();
     if let Some(vec) = shown.as_any().downcast_ref::<VecModel<JobRow>>() {
-        let new_len = rows.len();
-        let common = vec.row_count().min(new_len);
         for (index, row) in rows.into_iter().enumerate() {
-            if index < common {
+            let found = (index..vec.row_count()).find(|&at| {
+                vec.row_data(at)
+                    .is_some_and(|existing| existing.key == row.key)
+            });
+            if let Some(at) = found {
+                for _ in index..at {
+                    vec.remove(index);
+                }
                 if vec.row_data(index).as_ref() != Some(&row) {
                     vec.set_row_data(index, row);
                 }
             } else {
-                vec.push(row);
+                vec.insert(index, row);
             }
         }
         while vec.row_count() > new_len {
@@ -736,6 +760,10 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
         }
     } else {
         window.set_jobs(model(rows));
+    }
+    if focused_removed {
+        window.set_focused_job_key(SharedString::default());
+        window.set_jobs_rescue_focus_seq(window.get_jobs_rescue_focus_seq().wrapping_add(1));
     }
 }
 

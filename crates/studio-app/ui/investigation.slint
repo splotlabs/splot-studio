@@ -239,10 +239,13 @@ export component InvestigationPanel inherits Rectangle {
 
     public function focus-notes() {
         if Investigation.result-verdict != "" || Investigation.offline-status != "" {
+            root.pin-top-on-open = Investigation.notes != "";
             root.suppress-focus-scroll = true;
             notes.focus();
             root.suppress-focus-scroll = false;
+            viewport.content-y = 0px;
         } else {
+            root.pin-top-on-open = false;
             notes.focus();
         }
     }
