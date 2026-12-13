@@ -21,7 +21,10 @@ pub(super) fn fixture() -> Result<(OpeningDocument<'static>, Box<StatisticsQuery
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/inspect/fixtures/syn-output-ci-2frame-64x64.ivf"),
     );
-    let mut opened = Document::open_complete(&path, None, || false)?;
+    // The scheduler opens the resolved file and keeps the requested path for alias checks.
+    let file = source::resolve(&mut path.clone())
+        .ok_or_else(|| invalid("Cannot resolve the statistics fixture."))?;
+    let mut opened = Document::open_complete(&file, None, || false)?;
     let doc = opened.document_mut();
     let grain = GrainPolicy::Skip;
     let selection = LayerDecodeSelection::Default;
