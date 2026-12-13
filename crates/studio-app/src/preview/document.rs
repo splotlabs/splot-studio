@@ -203,6 +203,12 @@ impl Preview {
         self.dirty.view = true;
     }
 
+    /// Whether a foreground document picture or sample request is still in flight.
+    #[must_use]
+    pub fn waiting(&self) -> bool {
+        self.document_request_generation().is_some() || self.viewer.pending_sample().is_some()
+    }
+
     pub(super) fn document_decoding(&self) -> bool {
         self.viewer.pending_sample().is_some()
             || self.document_request_generation().is_some()

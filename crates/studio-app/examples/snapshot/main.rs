@@ -1036,7 +1036,7 @@ fn viewport_dimensions(name: &str, compact: bool, narrow: bool) -> (u32, u32) {
     if name == "already-open" {
         return (420, 220);
     }
-    if compact {
+    if compact || name == "analyze-compact" {
         return (460, 540);
     }
     if narrow {
@@ -1172,7 +1172,7 @@ fn render_headless_case(
             analyze.session.state().clone()
         };
         studio_app::render(&window, analyze.session.state(), now);
-        analyze.render_picture(&window, name)?;
+        analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
         studio_app::render_filmstrip(&window, analyze.session.preview());
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
@@ -1430,7 +1430,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
-    apply_viewport(&window, compact, narrow);
+    apply_viewport(&window, compact || name == "analyze-compact", narrow);
     let now = Instant::now();
     for arg in rest {
         match arg.as_str() {
@@ -1459,7 +1459,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             analyze.session.state().clone()
         };
         studio_app::render(&window, analyze.session.state(), now);
-        analyze.render_picture(&window, name)?;
+        analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
         studio_app::render_filmstrip(&window, analyze.session.preview());
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {

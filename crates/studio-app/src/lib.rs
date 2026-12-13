@@ -96,11 +96,11 @@ pub use render::{
 pub use ui::{
     AdvancedOptionRow, Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks,
     ByteRegion, CheckRow, CoefficientView, CompareArrangement, ComparePictures, CompareState,
-    Comparison, DecisionTraces, DecodeExport, EntropyView, ExportForm, ExportPurpose,
-    ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, JobAction,
-    JobRow, JobView, NavStep, Notice, NoticeWindow, Palette, Playback, QueueRow, References,
-    RowState, SourceView, StageInspector, StageState, StatisticsUi, TimelineUi, Tone, ViewMode,
-    WorkspaceView,
+    Comparison, DecisionTraces, DecodeExport, EntropyTableRow, EntropyView, EvidenceRow,
+    ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem,
+    FilmstripUi, JobAction, JobRow, JobView, NavStep, Notice, NoticeWindow, Palette, Playback,
+    Property, QueueRow, ReferenceLinkRow, References, RowState, SourceView, StageInspector,
+    StageState, StatisticsUi, TimelineUi, Tone, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, FirstDifference,
