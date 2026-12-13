@@ -1211,63 +1211,32 @@ fn render_headless_case(
     Ok(runtime.capture_rgb(&adapter, width, height)?)
 }
 
-fn publish_staged_file(src: &Path, dst: &Path) -> Result<(), String> {
-    if let Ok(meta) = std::fs::symlink_metadata(dst) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(format!(
-                "refusing to overwrite non-regular destination {}",
-                dst.display()
-            ));
-        }
-        #[cfg(windows)]
-        std::fs::remove_file(dst)
-            .map_err(|e| format!("cannot replace existing file {}: {e}", dst.display()))?;
-    }
-    std::fs::rename(src, dst)
-        .map_err(|e| format!("cannot publish {} to {}: {e}", src.display(), dst.display()))
-}
-
 fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     reject_baseline_dir(out_dir)?;
 
-    let out_exists = match std::fs::symlink_metadata(out_dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "refusing to write candidates through symlink {}",
-                    out_dir.display()
-                )
-                .into());
-            }
-            if !meta.is_dir() {
-                return Err(format!(
-                    "candidate output path {} exists and is not a directory",
-                    out_dir.display()
-                )
-                .into());
-            }
-            true
+    match std::fs::symlink_metadata(out_dir) {
+        Ok(_) => {
+            return Err(format!(
+                "refusing to overwrite existing candidate destination {}: pass a new directory path outside visual_baselines so publication is atomic",
+                out_dir.display()
+            )
+            .into());
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
             return Err(format!("cannot inspect {}: {err}", out_dir.display()).into());
         }
-    };
+    }
 
-    let staging_parent = if out_exists {
-        out_dir.to_path_buf()
-    } else {
-        let parent = match out_dir.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        std::fs::create_dir_all(&parent)?;
-        reject_baseline_dir(out_dir)?;
-        parent
+    let parent = match out_dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
     };
+    std::fs::create_dir_all(&parent)?;
+    reject_baseline_dir(out_dir)?;
 
     let mut staging = TempDirGuard::new(create_private_temp_dir_in(
-        &staging_parent,
+        &parent,
         ".splot-candidates-staging",
     )?);
 
@@ -1299,41 +1268,12 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         });
     }
 
-    let filenames: Vec<String> = entries.iter().map(|e| e.file.clone()).collect();
     write_manifest(staging.path(), entries)?;
 
-    // Re-check baseline guard right before publishing staged files.
+    // Re-check baseline guard right before atomic directory publication.
     reject_baseline_dir(out_dir)?;
-
-    if out_exists {
-        for name in filenames
-            .iter()
-            .chain(std::iter::once(&"manifest.json".to_owned()))
-        {
-            let dst = out_dir.join(name);
-            if let Ok(meta) = std::fs::symlink_metadata(&dst)
-                && (meta.file_type().is_symlink() || !meta.is_file())
-            {
-                return Err(format!(
-                    "refusing to overwrite non-regular or symlinked candidate path {}",
-                    dst.display()
-                )
-                .into());
-            }
-        }
-        for name in &filenames {
-            publish_staged_file(&staging.path().join(name), &out_dir.join(name))?;
-        }
-        // Publish manifest.json last so consumers never see a partial candidate set.
-        publish_staged_file(
-            &staging.path().join("manifest.json"),
-            &out_dir.join("manifest.json"),
-        )?;
-        // Drop removes the now-empty private staging directory.
-    } else {
-        std::fs::rename(staging.path(), out_dir)?;
-        let _ = staging.disarm();
-    }
+    std::fs::rename(staging.path(), out_dir)?;
+    let _ = staging.disarm();
     Ok(())
 }
 

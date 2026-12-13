@@ -31,8 +31,8 @@ mod png_codec;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder};
-use std::io::{ErrorKind, Read as _};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -247,41 +247,36 @@ fn snapshot_exe() -> Result<PathBuf, String> {
     Ok(snapshot)
 }
 
+fn create_log_file(path: &Path) -> Result<fs::File, String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("cannot create log file {}: {e}", path.display()))
+}
+
 fn run_generate_candidates(out_dir: &Path) -> Result<Output, String> {
     let exe = snapshot_exe()?;
+    let logs = TempDir::new("snapshot-logs")?;
+    let stdout_path = logs.path().join("stdout.log");
+    let stderr_path = logs.path().join("stderr.log");
+    let stdout_file = create_log_file(&stdout_path)?;
+    let stderr_file = create_log_file(&stderr_path)?;
+
     let mut child = Command::new(&exe)
         .arg("--generate-candidates")
         .arg(out_dir)
+        .env("SPLOT_VISUAL_TIMEOUT_SECS", "115")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("SLINT_BACKEND")
         .env_remove("SLINT_SCALE_FACTOR")
         .env_remove("SLINT_STYLE")
         .env_remove("SPLOT_VISUAL_ENV_PINNED")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout_file))
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .map_err(|e| format!("failed to spawn {}: {e}", exe.display()))?;
-
-    let mut stdout_pipe = child
-        .stdout
-        .take()
-        .ok_or_else(|| "child stdout was not piped".to_owned())?;
-    let mut stderr_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| "child stderr was not piped".to_owned())?;
-
-    let stdout_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
 
     let deadline = Instant::now() + CANDIDATE_TIMEOUT;
     let status = loop {
@@ -291,8 +286,8 @@ fn run_generate_candidates(out_dir: &Path) -> Result<Output, String> {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let stdout = stdout_thread.join().unwrap_or_default();
-                    let stderr = stderr_thread.join().unwrap_or_default();
+                    let stdout = fs::read(&stdout_path).unwrap_or_default();
+                    let stderr = fs::read(&stderr_path).unwrap_or_default();
                     return Err(format!(
                         "{} timed out after {}s\nstdout:\n{}\nstderr:\n{}",
                         exe.display(),
@@ -311,8 +306,8 @@ fn run_generate_candidates(out_dir: &Path) -> Result<Output, String> {
         }
     };
 
-    let stdout = stdout_thread.join().unwrap_or_default();
-    let stderr = stderr_thread.join().unwrap_or_default();
+    let stdout = fs::read(&stdout_path).unwrap_or_default();
+    let stderr = fs::read(&stderr_path).unwrap_or_default();
     Ok(Output {
         status,
         stdout,
@@ -463,7 +458,7 @@ fn validate_manifest_header(
     Ok(())
 }
 
-fn validate_manifest_and_files(
+fn validate_manifest_structure(
     dir: &Path,
     expected_target: Option<&str>,
 ) -> Result<Manifest, String> {
@@ -496,6 +491,16 @@ fn validate_manifest_and_files(
                 case.id, case.width, case.height
             ));
         }
+    }
+    Ok(manifest)
+}
+
+fn validate_manifest_and_files(
+    dir: &Path,
+    expected_target: Option<&str>,
+) -> Result<Manifest, String> {
+    let manifest = validate_manifest_structure(dir, expected_target)?;
+    for (case, &(_, expected_w, expected_h)) in manifest.cases.iter().zip(EXPECTED_CASES.iter()) {
         let png_path = dir.join(&case.file);
         let bytes = fs::read(&png_path)
             .map_err(|e| format!("missing baseline PNG {}: {e}", png_path.display()))?;
@@ -610,7 +615,9 @@ fn has_four_edge_focus_ring(image: &RgbImage, ring_rgb: [u8; 3]) -> bool {
                 v.x <= top.x0
                     && top.x0 - v.x <= MAX_CORNER_INSET
                     && v.y0 >= top.y
+                    && v.y0 - top.y <= MAX_CORNER_INSET
                     && v.y1 <= bottom.y
+                    && bottom.y - v.y1 <= MAX_CORNER_INSET
             }) else {
                 continue;
             };
@@ -618,7 +625,9 @@ fn has_four_edge_focus_ring(image: &RgbImage, ring_rgb: [u8; 3]) -> bool {
                 v.x >= top.x1
                     && v.x - top.x1 <= MAX_CORNER_INSET
                     && v.y0 >= top.y
+                    && v.y0 - top.y <= MAX_CORNER_INSET
                     && v.y1 <= bottom.y
+                    && bottom.y - v.y1 <= MAX_CORNER_INSET
             }) else {
                 continue;
             };
@@ -831,6 +840,7 @@ fn compare_single_case(
     expected_dir: &Path,
     actual_dir: &Path,
     artifact_dir: &Path,
+    manifest_case: Option<&ManifestCase>,
 ) -> Option<CaseFailure> {
     let filename = format!("{case_id}.png");
     let expected_path = expected_dir.join(&filename);
@@ -991,6 +1001,86 @@ fn compare_single_case(
     }
 
     if expected.data == actual.data {
+        if let Some(mc) = manifest_case {
+            match fs::read(&expected_path) {
+                Ok(expected_bytes) => {
+                    if expected_bytes.len() > MAX_GOLDEN_BYTES {
+                        record_copy(
+                            &expected_path,
+                            &case_artifact_dir.join("expected.png"),
+                            "expected.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        record_copy(
+                            &actual_path,
+                            &case_artifact_dir.join("actual.png"),
+                            "actual.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        return Some(CaseFailure {
+                            case_id: case_id.to_owned(),
+                            detail: format!(
+                                "baseline PNG {} is {} bytes, exceeding the {MAX_GOLDEN_BYTES}-byte budget",
+                                expected_path.display(),
+                                expected_bytes.len()
+                            ),
+                            artifact_subdir: case_artifact_dir,
+                            artifacts_written,
+                            artifact_errors,
+                        });
+                    }
+                    let actual_sha = sha256_hex(&expected_bytes);
+                    if actual_sha != mc.sha256 {
+                        record_copy(
+                            &expected_path,
+                            &case_artifact_dir.join("expected.png"),
+                            "expected.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        record_copy(
+                            &actual_path,
+                            &case_artifact_dir.join("actual.png"),
+                            "actual.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        return Some(CaseFailure {
+                            case_id: case_id.to_owned(),
+                            detail: format!(
+                                "baseline PNG {} SHA-256 {actual_sha} does not match manifest {}",
+                                expected_path.display(),
+                                mc.sha256
+                            ),
+                            artifact_subdir: case_artifact_dir,
+                            artifacts_written,
+                            artifact_errors,
+                        });
+                    }
+                }
+                Err(err) => {
+                    record_copy(
+                        &actual_path,
+                        &case_artifact_dir.join("actual.png"),
+                        "actual.png",
+                        &mut artifacts_written,
+                        &mut artifact_errors,
+                    );
+                    return Some(CaseFailure {
+                        case_id: case_id.to_owned(),
+                        detail: format!(
+                            "cannot hash baseline PNG {}: {err}",
+                            expected_path.display()
+                        ),
+                        artifact_subdir: case_artifact_dir,
+                        artifacts_written,
+                        artifact_errors,
+                    });
+                }
+            }
+        }
         return None;
     }
 
@@ -1065,10 +1155,21 @@ fn compare_suite(
     actual_dir: &Path,
     artifact_dir: &Path,
 ) -> Result<(), SuiteDiff> {
+    compare_suite_with_manifest(expected_dir, actual_dir, artifact_dir, None)
+}
+
+fn compare_suite_with_manifest(
+    expected_dir: &Path,
+    actual_dir: &Path,
+    artifact_dir: &Path,
+    manifest: Option<&Manifest>,
+) -> Result<(), SuiteDiff> {
     let failures: Vec<CaseFailure> = EXPECTED_CASES
         .iter()
-        .filter_map(|&(case_id, _, _)| {
-            compare_single_case(case_id, expected_dir, actual_dir, artifact_dir)
+        .enumerate()
+        .filter_map(|(idx, &(case_id, _, _))| {
+            let mc = manifest.and_then(|m| m.cases.get(idx));
+            compare_single_case(case_id, expected_dir, actual_dir, artifact_dir, mc)
         })
         .collect();
 
@@ -1271,44 +1372,7 @@ fn verify_focus_ring_and_update_modes(
     })
 }
 
-fn verify_comparator_failure_modes(candidate_dir: &Path) -> Result<(), String> {
-    // 1. Exact match against identical copy passes cleanly.
-    let expected_copy = TempDir::new("cmp-expected")?;
-    let artifacts_ok = TempDir::new("cmp-artifacts-ok")?;
-    copy_dir_files(candidate_dir, expected_copy.path())?;
-    compare_suite(expected_copy.path(), candidate_dir, artifacts_ok.path())
-        .map_err(|diff| format!("identical suite should pass, got:\n{}", diff.report))?;
-
-    // 2. Missing expected reference fails and names the missing case.
-    let missing_dir = TempDir::new("cmp-missing")?;
-    let missing_artifacts = TempDir::new("cmp-missing-art")?;
-    copy_dir_files(candidate_dir, missing_dir.path())?;
-    fs::remove_file(missing_dir.path().join("unsupported-dark.png"))
-        .map_err(|e| format!("cannot delete scratch ref: {e}"))?;
-    let Err(missing_diff) =
-        compare_suite(missing_dir.path(), candidate_dir, missing_artifacts.path())
-    else {
-        return Err("comparator failed to reject missing reference".into());
-    };
-    if !missing_diff
-        .failures
-        .iter()
-        .any(|f| f.case_id == "unsupported-dark" && f.detail.contains("missing expected baseline"))
-    {
-        return Err(format!(
-            "missing-ref failure did not name unsupported-dark:\n{}",
-            missing_diff.report
-        ));
-    }
-    if !missing_artifacts
-        .path()
-        .join("unsupported-dark")
-        .join("actual.png")
-        .is_file()
-    {
-        return Err("missing-ref failure did not write actual.png artifact".into());
-    }
-
+fn verify_wrong_size_and_manifest_modes(candidate_dir: &Path) -> Result<(), String> {
     // 3. Wrong-size reference fails with dimension mismatch.
     let wrong_size_dir = TempDir::new("cmp-wrong-size")?;
     let wrong_size_artifacts = TempDir::new("cmp-wrong-size-art")?;
@@ -1355,7 +1419,131 @@ fn verify_comparator_failure_modes(candidate_dir: &Path) -> Result<(), String> {
         return Err("wrong-size failure did not write summary.txt and report.json".into());
     }
 
+    // 3b. Manifest-backed comparison preserves mismatch artifacts on missing/wrong-size files.
+    let wrong_size_manifest = validate_manifest_structure(wrong_size_dir.path(), None)?;
+    let manifest_fail_artifacts = TempDir::new("cmp-manifest-fail-art")?;
+    let Err(manifest_size_diff) = compare_suite_with_manifest(
+        wrong_size_dir.path(),
+        candidate_dir,
+        manifest_fail_artifacts.path(),
+        Some(&wrong_size_manifest),
+    ) else {
+        return Err("manifest-backed comparator failed to reject wrong-size reference".into());
+    };
+    if !manifest_size_diff
+        .failures
+        .iter()
+        .any(|f| f.case_id == "confirm-dark" && f.detail.contains("dimension mismatch"))
+        || !manifest_fail_artifacts
+            .path()
+            .join("confirm-dark")
+            .join("diff.png")
+            .is_file()
+        || !manifest_fail_artifacts.path().join("report.json").is_file()
+    {
+        return Err(
+            "manifest-backed wrong-size failure did not write diff.png and report.json".into(),
+        );
+    }
+    Ok(())
+}
+
+fn verify_comparator_failure_modes(candidate_dir: &Path) -> Result<(), String> {
+    // 1. Exact match against identical copy passes cleanly.
+    let expected_copy = TempDir::new("cmp-expected")?;
+    let artifacts_ok = TempDir::new("cmp-artifacts-ok")?;
+    copy_dir_files(candidate_dir, expected_copy.path())?;
+    compare_suite(expected_copy.path(), candidate_dir, artifacts_ok.path())
+        .map_err(|diff| format!("identical suite should pass, got:\n{}", diff.report))?;
+
+    // 2. Missing expected reference fails and names the missing case.
+    let missing_dir = TempDir::new("cmp-missing")?;
+    let missing_artifacts = TempDir::new("cmp-missing-art")?;
+    copy_dir_files(candidate_dir, missing_dir.path())?;
+    fs::remove_file(missing_dir.path().join("unsupported-dark.png"))
+        .map_err(|e| format!("cannot delete scratch ref: {e}"))?;
+    let Err(missing_diff) =
+        compare_suite(missing_dir.path(), candidate_dir, missing_artifacts.path())
+    else {
+        return Err("comparator failed to reject missing reference".into());
+    };
+    if !missing_diff
+        .failures
+        .iter()
+        .any(|f| f.case_id == "unsupported-dark" && f.detail.contains("missing expected baseline"))
+    {
+        return Err(format!(
+            "missing-ref failure did not name unsupported-dark:\n{}",
+            missing_diff.report
+        ));
+    }
+    if !missing_artifacts
+        .path()
+        .join("unsupported-dark")
+        .join("actual.png")
+        .is_file()
+    {
+        return Err("missing-ref failure did not write actual.png artifact".into());
+    }
+
+    verify_wrong_size_and_manifest_modes(candidate_dir)?;
     verify_focus_ring_and_update_modes(expected_copy.path(), candidate_dir)
+}
+
+#[test]
+fn focus_ring_geometry_rejects_disconnected_and_solid_shapes() {
+    let ring = LIGHT_FOCUS_RING;
+    let bg = [0xFF, 0xFF, 0xFF];
+
+    let paint = |img: &mut RgbImage, x: u32, y: u32, color: [u8; 3]| {
+        let offset = (y as usize * img.width as usize + x as usize) * 3;
+        img.data[offset..offset + 3].copy_from_slice(&color);
+    };
+
+    // 1. Disconnected outline: top y=10, bottom y=50, short middle verticals y=25..=34 (gap=15? use y=27..=36 -> gap=17 > 16).
+    let mut disconnected =
+        RgbImage::new(100, 70, bg.repeat(100 * 70)).unwrap_or_else(|e| unreachable!("{e}"));
+    for x in 20..=70 {
+        paint(&mut disconnected, x, 10, ring);
+        paint(&mut disconnected, x, 50, ring);
+    }
+    for y in 27..=36 {
+        paint(&mut disconnected, 15, y, ring);
+        paint(&mut disconnected, 75, y, ring);
+    }
+    assert!(
+        !has_four_edge_focus_ring(&disconnected, ring),
+        "disconnected vertical marks far from horizontal edges must not pass as a focus ring"
+    );
+
+    // 2. Solid filled swatch rectangle must be rejected (hollow center required).
+    let mut solid =
+        RgbImage::new(100, 70, bg.repeat(100 * 70)).unwrap_or_else(|e| unreachable!("{e}"));
+    for y in 10..=50 {
+        for x in 15..=75 {
+            paint(&mut solid, x, y, ring);
+        }
+    }
+    assert!(
+        !has_four_edge_focus_ring(&solid, ring),
+        "solid filled rectangle must not pass as a hollow focus ring"
+    );
+
+    // 3. Valid rounded-corner hollow 4-edge focus ring (inset = 6 <= 16) must pass.
+    let mut valid =
+        RgbImage::new(100, 70, bg.repeat(100 * 70)).unwrap_or_else(|e| unreachable!("{e}"));
+    for x in 20..=70 {
+        paint(&mut valid, x, 10, ring);
+        paint(&mut valid, x, 50, ring);
+    }
+    for y in 16..=44 {
+        paint(&mut valid, 14, y, ring);
+        paint(&mut valid, 76, y, ring);
+    }
+    assert!(
+        has_four_edge_focus_ring(&valid, ring),
+        "connected rounded-corner 4-edge hollow ring must pass"
+    );
 }
 
 #[test]
@@ -1469,6 +1657,54 @@ fn candidate_generator_refuses_visual_baselines_path() {
     }
 }
 
+fn verify_active_baseline_if_configured(linux_baselines: &Path, candidates: &Path) {
+    let active_baseline_dir = std::env::var_os("SPLOT_STUDIO_VISUAL_BASELINE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                .then(|| linux_baselines.to_path_buf())
+        });
+
+    let Some(baseline_dir) = active_baseline_dir else {
+        return;
+    };
+
+    // Validate manifest header + host target upfront, while delegating per-file PNG
+    // checks to compare_suite_with_manifest so missing/wrong-size baselines still write
+    // all available mismatch artifacts and report.json.
+    let target = host_target();
+    let manifest = validate_manifest_structure(&baseline_dir, Some(&target)).unwrap_or_else(|e| {
+        unreachable!(
+            "active baseline directory {} failed manifest/target validation for host target {target}: {e}",
+            baseline_dir.display()
+        )
+    });
+
+    let artifact_parent = std::env::var_os("SPLOT_STUDIO_VISUAL_ARTIFACTS").map_or_else(
+        || {
+            workspace_root()
+                .join("target")
+                .join("visual-regression-failures")
+        },
+        PathBuf::from,
+    );
+    reject_artifact_dir_in_baselines(&artifact_parent).unwrap_or_else(|e| unreachable!("{e}"));
+
+    // Never remove_dir_all on SPLOT_STUDIO_VISUAL_ARTIFACTS; write mismatches into
+    // a fresh per-run subdirectory created only if a failure occurs.
+    let run_seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let run_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let artifact_dir =
+        artifact_parent.join(format!("run-{}-{run_seq}-{run_nanos}", std::process::id()));
+    if let Err(diff) =
+        compare_suite_with_manifest(&baseline_dir, candidates, &artifact_dir, Some(&manifest))
+    {
+        unreachable!("{}", diff.report);
+    }
+}
+
 #[test]
 fn visual_regression_determinism_baselines_and_golden_check() {
     let linux_baselines = committed_linux_baseline_dir();
@@ -1478,9 +1714,11 @@ fn visual_regression_determinism_baselines_and_golden_check() {
         .unwrap_or_else(|e| unreachable!("committed linux-x86_64 baseline integrity failed: {e}"));
 
     // Two clean independent subprocess runs must produce byte-identical PNGs.
-    let run_a = TempDir::new("run-a").unwrap_or_else(|e| unreachable!("{e}"));
-    let run_b = TempDir::new("run-b").unwrap_or_else(|e| unreachable!("{e}"));
-    for (label, dir) in [("run_a", run_a.path()), ("run_b", run_b.path())] {
+    let first_scratch = TempDir::new("run-a").unwrap_or_else(|e| unreachable!("{e}"));
+    let second_scratch = TempDir::new("run-b").unwrap_or_else(|e| unreachable!("{e}"));
+    let run_a = first_scratch.path().join("candidates");
+    let run_b = second_scratch.path().join("candidates");
+    for (label, dir) in [("run_a", run_a.as_path()), ("run_b", run_b.as_path())] {
         let out = run_generate_candidates(dir).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
             out.status.success(),
@@ -1491,15 +1729,28 @@ fn visual_regression_determinism_baselines_and_golden_check() {
         );
     }
 
-    let _ = validate_manifest_and_files(run_a.path(), None)
+    // Re-running into an already-populated destination must be refused atomically without mutating it.
+    let pre_run_a_hashes = directory_sha256_map(&run_a).unwrap_or_else(|e| unreachable!("{e}"));
+    let rerun_out = run_generate_candidates(&run_a).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        !rerun_out.status.success(),
+        "candidate generation must refuse overwriting an existing destination directory"
+    );
+    let post_run_a_hashes = directory_sha256_map(&run_a).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        pre_run_a_hashes, post_run_a_hashes,
+        "refused rerun must leave existing candidate set completely intact"
+    );
+
+    let _ = validate_manifest_and_files(&run_a, None)
         .unwrap_or_else(|e| unreachable!("run_a manifest invalid: {e}"));
-    let _ = validate_manifest_and_files(run_b.path(), None)
+    let _ = validate_manifest_and_files(&run_b, None)
         .unwrap_or_else(|e| unreachable!("run_b manifest invalid: {e}"));
 
     for &(case_id, width, height) in EXPECTED_CASES {
         let file = format!("{case_id}.png");
-        let path_a = run_a.path().join(&file);
-        let path_b = run_b.path().join(&file);
+        let path_a = run_a.join(&file);
+        let path_b = run_b.join(&file);
         let bytes_a = fs::read(&path_a).unwrap_or_else(|e| unreachable!("{e}"));
         let bytes_b = fs::read(&path_b).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(
@@ -1525,46 +1776,8 @@ fn visual_regression_determinism_baselines_and_golden_check() {
 
     // Canonical golden comparison runs before secondary assertions so any real
     // UI regression (including a removed focus ring) always writes actionable
-    // expected/actual/diff PNGs and summary.txt into SPLOT_STUDIO_VISUAL_ARTIFACTS.
-    let active_baseline_dir = std::env::var_os("SPLOT_STUDIO_VISUAL_BASELINE_DIR")
-        .map(PathBuf::from)
-        .or_else(|| {
-            cfg!(all(target_os = "linux", target_arch = "x86_64"))
-                .then_some(linux_baselines.clone())
-        });
-
-    if let Some(baseline_dir) = active_baseline_dir {
-        // Enforce same-target provenance even when SPLOT_STUDIO_VISUAL_BASELINE_DIR is set.
-        let target = host_target();
-        let _ = validate_manifest_and_files(&baseline_dir, Some(&target)).unwrap_or_else(|e| {
-            unreachable!(
-                "active baseline directory {} failed validation for host target {target}: {e}",
-                baseline_dir.display()
-            )
-        });
-
-        let artifact_parent = std::env::var_os("SPLOT_STUDIO_VISUAL_ARTIFACTS").map_or_else(
-            || {
-                workspace_root()
-                    .join("target")
-                    .join("visual-regression-failures")
-            },
-            PathBuf::from,
-        );
-        reject_artifact_dir_in_baselines(&artifact_parent).unwrap_or_else(|e| unreachable!("{e}"));
-
-        // Never remove_dir_all on SPLOT_STUDIO_VISUAL_ARTIFACTS; write mismatches into
-        // a fresh per-run subdirectory created only if a failure occurs.
-        let run_seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let run_nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let artifact_dir =
-            artifact_parent.join(format!("run-{}-{run_seq}-{run_nanos}", std::process::id()));
-        if let Err(diff) = compare_suite(&baseline_dir, run_a.path(), &artifact_dir) {
-            unreachable!("{}", diff.report);
-        }
-    }
+    // expected/actual/diff PNGs, summary.txt, and report.json into SPLOT_STUDIO_VISUAL_ARTIFACTS.
+    verify_active_baseline_if_configured(&linux_baselines, &run_a);
 
     // Confirm a true 4-edge hollow focus ring renders in both gallery and modal confirm surfaces.
     for (case_id, expected_color) in [
@@ -1573,8 +1786,8 @@ fn visual_regression_determinism_baselines_and_golden_check() {
         ("gallery-dark", DARK_FOCUS_RING),
         ("confirm-dark", DARK_FOCUS_RING),
     ] {
-        let img = read_png(&run_a.path().join(format!("{case_id}.png")))
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let img =
+            read_png(&run_a.join(format!("{case_id}.png"))).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
             has_four_edge_focus_ring(&img, expected_color),
             "expected visible 4-edge hollow focus ring {expected_color:?} in {case_id}.png"
@@ -1582,7 +1795,7 @@ fn visual_regression_determinism_baselines_and_golden_check() {
     }
 
     // Verify all 5 comparator / failure modes on isolated scratch directories.
-    verify_comparator_failure_modes(run_a.path())
+    verify_comparator_failure_modes(&run_a)
         .unwrap_or_else(|e| unreachable!("comparator self-check failed: {e}"));
 
     // Tests must never mutate committed golden baselines.

@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -46,6 +46,8 @@ pub const VIRTUAL_CLOCK_SETTLE_MS: u64 = 250;
 
 const ENV_PINNED_MARKER: &str = "SPLOT_VISUAL_ENV_PINNED";
 const ENV_FONT_OVERRIDE: &str = "SPLOT_STUDIO_VISUAL_FONT";
+const ENV_CHILD_TIMEOUT_SECS: &str = "SPLOT_VISUAL_TIMEOUT_SECS";
+const DEFAULT_CHILD_TIMEOUT_SECS: u64 = 115;
 const ANALYZE_BLOCKS_8BIT_FIXTURE: &str =
     "crates/studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf";
 
@@ -402,9 +404,37 @@ pub fn ensure_pinned_env_or_reexec() -> Result<PinnedEnv, String> {
     for key in AMBIENT_DESKTOP_VARS {
         cmd.env_remove(key);
     }
-    let status = cmd
-        .status()
+    let timeout_secs = std::env::var(ENV_CHILD_TIMEOUT_SECS)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&secs| secs > 0)
+        .unwrap_or(DEFAULT_CHILD_TIMEOUT_SECS);
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to re-exec snapshot with pinned environment: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "pinned snapshot child process timed out after {timeout_secs}s and was terminated"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "failed waiting for pinned snapshot child process: {err}"
+                ));
+            }
+        }
+    };
 
     Ok(PinnedEnv::ReexecExited(status))
 }
