@@ -3,6 +3,9 @@
 
 //! Exact native samples captured at decoder stage boundaries.
 
+mod tiles;
+pub use tiles::{StageRegion, StageStream, StageTile, TileError};
+
 use serde::{Deserialize, Serialize};
 
 use crate::preview::{SamplePlane, SampleRect};
