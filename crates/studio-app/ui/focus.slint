@@ -70,6 +70,7 @@ export component KeyboardFocus inherits FocusScope {
 // between the control's touch areas while `point` keeps `focus-on-click: true`
 // for AccessKit's `Action::Focus` (`FocusReason::PointerClick`).
 export component PressFocus inherits FocusScope {
+    in property <bool> tab-stop: true;
     out property <bool> ring: point.ring;
     // The control has the focus: `has-focus` of this scope stays false.
     out property <bool> focused: point.has-focus;
@@ -109,11 +110,18 @@ export component PressFocus inherits FocusScope {
         point.focus();
     }
 
+    // Focuses the whole control and shows its keyboard focus ring immediately.
+    public function focus-all-visible() {
+        self.pressed = false;
+        point.focus-visible();
+    }
+
     public function keyboard-used() {
         point.keyboard-used();
     }
 
     point := KeyboardFocus {
+        focus-on-tab-navigation: root.tab-stop;
         x: root.pressed ? root.press-x : 0;
         y: root.pressed ? root.press-y : 0;
         width: root.pressed ? 0 : root.width;

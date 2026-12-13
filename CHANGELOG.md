@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Repair the Encode → Advanced → Jobs journey without complicating the easy setup ([#377](https://github.com/splotlabs/splot-studio/pull/377)) ([#427](https://github.com/splotlabs/splot-studio/pull/427))
 - Repair workbench shell modal gating and unify transient surfaces ([#376](https://github.com/splotlabs/splot-studio/pull/376)) ([#426](https://github.com/splotlabs/splot-studio/pull/426))
 - Add deterministic headless visual regression harness and Linux baselines ([#420](https://github.com/splotlabs/splot-studio/pull/420))
 - Add off-system styling guard and keyboard/accessibility behavioral tests ([#394](https://github.com/splotlabs/splot-studio/pull/394))

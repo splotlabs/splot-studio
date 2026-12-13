@@ -6,8 +6,7 @@
 // every value and string, checks each edit and answers by setting the
 // properties back.
 
-import { CheckBox, LineEdit } from "std-widgets.slint";
-import { ActionButton, Caption, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, SectionTitle, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
 
@@ -74,13 +73,11 @@ component TraceInput inherits VerticalLayout {
         text: root.field.label;
     }
 
-    LineEdit {
+    TextField {
         enabled: root.editable;
-        min-height: Tokens.control-height;
-        font-size: Tokens.type-caption * 1rem;
         text <=> root.editor-text;
-        accessible-label: root.field.label;
-        accessible-description: root.field.help;
+        label: root.field.label;
+        description: root.field.help;
         accepted => {
             root.committed(root.editor-text);
         }
@@ -105,13 +102,13 @@ export component TraceSetup inherits VerticalLayout {
         text: "DECISION TRACE";
     }
 
-    CheckBox {
+    CheckField {
         text: "Capture encoder decisions";
-        accessible-description: "Record what the encoder search tried and selected for the frames that you select. The trace file is written next to the output file.";
+        description: "Record what the encoder search tried and selected for the frames that you select. The trace file is written next to the output file.";
         checked <=> DecisionTraces.enabled;
         enabled: !DecisionTraces.locked;
-        toggled => {
-            DecisionTraces.toggle(self.checked);
+        toggled(checked) => {
+            DecisionTraces.toggle(checked);
         }
     }
 
@@ -167,33 +164,36 @@ export component TraceSetup inherits VerticalLayout {
             }
         }
 
-        CheckBox {
+        CheckField {
+            compact: true;
             text: "Partition trials";
-            accessible-description: "Record each partition shape that the search of a block considered, with its cost and what the search did with it.";
+            description: "Record each partition shape that the search of a block considered, with its cost and what the search did with it.";
             checked <=> DecisionTraces.partition-trials;
             enabled: !DecisionTraces.locked;
-            toggled => {
-                DecisionTraces.set-kind("partition_trials", self.checked);
+            toggled(checked) => {
+                DecisionTraces.set-kind("partition_trials", checked);
             }
         }
 
-        CheckBox {
+        CheckField {
+            compact: true;
             text: "Mode trials";
-            accessible-description: "Record each rate-distortion trial of a prediction candidate, with its cost and what the search did with it.";
+            description: "Record each rate-distortion trial of a prediction candidate, with its cost and what the search did with it.";
             checked <=> DecisionTraces.mode-trials;
             enabled: !DecisionTraces.locked;
-            toggled => {
-                DecisionTraces.set-kind("mode_trials", self.checked);
+            toggled(checked) => {
+                DecisionTraces.set-kind("mode_trials", checked);
             }
         }
 
-        CheckBox {
+        CheckField {
+            compact: true;
             text: "Committed blocks";
-            accessible-description: "Record the partitions and blocks that the output codes.";
+            description: "Record the partitions and blocks that the output codes.";
             checked <=> DecisionTraces.committed-blocks;
             enabled: !DecisionTraces.locked;
-            toggled => {
-                DecisionTraces.set-kind("committed_blocks", self.checked);
+            toggled(checked) => {
+                DecisionTraces.set-kind("committed_blocks", checked);
             }
         }
 
@@ -203,11 +203,9 @@ export component TraceSetup inherits VerticalLayout {
         }
     }
 
-    if DecisionTraces.error != "": Caption {
+    if DecisionTraces.error != "": InlineNotice {
         text: DecisionTraces.error;
-        color: Tokens.error;
-        wrap: word-wrap;
-        accessible-role: text;
+        tone: Tone.error;
     }
 }
 
