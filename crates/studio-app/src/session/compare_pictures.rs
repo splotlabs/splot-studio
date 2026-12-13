@@ -74,7 +74,7 @@ impl Session {
         if !playing && (position != before || was_playing) {
             // A step or pause in the picture views selects the metric row of the pair.
             self.metrics.follow(position);
-            outcome.compare = self.metrics.take_dirty();
+            outcome.compare |= self.metrics.take_dirty();
         }
         outcome
     }
@@ -252,6 +252,7 @@ impl Session {
             }
         }
         Outcome {
+            compare: self.sync_semantic(),
             pictures: self.compare_pictures.take_dirty(),
             ..Outcome::nothing()
         }

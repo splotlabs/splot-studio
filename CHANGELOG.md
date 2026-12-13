@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-12
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-13
 
 ### Added
 
+- *(compare)* inspect and revisit AV2 header and region differences ([#414](https://github.com/splotlabs/splot-studio/pull/414))
 - *(compare)* match AV2 headers through verified output identities ([#412](https://github.com/splotlabs/splot-studio/pull/412))
 - *(investigation)* preview and reopen offline reports with optional crops ([#408](https://github.com/splotlabs/splot-studio/pull/408))
 - *(investigation)* render offline reports with verified evidence locators ([#407](https://github.com/splotlabs/splot-studio/pull/407))

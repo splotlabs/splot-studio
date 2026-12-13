@@ -34,6 +34,7 @@ use studio_domain::protocol::Event;
 
 mod operation;
 pub mod pictures;
+pub mod semantic;
 
 use operation::{Operation, Round, Rounds};
 pub use operation::{OperationKind, Running};
@@ -81,6 +82,8 @@ impl SavedComparison {
 /// Something the user did in the Compare workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
+    /// A semantic comparison on the current output row.
+    Semantic(semantic::Action),
     /// Compare with Source, on the shown converted file.
     PairResult,
     /// Choose File, for one side.

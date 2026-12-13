@@ -58,6 +58,7 @@ mod metrics;
 mod preflight;
 mod record;
 mod related;
+pub(crate) mod semantic;
 mod trace;
 
 pub use experiment::{Input as ExperimentInput, Plan as ExperimentPlan};
@@ -92,6 +93,8 @@ pub enum Route {
     Metrics(u64),
     /// The process that scans a comparison for its first difference.
     Difference(u64),
+    /// A semantic query on the selected comparison row.
+    Semantic(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
     /// The process that checks a decision trace, by spawn number.
@@ -289,6 +292,9 @@ pub struct Session {
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
     metrics_workers_started: u64,
+    semantic: semantic::Inspector,
+    semantic_worker: Option<(u64, Worker)>,
+    semantic_generation: u64,
     difference: difference::Difference,
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
@@ -400,6 +406,9 @@ impl Session {
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
+            semantic: semantic::Inspector::default(),
+            semantic_worker: None,
+            semantic_generation: 0,
             difference: difference::Difference::default(),
             difference_worker: None,
             difference_workers_started: 0,
@@ -1289,6 +1298,7 @@ impl Session {
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
+            Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
@@ -1817,6 +1827,7 @@ impl Session {
             || self.compare_worker.is_some()
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
+            || self.semantic_worker().is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -1855,6 +1866,7 @@ impl Session {
             self.trace_worker.as_mut(),
             self.batch_worker.as_mut(),
             self.metrics_worker.as_mut(),
+            self.semantic_worker.as_mut(),
         ]
         .into_iter()
         .flatten()
@@ -1927,6 +1939,7 @@ impl Session {
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
             self.metrics_worker.take().map(|(_, w)| w),
+            self.semantic_worker.take().map(|(_, w)| w),
             self.difference_worker.take().map(|(_, w)| w),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
