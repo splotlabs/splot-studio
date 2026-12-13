@@ -324,6 +324,7 @@ fn render_confirmation(window: &AppWindow, state: &AppState) {
             }
         }
         None if window.get_sheet_open() => window.invoke_close_sheet(),
+        None if !state.convert_waits() => window.invoke_clear_sheet_invoker(),
         None => {}
     }
 }
@@ -699,9 +700,24 @@ fn job_key(job: &Job<'_>) -> SharedString {
     }
 }
 
+fn focused_job_action_live(row: &JobRow, action: &str, actions_enabled: bool) -> bool {
+    match action {
+        "show" => row.can_show,
+        "cancel" => row.can_cancel,
+        "remove" => row.can_remove,
+        "export" => row.can_export,
+        "result" => row.can_open_result,
+        "clone" => row.can_clone_settings && actions_enabled,
+        "reencode" => row.can_reencode && actions_enabled,
+        "pass" => row.can_encode_with_pass && actions_enabled,
+        _ => true,
+    }
+}
+
 /// Pushes the Jobs entry and list. Rows are reconciled by stable job identity
 /// so insertions, removals, and updates never rebind a focused row to a
-/// different job, and focus moves to Close only when the focused job disappears.
+/// different job, and focus moves to Close only when the focused job or its
+/// focused action control disappears.
 ///
 /// Public so renderer snapshots and UI tests can show a state.
 pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
@@ -735,7 +751,13 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
         })
         .collect();
     let focused_key = window.get_focused_job_key();
-    let focused_removed = !focused_key.is_empty() && !rows.iter().any(|row| row.key == focused_key);
+    let focused_action = window.get_focused_job_action();
+    let actions_enabled = window.get_job_actions_enabled();
+    let focused_gone = !focused_key.is_empty()
+        && !rows.iter().any(|row| {
+            row.key == focused_key
+                && focused_job_action_live(row, focused_action.as_str(), actions_enabled)
+        });
     let new_len = rows.len();
     let shown = window.get_jobs();
     if let Some(vec) = shown.as_any().downcast_ref::<VecModel<JobRow>>() {
@@ -761,8 +783,9 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
     } else {
         window.set_jobs(model(rows));
     }
-    if focused_removed {
+    if focused_gone {
         window.set_focused_job_key(SharedString::default());
+        window.set_focused_job_action(SharedString::default());
         window.set_jobs_rescue_focus_seq(window.get_jobs_rescue_focus_seq().wrapping_add(1));
     }
 }

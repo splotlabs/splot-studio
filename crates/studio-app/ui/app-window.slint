@@ -167,6 +167,7 @@ export component AppWindow inherits Window {
     in property <string> jobs-description;
     in property <[JobRow]> jobs;
     in-out property <string> focused-job-key;
+    in-out property <string> focused-job-action;
     in-out property <int> jobs-rescue-focus-seq: 0;
     in property <bool> job-can-generate-pass;
     in property <bool> job-actions-enabled;
@@ -522,6 +523,11 @@ export component AppWindow inherits Window {
         root.sheet-dismissing = false;
         root.sheet-open = true;
         sheet.show();
+    }
+
+    public function clear-sheet-invoker() {
+        root.sheet-invoked-from-cta = false;
+        root.sheet-invoked-ring = false;
     }
 
     public function close-sheet() {
@@ -964,13 +970,7 @@ export component AppWindow inherits Window {
                 preset-edited(v) => { root.preset-edited(v); }
                 crf-edited(v) => { root.crf-edited(v); }
                 choose-destination-requested => { root.choose-destination-requested(); }
-                encode-requested => {
-                    root.encode-requested();
-                    if !root.sheet-open {
-                        root.sheet-invoked-from-cta = false;
-                        root.sheet-invoked-ring = false;
-                    }
-                }
+                encode-requested => { root.encode-requested(); }
                 cancel-requested => { root.cancel-requested(); }
                 reveal-requested => { root.reveal-requested(); }
                 reset-requested => { root.reset-requested(); }
@@ -1237,6 +1237,7 @@ export component AppWindow inherits Window {
         JobsPanel {
             jobs: root.jobs;
             focused-job-key <=> root.focused-job-key;
+            focused-job-action <=> root.focused-job-action;
             rescue-focus-seq: root.jobs-rescue-focus-seq;
             job-can-generate-pass: root.job-can-generate-pass;
             job-actions-enabled: root.job-actions-enabled;
@@ -1252,6 +1253,7 @@ export component AppWindow inherits Window {
             export-active: DecodeExport.active;
             close => {
                 root.focused-job-key = "";
+                root.focused-job-action = "";
                 jobs-popup.close();
                 root.restore-transient-invoker(TransientInvoker.jobs);
             }

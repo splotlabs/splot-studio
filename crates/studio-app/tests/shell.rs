@@ -382,7 +382,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     modal_mutual_exclusion_scrim_blocking_and_update_guard(&platform, &window);
     setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&window);
     modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
-    jobs_panel_background_updates_do_not_steal_focus(&window);
+    jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
     investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
     disabled_convert_cannot_invoke(&window);
@@ -1637,18 +1637,8 @@ fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(window: &AppWindow) 
     window.set_confirm_first(saved_confirm_first);
 }
 
-fn modal_invokers_restore_focus_across_invocation_paths(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-) {
-    window
-        .global::<studio_app::Palette>()
-        .set_color_scheme(slint::language::ColorScheme::Light);
-    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
-
-    // Path 1: Encode Convert CTA -> video-only sheet -> Escape restores focus to Convert.
+fn ready_encode_state(now: Instant, omissions: Omissions) -> AppState {
     let mut state = AppState::default();
-    let now = Instant::now();
     state.apply(
         Intent::EngineAnswered(Ok(Capabilities {
             encode_outputs: OutputKind::ALL.to_vec(),
@@ -1663,54 +1653,102 @@ fn modal_invokers_restore_focus_across_invocation_paths(
         })),
         now,
     );
-    let effects = state.apply(Intent::FilesOpened(vec![PathBuf::from("clip.y4m")]), now);
-    for effect in effects.effects {
-        if let Effect::Probe { request } = effect {
-            state.apply(
-                Intent::ProbeAnswered {
-                    id: request.id,
-                    result: Ok(facts()),
-                },
-                now,
-            );
-        }
+    let mut source_facts = facts();
+    source_facts.omissions = omissions;
+    let mut effects = state
+        .apply(
+            Intent::FilesOpened(vec![PathBuf::from("/media/clip.mp4")]),
+            now,
+        )
+        .effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(source_facts.clone()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
     }
-    studio_app::render(window, &state, now);
-    window.set_show_primary(true);
-    window.set_can_encode(true);
+    state
+}
 
-    let encode_hits = Rc::new(Cell::new(0_usize));
-    let open_sheet = Rc::new(Cell::new(true));
+fn wire_encode_sheet_callbacks(
+    window: &AppWindow,
+    state: &Rc<RefCell<AppState>>,
+    pending_check: &Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>>,
+    encode_hits: &Rc<Cell<usize>>,
+    now: Instant,
+) {
     window.on_encode_requested({
         let weak = window.as_weak();
         let hits = encode_hits.clone();
-        let open_sheet = open_sheet.clone();
+        let state = state.clone();
+        let pending_check = pending_check.clone();
         move || {
             hits.set(hits.get() + 1);
-            if open_sheet.get()
-                && let Some(w) = weak.upgrade()
-            {
-                w.set_sheet_body("Video only confirmation.".into());
-                w.invoke_show_sheet();
+            let mut s = state.borrow_mut();
+            for effect in s.apply(Intent::ConvertRequested, now).effects {
+                if let Effect::CheckDestinations { id, check } = effect {
+                    *pending_check.borrow_mut() = Some((id, check));
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                studio_app::render(&w, &s, now);
             }
         }
     });
     window.on_omissions_declined({
         let weak = window.as_weak();
+        let state = state.clone();
         move || {
+            let mut s = state.borrow_mut();
+            s.apply(Intent::OmissionsDeclined, now);
             if let Some(w) = weak.upgrade() {
-                w.invoke_close_sheet();
+                studio_app::render(&w, &s, now);
             }
         }
     });
+}
 
-    // Tab until Return opens the confirmation sheet via the Convert PrimaryButton.
+fn modal_invokers_restore_focus_across_invocation_paths(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+
+    // Path 1: Encode Convert CTA -> async destination check -> video-only sheet
+    // -> Escape restores focus + ring to Convert CTA.
+    let now = Instant::now();
+    let state = Rc::new(RefCell::new(ready_encode_state(
+        now,
+        Omissions {
+            audio: 1,
+            ..Omissions::default()
+        },
+    )));
+    studio_app::render(window, &state.borrow(), now);
+
+    let encode_hits = Rc::new(Cell::new(0_usize));
+    let pending_check: Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>> =
+        Rc::new(RefCell::new(None));
+    wire_encode_sheet_callbacks(window, &state, &pending_check, &encode_hits, now);
+
+    // Tab until Return invokes Encode Convert CTA (which enters async destination check).
     let mut convert_ring = None;
     for _ in 0..40 {
         press(window, Key::Tab);
         let ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
         press(window, Key::Return);
-        if window.get_sheet_open() {
+        if encode_hits.get() > 0 {
             convert_ring = ring;
             break;
         }
@@ -1718,47 +1756,86 @@ fn modal_invokers_restore_focus_across_invocation_paths(
     let convert_ring =
         convert_ring.unwrap_or_else(|| unreachable!("Tab+Return did not reach Encode Convert CTA"));
     assert_eq!(encode_hits.get(), 1);
+    assert!(
+        !window.get_sheet_open() && state.borrow().convert_waits(),
+        "Convert callback must return while awaiting async destination check"
+    );
+
+    // Complete the delayed destination check; the omissions sheet opens asynchronously.
+    let (id, check) = pending_check
+        .borrow_mut()
+        .take()
+        .unwrap_or_else(|| unreachable!("ConvertRequested must emit CheckDestinations"));
+    {
+        let mut s = state.borrow_mut();
+        s.apply(
+            Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            now,
+        );
+        studio_app::render(window, &s, now);
+    }
+    assert!(
+        window.get_sheet_open(),
+        "delayed destination check must open the omissions confirmation sheet"
+    );
     press(window, Key::Escape);
     assert!(!window.get_sheet_open());
     assert_eq!(
         spot(platform, window, RING),
         convert_ring,
-        "Escape from sheet must restore FocusRing directly to Encode Convert CTA"
+        "Escape from delayed async sheet must restore FocusRing directly to Encode Convert CTA"
     );
-    // Return again immediately re-invokes Convert, proving live keyboard focus landed there.
-    press(window, Key::Return);
-    assert!(window.get_sheet_open());
-    assert_eq!(encode_hits.get(), 2);
-    press(window, Key::Escape);
-    assert!(!window.get_sheet_open());
 
     assert_non_sheet_convert_clears_cta_invoker(
         platform,
         window,
-        &open_sheet,
+        &state,
+        &pending_check,
         &encode_hits,
         convert_ring,
+        now,
     );
-    assert_analyze_modal_invokers_restore_focus(platform, window, &mut state, now);
+    assert_analyze_modal_invokers_restore_focus(platform, window, &mut state.borrow_mut(), now);
 
-    // Restore Encode workspace for downstream checks.
-    workspace(&mut state, Workspace::Encode);
-    studio_app::render(window, &state, now);
+    // Restore idle Encode workspace for downstream checks (so no indeterminate
+    // running progress bar animation remains active).
+    *state.borrow_mut() = AppState::default();
+    workspace(&mut state.borrow_mut(), Workspace::Encode);
+    studio_app::render(window, &state.borrow(), now);
 }
 
 fn assert_non_sheet_convert_clears_cta_invoker(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
-    open_sheet: &Cell<bool>,
+    state: &Rc<RefCell<AppState>>,
+    pending_check: &Rc<RefCell<Option<(u64, studio_app::state::DestinationCheck)>>>,
     encode_hits: &Cell<usize>,
     convert_ring: (usize, usize, usize, usize),
+    now: Instant,
 ) {
-    // Starting a conversion without opening a confirmation sheet must clear the
-    // CTA invoker flag so a later automatic confirmation does not steal focus back.
-    open_sheet.set(false);
+    // Starting a conversion whose destination check resolves without opening a sheet
+    // must clear the CTA invoker so a later automatic confirmation does not steal focus back.
+    *state.borrow_mut() = ready_encode_state(now, Omissions::default());
+    studio_app::render(window, &state.borrow(), now);
+    let hits_before = encode_hits.get();
     press(window, Key::Return);
+    assert_eq!(encode_hits.get(), hits_before + 1);
     assert!(!window.get_sheet_open());
-    assert_eq!(encode_hits.get(), 3);
+    if let Some((id, check)) = pending_check.borrow_mut().take() {
+        let mut s = state.borrow_mut();
+        s.apply(
+            Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            now,
+        );
+        studio_app::render(window, &s, now);
+    }
+    assert!(!window.get_sheet_open() && !state.borrow().convert_waits());
     press(window, Key::Tab);
     let away_ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING);
     assert_ne!(away_ring, Some(convert_ring));
@@ -1956,7 +2033,10 @@ fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
     )
 }
 
-fn jobs_panel_background_updates_do_not_steal_focus(window: &AppWindow) {
+fn jobs_panel_background_updates_do_not_steal_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
     let now = Instant::now();
     let (mut state, job_id) = start_single_conversion_job(now);
     let mut analysis = Analysis::new();
@@ -2013,10 +2093,13 @@ fn jobs_panel_background_updates_do_not_steal_focus(window: &AppWindow) {
     press(window, Key::Escape);
     studio_app::render_jobs(window, &[]);
 
-    jobs_panel_preserves_identity_and_non_row_focus(window);
+    jobs_panel_preserves_identity_and_non_row_focus(platform, window);
 }
 
-fn jobs_panel_preserves_identity_and_non_row_focus(window: &AppWindow) {
+fn jobs_panel_preserves_identity_and_non_row_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
     let now = Instant::now();
     let empty_state = AppState::default();
     let mut analysis = Analysis::new();
@@ -2069,6 +2152,71 @@ fn jobs_panel_preserves_identity_and_non_row_focus(window: &AppWindow) {
     );
     press(window, Key::Escape);
     window.set_job_can_generate_pass(false);
+    studio_app::render_jobs(window, &[]);
+
+    jobs_panel_rescues_focus_when_focused_action_disappears(platform, window);
+}
+
+fn jobs_panel_rescues_focus_when_focused_action_disappears(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    let (mut conv_state, job_id) = start_single_conversion_job(now);
+    let analysis = Analysis::new();
+    let cancel_hits = Rc::new(Cell::new(0_usize));
+    let remove_hits = Rc::new(Cell::new(0_usize));
+    window.on_job_cancel({
+        let n = cancel_hits.clone();
+        move |_| n.set(n.get() + 1)
+    });
+    window.on_job_remove({
+        let n = remove_hits.clone();
+        move |_| n.set(n.get() + 1)
+    });
+
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    let closed_frame = pixels(platform, window);
+    window.invoke_show_jobs();
+    // Initial focus is Close -> Tab reaches Show -> Tab reaches Cancel.
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    assert_eq!(
+        window.get_focused_job_action().as_str(),
+        "cancel",
+        "second Tab in Jobs must focus the running conversion's Cancel action"
+    );
+
+    // Job finishes in place: row key stays stable, while Cancel disappears.
+    conv_state.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Cancelled),
+        },
+        now,
+    );
+    studio_app::render_jobs(window, &studio_app::jobs::list(&conv_state, &analysis));
+    assert!(
+        window.get_focused_job_key().is_empty() && window.get_focused_job_action().is_empty(),
+        "disappearing Cancel control must clear focused row tracking and rescue focus to Close"
+    );
+    let close_ring =
+        try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING).unwrap_or_else(|| {
+            unreachable!("rescued focus on Jobs Close must keep keyboard FocusRing visible")
+        });
+    assert!(
+        close_ring.1 > 64,
+        "rescued FocusRing must be inside the Jobs popup on Close, got {close_ring:?}"
+    );
+    // Return activates Close cleanly without triggering stale Cancel or newly added Remove.
+    press(window, Key::Return);
+    assert_eq!((cancel_hits.get(), remove_hits.get()), (0, 0));
+    let after_close = pixels(platform, window);
+    let body_start = 64 * SIZE.0 as usize;
+    assert!(
+        after_close[body_start..] == closed_frame[body_start..],
+        "Return on rescued Jobs Close button must dismiss the Jobs popup"
+    );
     studio_app::render_jobs(window, &[]);
 }
 
@@ -2381,11 +2529,91 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
     );
     drop(hits);
 
+    decisions_panel_resize_preserves_filter_and_close_focus(
+        platform,
+        window,
+        &decisions,
+        &footer_hits,
+        compact_w,
+        compact_h,
+    );
+
     decisions.set_attached(false);
     decisions.set_can_show_bytes(false);
     decisions.set_can_bookmark(false);
     decisions.set_can_open_in_analyze(false);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn decisions_panel_resize_preserves_filter_and_close_focus(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    decisions: &studio_app::EncoderDecisions<'_>,
+    footer_hits: &Rc<RefCell<Vec<&'static str>>>,
+    compact_w: u32,
+    compact_h: u32,
+) {
+    let kind_toggles = Rc::new(RefCell::new(Vec::<String>::new()));
+    decisions.on_set_kind({
+        let toggles = kind_toggles.clone();
+        move |kind, _| toggles.borrow_mut().push(kind.to_string())
+    });
+
+    // Wide layout: Tab from codings -> superblocks -> Partition trials filter, resize to
+    // compact, then press Space immediately without Tab to confirm filter focus survived.
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, " ");
+    assert!(
+        kind_toggles
+            .borrow()
+            .iter()
+            .any(|k| k == "partition_trials"),
+        "resizing DecisionsPanel from wide to compact must preserve filter CheckField focus, saw: {:?}",
+        kind_toggles.borrow()
+    );
+
+    // Wide layout: focus Close (Backtab from first focusable control codings), resize to
+    // compact, and verify Return activates Close immediately without Tab.
+    decisions.set_shown(false);
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    footer_hits.borrow_mut().clear();
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Backtab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, Key::Return);
+    assert!(
+        !decisions.get_shown() && footer_hits.borrow().contains(&"close"),
+        "resizing DecisionsPanel from wide to compact while Close is focused must preserve Return activation"
+    );
+
+    // Wide layout: focus Close again, resize to compact, and verify Escape dismisses the panel.
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    footer_hits.borrow_mut().clear();
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Backtab);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    let _ = pixels_sized(platform, window, compact_w, compact_h);
+    press(window, Key::Escape);
+    assert!(
+        !decisions.get_shown() && footer_hits.borrow().contains(&"close"),
+        "resizing DecisionsPanel from wide to compact while Close is focused must keep Escape dismissal working"
+    );
 }
 
 fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {
