@@ -99,7 +99,7 @@ pub use ui::{
     DecisionTraces, DecodeExport, EntropyView, ExportForm, ExportPurpose, ExportSourceRow, Fact,
     FilmstripCellState, FilmstripItem, FilmstripUi, JobAction, JobRow, JobView, NavStep, Notice,
     NoticeWindow, Palette, Playback, QueueRow, References, RowState, SourceView, StageInspector,
-    StageState, TimelineUi, Tone, ViewMode, WorkspaceView,
+    StageState, StatisticsUi, TimelineUi, Tone, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, FirstDifference,
@@ -916,6 +916,7 @@ pub fn bind_decisions(window: &AppWindow, send: impl Fn(decisions::Input) + Clon
 #[allow(clippy::too_many_lines)]
 pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone + 'static) {
     use analysis::{Input, Step};
+    render::statistics::bind(window, send.clone());
     render::timeline::bind(window, send.clone());
     render::blocks::bind(window, send.clone());
     render::block_motion::bind(window, send.clone());

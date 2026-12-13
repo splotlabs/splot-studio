@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! One statistics range and one verified page per timeline generation.
+
+use studio_domain::blocks::BlockTree;
+use studio_domain::job::WirePath;
+use studio_domain::preview::SamplePlane;
+use studio_domain::protocol::{Command, Event};
+use studio_domain::statistics::{
+    BlockFilter, BlockHit, CapturePolicy, HIT_PAGE_SIZE, HitPage, MAX_STATISTICS_FRAMES,
+    Statistics, StatisticsKey, StatisticsQuery,
+};
+use studio_domain::timeline::{TimelineTarget, TimelineView};
+
+use super::block_overlay::{Key, Mode, SavedBlock};
+use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail};
+
+/// Actions on the coding statistics of the shown timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatisticsInput {
+    /// Switch between coding tools and the file timeline.
+    Toggle,
+    /// Capture one range of coding decisions.
+    Read(CapturePolicy, BlockFilter),
+    /// Stop the active capture.
+    Cancel,
+    /// Select a zero-based retained match.
+    Select(u64),
+    /// Show the exact coded frame of the selected match.
+    Timeline,
+    /// Select the decoded block in the picture or symbol inspector.
+    Inspect(InspectDetail),
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct View {
+    pub(crate) visible: bool,
+    pub(crate) coded: u64,
+    pub(crate) key: Option<StatisticsKey>,
+    pub(crate) report: Option<Box<Statistics>>,
+    pub(crate) page: Option<Box<HitPage>>,
+    pub(crate) selected: u64,
+    pub(crate) notice: String,
+    pub(crate) pending: Option<u64>,
+    pub(crate) stopping: bool,
+    pub(crate) job: Option<u64>,
+}
+
+impl View {
+    pub(crate) fn hit(&self) -> Option<BlockHit> {
+        let page = self.page.as_ref()?;
+        page.hits
+            .get(usize::try_from(self.selected.checked_sub(page.first)?).ok()?)
+            .copied()
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.pending.is_some() && self.job == self.pending
+    }
+
+    pub(super) fn fail(&mut self, request: u64, message: String) {
+        if self.pending == Some(request) {
+            self.pending = None;
+            self.stopping = false;
+            self.notice = message;
+            self.report = None;
+            self.page = None;
+            self.job = None;
+        }
+    }
+}
+
+impl Analysis {
+    pub(super) fn statistics_input(
+        &mut self,
+        at: usize,
+        input: StatisticsInput,
+        out: &mut Vec<Effect>,
+    ) {
+        let doc = &mut self.documents[at];
+        let view = &mut doc.timeline.statistics;
+        match input {
+            StatisticsInput::Toggle => view.visible = !view.visible,
+            StatisticsInput::Cancel => self.stop_statistics(at, out),
+            _ if view.pending.is_some() => {}
+            StatisticsInput::Read(policy, filter) => {
+                let Some(key) = &mut view.key else { return };
+                if !policy.is_valid() || policy.first >= view.coded {
+                    view.notice =
+                        "Choose a coded frame in this stream and valid capture limits.".into();
+                    return;
+                }
+                key.policy = policy;
+                key.filter = Some(filter);
+                let key = key.clone();
+                let query = Box::new(StatisticsQuery {
+                    key: key.clone(),
+                    path: WirePath::from_path(doc.path()),
+                });
+                let document = doc.id;
+                let id = self.send(document, Asked::Statistics, out, |_| Command::Statistics {
+                    query,
+                });
+                let view = &mut self.documents[at].timeline.statistics;
+                *view = View {
+                    visible: true,
+                    coded: view.coded,
+                    key: Some(key),
+                    pending: Some(id),
+                    job: Some(id),
+                    notice: "Reading coding decisions…".into(),
+                    ..View::default()
+                };
+            }
+            StatisticsInput::Select(index) => self.select_hit(at, index, out),
+            StatisticsInput::Timeline | StatisticsInput::Inspect(_) => {
+                self.follow_hit(at, input, out);
+            }
+        }
+    }
+
+    fn stop_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        let view = &mut doc.timeline.statistics;
+        if let Some(job) = view.job
+            && view.running()
+            && !view.stopping
+        {
+            view.stopping = true;
+            view.notice = "Stopping capture…".into();
+            let id = doc.id;
+            self.send(id, Asked::Cancel, out, |document| {
+                Command::StatisticsCancel { document, job }
+            });
+        }
+    }
+
+    pub(super) fn discard_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
+        self.stop_statistics(at, out);
+        if let Some(request) = self.documents[at].timeline.statistics.pending {
+            self.stop_request(request);
+        }
+    }
+
+    pub(super) fn statistics_event(
+        &mut self,
+        at: usize,
+        id: u64,
+        event: Event,
+        out: &mut Vec<Effect>,
+    ) {
+        let view = &mut self.documents[at].timeline.statistics;
+        if view.pending != Some(id) {
+            return;
+        }
+        match event {
+            Event::StatisticsProgress {
+                frames,
+                selected,
+                pages,
+            } if view.running() => {
+                if !view.stopping {
+                    view.notice =
+                        format!("Read {frames} of {selected} coded frames · {pages} cost pages");
+                }
+            }
+            Event::StatisticsReady { report }
+                if view.running()
+                    && view.key.as_ref() == Some(&report.key)
+                    && report.coded == view.coded
+                    && report.bytes.reconciles()
+                    && report.bytes.timeline.file == report.key.digest.bytes =>
+            {
+                view.pending = None;
+                view.stopping = false;
+                view.notice.clear();
+                view.report = Some(report);
+                self.select_hit(at, 0, out);
+            }
+            Event::StatisticsPage { page }
+                if !view.running()
+                    && view
+                        .job
+                        .zip(view.report.as_deref())
+                        .is_some_and(|(job, report)| {
+                            page.matches(report, job, page_start(view.selected))
+                        }) =>
+            {
+                view.pending = None;
+                view.notice.clear();
+                view.page = Some(page);
+            }
+            _ => view.fail(
+                id,
+                "The statistics do not match this request. Run the capture again.".into(),
+            ),
+        }
+    }
+
+    fn select_hit(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        let view = &mut doc.timeline.statistics;
+        let Some(job) = view.job else { return };
+        if view
+            .report
+            .as_ref()
+            .and_then(|r| r.hits)
+            .is_none_or(|h| !h.indexed || index >= u64::from(h.retained))
+        {
+            return;
+        }
+        view.selected = index;
+        if view.hit().is_some() {
+            return;
+        }
+        view.page = None;
+        view.notice = "Reading matching blocks…".into();
+        let document = doc.id;
+        let request = self.send(document, Asked::Statistics, out, |document| {
+            Command::StatisticsPage {
+                document,
+                job,
+                first: page_start(index),
+                count: HIT_PAGE_SIZE,
+            }
+        });
+        self.documents[at].timeline.statistics.pending = Some(request);
+    }
+
+    fn follow_hit(&mut self, at: usize, input: StatisticsInput, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        let view = &doc.timeline.statistics;
+        let (Some(hit), Some(job), Some(key)) = (view.hit(), view.job, view.key.as_ref()) else {
+            return;
+        };
+        let selected = view.selected;
+        let first = key.policy.first;
+        let link = match input {
+            StatisticsInput::Inspect(
+                detail @ (InspectDetail::Summary | InspectDetail::Entropy),
+            ) => {
+                let Some(output) = hit.output else { return };
+                let rect = hit.id.coded;
+                Some((
+                    detail,
+                    SavedBlock {
+                        codec_revision: key.codec_revision.clone(),
+                        frame: hit.frame,
+                        output,
+                        layer: key.selection,
+                        key: Key::Coding(hit.id),
+                        point: (rect.x, rect.y),
+                        map: Mode::Tools,
+                        plane: Some(if hit.id.tree == BlockTree::Chroma {
+                            SamplePlane::U
+                        } else {
+                            SamplePlane::Y
+                        }),
+                    },
+                ))
+            }
+            StatisticsInput::Timeline => None,
+            _ => return,
+        };
+        doc.user_selected = true;
+        if doc.history.is_empty() {
+            doc.remember_selection();
+        }
+        if let Some(place) = doc.history.get_mut(doc.at) {
+            place.statistics = Some((job, selected));
+        }
+        doc.timeline.statistics.visible = false;
+        self.cancel_pending_selection(at);
+        if let Some((detail, block)) = link {
+            self.choose_inspect_detail(detail, out);
+            out.extend(self.go_to_block(&block));
+        } else {
+            self.timeline_input(
+                at,
+                &Input::TimelineRange {
+                    view: TimelineView::Coded,
+                    first,
+                    limit: u64::from(MAX_STATISTICS_FRAMES),
+                    buckets: MAX_STATISTICS_FRAMES,
+                },
+                out,
+            );
+            self.timeline_input(
+                at,
+                &Input::TimelineSelect(TimelineTarget::Coded { index: hit.ordinal }),
+                out,
+            );
+        }
+    }
+
+    pub(super) fn restore_statistics(
+        &mut self,
+        at: usize,
+        (job, index): (u64, u64),
+        out: &mut Vec<Effect>,
+    ) {
+        let view = &mut self.documents[at].timeline.statistics;
+        if view.job == Some(job) && view.report.is_some() && view.pending.is_none() {
+            view.visible = true;
+            self.choose_task(AnalyzeTask::Statistics, out);
+            self.select_hit(at, index, out);
+        }
+    }
+}
+
+fn page_start(index: u64) -> u64 {
+    index - index % u64::from(HIT_PAGE_SIZE)
+}

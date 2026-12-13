@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! c08-accounting and c08-query in the compiled Analyze workspace.
+
+use slint::language::ColorScheme;
+use slint::{ComponentHandle, Model, platform::Key};
+use studio_app::analysis::{Input, StatisticsInput};
+use studio_app::{EntropyView, StatisticsUi, TimelineUi};
+
+use super::{Rig, Scratch, overlays};
+
+const EIGHT: &[u8] =
+    include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-output-ci-2frame-64x64.ivf");
+const TEN: &[u8] = include_bytes!(
+    "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
+);
+
+fn open(rig: &mut Rig, scratch: &Scratch, name: &str, data: &[u8]) {
+    overlays::open(rig, scratch, name, data);
+    rig.session.analysis_input(Input::ChooseTask(2));
+    rig.idle("the verified timeline");
+    rig.window.global::<StatisticsUi>().invoke_toggle();
+    rig.idle("the coding tools");
+    assert!(rig.window.global::<StatisticsUi>().get_available());
+}
+
+pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
+    open(rig, scratch, "coding eight.ivf", EIGHT);
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 0, 1);
+    rig.idle("partial cost coverage");
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_costs()
+            .contains("Partial")
+    );
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 0, 2);
+    rig.idle("all eight-bit costs");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert!(
+        ui.get_bytes()
+            .contains("118 total = 56 wrapper + 6 length prefixes + 6 OBU headers + 50 payloads")
+    );
+    assert!(ui.get_costs().contains("37551477 microbits"));
+    assert_eq!(ui.get_hits().row_count(), 3);
+    ui.invoke_select_hit(2);
+    rig.idle("the third matched leaf");
+    let json: serde_json::Value =
+        serde_json::from_str(&rig.window.global::<StatisticsUi>().get_report())
+            .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(json["selected"], 2);
+    assert_eq!(json["page"]["hits"][2]["ordinal"], 1);
+    assert_eq!(json["statistics"]["bytes"]["timeline"]["file"], 118);
+    assert_eq!(
+        json["statistics"]["frames"][0]["cost"]["microbits"],
+        31_823_100
+    );
+    rig.window.global::<StatisticsUi>().invoke_timeline();
+    rig.idle("the exact graph bucket");
+    let timeline = rig.window.global::<TimelineUi>();
+    assert_eq!(timeline.get_selected_index(), "1");
+    assert!(timeline.get_summary().contains("File 118 bytes"));
+    assert!(
+        timeline
+            .get_bars()
+            .row_data(1)
+            .is_some_and(|b| b.selected && b.count == "1")
+    );
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the saved query selection");
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
+
+    check_symbols(rig, scratch);
+    repeated(rig, scratch);
+}
+
+fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
+    open(rig, scratch, "coding ten.ivf", TEN);
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 6, 2);
+    rig.idle("the adaptive MVD match");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert_eq!(ui.get_retained(), 1);
+    assert!(ui.get_usage().contains("adaptive MVD 1"));
+    assert!(ui.get_frame().contains("byte 207"));
+    assert!(ui.get_frame().contains("64×16 at 0, 0"));
+    assert!(ui.get_costs().contains("1555554343 microbits"));
+    rig.tab_to(Key::Return, |input| {
+        matches!(
+            input,
+            Input::Statistics(StatisticsInput::Inspect(
+                studio_app::analysis::InspectDetail::Entropy
+            ))
+        )
+    });
+    rig.snapshot(ColorScheme::Light, 1.0, "coding-light.ppm");
+    rig.snapshot(ColorScheme::Dark, 2.0, "coding-dark.ppm");
+    rig.settle("the matched output", |session| {
+        session
+            .preview()
+            .view()
+            .output
+            .is_some_and(|o| o.coded_offset == Some(207))
+            && !session.analysis().waiting()
+    });
+    let selected = rig.session.analysis().selected_block();
+    assert!(
+        selected.is_some_and(|(byte, id)| byte == 207 && id.coded.height == 16 && id.coded.y == 0),
+        "{selected:?}"
+    );
+    let entropy = rig.window.global::<EntropyView>();
+    assert!(entropy.get_can_read());
+    entropy.invoke_read();
+    rig.idle("symbols of the matched block");
+    assert!(rig.window.global::<EntropyView>().get_rows().row_count() > 0);
+    rig.session.analysis_input(Input::Back);
+    rig.idle("Back from the symbol inspector");
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_frame()
+            .contains("byte 207")
+    );
+}
+
+fn repeated(rig: &mut Rig, scratch: &Scratch) {
+    let mut bytes = TEN[..32].to_vec();
+    bytes[24..28].copy_from_slice(&128_u32.to_le_bytes());
+    bytes.extend_from_slice(&TEN[32..].repeat(64));
+    open(rig, scratch, "coding long.ivf", &bytes);
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 0, 0);
+    rig.idle("first bounded range");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert_eq!(ui.get_next(), "32");
+    assert_eq!(ui.get_retained(), 128);
+    assert_eq!(ui.get_hits().row_count(), 16);
+    assert!(ui.get_status().contains("Partial"));
+    assert!(ui.get_usage().contains("32–127 outside this capture"));
+    let mut times = Vec::new();
+    for index in [16, 32, 48, 64, 80, 96, 127] {
+        let start = std::time::Instant::now();
+        rig.window.global::<StatisticsUi>().invoke_select_hit(index);
+        rig.idle("next hit page");
+        let _ = rig.pixels();
+        times.push(start.elapsed());
+        assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), index);
+    }
+    eprintln!("Statistics page selection through software redraw {times:?}");
+    assert!(
+        rig.window
+            .global::<StatisticsUi>()
+            .get_frame()
+            .contains("Coded 31")
+    );
+    let ui = rig.window.global::<StatisticsUi>();
+    ui.invoke_read(ui.get_next(), 0, 2);
+    ui.invoke_cancel();
+    rig.idle("cancelled statistics");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert!(!ui.get_busy());
+    assert!(ui.get_status().contains("cancelled"), "{}", ui.get_status());
+    assert_eq!(ui.get_hits().row_count(), 0);
+    rig.session.analysis_input(Input::ChooseTask(0));
+}

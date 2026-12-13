@@ -54,6 +54,7 @@ struct ScanOutcome {
 /// The timeline state of one open source generation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Timeline {
+    pub(crate) statistics: super::statistics::View,
     scan: Option<u64>,
     decode_selection: Option<LayerDecodeSelection>,
     pub(super) collecting: bool,
@@ -281,6 +282,7 @@ impl Analysis {
 
     pub(super) fn invalidate_timeline_policy(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.clear_frame_evidence(at, out);
+        self.discard_statistics(at, out);
         let shown = self.documents[at].timeline.shown();
         self.timeline_input(at, &Input::TimelineCancel, out);
         self.cancel_timeline_location(at);
@@ -305,6 +307,7 @@ impl Analysis {
                 let document = doc.id;
                 let selection = doc.layer_decode_selection();
                 self.clear_frame_evidence(at, out);
+                self.discard_statistics(at, out);
                 self.documents[at].timeline = Timeline::default();
                 let id = self.send(
                     document,
@@ -499,13 +502,7 @@ impl Analysis {
                     && summary.selection == requested
                     && summary.schema == IDENTITY_SCHEMA =>
             {
-                self.finish_timeline_scan(
-                    at,
-                    summary.outputs,
-                    summary.completion,
-                    summary.matches_structure,
-                    out,
-                );
+                self.finish_timeline_scan(at, id, *summary, out);
             }
             (
                 Request::Range { scan, range },
@@ -593,17 +590,20 @@ impl Analysis {
     fn finish_timeline_scan(
         &mut self,
         at: usize,
-        outputs: u64,
-        completion: IdentityCompletion,
-        matches_structure: bool,
+        id: u64,
+        summary: studio_domain::identity::IdentitySummary,
         out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
+        let outputs = summary.outputs;
+        doc.timeline.statistics.coded = summary.coded;
+        doc.timeline.statistics.key =
+            studio_domain::statistics::StatisticsKey::from_scan(doc.id, id, &summary);
         doc.timeline.collecting = false;
         doc.timeline.cancelling = false;
         doc.timeline.outcome = Some(ScanOutcome {
-            completion,
-            matches_structure,
+            completion: summary.completion,
+            matches_structure: summary.matches_structure,
             outputs,
         });
         doc.timeline.refresh_after_finish = doc.timeline.reading.is_some();
@@ -696,7 +696,8 @@ impl Analysis {
             doc.timeline.notice = Some("The linked OBU offset differs from the index.".into());
             return;
         }
-        let changed = doc.timeline.selection != Some(selection)
+        let changed = doc.leaving_statistics()
+            || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset
             || doc
                 .selected

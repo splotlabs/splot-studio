@@ -537,3 +537,71 @@ fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestRes
     assert_eq!(reports.read_dir()?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("=hidden.ivf");
+    write_fixture(
+        &path,
+        include_bytes!("fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"),
+    )?;
+    let report = dir.path().join("observations.json");
+    let flags = [
+        "--statistics",
+        "--cost-pages",
+        "256",
+        "--filter",
+        r#"{"tool":"adaptive_mvd"}"#,
+        "--report",
+        report.to_str().ok_or("report path")?,
+    ];
+    let json = evidence(&run("analyze", &path, &flags)?, "statistics", 0, "complete")?;
+    let saved = fs::read(&report)?;
+    assert_eq!(json, serde_json::from_slice::<Value>(&saved)?);
+    assert!(!json.to_string().contains("hidden.ivf"));
+    let data = &json["result"];
+    let stats = &data["statistics"];
+    assert_eq!(stats["bytes"]["timeline"]["file"], 298);
+    assert_eq!(stats["bytes"]["payloads"], 232);
+    assert_eq!(stats["frames"][1]["cost"]["microbits"], 656_608_337);
+    assert_eq!(stats["hits"]["matched"], 1);
+    assert_eq!(data["page"]["hits"][0]["frame"]["coded_offset"], 207);
+    exit(&run("analyze", &path, &flags)?, 1);
+    assert_eq!(fs::read(&report)?, saved);
+
+    let partial = evidence(
+        &run("analyze", &path, &["--statistics", "--cost-pages", "1"])?,
+        "statistics",
+        4,
+        "partial",
+    )?;
+    assert_eq!(partial["result"]["cost_coverage"], "partial");
+    let plain = evidence(
+        &run(
+            "analyze",
+            &path,
+            &["--statistics", "--first", "1", "--hit", "1"],
+        )?,
+        "statistics",
+        0,
+        "complete",
+    )?;
+    assert_eq!(plain["result"]["cost_coverage"], "not_requested");
+    assert_eq!(plain["result"]["selected"], 1);
+    assert_eq!(
+        plain["result"]["statistics"]["frames"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    for args in [
+        &["--first", "1"][..],
+        &["--statistics", "--filter", "{}", "--filter", "{}"],
+        &["--statistics", "--filter", r#"{"unknown":0}"#],
+        &["--statistics", "--cost-pages", "257"],
+    ] {
+        exit(&run("analyze", &path, args)?, 2);
+    }
+    Ok(())
+}

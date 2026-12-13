@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use slint::ComponentHandle;
 
 use crate::journal::Staging;
-use crate::ui::{AppWindow, CoefficientView, TimelineUi};
+use crate::ui::{AppWindow, CoefficientView, StatisticsUi, TimelineUi};
 
 pub(super) struct ReportWriters {
     tasks: RefCell<Vec<JoinHandle<()>>>,
@@ -35,6 +35,32 @@ impl ReportWriters {
 }
 
 pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
+    let weak = window.as_weak();
+    let coding_writers = Rc::downgrade(writers);
+    window.global::<StatisticsUi>().on_save(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let view = window.global::<StatisticsUi>();
+        let snapshot = view.get_report().to_string();
+        if window.get_update_transition() || snapshot.is_empty() || view.get_exporting() {
+            return;
+        }
+        view.set_exporting(true);
+        view.set_export_status("".into());
+        save_report(
+            &window,
+            coding_writers.clone(),
+            snapshot,
+            "Save Coding Statistics",
+            "coding-statistics.json",
+            ("JSON report", "json"),
+            |window, status| {
+                let view = window.global::<StatisticsUi>();
+                view.set_exporting(false);
+                view.set_export_status(status);
+            },
+        );
+    });
+
     let timeline_writers = Rc::downgrade(writers);
     let weak = window.as_weak();
     window.global::<TimelineUi>().on_save_statistics(move || {

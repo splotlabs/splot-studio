@@ -220,6 +220,7 @@ pub(super) struct Place {
     pub(super) evidence_tab: i32,
     pub(super) bytes_shown: bool,
     pub(super) timeline: Option<(u64, TimelineSelection)>,
+    pub(super) statistics: Option<(u64, u64)>,
     pub(super) reference: Option<super::references::History>,
     pub(super) block: Option<super::block_overlay::History>,
     pub(super) view: Option<crate::preview::HistoryView>,
@@ -418,6 +419,12 @@ impl Document {
         }
     }
 
+    pub(super) fn leaving_statistics(&self) -> bool {
+        self.history
+            .get(self.at)
+            .is_some_and(|place| place.statistics.is_some())
+    }
+
     pub(super) fn remember_selection(&mut self) {
         self.history.truncate(self.at.saturating_add(1));
         self.history.push(Place {
@@ -431,6 +438,7 @@ impl Document {
             evidence_tab: self.evidence.tab,
             bytes_shown: self.bytes.shown,
             timeline: self.timeline.history(),
+            statistics: None,
             reference: None,
             block: None,
             view: None,

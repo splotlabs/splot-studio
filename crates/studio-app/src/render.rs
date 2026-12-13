@@ -22,6 +22,7 @@ mod metrics;
 mod references;
 pub(crate) mod semantic;
 pub(crate) mod stages;
+pub(crate) mod statistics;
 pub(crate) mod timeline;
 mod trace;
 

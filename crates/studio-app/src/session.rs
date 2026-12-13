@@ -949,36 +949,48 @@ impl Session {
             }
             return outcome;
         }
-        if matches!(
+        let follows_hit = matches!(
             input,
-            analysis::Input::TimelineSelect(_) | analysis::Input::TimelineStep(_)
-        ) {
+            analysis::Input::Statistics(
+                analysis::StatisticsInput::Timeline | analysis::StatisticsInput::Inspect(_)
+            )
+        );
+        if follows_hit
+            || matches!(
+                input,
+                analysis::Input::TimelineSelect(_) | analysis::Input::TimelineStep(_)
+            )
+        {
             let pause = self.preview.pause_document();
             self.send_preview(pause);
         }
-        if matches!(
-            input,
-            analysis::Input::FollowReference(_)
-                | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
-                | analysis::Input::TimelineSelect(_)
-                | analysis::Input::Back
-                | analysis::Input::Forward
-        ) {
+        if follows_hit
+            || matches!(
+                input,
+                analysis::Input::FollowReference(_)
+                    | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
+                    | analysis::Input::TimelineSelect(_)
+                    | analysis::Input::Back
+                    | analysis::Input::Forward
+            )
+        {
             let view = self
                 .analysis
                 .shown()
                 .and_then(|document| self.preview.history_view(document.id()));
             self.analysis.save_reference_view(view);
         }
-        if matches!(
-            input,
-            analysis::Input::TimelineSelect(_)
-                | analysis::Input::TimelineStep(_)
-                | analysis::Input::TimelineCancel
-                | analysis::Input::Back
-                | analysis::Input::Forward
-                | analysis::Input::Show(_)
-        ) {
+        if follows_hit
+            || matches!(
+                input,
+                analysis::Input::TimelineSelect(_)
+                    | analysis::Input::TimelineStep(_)
+                    | analysis::Input::TimelineCancel
+                    | analysis::Input::Back
+                    | analysis::Input::Forward
+                    | analysis::Input::Show(_)
+            )
+        {
             self.mismatch_navigated();
         }
         let effects = self.analysis.input(input);

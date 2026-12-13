@@ -68,6 +68,8 @@ pub use stages::StageInput;
 mod bytes;
 mod coefficients;
 mod document;
+pub(crate) mod statistics;
+pub use statistics::StatisticsInput;
 mod timeline_links;
 mod workbench;
 
@@ -271,6 +273,8 @@ pub enum Input {
     Validate,
     /// Stop validation of the current source.
     CancelValidation,
+    /// Query the coding decisions of the current timeline.
+    Statistics(StatisticsInput),
     /// Show or hide the timeline panel and its table.
     TimelineLayout(Layout),
     /// Build decoded timeline facts for the shown document.
@@ -326,6 +330,7 @@ enum Asked {
     VerifySource,
     Evidence(EvidenceRequest),
     Timeline(TimelineRequest),
+    Statistics,
     Layers(layers::Request),
     CancelLayers,
     References(studio_domain::references::ReferenceQuery),
@@ -837,6 +842,7 @@ impl Analysis {
                 bytes.shown = !bytes.shown;
                 self.fetch_bytes(at, out);
             }
+            Input::Statistics(action) => self.statistics_input(at, action, out),
             Input::Back => self.travel(at, false, out),
             Input::Forward => self.travel(at, true, out),
             Input::GoTo(text) => self.go_to(at, &text, out),
@@ -1356,6 +1362,9 @@ impl Analysis {
     /// document when it finds that its source changed, also for a stopped
     /// request, so that answer still fails the document as changed.
     fn stopped_reply(&mut self, request_id: u64, event: &Event) {
+        if matches!(event, Event::StatisticsProgress { .. }) {
+            return;
+        }
         let Some(document) = self.stopped.remove(&request_id) else {
             return;
         };
@@ -1387,7 +1396,11 @@ impl Analysis {
         if reply_document(&event).is_some_and(|d| d != document) {
             return out;
         }
-        if !matches!(event, Event::AnalysisOpenProgress { .. }) {
+        if !matches!(
+            (asked, &event),
+            (Asked::Open, Event::AnalysisOpenProgress { .. })
+                | (Asked::Statistics, Event::StatisticsProgress { .. })
+        ) {
             self.pending.remove(&request_id);
         }
         let Some(at) = self.index_of(document) else {
@@ -1502,6 +1515,7 @@ impl Analysis {
                 self.failed(at, request_id, asked, None, message, out);
                 self.retry_timeline_after_failure(at, asked, out);
             }
+            (Asked::Statistics, event) => self.statistics_event(at, request_id, event, out),
             (Asked::Timeline(request), event) => {
                 self.timeline_event(at, request_id, request, event, out);
             }
@@ -1804,53 +1818,29 @@ impl Analysis {
                     self.maybe_sync_deferred_selection(at, out);
                 }
             }
-            Asked::Evidence(request) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    doc.evidence.fail(request_id, request, message);
-                }
+            Asked::Evidence(_)
+            | Asked::Statistics
+            | Asked::Timeline(_)
+            | Asked::Layers(_)
+            | Asked::References(_)
+            | Asked::Blocks(_)
+            | Asked::ReferencePreview(_)
+                if fatal =>
+            {
+                fail_or_notice(doc, code, &message);
             }
-            Asked::Timeline(request) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    doc.timeline.fail(request_id, request, message);
-                }
-            }
-            Asked::Layers(request) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    doc.layers.fail(request_id, request, message);
-                }
-            }
-            Asked::References(_) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    doc.references.fail(request_id, code, &message);
-                }
-            }
-            Asked::Blocks(query) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    doc.fail_block_query(request_id, query, code, &message);
-                }
-            }
+            Asked::Evidence(request) => doc.evidence.fail(request_id, request, message),
+            Asked::Statistics => doc.timeline.statistics.fail(request_id, message),
+            Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),
+            Asked::Layers(request) => doc.layers.fail(request_id, request, message),
+            Asked::References(_) => doc.references.fail(request_id, code, &message),
+            Asked::Blocks(query) => doc.fail_block_query(request_id, query, code, &message),
+            Asked::ReferencePreview(_) => self.fail_reference_preview(at, request_id, message),
             Asked::Overlay(_) => {
                 if fatal {
                     fail_or_notice(doc, code, &message);
                 }
                 self.fail_overlay(request_id, code, &message, out);
-            }
-            Asked::ReferencePreview(_) => {
-                if fatal {
-                    fail_or_notice(doc, code, &message);
-                } else {
-                    self.fail_reference_preview(at, request_id, message);
-                }
             }
             Asked::VerifySource
             | Asked::Cancel
@@ -1962,10 +1952,11 @@ impl Analysis {
         doc.locating = None;
         doc.evidence.selected = None;
         doc.timeline.clear_selection();
-        if doc
-            .selected
-            .as_ref()
-            .is_some_and(|s| s.row.index == row.index)
+        if !doc.leaving_statistics()
+            && doc
+                .selected
+                .as_ref()
+                .is_some_and(|s| s.row.index == row.index)
         {
             if let Some(selected) = &mut doc.selected
                 && position != Position::Unknown
@@ -2078,6 +2069,9 @@ impl Analysis {
             self.reference_view = Some((doc.id, view));
         }
         doc.evidence.reveal_selection();
+        if let Some(selection) = place.statistics {
+            self.restore_statistics(at, selection, out);
+        }
         if let Some(filter) = filter {
             self.refilter(at, filter, out);
         } else {

@@ -7,6 +7,7 @@
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
 import { FirstDifference } from "difference.slint";
+import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
@@ -1594,6 +1595,12 @@ export component AnalyzeView inherits VerticalLayout {
 
             ActionButton {
                 compact: true;
+                text: StatisticsUi.shown ? "Frame Timeline" : "Coding Tools";
+                description: "Switch between the frame timeline and coding statistics.";
+                clicked => { StatisticsUi.toggle(); }
+            }
+            if !StatisticsUi.shown: ActionButton {
+                compact: true;
                 primary: true;
                 text: "Inspect Selected Frame";
                 description: "Jump back to the picture viewer on the selected frame.";
@@ -1601,7 +1608,8 @@ export component AnalyzeView inherits VerticalLayout {
             }
         }
 
-        if TimelineUi.available: TimelinePane {
+        if TimelineUi.available && StatisticsUi.shown: StatisticsPane { vertical-stretch: 1; }
+        if TimelineUi.available && !StatisticsUi.shown: TimelinePane {
             vertical-stretch: 1;
             active: root.visible && root.timeline-active;
             full-view: true;

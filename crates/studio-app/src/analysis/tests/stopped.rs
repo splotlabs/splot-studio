@@ -109,3 +109,51 @@ fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
     assert!(doc(&analysis).changed_on_disk());
     assert_eq!(doc(&analysis).file(), Some(&file));
 }
+
+#[test]
+fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+    let (mut analysis, _) = opened(40);
+    let policy = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    analysis.documents[0].layers.select(policy);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    let mut event = timeline_finished();
+    if let Event::AnalysisIdentityScanned { summary, .. } = &mut event {
+        summary.selection = policy;
+        summary.matches_structure = true;
+        summary.digest = Some(studio_domain::analysis::SourceDigest {
+            bytes: summary.fingerprint.len,
+            sha256: "0".repeat(64),
+        });
+    }
+    let _ = analysis.event(scan, event);
+    let effects = analysis.input(Input::Statistics(StatisticsInput::Read(
+        studio_domain::statistics::CapturePolicy::default(),
+        studio_domain::statistics::BlockFilter::default(),
+    )));
+    let job = effects[0].request_id;
+    let progress = || Event::StatisticsProgress {
+        frames: 1,
+        selected: 9,
+        pages: 0,
+    };
+    let _ = analysis.event(job, progress());
+    assert!(doc(&analysis).timeline.statistics.running());
+    assert!(doc(&analysis).timeline.statistics.notice.contains("1 of 9"));
+    analysis.documents[0].layers.shown = true;
+    let changed_policy = analysis.input(Input::Layer(LayerInput::DecodeDefault));
+    assert!(
+        changed_policy
+            .iter()
+            .any(|e| matches!(e.command, Command::StatisticsCancel {job: id,..} if id == job))
+    );
+    let _ = analysis.event(job, progress());
+    assert!(doc(&analysis).timeline.statistics.key.is_none());
+    assert_eq!(doc(&analysis).timeline.statistics.notice, "");
+    let _ = analysis.event(job, failure(AnalysisFailure::SourceChanged));
+    assert!(changed(&analysis));
+}

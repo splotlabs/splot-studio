@@ -324,3 +324,109 @@ impl Statistics {
         }
     }
 }
+
+impl Default for CapturePolicy {
+    fn default() -> Self {
+        Self {
+            first: 0,
+            stride: 1,
+            frames: MAX_STATISTICS_FRAMES,
+            records: MAX_STATISTICS_RECORDS,
+            cost_pages: 0,
+        }
+    }
+}
+
+impl StatisticsKey {
+    /// Start with all coding leaves and no entropy replays.
+    #[must_use]
+    pub fn from_scan(
+        document: u64,
+        scan: u64,
+        summary: &crate::identity::IdentitySummary,
+    ) -> Option<Self> {
+        if summary.schema != crate::identity::IDENTITY_SCHEMA
+            || summary.completion != crate::identity::IdentityCompletion::Complete
+            || !summary.matches_structure
+            || summary.coded == 0
+        {
+            return None;
+        }
+        Some(Self {
+            schema: STATISTICS_SCHEMA,
+            document,
+            scan,
+            digest: summary.digest.clone()?,
+            codec_revision: summary.codec_revision.clone(),
+            selection: summary.selection,
+            grain: summary.grain,
+            policy: CapturePolicy::default(),
+            filter: Some(BlockFilter::default()),
+        })
+    }
+}
+
+/// Number of locators in a display or export page.
+pub const HIT_PAGE_SIZE: u32 = 16;
+
+impl HitPage {
+    /// Check the exact request, scope and owners before offering navigation.
+    #[must_use]
+    pub fn matches(&self, report: &Statistics, job: u64, first: u64) -> bool {
+        self.job == job
+            && self.key == report.key
+            && self.first == first
+            && self.coverage == report.hit_coverage()
+            && Some(self.counts) == report.hits
+            && self.counts.indexed
+            && first < u64::from(self.counts.retained)
+            && self.hits.len() as u64
+                == (u64::from(self.counts.retained) - first).min(u64::from(HIT_PAGE_SIZE))
+            && self.hits.iter().all(|hit| {
+                report
+                    .frames
+                    .iter()
+                    .any(|frame| frame.ordinal == hit.ordinal && frame.frame == hit.frame)
+                    && hit.output.is_none_or(|output| output < report.outputs)
+                    && hit
+                        .transform
+                        .is_none_or(|transform| transform.block == hit.id)
+            })
+    }
+}
+
+/// Path-free evidence for a bounded range. The page contains only the displayed
+/// locators. The hit counts cover all examined leaves in the range.
+#[derive(Debug, Serialize)]
+pub struct StatisticsExport<'a> {
+    /// Scope, actual bytes, observations and reproduction policy.
+    pub statistics: &'a Statistics,
+    /// Structural coverage from the requested start.
+    pub coverage: StatisticsCoverage,
+    /// Coverage of estimates for observed block operations.
+    pub cost_coverage: StatisticsCoverage,
+    /// Coverage of indexed matches.
+    pub hit_coverage: StatisticsCoverage,
+    /// One page of retained matches, if present.
+    pub page: Option<&'a HitPage>,
+    /// Zero-based selection in the index.
+    pub selected: Option<u64>,
+    /// Units and attribution limits.
+    pub accounting: &'static str,
+}
+
+impl Statistics {
+    /// Attach explicit coverage to an immutable result for JSON publication.
+    #[must_use]
+    pub fn export<'a>(&'a self, page: Option<&'a HitPage>, selected: u64) -> StatisticsExport<'a> {
+        StatisticsExport {
+            statistics: self,
+            coverage: self.coverage(),
+            cost_coverage: self.cost_coverage(),
+            hit_coverage: self.hit_coverage(),
+            page,
+            selected: page.map(|_| selected),
+            accounting: "Whole file bytes = wrapper + prefixes + headers + payloads + unclassified. Assigned and unassigned OBU bytes split headers and payloads. Costs estimate observed block operations in millionths of a bit. Bypass widths overlap these costs. Shared syntax, padding and termination have no block allocation. Coverage starts at the requested coded ordinal. Only the displayed page of locators is included.",
+        }
+    }
+}

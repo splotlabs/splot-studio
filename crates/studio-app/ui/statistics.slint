@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, PanelCard } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+export struct HitRow {
+    index: int,
+    label: string,
+    detail: string,
+}
+
+export global StatisticsUi {
+    in property <bool> shown;
+    in property <bool> available;
+    in property <bool> busy;
+    in property <bool> can-cancel;
+    in property <bool> picture;
+    in property <string> first;
+    in property <string> next;
+    in property <string> previous;
+    in property <[string]> tools;
+    in property <int> tool;
+    in property <int> budget;
+    in property <string> status;
+    in property <string> bytes;
+    in property <string> usage;
+    in property <string> costs;
+    in property <string> matches;
+    in property <string> frame;
+    in property <int> selected;
+    in property <int> retained;
+    in property <[HitRow]> hits;
+    in property <string> report;
+    in property <string> snapshot-id;
+    in-out property <bool> exporting;
+    in-out property <string> export-status;
+    callback toggle();
+    callback read(string, int, int);
+    callback cancel();
+    callback select-hit(int);
+    callback timeline();
+    callback inspect();
+    callback symbols();
+    callback save();
+}
+
+export component StatisticsPane inherits PanelCard {
+    VerticalLayout {
+        padding: Tokens.space-3;
+        spacing: Tokens.space-2;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            tool := ComboBox {
+                model: StatisticsUi.tools;
+                accessible-label: "Match coding tool";
+                current-index: StatisticsUi.tool;
+                enabled: !StatisticsUi.busy;
+                horizontal-stretch: 1;
+            }
+            costs := ComboBox {
+                model: ["No cost replay", "1 cost page", "Up to 256 pages"];
+                current-index: StatisticsUi.budget;
+                accessible-label: "Entropy replay limit";
+                enabled: !StatisticsUi.busy;
+                horizontal-stretch: 1;
+            }
+            if !StatisticsUi.can-cancel: ActionButton {
+                text: "Run";
+                primary: true;
+                compact: true;
+                enabled: StatisticsUi.available && !StatisticsUi.busy;
+                description: "Read up to 32 coded frames. The filter selects matches only.";
+                clicked => { StatisticsUi.read(StatisticsUi.first, tool.current-index, costs.current-index); }
+            }
+            if StatisticsUi.can-cancel: ActionButton {
+                text: "Cancel";
+                compact: true;
+                clicked => { StatisticsUi.cancel(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            ActionButton {
+                compact: true;
+                text: "Previous Range";
+                enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
+                clicked => { StatisticsUi.read(StatisticsUi.previous, tool.current-index, costs.current-index); }
+            }
+            ActionButton {
+                compact: true;
+                text: "Next Range";
+                enabled: !StatisticsUi.busy && StatisticsUi.next != "";
+                clicked => { StatisticsUi.read(StatisticsUi.next, tool.current-index, costs.current-index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                compact: true;
+                text: "Save JSON…";
+                enabled: !StatisticsUi.exporting && StatisticsUi.report != "";
+                description: "Save this range, its coverage and the current page of matches.";
+                clicked => { StatisticsUi.save(); }
+            }
+        }
+        Caption { text: StatisticsUi.status; accessible-live-region: polite; }
+        if StatisticsUi.export-status != "": Caption {
+            text: StatisticsUi.export-status;
+            accessible-live-region: polite;
+        }
+        if StatisticsUi.retained > 0: HorizontalLayout {
+            spacing: Tokens.space-1;
+            ActionButton {
+                compact: true;
+                text: "Previous";
+                description: "Select the previous matching block.";
+                enabled: !StatisticsUi.busy && StatisticsUi.selected > 0;
+                clicked => { StatisticsUi.select-hit(StatisticsUi.selected - 1); }
+            }
+            ActionButton {
+                compact: true;
+                text: "Next";
+                description: "Select the next matching block.";
+                enabled: !StatisticsUi.busy && StatisticsUi.selected + 1 < StatisticsUi.retained;
+                clicked => { StatisticsUi.select-hit(StatisticsUi.selected + 1); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            ActionButton {
+                compact: true;
+                text: "Timeline";
+                enabled: !StatisticsUi.busy;
+                description: "Select the exact coded frame in the graph and table.";
+                clicked => { StatisticsUi.timeline(); }
+            }
+            ActionButton {
+                compact: true;
+                text: "Block";
+                enabled: StatisticsUi.picture;
+                description: "Show this block on its first output picture.";
+                clicked => { StatisticsUi.inspect(); }
+            }
+            ActionButton {
+                compact: true;
+                text: "Symbols";
+                enabled: StatisticsUi.picture;
+                description: "Open the symbol inspector for this block.";
+                clicked => { StatisticsUi.symbols(); }
+            }
+        }
+        if StatisticsUi.frame != "": Caption {
+            text: StatisticsUi.frame;
+            accessible-live-region: polite;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            min-height: 96px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: rows.preferred-height;
+            rows := VerticalLayout {
+                width: parent.visible-width;
+                height: self.preferred-height;
+                spacing: Tokens.space-2;
+                padding: Tokens.space-1;
+                if StatisticsUi.bytes != "": Label { text: "File bytes"; }
+                if StatisticsUi.bytes != "": Caption { text: StatisticsUi.bytes; }
+                if StatisticsUi.usage != "": Label { text: "Observed coding decisions"; }
+                if StatisticsUi.usage != "": Caption { text: StatisticsUi.usage; }
+                if StatisticsUi.costs != "": Label { text: "Estimated block costs"; }
+                if StatisticsUi.costs != "": Caption { text: StatisticsUi.costs; }
+                if StatisticsUi.matches != "": Label { text: "Matching blocks"; }
+                if StatisticsUi.matches != "": Caption { text: StatisticsUi.matches; }
+                for hit in StatisticsUi.hits: HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    ActionButton {
+                        compact: true;
+                        text: hit.label;
+                        description: hit.detail;
+                        active: hit.index == StatisticsUi.selected;
+                        enabled: !StatisticsUi.busy;
+                        clicked => { StatisticsUi.select-hit(hit.index); }
+                    }
+                    Caption {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        text: hit.detail;
+                    }
+                }
+            }
+        }
+    }
+}

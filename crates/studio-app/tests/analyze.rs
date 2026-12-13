@@ -46,6 +46,8 @@ mod motion;
 mod overlays;
 #[path = "analyze/stages.rs"]
 mod stages;
+#[path = "analyze/statistics.rs"]
+mod statistics;
 #[path = "analyze/timeline.rs"]
 mod timeline;
 #[path = "analyze/workbench.rs"]
@@ -234,10 +236,12 @@ impl Rig {
         let size = native.size();
         let palette = self.window.global::<studio_app::Palette>();
         palette.set_color_scheme(scheme);
+        self.animate();
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
-        native.set_size(slint::LogicalSize::new(920.0, 1080.0));
+        // Keep the focused row in the same viewport across scale changes.
+        native.set_size(size.to_logical(1.0));
         native.request_redraw();
         let width = native.size().width;
         let height = native.size().height;
@@ -253,6 +257,7 @@ impl Rig {
         native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
         native.set_size(size);
         palette.set_color_scheme(slint::language::ColorScheme::Light);
+        self.animate();
     }
 
     /// The top-left pixel of the first vertical run of `color` at least
@@ -814,6 +819,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
 
     eprintln!("Tab stops: navigator after {tabs}, byte view {byte_tabs} later");
     timeline::controls(&mut rig, &scratch);
+    statistics::inspect(&mut rig, &scratch);
     blocks::inspect(&mut rig, &scratch);
     overlays::inspect(&mut rig, &scratch, &clipboard);
     entropy::inspect(&mut rig, &scratch, &clipboard);
