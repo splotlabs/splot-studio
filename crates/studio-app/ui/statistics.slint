@@ -129,10 +129,14 @@ export component StatisticsPane inherits PanelCard {
             Rectangle { horizontal-stretch: 1; }
             ActionButton {
                 compact: true;
-                text: "Timeline";
+                private property <bool> retry: !StatisticsUi.busy && StatisticsUi.frame == "";
+                text: self.retry ? "Retry" : "Timeline";
                 enabled: !StatisticsUi.busy;
-                description: "Select the exact coded frame in the graph and table.";
-                clicked => { StatisticsUi.timeline(); }
+                description: self.retry ? "Read the matching blocks again." : "Select the exact coded frame in the graph and table.";
+                clicked => {
+                    if self.retry { StatisticsUi.select-hit(StatisticsUi.selected); }
+                    else { StatisticsUi.timeline(); }
+                }
             }
             ActionButton {
                 compact: true;

@@ -3,7 +3,7 @@
 
 //! One statistics range and one verified page per timeline generation.
 
-use studio_domain::analysis::{Element, LocateTarget, Row};
+use studio_domain::analysis::{AnalysisFailure, Element, LocateTarget, Row};
 use studio_domain::blocks::BlockTree;
 use studio_domain::job::WirePath;
 use studio_domain::preview::SamplePlane;
@@ -15,7 +15,7 @@ use studio_domain::statistics::{
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 use super::block_overlay::{self, Key, Mode};
-use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose};
+use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose, TimelineRange};
 
 /// Actions on the coding statistics of the shown timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub enum StatisticsInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum History {
     Query { job: u64, selected: u64 },
-    Timeline,
+    Timeline(TimelineRange),
     Inspect(InspectDetail),
 }
 
@@ -47,6 +47,7 @@ pub(super) enum History {
 pub(super) struct Jump {
     pub(super) origin: super::document::Place,
     pub(super) destination: Option<History>,
+    pub(super) deferred_output: Option<u64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -68,6 +69,7 @@ impl View {
     pub(super) fn retire_destination(&mut self) {
         if let Some(jump) = &mut self.jump {
             jump.destination = None;
+            jump.deferred_output = None;
         }
     }
 
@@ -82,11 +84,15 @@ impl View {
         self.pending.is_some() && self.job == self.pending
     }
 
-    pub(super) fn fail(&mut self, request: u64, message: String) {
+    pub(super) fn fail(&mut self, request: u64, code: Option<AnalysisFailure>, message: String) {
         if self.pending == Some(request) {
             self.pending = None;
             self.stopping = false;
             self.notice = message;
+            if code == Some(AnalysisFailure::LimitReached) && self.report.is_some() {
+                self.notice.push_str(". Select Retry to read the matches.");
+                return;
+            }
             self.report = None;
             self.page = None;
             self.job = None;
@@ -220,6 +226,7 @@ impl Analysis {
             }
             _ => view.fail(
                 id,
+                None,
                 "The statistics do not match this request. Run the capture again.".into(),
             ),
         }
@@ -237,6 +244,16 @@ impl Analysis {
         {
             return;
         }
+        if view.selected != index
+            && view
+                .jump
+                .as_ref()
+                .is_some_and(|jump| jump.destination.is_some())
+        {
+            self.cancel_pending_selection(at);
+        }
+        let doc = &mut self.documents[at];
+        let view = &mut doc.timeline.statistics;
         view.selected = index;
         if view.hit().is_some() {
             return;
@@ -264,6 +281,12 @@ impl Analysis {
         let selected = view.selected;
         let width = u64::from(MAX_STATISTICS_FRAMES);
         let first = hit.ordinal.saturating_sub(width - 1).max(key.policy.first);
+        let range = TimelineRange {
+            view: TimelineView::Coded,
+            first,
+            limit: width,
+            buckets: MAX_STATISTICS_FRAMES,
+        };
         let inspect = match input {
             StatisticsInput::Inspect(
                 detail @ (InspectDetail::Summary | InspectDetail::Entropy),
@@ -280,7 +303,8 @@ impl Analysis {
         view.visible = false;
         view.jump = Some(Box::new(Jump {
             origin,
-            destination: Some(inspect.map_or(History::Timeline, History::Inspect)),
+            destination: Some(inspect.map_or(History::Timeline(range), History::Inspect)),
+            deferred_output: None,
         }));
         if let Some(detail) = inspect {
             self.choose_inspect_detail(detail, out);
@@ -293,21 +317,23 @@ impl Analysis {
                 out,
             );
         } else {
-            self.timeline_input(
-                at,
-                &Input::TimelineRange {
-                    view: TimelineView::Coded,
-                    first,
-                    limit: width,
-                    buckets: MAX_STATISTICS_FRAMES,
-                },
-                out,
-            );
+            self.set_timeline_range(at, range, out);
             self.timeline_input(
                 at,
                 &Input::TimelineSelect(TimelineTarget::Coded { index: hit.ordinal }),
                 out,
             );
+        }
+    }
+
+    pub(super) fn refuse_inspect_hit(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let view = &mut self.documents[at].timeline.statistics;
+        let output = view.jump.as_ref().and_then(|jump| jump.deferred_output);
+        view.retire_destination();
+        if let Some(output) = output
+            && at == self.shown
+        {
+            self.timeline_input(at, &Input::SyncTimelineOutput(output), out);
         }
     }
 
@@ -397,7 +423,15 @@ impl Analysis {
                         .into(),
                 );
             }
-            Some(History::Timeline) => self.choose_task(AnalyzeTask::Statistics, out),
+            Some(History::Timeline(range)) => {
+                self.choose_task(AnalyzeTask::Statistics, out);
+                let timeline = &self.documents[at].timeline;
+                if timeline.history().is_some()
+                    && (timeline.range() != range || timeline.page().is_none())
+                {
+                    self.set_timeline_range(at, range, out);
+                }
+            }
             Some(History::Inspect(detail)) => self.choose_inspect_detail(detail, out),
             None => {}
         }

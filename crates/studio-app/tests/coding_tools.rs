@@ -78,4 +78,17 @@ fn coding_tools_accept_keyboard_cancellation() {
     actions.borrow_mut().clear();
     press(&window, Key::Return);
     assert!(actions.borrow().is_empty());
+
+    // Even a single hit must be reachable after a page refusal.
+    ui.set_busy(false);
+    ui.set_retained(1);
+    ui.set_status("Select Retry to read the matches.".into());
+    for _ in 0..40 {
+        press(&window, Key::Tab);
+        press(&window, Key::Return);
+        if actions.borrow().contains(&StatisticsInput::Select(0)) {
+            break;
+        }
+    }
+    assert!(actions.borrow().contains(&StatisticsInput::Select(0)));
 }

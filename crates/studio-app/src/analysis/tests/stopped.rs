@@ -176,3 +176,110 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
     let _ = analysis.event(job, failure(AnalysisFailure::SourceChanged));
     assert!(changed(&analysis));
 }
+
+fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
+    use studio_domain::statistics::{
+        Costs, FileAccounting, HitCounts, Statistics, StatisticsEnd, ToolCounts,
+    };
+    use studio_domain::timeline::TimelineFileBytes;
+
+    let view = &doc(analysis).timeline.statistics;
+    let key = view.key.clone().unwrap_or_else(|| unreachable!());
+    let file = key.digest.bytes;
+    let hits = if cancelled {
+        HitCounts::default()
+    } else {
+        HitCounts {
+            examined: 1,
+            matched: 1,
+            retained: 1,
+            indexed: true,
+            unknown: 0,
+        }
+    };
+    Event::StatisticsReady {
+        report: Box::new(Statistics {
+            key,
+            bytes: FileAccounting {
+                timeline: TimelineFileBytes {
+                    file,
+                    obu: file,
+                    assigned_obu: file,
+                    unassigned_obu: 0,
+                    framing: 0,
+                    unclassified: 0,
+                },
+                wrapper: 0,
+                prefixes: 0,
+                headers: 40,
+                payloads: file - 40,
+            },
+            coded: view.coded,
+            outputs: 3,
+            frames: Vec::new(),
+            shared: ToolCounts::default(),
+            luma: ToolCounts::default(),
+            chroma: ToolCounts::default(),
+            records: hits.examined,
+            pages: 0,
+            replay_bytes: 0,
+            costs: Costs::default(),
+            end: if cancelled {
+                StatisticsEnd::Cancelled
+            } else {
+                StatisticsEnd::CaptureStopped
+            },
+            hits: Some(hits),
+        }),
+    }
+}
+
+#[test]
+fn a_refused_hit_page_can_retry_the_same_query_until_the_source_changes() {
+    let (mut analysis, job) = pending_statistics();
+    let reply = statistics_reply(&analysis, false);
+    let page = analysis.event(job, reply)[0].request_id;
+    let _ = analysis.event(page, failure(AnalysisFailure::LimitReached));
+    let view = &doc(&analysis).timeline.statistics;
+    assert_eq!(view.job, Some(job));
+    assert!(view.pending.is_none());
+    assert!(view.notice.contains("Retry"));
+    let report = view.report.as_ref().unwrap_or_else(|| unreachable!());
+    assert_eq!(report.bytes.timeline.file, 360);
+    assert_eq!(
+        report.export(view.page.as_deref(), view.selected).selected,
+        None
+    );
+    let retry = analysis.input(Input::Statistics(StatisticsInput::Select(0)));
+    assert!(
+        matches!(retry[0].command, Command::StatisticsPage {job: original, first: 0, ..} if original == job)
+    );
+    let _ = analysis.event(retry[0].request_id, failure(AnalysisFailure::SourceChanged));
+    assert!(changed(&analysis));
+    assert!(doc(&analysis).timeline.statistics.report.is_none());
+}
+
+#[test]
+fn cancellation_before_the_first_frame_keeps_only_the_partial_report() {
+    use studio_domain::statistics::{StatisticsCoverage, StatisticsEnd};
+    let (mut analysis, job) = pending_statistics();
+    let cancel = analysis.input(Input::Statistics(StatisticsInput::Cancel));
+    assert!(
+        matches!(cancel[0].command, Command::StatisticsCancel {job: original, ..} if original == job)
+    );
+    let _ = analysis.event(cancel[0].request_id, Event::CancelRequested);
+    let reply = statistics_reply(&analysis, true);
+    assert_eq!(analysis.event(job, reply).len(), 0);
+    let view = &doc(&analysis).timeline.statistics;
+    assert!(!view.stopping && view.pending.is_none() && view.page.is_none());
+    let report = view.report.as_ref().unwrap_or_else(|| unreachable!());
+    assert_eq!(report.end, StatisticsEnd::Cancelled);
+    assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+    assert_eq!(report.frames.len(), 0);
+    assert_eq!(
+        analysis
+            .input(Input::Statistics(StatisticsInput::Select(0)))
+            .len(),
+        0
+    );
+}

@@ -109,6 +109,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     unchanged_preview_after_supersession(rig);
+    change_pending_hit(rig);
     replace_pending_jumps(rig);
     check_symbols(rig, scratch);
     repeated(rig, scratch);
@@ -203,6 +204,54 @@ fn replace_pending_jumps(rig: &mut Rig) {
         rig.session.analysis().workbench().task,
         studio_app::analysis::AnalyzeTask::Statistics
     );
+}
+
+fn change_pending_hit(rig: &mut Rig) {
+    use studio_app::analysis::InspectDetail;
+
+    let before = rig.selected();
+    for action in [
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(0),
+        StatisticsInput::Timeline,
+        StatisticsInput::Toggle,
+        StatisticsInput::Select(2),
+    ] {
+        rig.session.analysis_input(Input::Statistics(action));
+    }
+    rig.idle("the stale locate for the first hit");
+    assert_eq!(rig.selected(), before);
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query before the stale locate");
+    assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
+
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Inspect(
+            InspectDetail::Entropy,
+        )));
+    rig.session.analysis_input(Input::SyncTimelineOutput(1));
+    rig.session.analysis_input(Input::SyncTimelineOutput(0));
+    rig.session.analysis_input(Input::ChooseInspectDetail(
+        InspectDetail::Summary.as_index(),
+    ));
+    rig.idle("the latest preview output after a refused Symbols jump");
+    assert_eq!(
+        rig.session
+            .analysis()
+            .shown()
+            .and_then(|d| d.timeline().selection()?.output_ordinal),
+        Some(0)
+    );
+    assert_ne!(rig.selected(), before);
+    rig.session.analysis_input(Input::Back);
+    rig.idle("the query before the preview moved");
+    assert_eq!(rig.selected(), before);
+    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    rig.session
+        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.idle("the restored timeline");
 }
 
 fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
@@ -388,8 +437,29 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("cancelled statistics");
     let ui = rig.window.global::<StatisticsUi>();
     assert!(!ui.get_busy());
-    assert!(ui.get_status().contains("cancelled"), "{}", ui.get_status());
-    assert_eq!(ui.get_hits().row_count(), 0);
+    let saved: serde_json::Value =
+        serde_json::from_str(&ui.get_report()).unwrap_or_else(|e| unreachable!("{e}"));
+    let report = &saved["statistics"];
+    assert_eq!(report["key"]["policy"]["first"], 32);
+    assert_eq!(saved["coverage"], "partial");
+    if report["end"] == "cancelled" {
+        assert!(ui.get_status().contains("cancelled"));
+        assert_eq!(ui.get_hits().row_count(), 0);
+        assert!(saved["page"].is_null());
+    } else {
+        // The worker can publish the complete range before Cancel arrives.
+        assert_eq!(report["end"], "frame_limit");
+        assert_eq!(report["frames"].as_array().map(Vec::len), Some(32));
+        assert_eq!(report["hits"]["matched"], 128);
+        if report["hits"]["indexed"] == true {
+            assert_eq!(ui.get_retained(), 128);
+            assert_eq!(ui.get_hits().row_count(), 16);
+        } else {
+            // Cancel during publication keeps the previous index.
+            assert_eq!(ui.get_retained(), 0);
+            assert_eq!(ui.get_hits().row_count(), 0);
+        }
+    }
     sampled_and_short(rig);
     rig.session.analysis_input(Input::ChooseTask(0));
 }
@@ -417,6 +487,20 @@ fn sampled_and_short(rig: &mut Rig) {
             .any(|b| b.selected && b.first == "62" && b.count == "1")
     );
 
+    rig.session.analysis_input(Input::TimelineRange {
+        view: studio_domain::timeline::TimelineView::Coded,
+        first: 64,
+        limit: 32,
+        buckets: 32,
+    });
+    rig.idle("the range after the selected frame");
+    assert!(
+        rig.window
+            .global::<TimelineUi>()
+            .get_bars()
+            .iter()
+            .all(|bar| !bar.selected)
+    );
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Toggle));
     rig.session
@@ -433,6 +517,12 @@ fn sampled_and_short(rig: &mut Rig) {
 
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the sampled bucket");
+    let bars = rig.window.global::<TimelineUi>().get_bars();
+    assert!(bars.row_data(0).is_some_and(|b| b.first == "31"));
+    assert!(
+        bars.iter()
+            .any(|b| b.selected && b.first == "62" && b.count == "1")
+    );
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Toggle));
     rig.session.analysis_input(read(CapturePolicy {

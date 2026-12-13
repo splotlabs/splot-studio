@@ -360,9 +360,7 @@ impl Analysis {
                     limit,
                     buckets,
                 };
-                doc.timeline.range = range;
-                doc.timeline.page = None;
-                self.request_timeline_range(at, out);
+                self.set_timeline_range(at, range, out);
             }
             Input::TimelineSelect(target) => self.request_timeline_target(at, target, false, out),
             Input::SyncTimelineOutput(index) => self.sync_timeline_output(at, index, out),
@@ -404,20 +402,19 @@ impl Analysis {
     fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         let timeline = &mut doc.timeline;
-        let locating_hit = doc.locating.is_some()
-            && matches!(
-                timeline
-                    .statistics
-                    .jump
-                    .as_ref()
-                    .and_then(|jump| jump.destination),
-                Some(super::statistics::History::Inspect(_))
-            );
-        if timeline.scan.is_none()
-            || timeline.cancelling
-            || timeline.has_pending_explicit_target()
-            || locating_hit
+        if timeline.scan.is_none() || timeline.cancelling || timeline.has_pending_explicit_target()
         {
+            return;
+        }
+        if doc.locating.is_some()
+            && let Some(jump) = &mut timeline.statistics.jump
+            && matches!(
+                jump.destination,
+                Some(super::statistics::History::Inspect(_))
+            )
+        {
+            // A successful explicit jump will move the picture itself.
+            jump.deferred_output = Some(index);
             return;
         }
         let target = TimelineTarget::Output { index };
@@ -427,6 +424,18 @@ impl Analysis {
         } else {
             timeline.pending_sync_output = Some(index);
         }
+    }
+
+    pub(super) fn set_timeline_range(
+        &mut self,
+        at: usize,
+        range: TimelineRange,
+        out: &mut Vec<Effect>,
+    ) {
+        let timeline = &mut self.documents[at].timeline;
+        timeline.range = range;
+        timeline.page = None;
+        self.request_timeline_range(at, out);
     }
 
     fn request_timeline_range(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -715,9 +724,10 @@ impl Analysis {
             return;
         }
         let jump = doc.timeline.statistics.jump.as_ref();
-        let from_query = !from_preview
-            && jump.and_then(|jump| jump.destination) == Some(super::statistics::History::Timeline);
-        let changed = from_query
+        let destination = jump.and_then(|jump| jump.destination).filter(|target| {
+            !from_preview && matches!(target, super::statistics::History::Timeline(_))
+        });
+        let changed = destination.is_some()
             || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset
             || doc
@@ -746,9 +756,7 @@ impl Analysis {
         if changed {
             let doc = &mut self.documents[at];
             doc.remember_selection();
-            if from_query && let Some(place) = doc.history.get_mut(doc.at) {
-                place.statistics = Some(super::statistics::History::Timeline);
-            }
+            doc.history[doc.at].statistics = destination;
         }
         if let Position::Row(position) = position {
             self.reveal(at, position);

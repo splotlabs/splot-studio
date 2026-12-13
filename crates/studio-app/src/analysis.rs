@@ -1703,7 +1703,7 @@ impl Analysis {
                     .then(|| doc.restore.take())
                     .flatten();
                 if purpose == Purpose::InspectHit && !self.commit_inspect_hit(at, &found, out) {
-                    self.documents[at].timeline.statistics.retire_destination();
+                    self.refuse_inspect_hit(at, out);
                     return;
                 }
                 let from_list = matches!(
@@ -1825,12 +1825,13 @@ impl Analysis {
                     doc.locating = None;
                     if purpose == Purpose::Timeline {
                         doc.timeline.fail_link(message.clone());
-                    }
-                    if matches!(purpose, Purpose::InspectHit | Purpose::Timeline) {
                         doc.timeline.statistics.retire_destination();
                     }
                 }
                 fail_or_notice(doc, code, &message);
+                if cleared && purpose == Purpose::InspectHit && !fatal {
+                    self.refuse_inspect_hit(at, out);
+                }
                 if cleared && purpose != Purpose::Timeline {
                     self.maybe_sync_deferred_selection(at, out);
                 }
@@ -1847,7 +1848,7 @@ impl Analysis {
                 fail_or_notice(doc, code, &message);
             }
             Asked::Evidence(request) => doc.evidence.fail(request_id, request, message),
-            Asked::Statistics => doc.timeline.statistics.fail(request_id, message),
+            Asked::Statistics => doc.timeline.statistics.fail(request_id, code, message),
             Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),
             Asked::Layers(request) => doc.layers.fail(request_id, request, message),
             Asked::References(_) => doc.references.fail(request_id, code, &message),

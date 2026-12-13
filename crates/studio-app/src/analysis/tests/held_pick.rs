@@ -218,6 +218,7 @@ fn query_history_keeps_only_the_block_of_the_selected_document() {
         doc.timeline.statistics.jump = Some(Box::new(statistics::Jump {
             origin: doc.current_place(),
             destination: None,
+            deferred_output: None,
         }));
         analysis.select(
             at,
