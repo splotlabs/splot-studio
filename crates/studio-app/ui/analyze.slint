@@ -7,6 +7,7 @@
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
 import { FirstDifference } from "difference.slint";
+import { References } from "references.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
@@ -873,7 +874,96 @@ export component AnalyzeView inherits VerticalLayout {
     property <int> follow-origin-kind: 0;
     property <int> follow-origin-index: -1;
     property <string> follow-origin-scope: "";
+    property <string> follow-target-scope: "";
     property <bool> follow-origin-ring: false;
+    // 0 = idle, 1 = waiting for Follow destination, 2 = at destination, 3 = Back armed.
+    property <int> follow-stage: 0;
+    property <string> ref-scope: References.frame;
+    property <string> motion-scope: Playback.output-unit + "|" + Playback.output-coded;
+    property <int> follow-watch-doc: Analysis.document-index;
+    property <int> follow-watch-task: Analysis.task;
+    property <int> follow-watch-detail: Analysis.inspect-detail;
+
+    function current-follow-scope(kind: int) -> string {
+        kind == 1 ? root.ref-scope : kind == 2 ? root.motion-scope : ""
+    }
+
+    function clear-follow-origin() {
+        root.follow-restore-pending = false;
+        root.follow-origin-kind = 0;
+        root.follow-target-scope = "";
+        root.follow-stage = 0;
+    }
+
+    function arm-follow-origin(kind: int, idx: int, scope: string, from-key: bool) {
+        let now = root.current-follow-scope(kind);
+        root.follow-origin-kind = kind;
+        root.follow-origin-index = idx;
+        root.follow-origin-scope = scope;
+        root.follow-origin-ring = from-key;
+        root.follow-restore-pending = false;
+        if now != scope {
+            root.follow-target-scope = now;
+            root.follow-stage = 2;
+        } else {
+            root.follow-target-scope = "";
+            root.follow-stage = 1;
+        }
+        root.focus-back-ring = from-key;
+        root.focus-back-seq += 1;
+    }
+
+    function handle-follow-scope-change(kind: int, now: string) {
+        if root.follow-origin-kind != kind {
+            return;
+        }
+        if root.follow-stage == 1 {
+            if now != root.follow-origin-scope {
+                root.follow-target-scope = now;
+                root.follow-stage = 2;
+            }
+        } else if root.follow-stage == 2 {
+            // Disarm if the user navigated away from the Follow destination.
+            if now != root.follow-target-scope {
+                root.clear-follow-origin();
+            }
+        } else if root.follow-stage == 3 {
+            // Back arrived on a scope other than the Follow origin: disarm immediately.
+            if now != root.follow-origin-scope {
+                root.clear-follow-origin();
+            }
+        }
+    }
+
+    function trigger-history-back(from-key: bool) {
+        let kind = root.follow-origin-kind;
+        let had-origin = kind != 0 && (root.follow-stage == 1 || root.follow-stage == 2);
+        let scope-before = root.current-follow-scope(kind);
+        if had-origin {
+            root.follow-stage = 3;
+        }
+        Analysis.back();
+        if had-origin {
+            let now = root.current-follow-scope(kind);
+            if now == root.follow-origin-scope {
+                root.follow-origin-ring = from-key;
+                root.follow-restore-pending = true;
+            } else if now != scope-before {
+                // Back synchronously landed on a different scope than the Follow origin.
+                root.clear-follow-origin();
+            } else {
+                // Async Back: arm for the very next scope arrival only.
+                root.follow-origin-ring = from-key;
+                root.follow-restore-pending = true;
+            }
+        }
+    }
+
+    changed ref-scope => { root.handle-follow-scope-change(1, root.ref-scope); }
+    changed motion-scope => { root.handle-follow-scope-change(2, root.motion-scope); }
+    changed follow-watch-doc => { root.clear-follow-origin(); }
+    changed follow-watch-task => { root.clear-follow-origin(); }
+    changed follow-watch-detail => { root.clear-follow-origin(); }
 
     changed compact-dock-tab => {
         if !root.compact-dock-tab && root.compact-pane == 3 {
@@ -1025,12 +1115,7 @@ export component AnalyzeView inherits VerticalLayout {
                         enabled: Analysis.can-back;
                         icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
                         clicked => {
-                            let from-key = self.ring;
-                            Analysis.back();
-                            if root.follow-origin-kind != 0 {
-                                root.follow-origin-ring = from-key;
-                                root.follow-restore-pending = true;
-                            }
+                            root.trigger-history-back(self.ring);
                         }
                     }
 
@@ -1039,7 +1124,10 @@ export component AnalyzeView inherits VerticalLayout {
                         description: "The next selection";
                         enabled: Analysis.can-forward;
                         icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                        clicked => { Analysis.forward(); }
+                        clicked => {
+                            root.clear-follow-origin();
+                            Analysis.forward();
+                        }
                     }
 
                     if !root.compact-inspect: ActionButton {
@@ -1122,12 +1210,7 @@ export component AnalyzeView inherits VerticalLayout {
                     enabled: Analysis.can-back;
                     icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
                     clicked => {
-                        let from-key = self.ring;
-                        Analysis.back();
-                        if root.follow-origin-kind != 0 {
-                            root.follow-origin-ring = from-key;
-                            root.follow-restore-pending = true;
-                        }
+                        root.trigger-history-back(self.ring);
                     }
                 }
 
@@ -1136,7 +1219,10 @@ export component AnalyzeView inherits VerticalLayout {
                     description: "The next selection";
                     enabled: Analysis.can-forward;
                     icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                    clicked => { Analysis.forward(); }
+                    clicked => {
+                        root.clear-follow-origin();
+                        Analysis.forward();
+                    }
                 }
 
                 if Analysis.task == 0 && (FilmstripUi.available || TimelineUi.available): ActionButton {
@@ -1332,17 +1418,10 @@ export component AnalyzeView inherits VerticalLayout {
                 restore-follow-ring: root.follow-origin-ring;
                 copy(text) => { root.copy(text); }
                 focus-history-back(kind, idx, scope, from-key) => {
-                    root.follow-origin-kind = kind;
-                    root.follow-origin-index = idx;
-                    root.follow-origin-scope = scope;
-                    root.follow-origin-ring = from-key;
-                    root.follow-restore-pending = false;
-                    root.focus-back-ring = from-key;
-                    root.focus-back-seq += 1;
+                    root.arm-follow-origin(kind, idx, scope, from-key);
                 }
                 consume-follow-restore => {
-                    root.follow-restore-pending = false;
-                    root.follow-origin-kind = 0;
+                    root.clear-follow-origin();
                 }
             }
         }
@@ -1367,17 +1446,10 @@ export component AnalyzeView inherits VerticalLayout {
             restore-follow-ring: root.follow-origin-ring;
             copy(text) => { root.copy(text); }
             focus-history-back(kind, idx, scope, from-key) => {
-                root.follow-origin-kind = kind;
-                root.follow-origin-index = idx;
-                root.follow-origin-scope = scope;
-                root.follow-origin-ring = from-key;
-                root.follow-restore-pending = false;
-                root.focus-back-ring = from-key;
-                root.focus-back-seq += 1;
+                root.arm-follow-origin(kind, idx, scope, from-key);
             }
             consume-follow-restore => {
-                root.follow-restore-pending = false;
-                root.follow-origin-kind = 0;
+                root.clear-follow-origin();
             }
         }
 

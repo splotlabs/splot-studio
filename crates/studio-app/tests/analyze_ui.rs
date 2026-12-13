@@ -1157,6 +1157,81 @@ fn check_real_distant_block_evidence_and_return(
     );
 }
 
+fn check_long_technical_labels_in_dense_inspector(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    clipboard: &Rc<RefCell<String>>,
+) {
+    let analysis = window.global::<Analysis>();
+    analysis.set_state(AnalysisState::Open);
+
+    let long_label = "operating_point_idc[0..31] · decoder_model_present_for_this_op";
+    let long_value = "seq_level_idx=13 (Level 5.1) · tier=1 (High) · initial_display_delay_minus_1=7 · buffer_removal_time_length_minus_1=23";
+    let long_note = "AV2 §6.4.2 sequence_header_obu() signaled operating point configuration";
+    analysis.set_documents(
+        Rc::new(VecModel::from(vec![SharedString::from(
+            "av2_conformance_main10_420_512x256_operating_point_0_multi_layer_long_filename.ivf",
+        )]))
+        .into(),
+    );
+    analysis.set_summary_line(
+        "IVF · 4 outputs · 512×256 · 10-bit 4:2:0 · Main Profile Level 5.1 High Tier".into(),
+    );
+    analysis.set_inspector_title(
+        "OBU_SEQUENCE_HEADER · operating_point_idc[0..31] · color_config()".into(),
+    );
+
+    // Compact 460x540 Inspect must keep >= 180px stage even with long technical chrome strings.
+    analysis.set_task(0);
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    render_once(platform, window);
+    assert!(
+        window.get_stage_px_height() >= 180,
+        "long technical chrome labels must keep >= 180px compact Inspect stage, got {}px",
+        window.get_stage_px_height()
+    );
+
+    // Dense Bitstream Inspector at 460x540: long technical labels/values/notes stay unclipped
+    // horizontally and Cmd+C copies the full untruncated technical value.
+    analysis.set_task(1);
+    analysis.set_evidence_tab(0);
+    analysis.set_properties(
+        Rc::new(VecModel::from(vec![
+            Property {
+                label: long_label.into(),
+                value: long_value.into(),
+                note: long_note.into(),
+            },
+            Property {
+                label: "cdf_update::coeff_base_eob_multi_ctx[plane=0][tx_size=TX_32X32]".into(),
+                value: "ctx=11 · base_prob=24576/32768 · update_rate=4".into(),
+                note: "AV2 §8.3.2 symbol decoding".into(),
+            },
+        ]))
+        .into(),
+    );
+    tab_until_copy(
+        platform,
+        window,
+        clipboard,
+        Key::Meta,
+        long_value,
+        "dense Inspector with long technical labels",
+    );
+    let inspector_ring = ring_box(platform, window)
+        .unwrap_or_else(|| unreachable!("expected focus ring on dense Inspector"));
+    assert!(
+        inspector_ring.2 < 460,
+        "dense Inspector with long technical labels must not overflow 460px width: {inspector_ring:?}"
+    );
+
+    // Restore standard summary/documents for subsequent checks.
+    analysis.set_documents(Rc::new(VecModel::from(vec![SharedString::from("clip.ivf")])).into());
+    analysis.set_summary_line("IVF · 4 outputs · 64×36".into());
+    analysis.set_task(0);
+}
+
 #[test]
 fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1172,6 +1247,7 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_compact_inspect_stage_and_resize_stability(&platform, &window);
     check_dock_splitter_sync_in_short_wide_viewport(&platform, &window);
     check_cmd_c_copy_across_analyze_tables(&platform, &window, &clipboard);
+    check_long_technical_labels_in_dense_inspector(&platform, &window, &clipboard);
     check_pointer_and_keyboard_evidence_and_return_restore(&platform, &window);
     check_reference_follow_and_back_focus_restore(&platform, &window);
     check_compact_dock_graph_tab_persists_across_pane_switches(&platform, &window);

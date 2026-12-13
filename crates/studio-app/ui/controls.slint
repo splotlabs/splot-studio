@@ -844,6 +844,9 @@ export component InlineNotice inherits Rectangle {
             text: "Details";
             description: "Show the full notice message";
             clicked => {
+                if !self.ring {
+                    self.focus();
+                }
                 details-popup.show();
             }
         }

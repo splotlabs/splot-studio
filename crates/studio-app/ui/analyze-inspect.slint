@@ -616,7 +616,7 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
 
                         BlockOverlayPanel {
-                            current-scope: Playback.frame-text;
+                            current-scope: Playback.output-unit + "|" + Playback.output-coded;
                             restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
                             restore-index: root.restore-follow-index;
                             restore-scope: root.restore-follow-scope;
