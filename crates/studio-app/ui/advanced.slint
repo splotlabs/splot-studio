@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import {
+    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, SectionTitle, TextField, Tone
+} from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -25,16 +27,47 @@ export struct FieldRow {
 component SettingRow inherits PressFocus {
     in property <AdvancedOptionRow> item;
     in property <bool> selected;
+    in property <bool> fallback-tab-stop;
+    in property <int> index;
+    in property <int> count;
+    in property <int> focus-seq;
     callback chosen();
+    callback step(int);
+    callback focus-consumed();
 
+    tab-stop: root.selected || root.fallback-tab-stop;
     min-height: words.preferred-height + 2 * Tokens.space-1;
     accessible-role: button;
     accessible-label: root.item.label + ", " + root.item.key + (root.item.modified ? ", modified" : "") + (root.selected ? ", selected" : "");
     accessible-action-default => { root.chosen(); }
+    changed focus-seq => {
+        if root.focus-seq > 0 {
+            self.focus-all-visible();
+            root.focus-consumed();
+        }
+    }
     key-pressed(event) => {
         if event.text == Key.Return || event.text == " " {
             root.chosen();
             return accept;
+        }
+        if root.count > 0 {
+            if event.text == Key.DownArrow {
+                root.step(min(root.count - 1, root.index + 1));
+                return accept;
+            }
+            if event.text == Key.UpArrow {
+                root.step(max(0, root.index - 1));
+                return accept;
+            }
+            if event.text == Key.Home {
+                root.step(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                root.step(root.count - 1);
+                return accept;
+            }
         }
         reject
     }
@@ -78,6 +111,10 @@ component SettingRow inherits PressFocus {
 
     FocusRing {
         shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
         radius: Tokens.radius-small;
     }
 }
@@ -125,17 +162,15 @@ component SettingField inherits VerticalLayout {
         text: root.item.label;
     }
 
-    if root.item.kind == "text": LineEdit {
+    if root.item.kind == "text": TextField {
         enabled: root.editable;
-        min-height: Tokens.control-height;
         property <int> focus-trigger: root.focus-request;
         changed focus-trigger => {
-            if self.focus-trigger > 0 && self.enabled { self.focus(); }
+            if self.focus-trigger > 0 && self.enabled { self.focus-input(); }
         }
-        font-size: Tokens.type-caption * 1rem;
         text <=> root.editor-text;
-        accessible-label: root.item.label;
-        accessible-description: root.item.help;
+        label: root.item.label;
+        description: root.item.help;
         edited => {
             root.draft-option = root.option-key;
             root.draft-field = root.item.id;
@@ -165,15 +200,14 @@ component SettingField inherits VerticalLayout {
         selected(value) => { root.committed(value); }
     }
 
-    if root.item.kind == "action": Button {
+    if root.item.kind == "action": ActionButton {
         enabled: root.editable;
-        min-height: Tokens.control-height;
         property <int> focus-trigger: root.focus-request;
         changed focus-trigger => {
             if self.focus-trigger > 0 && self.enabled { self.focus(); }
         }
         text: root.item.label;
-        accessible-description: root.item.help;
+        description: root.item.help;
         clicked => { root.committed(root.item.text); }
     }
 
@@ -190,6 +224,8 @@ export component AdvancedEditor inherits VerticalLayout {
     in property <[AdvancedOptionRow]> options;
     in property <[FieldRow]> fields;
     in property <string> selected;
+    in property <bool> selected-visible: true;
+    in property <bool> compact: false;
     in property <string> label;
     in property <string> help;
     in property <string> effective;
@@ -225,6 +261,14 @@ export component AdvancedEditor inherits VerticalLayout {
     callback cancel-preset();
     callback save-preset();
     callback import-preset();
+
+    property <bool> stacked: root.compact && root.width < 480px;
+    property <string> key-focus-target;
+    property <int> key-focus-seq: 0;
+
+    changed options => {
+        root.key-focus-target = "";
+    }
 
     spacing: Tokens.space-2;
     accessible-role: groupbox;
@@ -284,33 +328,49 @@ export component AdvancedEditor inherits VerticalLayout {
         }
     }
 
-    if root.preset-file-status != "": Caption {
+    if root.preset-file-status != "" && root.preset-file-error: InlineNotice {
         text: root.preset-file-status;
-        color: root.preset-file-error ? Tokens.error : Tokens.text-secondary;
+        tone: Tone.error;
     }
 
-    LineEdit {
+    if root.preset-file-status != "" && !root.preset-file-error: Caption {
+        text: root.preset-file-status;
+        color: Tokens.text-secondary;
+    }
+
+    TextField {
         text <=> root.query;
-        placeholder-text: "Search settings or option keys";
-        accessible-label: "Search encoder options";
-        edited(value) => { root.search(value); }
+        placeholder: "Search settings or option keys";
+        label: "Search encoder options";
+        edited(value) => {
+            root.key-focus-target = "";
+            root.search(value);
+        }
     }
 
     HorizontalLayout {
         spacing: Tokens.space-3;
         alignment: start;
 
-        CheckBox {
+        CheckField {
+            compact: true;
             text: "Modified only";
             checked <=> root.modified-only;
-            toggled => { root.modified(self.checked); }
+            toggled(checked) => {
+                root.key-focus-target = "";
+                root.modified(checked);
+            }
         }
 
-        CheckBox {
+        CheckField {
+            compact: true;
             text: "Expert";
             checked <=> root.expert;
-            accessible-description: "Show research and unstable controls";
-            toggled => { root.show-expert(self.checked); }
+            description: "Show research and unstable controls";
+            toggled(checked) => {
+                root.key-focus-target = "";
+                root.show-expert(checked);
+            }
         }
     }
 
@@ -324,7 +384,9 @@ export component AdvancedEditor inherits VerticalLayout {
         HorizontalLayout {
             spacing: Tokens.space-2;
             alignment: start;
-            Button {
+            ActionButton {
+                compact: true;
+                primary: true;
                 text: root.imported-preview ? "Apply settings" : "Apply preset";
                 enabled: root.editable && root.can-apply-preset;
                 clicked => { root.apply-preset(); }
@@ -349,12 +411,17 @@ export component AdvancedEditor inherits VerticalLayout {
         }
     }
 
-    HorizontalLayout {
-        height: 336px;
-        spacing: Tokens.space-2;
+    // Single container that repositions index and detail without destroying
+    // either subtree, so keyboard focus, scroll offsets and unsaved field
+    // drafts survive resizing between wide and compact layouts.
+    Rectangle {
+        height: root.stacked ? (152px + Tokens.space-2 + 248px) : 336px;
 
         Rectangle {
-            width: 184px;
+            x: 0px;
+            y: 0px;
+            width: root.stacked ? parent.width : 184px;
+            height: root.stacked ? 152px : parent.height;
             background: Tokens.track;
             border-width: 1px;
             border-color: Tokens.border;
@@ -362,6 +429,8 @@ export component AdvancedEditor inherits VerticalLayout {
             clip: true;
 
             index-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: index-layout.preferred-height;
@@ -387,7 +456,21 @@ export component AdvancedEditor inherits VerticalLayout {
                         SettingRow {
                             item: row;
                             selected: row.key == root.selected;
+                            fallback-tab-stop: (root.selected == "" || !root.selected-visible) && i == 0;
+                            index: i;
+                            count: root.options.length;
+                            focus-seq: row.key == root.key-focus-target ? root.key-focus-seq : 0;
                             chosen => { root.select(row.key); }
+                            focus-consumed => { root.key-focus-target = ""; }
+                            step(target) => {
+                                if target >= 0 && target < root.options.length {
+                                    root.key-focus-target = root.options[target].key;
+                                    root.key-focus-seq += 1;
+                                    if root.options[target].key != root.selected {
+                                        root.select(root.options[target].key);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -395,7 +478,10 @@ export component AdvancedEditor inherits VerticalLayout {
         }
 
         Rectangle {
-            horizontal-stretch: 1;
+            x: root.stacked ? 0px : (184px + Tokens.space-2);
+            y: root.stacked ? (152px + Tokens.space-2) : 0px;
+            width: root.stacked ? parent.width : max(0px, parent.width - 184px - Tokens.space-2);
+            height: root.stacked ? 248px : parent.height;
             background: Tokens.track;
             border-width: 1px;
             border-color: Tokens.border;
@@ -403,6 +489,8 @@ export component AdvancedEditor inherits VerticalLayout {
             clip: true;
 
             detail-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: detail.preferred-height;
@@ -429,10 +517,9 @@ export component AdvancedEditor inherits VerticalLayout {
                             wrap: char-wrap;
                         }
                         if root.help != "": Caption { text: root.help; }
-                        if root.error != "": Caption {
+                        if root.error != "": InlineNotice {
                             text: root.error;
-                            color: Tokens.error;
-                            accessible-label: "Error. " + root.error;
+                            tone: Tone.error;
                         }
                         if root.effective != "": Caption { text: "Effective  " + root.effective; }
                         if root.origin != "": Caption { text: "Origin  " + root.origin; }
