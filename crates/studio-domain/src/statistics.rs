@@ -4,6 +4,9 @@
 //! Coded-frame tool observations and measured whole-file bytes.
 //! The estimated coding costs are a separate measurement.
 
+mod query;
+pub use query::*;
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::SourceDigest;
@@ -14,7 +17,7 @@ use crate::preview::GrainPolicy;
 use crate::timeline::TimelineFileBytes;
 
 /// Version of the accounting rules.
-pub const STATISTICS_SCHEMA: u16 = 1;
+pub const STATISTICS_SCHEMA: u16 = 2;
 /// Frame summaries per answer. Continue with the next coded ordinal.
 pub const MAX_STATISTICS_FRAMES: u32 = 32;
 /// Structural records per range, across all its tiles and frames.
@@ -81,6 +84,8 @@ pub struct StatisticsKey {
     pub grain: GrainPolicy,
     /// Requested coded range and limits.
     pub policy: CapturePolicy,
+    /// Optional locator search. Aggregate counts always cover the entire range.
+    pub filter: Option<BlockFilter>,
 }
 
 /// Disjoint byte categories for the whole source. Only the four counts and
@@ -251,6 +256,8 @@ pub struct Statistics {
     pub costs: Costs,
     /// Why the range ended.
     pub end: StatisticsEnd,
+    /// Search denominators, if a filter was requested.
+    pub hits: Option<HitCounts>,
 }
 
 /// Coverage of the coded range from the first requested ordinal to the end.
@@ -283,6 +290,20 @@ impl Statistics {
             StatisticsCoverage::Sampled
         } else {
             StatisticsCoverage::Complete
+        }
+    }
+
+    /// Coverage of the retained results for the current filter.
+    #[must_use]
+    pub fn hit_coverage(&self) -> StatisticsCoverage {
+        match self.hits {
+            None => StatisticsCoverage::NotRequested,
+            Some(counts)
+                if !counts.indexed || counts.unknown > 0 || counts.retained < counts.matched =>
+            {
+                StatisticsCoverage::Partial
+            }
+            Some(_) => self.coverage(),
         }
     }
 

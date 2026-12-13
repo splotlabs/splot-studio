@@ -28,6 +28,7 @@ pub(super) struct Evidence {
     trace: Option<(u64, u64, Vec<SyntaxEvent>)>,
     report: Option<(u64, Vec<Finding>)>,
     identity: Option<(u64, IdentityIndex)>,
+    hits: Option<crate::inspect::statistics::Index>,
 }
 
 pub(in crate::inspect) struct EvidencePage<T> {
@@ -249,6 +250,7 @@ impl Document {
             ));
         }
         let index = IdentityIndex::new(grain, self.summary.fingerprint, selection)?;
+        self.evidence.hits = None;
         self.evidence.identity = Some((request, index.clone()));
         Ok(index)
     }
@@ -262,6 +264,24 @@ impl Document {
         {
             self.evidence.identity = None;
         }
+    }
+
+    pub(in crate::inspect) fn keep_hits(&mut self, index: crate::inspect::statistics::Index) {
+        self.evidence.hits = Some(index);
+    }
+
+    pub(in crate::inspect) fn hit_page(
+        &self,
+        job: u64,
+        first: u64,
+        count: u32,
+    ) -> Result<studio_domain::statistics::HitPage, Refusal> {
+        self.evidence
+            .hits
+            .as_ref()
+            .filter(|index| index.job == job)
+            .ok_or_else(|| invalid("The statistics results are no longer available."))?
+            .read(self, first, count)
     }
 
     pub(in crate::inspect) fn identity_index(
