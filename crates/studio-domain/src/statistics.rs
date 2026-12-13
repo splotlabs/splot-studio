@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Coded-frame tool observations and measured whole-file bytes.
+//! The estimated coding costs are a separate measurement.
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::SourceDigest;
+use crate::blocks::{BlockCoverage, BlockFrame};
+use crate::job::WirePath;
+use crate::layers::LayerDecodeSelection;
+use crate::preview::GrainPolicy;
+use crate::timeline::TimelineFileBytes;
+
+/// Version of the accounting rules.
+pub const STATISTICS_SCHEMA: u16 = 1;
+/// Frame summaries per answer. Continue with the next coded ordinal.
+pub const MAX_STATISTICS_FRAMES: u32 = 32;
+/// Structural records per range, across all its tiles and frames.
+pub const MAX_STATISTICS_RECORDS: u32 = 16_384;
+/// Per-block entropy replays per range.
+pub const MAX_COST_PAGES: u32 = 256;
+/// Cumulative decoder input for entropy replays, including buffered reads.
+pub const MAX_COST_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Scope and independent capture budgets for one range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapturePolicy {
+    /// Start in coded order.
+    pub first: u64,
+    /// Distance between selected coded ordinals. One includes every frame.
+    pub stride: u32,
+    /// Maximum selected frames in this answer.
+    pub frames: u32,
+    /// Total budget for native structural records.
+    pub records: u32,
+    /// Maximum number of entropy pages. Zero requests structure only.
+    pub cost_pages: u32,
+}
+
+impl CapturePolicy {
+    /// Checks limits before the engine builds a selection.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.stride > 0
+            && (1..=MAX_STATISTICS_FRAMES).contains(&self.frames)
+            && (1..=MAX_STATISTICS_RECORDS).contains(&self.records)
+            && self.cost_pages <= MAX_COST_PAGES
+    }
+}
+
+/// Selects a verified scan and the path that must still name its source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatisticsQuery {
+    /// Source as requested, including any alias. Never part of an export.
+    pub path: WirePath,
+    /// Source, document and policy.
+    pub key: StatisticsKey,
+}
+
+/// Reproduction data without a path. Document and scan IDs are local to the worker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatisticsKey {
+    /// Accounting rules.
+    pub schema: u16,
+    /// Document generation.
+    pub document: u64,
+    /// Identity scan generation.
+    pub scan: u64,
+    /// Whole source identity.
+    pub digest: SourceDigest,
+    /// Exact codec revision.
+    pub codec_revision: String,
+    /// Operating point of the identity scan.
+    pub selection: LayerDecodeSelection,
+    /// Film grain policy of the identity scan. Coding evidence precedes grain.
+    pub grain: GrainPolicy,
+    /// Requested coded range and limits.
+    pub policy: CapturePolicy,
+}
+
+/// Disjoint byte categories for the whole source. Only the four counts and
+/// the unclassified tail add to the file length. Timeline ownership is another
+/// breakdown of the same bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAccounting {
+    /// Full file, including shared or unassigned OBUs and any unclassified tail.
+    pub timeline: TimelineFileBytes,
+    /// IVF file and packet headers.
+    pub wrapper: u64,
+    /// OBU length prefixes.
+    pub prefixes: u64,
+    /// OBU envelope headers.
+    pub headers: u64,
+    /// OBU payloads, including shared syntax, padding and termination.
+    pub payloads: u64,
+}
+
+impl FileAccounting {
+    /// Both classifications cover the same bytes exactly once.
+    #[must_use]
+    pub fn reconciles(self) -> bool {
+        let t = self.timeline;
+        self.wrapper.checked_add(self.prefixes) == Some(t.framing)
+            && self.headers.checked_add(self.payloads) == Some(t.obu)
+            && t.assigned_obu.checked_add(t.unassigned_obu) == Some(t.obu)
+            && t.framing
+                .checked_add(t.obu)
+                .and_then(|n| n.checked_add(t.unclassified))
+                == Some(t.file)
+    }
+}
+
+/// Actual coding decisions for one partition tree. Missing predictions
+/// contribute to blocks, but never to the denominator for a prediction tool.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCounts {
+    /// Captured coding leaves.
+    pub blocks: u32,
+    /// Leaves with chroma samples.
+    pub with_chroma: u32,
+    /// Intra leaves.
+    pub intra: u32,
+    /// Inter leaves. Denominator for BAWP, skip mode and adaptive MVD.
+    pub inter: u32,
+    /// Intra block copy leaves.
+    pub intra_copy: u32,
+    /// Intra leaves with an observed chroma predictor.
+    pub chroma_predictors: u32,
+    /// Observed chroma from luma predictors.
+    pub cfl: u32,
+    /// Observed block-adaptive weighted prediction.
+    pub bawp: u32,
+    /// Observed adaptive motion vector difference coding.
+    pub adaptive_mvd: u32,
+    /// Observed inter skip mode.
+    pub skip_mode: u32,
+}
+
+/// A signaled sequence flag. Unknown includes absent and ambiguous observations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequenceFlags {
+    /// Signaled `enable_cfl_intra`.
+    pub cfl: Option<bool>,
+    /// Signaled `enable_bawp`.
+    pub bawp: Option<bool>,
+    /// Signaled `enable_adaptive_mvd`.
+    pub adaptive_mvd: Option<bool>,
+}
+
+/// One group of observed entropy operations. No conversion to file bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cost {
+    /// Captured operations including those without an estimate.
+    pub observed: u32,
+    /// Operations with estimates.
+    pub priced: u32,
+    /// Sum over priced operations in millionths of a bit.
+    pub microbits: u64,
+    /// Bypass and unary widths within the operations, in bits. Non-additive.
+    pub bypass_bits: u64,
+}
+
+/// Disjoint operation groups. No estimate for termination or unobserved syntax.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Costs {
+    /// Y transform operations.
+    pub y: Cost,
+    /// U transform operations.
+    pub u: Cost,
+    /// V transform operations.
+    pub v: Cost,
+    /// Joint U/V operations.
+    pub shared_uv: Cost,
+    /// All other operations without a transform owner.
+    pub block: Cost,
+}
+
+/// Compact facts for one coded frame. Each frame appears at most once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameStatistics {
+    /// Coded ordinal, independent of display order.
+    pub ordinal: u64,
+    /// Exact sequence, coded offset and layer identities.
+    pub frame: BlockFrame,
+    /// Sequence flags applicable to this frame, separate from actual use.
+    pub enabled: SequenceFlags,
+    /// Native structural coverage.
+    pub coverage: BlockCoverage,
+    /// Shared-tree coding decisions in this frame.
+    pub shared: ToolCounts,
+    /// Separate luma-tree coding decisions in this frame.
+    pub luma: ToolCounts,
+    /// Separate chroma-tree coding decisions in this frame.
+    pub chroma: ToolCounts,
+    /// Entropy observations by plane and shared scope in this frame.
+    pub costs: Costs,
+    /// Coding leaves captured in this frame.
+    pub blocks: u32,
+    /// Leaves with complete entropy capture.
+    pub complete_costs: u32,
+    /// Observed operation costs for this frame.
+    pub cost: Cost,
+}
+
+/// Why this range ended. Individual captures also report their own coverage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatisticsEnd {
+    /// All selected ordinals up to end of stream were visited.
+    EndOfStream,
+    /// The frame limit left another range to read.
+    FrameLimit,
+    /// A native structure capture stopped early.
+    CaptureStopped,
+    /// The caller stopped the request.
+    Cancelled,
+}
+
+/// Aggregate for one bounded range. A stride above one always means sampled.
+/// No per-block or per-symbol history is retained.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Statistics {
+    /// Exact query identity.
+    pub key: StatisticsKey,
+    /// Whole-file accounting from the verified index.
+    pub bytes: FileAccounting,
+    /// Coded frames in the verified identity index.
+    pub coded: u64,
+    /// Display events in that index.
+    pub outputs: u64,
+    /// Per-frame scopes and denominators.
+    pub frames: Vec<FrameStatistics>,
+    /// Shared-tree coding decisions.
+    pub shared: ToolCounts,
+    /// Separate luma-tree coding decisions.
+    pub luma: ToolCounts,
+    /// Separate chroma-tree coding decisions.
+    pub chroma: ToolCounts,
+    /// Structural records consumed, including motion.
+    pub records: u32,
+    /// Entropy pages read.
+    pub pages: u32,
+    /// Cumulative entropy input consumed. This includes repeated reads.
+    pub replay_bytes: u64,
+    /// Disjoint estimated cost groups. Compare complete costs to captured leaves.
+    pub costs: Costs,
+    /// Why the range ended.
+    pub end: StatisticsEnd,
+}
+
+/// Coverage of the coded range from the first requested ordinal to the end.
+/// A partial range may itself be sampled. The key always gives the stride.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatisticsCoverage {
+    /// No entropy observations requested.
+    NotRequested,
+    /// One or more frames or operations are missing.
+    Partial,
+    /// All selected observations at a stride greater than one.
+    Sampled,
+    /// All observations from the requested start.
+    Complete,
+}
+
+impl Statistics {
+    /// Structural coverage, including unavailable bridge frames.
+    #[must_use]
+    pub fn coverage(&self) -> StatisticsCoverage {
+        if self.end != StatisticsEnd::EndOfStream
+            || self
+                .frames
+                .iter()
+                .any(|f| f.coverage != BlockCoverage::Complete)
+        {
+            StatisticsCoverage::Partial
+        } else if self.key.policy.stride > 1 {
+            StatisticsCoverage::Sampled
+        } else {
+            StatisticsCoverage::Complete
+        }
+    }
+
+    /// Coverage of estimates for block operations. The decoder does not
+    /// attribute termination, padding or other non-block overhead to blocks.
+    #[must_use]
+    pub fn cost_coverage(&self) -> StatisticsCoverage {
+        if self.key.policy.cost_pages == 0 {
+            StatisticsCoverage::NotRequested
+        } else if self
+            .frames
+            .iter()
+            .any(|f| f.blocks != f.complete_costs || f.cost.priced != f.cost.observed)
+        {
+            StatisticsCoverage::Partial
+        } else {
+            self.coverage()
+        }
+    }
+}

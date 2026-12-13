@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(inspect)* aggregate bounded tool usage and coding costs ([#416](https://github.com/splotlabs/splot-studio/pull/416))
 - *(compare)* inspect and revisit AV2 header and region differences ([#414](https://github.com/splotlabs/splot-studio/pull/414))
 - *(compare)* match AV2 headers through verified output identities ([#412](https://github.com/splotlabs/splot-studio/pull/412))
 - *(investigation)* preview and reopen offline reports with optional crops ([#408](https://github.com/splotlabs/splot-studio/pull/408))

@@ -260,6 +260,8 @@ fn serve<'scope>(
             | Command::BatchExport { .. }
             | Command::BatchForget { .. }
             | Command::CompareDescribe { .. }
+            | Command::Statistics { .. }
+            | Command::StatisticsCancel { .. }
             | Command::CompareHeaders { .. }
             | Command::CompareHeadersCancel { .. }
             | Command::CompareScan { .. }
