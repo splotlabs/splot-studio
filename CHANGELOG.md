@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Repair Compare from choosing A/B through alignment, inspection and report export ([#379](https://github.com/splotlabs/splot-studio/pull/379)) ([#431](https://github.com/splotlabs/splot-studio/pull/431))
 - Repair Analyze from frame selection through visual inspection to evidence and back ([#378](https://github.com/splotlabs/splot-studio/pull/378)) ([#428](https://github.com/splotlabs/splot-studio/pull/428))
 - Repair the Encode → Advanced → Jobs journey without complicating the easy setup ([#377](https://github.com/splotlabs/splot-studio/pull/377)) ([#427](https://github.com/splotlabs/splot-studio/pull/427))
 - Repair workbench shell modal gating and unify transient surfaces ([#376](https://github.com/splotlabs/splot-studio/pull/376)) ([#426](https://github.com/splotlabs/splot-studio/pull/426))

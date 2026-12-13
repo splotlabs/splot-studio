@@ -7,8 +7,8 @@
 // owns every picture, value and string. Nothing here decodes, aligns or
 // subtracts. Nothing here animates.
 
-import { CheckBox, ComboBox } from "std-widgets.slint";
-import { ActionButton, Caption, SectionTitle, TextField } from "controls.slint";
+import { ComboBox } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, SectionTitle, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Semantic } from "semantic.slint";
@@ -791,12 +791,13 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            if !root.compact-toolbar && ComparePictures.difference: CheckBox {
+            if !root.compact-toolbar && ComparePictures.difference: CheckField {
+                compact: true;
                 text: "Signed";
-                accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
+                description: "Show which side is larger. Clear it to show the absolute difference.";
                 checked <=> ComparePictures.signed;
-                toggled => {
-                    ComparePictures.set-signed(self.checked);
+                toggled(next) => {
+                    ComparePictures.set-signed(next);
                 }
             }
 
@@ -815,9 +816,11 @@ export component ComparePicturesPanel inherits FocusScope {
         }
 
         // Give the current view's controls their own row on compact toolbars.
-        if root.compact-toolbar && (ComparePictures.single || ComparePictures.difference): HorizontalLayout {
+        if root.compact-toolbar && (ComparePictures.single || ComparePictures.difference): FlexboxLayout {
             alignment: start;
-            spacing: Tokens.space-2;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
 
             if ComparePictures.single: ToggleChip {
                 text: "A";
@@ -846,12 +849,13 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            if ComparePictures.difference: CheckBox {
+            if ComparePictures.difference: CheckField {
+                compact: true;
                 text: "Signed";
-                accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
+                description: "Show which side is larger. Clear it to show the absolute difference.";
                 checked <=> ComparePictures.signed;
-                toggled => {
-                    ComparePictures.set-signed(self.checked);
+                toggled(next) => {
+                    ComparePictures.set-signed(next);
                 }
             }
 
@@ -872,7 +876,7 @@ export component ComparePicturesPanel inherits FocusScope {
         area := PictureArea {
             modal-open: root.modal-open;
             height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading
-                ? (ComparePictures.focus-viewer ? clamp(root.width * 9 / 16, 420px, 760px) : clamp(root.width * 9 / 16, 260px, 520px))
+                ? (ComparePictures.focus-viewer ? clamp(root.width * 9 / 16, 420px, 760px) : clamp(root.width * 9 / 16, 260px, 460px))
                 : 4 * Tokens.space-6;
         }
 

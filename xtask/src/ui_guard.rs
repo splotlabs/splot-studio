@@ -70,16 +70,9 @@ const DATA_OVERLAY_FILES: &[&str] = &[
 const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
 
 /// Pre-migration `std-widgets.slint` control imports with linked repair issues
-/// (`#376`–`#379`). No new entries may be added without explicit maintainer
-/// approval (`DESIGN.md` §9); entries must be removed as each file migrates.
-const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
-    ("crates/studio-app/ui/compare.slint", "CheckBox", "#379"),
-    (
-        "crates/studio-app/ui/compare-pictures.slint",
-        "CheckBox",
-        "#379",
-    ),
-];
+/// (`#376`–`#379`). All studio `.slint` files have completed migration; no new
+/// entries may be added without explicit maintainer approval (`DESIGN.md` §9).
+const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[];
 
 /// Shared primitives in `controls.slint` whose root element must declare a
 /// non-`none` `accessible-role`, a non-empty `accessible-label`, and the listed
