@@ -27,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::future::Future;
@@ -596,6 +597,33 @@ fn eval_const_bool(expr: &Expression) -> Option<bool> {
     match expr {
         Expression::BoolLiteral(b) => Some(*b),
         Expression::UnaryOp { sub, op: '!' } => eval_const_bool(sub).map(|b| !b),
+        Expression::BinaryExpression {
+            lhs, rhs, op: '&', ..
+        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        Expression::BinaryExpression {
+            lhs, rhs, op: '|', ..
+        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => eval_const_bool(true_expr),
+            Some(false) => eval_const_bool(false_expr),
+            None => match (eval_const_bool(true_expr), eval_const_bool(false_expr)) {
+                (Some(a), Some(b)) if a == b => Some(a),
+                _ => None,
+            },
+        },
         Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
             eval_const_bool(from)
         }
@@ -624,10 +652,49 @@ fn is_zero_literal(expr: &Expression) -> bool {
 struct LocalTypographyClass {
     uses_token: bool,
     is_neutral_scale: bool,
-    is_token_array: bool,
+    token_array_len: Option<usize>,
+    const_index: Option<usize>,
 }
 
 type LocalTypographyMap = BTreeMap<String, LocalTypographyClass>;
+
+fn eval_const_index(expr: &Expression, locals: &LocalTypographyMap) -> Option<usize> {
+    if let Expression::ReadLocalVariable { name, .. } = expr {
+        return locals.get(name.as_str()).and_then(|c| c.const_index);
+    }
+    let (v, u) = eval_const_number(expr)?;
+    if u != Unit::None || v < 0.0 || v.fract() != 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let idx = v as usize;
+    Some(idx)
+}
+
+fn expr_index_within_bounds(expr: &Expression, len: usize, locals: &LocalTypographyMap) -> bool {
+    match expr {
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_index_within_bounds(from, len, locals)
+        }
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_index_within_bounds(true_expr, len, locals),
+            Some(false) => expr_index_within_bounds(false_expr, len, locals),
+            None => {
+                expr_index_within_bounds(true_expr, len, locals)
+                    && expr_index_within_bounds(false_expr, len, locals)
+            }
+        },
+        Expression::CodeBlock(stmts) => eval_codeblock(stmts, "", None, locals, |val, inner| {
+            expr_index_within_bounds(val, len, inner)
+        }),
+        _ => eval_const_index(expr, locals).is_some_and(|idx| idx < len),
+    }
+}
 
 fn classify_local(
     value: &Expression,
@@ -638,7 +705,8 @@ fn classify_local(
     LocalTypographyClass {
         uses_token: expr_uses_typography_token(value, token_prefix, wordmark_root, locals),
         is_neutral_scale: expr_is_neutral_scale(value, token_prefix, wordmark_root, locals),
-        is_token_array: expr_array_all_use_token(value, token_prefix, wordmark_root, locals),
+        token_array_len: expr_token_array_len(value, token_prefix, wordmark_root, locals),
+        const_index: eval_const_index(value, locals),
     }
 }
 
@@ -832,21 +900,26 @@ fn expr_is_neutral_scale(
     }
 }
 
-fn expr_array_all_use_token(
+fn expr_token_array_len(
     expr: &Expression,
     token_prefix: &str,
     wordmark_root: Option<&ElementRc>,
     locals: &LocalTypographyMap,
-) -> bool {
+) -> Option<usize> {
     match expr {
         Expression::Array { values, .. } => {
-            !values.is_empty()
+            if !values.is_empty()
                 && values
                     .iter()
                     .all(|v| expr_uses_typography_token(v, token_prefix, wordmark_root, locals))
+            {
+                Some(values.len())
+            } else {
+                None
+            }
         }
         Expression::ReadLocalVariable { name, .. } => {
-            locals.get(name.as_str()).is_some_and(|c| c.is_token_array)
+            locals.get(name.as_str()).and_then(|c| c.token_array_len)
         }
         Expression::Condition {
             condition,
@@ -854,24 +927,61 @@ fn expr_array_all_use_token(
             false_expr,
             ..
         } => match eval_const_bool(condition) {
-            Some(true) => expr_array_all_use_token(true_expr, token_prefix, wordmark_root, locals),
-            Some(false) => {
-                expr_array_all_use_token(false_expr, token_prefix, wordmark_root, locals)
-            }
-            None => {
-                expr_array_all_use_token(true_expr, token_prefix, wordmark_root, locals)
-                    && expr_array_all_use_token(false_expr, token_prefix, wordmark_root, locals)
-            }
+            Some(true) => expr_token_array_len(true_expr, token_prefix, wordmark_root, locals),
+            Some(false) => expr_token_array_len(false_expr, token_prefix, wordmark_root, locals),
+            None => match (
+                expr_token_array_len(true_expr, token_prefix, wordmark_root, locals),
+                expr_token_array_len(false_expr, token_prefix, wordmark_root, locals),
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => None,
+            },
         },
         Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_array_all_use_token(from, token_prefix, wordmark_root, locals)
+            expr_token_array_len(from, token_prefix, wordmark_root, locals)
         }
         Expression::CodeBlock(stmts) => {
-            eval_codeblock(stmts, token_prefix, wordmark_root, locals, |val, inner| {
-                expr_array_all_use_token(val, token_prefix, wordmark_root, inner)
-            })
+            let (last, prefix) = stmts.split_last()?;
+            let mut inner = locals.clone();
+            let min_ret_len: Cell<Option<usize>> = Cell::new(None);
+            let record_ret = |val: &Expression, l: &LocalTypographyMap| {
+                if let Some(n) = expr_token_array_len(val, token_prefix, wordmark_root, l) {
+                    min_ret_len.set(Some(min_ret_len.get().map_or(n, |cur| cur.min(n))));
+                    true
+                } else {
+                    false
+                }
+            };
+            for stmt in prefix {
+                let (ok, def_ret) =
+                    check_reachable_returns(stmt, token_prefix, wordmark_root, &inner, &record_ret);
+                if !ok {
+                    return None;
+                }
+                if def_ret {
+                    return min_ret_len.get();
+                }
+                if let Expression::StoreLocalVariable { name, value } = stmt {
+                    let class = classify_local(value, token_prefix, wordmark_root, &inner);
+                    inner.insert(name.to_string(), class);
+                }
+            }
+            let (ok, def_ret) =
+                check_reachable_returns(last, token_prefix, wordmark_root, &inner, &record_ret);
+            if !ok {
+                return None;
+            }
+            if def_ret {
+                return min_ret_len.get();
+            }
+            let fallthrough = expr_token_array_len(last, token_prefix, wordmark_root, &inner)?;
+            Some(
+                min_ret_len
+                    .get()
+                    .map_or(fallthrough, |n| n.min(fallthrough)),
+            )
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -918,8 +1028,9 @@ fn expr_uses_typography_token(
                     && expr_uses_typography_token(false_expr, token_prefix, wordmark_root, locals)
             }
         },
-        Expression::ArrayIndex { array, .. } => {
-            expr_array_all_use_token(array, token_prefix, wordmark_root, locals)
+        Expression::ArrayIndex { array, index } => {
+            expr_token_array_len(array, token_prefix, wordmark_root, locals)
+                .is_some_and(|len| expr_index_within_bounds(index, len, locals))
         }
         Expression::BinaryExpression {
             lhs,
@@ -1309,25 +1420,40 @@ fn check_inline_notice_subtree(
     if element_inherits_component(elem, "StatusDot") {
         *has_dot = true;
     }
-    let (is_polite_here, is_root_text, children) = {
+    let (ancestor_polite_here, text_is_visible_root_msg, text_self_polite, children) = {
         let b = elem.borrow();
-        let polite = b.binding("accessible-live-region").is_some_and(|bind| {
+        let is_text = b.builtin_type().is_some_and(|bt| bt.name == "Text");
+        let explicit_role = b
+            .binding("accessible-role")
+            .and_then(|bind| binding_enum_value(&bind, "AccessibleRole"));
+        let has_polite = b.binding("accessible-live-region").is_some_and(|bind| {
             binding_enum_value(&bind, "AccessibleLiveness").as_deref() == Some("polite")
         });
-        let text_ok = b.builtin_type().is_some_and(|bt| bt.name == "Text")
+        let label_displays_root = b
+            .binding("accessible-label")
+            .is_some_and(|bind| binding_displays_root_prop(&bind, notice_root, "text"));
+        let explicit_label_ok = b
+            .binding("accessible-label")
+            .is_none_or(|bind| binding_displays_root_prop(&bind, notice_root, "text"));
+        let text_ok = is_text
             && b.binding("text")
                 .is_some_and(|bind| binding_displays_root_prop(&bind, notice_root, "text"));
-        (polite, text_ok, b.children.clone())
+        let text_polite =
+            text_ok && has_polite && explicit_role.as_deref() != Some("none") && explicit_label_ok;
+        let container_polite = has_polite
+            && explicit_role.as_deref().is_some_and(|r| r != "none")
+            && label_displays_root;
+        (container_polite, text_ok, text_polite, b.children.clone())
     };
-    let effective_polite = ancestor_polite || is_polite_here;
-    if is_root_text && effective_polite {
+    let next_ancestor_polite = ancestor_polite || ancestor_polite_here;
+    if text_is_visible_root_msg && (text_self_polite || ancestor_polite) {
         *has_polite_message = true;
     }
     for child in &children {
         check_inline_notice_subtree(
             child,
             notice_root,
-            effective_polite,
+            next_ancestor_polite,
             has_dot,
             has_polite_message,
         );

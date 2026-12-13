@@ -396,6 +396,23 @@ fn splice_range(src: &str, start: usize, end: usize, replacement: &str, label: &
     out
 }
 
+/// Replaces the entire exported component declaration in `src` with
+/// `replacement` using Slint's CST spans, without asserting that the text
+/// changed (suitable for controlled fixtures replacing production components).
+fn replace_component_in_source(src: &str, component: &str, replacement: &str) -> String {
+    let comp_node = find_component_cst(src, component);
+    let full_node = comp_node
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::ExportsList)
+        .unwrap_or(comp_node);
+    let r = full_node.text_range();
+    let mut out = String::with_capacity(src.len() + replacement.len());
+    out.push_str(&src[..usize::from(r.start())]);
+    out.push_str(replacement);
+    out.push_str(&src[usize::from(r.end())..]);
+    out
+}
+
 /// Replaces the declaration header up to and including the opening `{` of
 /// `component` structurally via CST spans.
 fn replace_component_header(src: &str, component: &str, replacement: &str) -> String {
@@ -494,29 +511,6 @@ fn insert_into_element_in_component(
     splice_range(src, pos, pos, snippet, component)
 }
 
-/// Inserts `prefix` immediately before the first child `SubElement` matching
-/// `element_type` inside `component`.
-fn prefix_subelement_in_component(
-    src: &str,
-    component: &str,
-    element_type: &str,
-    prefix: &str,
-) -> String {
-    let comp_node = find_component_cst(src, component);
-    let sub = comp_node
-        .descendants()
-        .filter(|n| n.kind() == SyntaxKind::SubElement)
-        .find(|n| {
-            i_slint_compiler::parser::syntax_nodes::SubElement::from(n.clone())
-                .Element()
-                .QualifiedName()
-                .is_some_and(|qn| qn.text().to_string().trim() == element_type)
-        })
-        .unwrap_or_else(|| unreachable!("child {element_type} missing in {component}"));
-    let pos = usize::from(sub.text_range().start());
-    splice_range(src, pos, pos, prefix, element_type)
-}
-
 /// Inserts `snippet` immediately before the first `ConditionalElement` (`if ...:`)
 /// inside `component`.
 fn insert_before_first_conditional_in_component(
@@ -549,33 +543,6 @@ fn replace_first_repeater_header_in_component(
     let start = usize::from(rep_node.text_range().start());
     let end = usize::from(rep.SubElement().text_range().start());
     splice_range(src, start, end, new_header, component)
-}
-
-/// Removes the first child `Rectangle { ... }` element inside `component` using
-/// Slint's CST so tests do not hardcode exact indicator dimensions or colors.
-fn remove_first_child_rectangle(src: &str, component: &str) -> String {
-    let comp_node = find_component_cst(src, component);
-    for node in comp_node.descendants() {
-        if node.kind() != SyntaxKind::SubElement {
-            continue;
-        }
-        let sub = i_slint_compiler::parser::syntax_nodes::SubElement::from(node.clone());
-        let is_rect = sub
-            .Element()
-            .QualifiedName()
-            .is_some_and(|qn| qn.text().to_string().trim() == "Rectangle");
-        if is_rect {
-            let r = node.text_range();
-            return splice_range(
-                src,
-                usize::from(r.start()),
-                usize::from(r.end()),
-                "",
-                component,
-            );
-        }
-    }
-    unreachable!("child Rectangle missing in {component}")
 }
 
 #[test]
@@ -678,64 +645,79 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
         "StatusBadge with `text: root . text;` must pass"
     );
 
-    let removed_indicator = remove_first_child_rectangle(&real_controls, "StatusBadge");
+    // Use a controlled StatusBadge fixture that includes a leading decorative spacer
+    // Rectangle before the actual status indicator so mutations always target the indicator.
+    let badge_fixture = |indicator: &str, text_block: &str| {
+        replace_component_in_source(
+            &real_controls,
+            "StatusBadge",
+            &format!(
+                r"export component StatusBadge inherits Rectangle {{
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+    in property <bool> compact: false;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    HorizontalLayout {{
+        Rectangle {{ width: 1px; background: transparent; }}
+        {indicator}
+        {text_block}
+    }}
+}}"
+            ),
+        )
+    };
+    let good_indicator =
+        "dot := Rectangle { width: 6px; height: 6px; background: Tokens.success; }";
+    let good_text = "Text { text: root.text; color: Tokens.text; font-size: Tokens.type-caption * 1rem; font-weight: Tokens.weight-regular; }";
+    let good_badge = check_sources(&[(
+        CONTROLS_FILE.to_owned(),
+        badge_fixture(good_indicator, good_text),
+    )]);
     assert!(
-        check_sources(&[(CONTROLS_FILE.to_owned(), removed_indicator)])
-            .iter()
-            .any(|v| v.contains("`StatusBadge` must render an unhidden indicator")),
-        "StatusBadge with structurally removed dot indicator must fail"
+        good_badge.is_empty(),
+        "controlled StatusBadge with leading spacer and indicator must pass, got: {good_badge:#?}"
     );
 
     let badge_mutations = [
+        ("removed indicator", badge_fixture("", good_text)),
+        (
+            "if false indicator",
+            badge_fixture(&format!("if false: {good_indicator}"), good_text),
+        ),
+        (
+            "opacity: 0 indicator",
+            badge_fixture(
+                "dot := Rectangle { width: 6px; height: 6px; background: Tokens.success; opacity: 0; }",
+                good_text,
+            ),
+        ),
         (
             "empty visible Text",
-            replace_binding_in_component(&real_controls, "StatusBadge", "text", 0, "text: \"\";"),
+            badge_fixture(
+                good_indicator,
+                "Text { text: \"\"; color: Tokens.text; font-size: Tokens.type-caption * 1rem; }",
+            ),
         ),
         (
             "visible: false Text",
-            insert_into_element_in_component(
-                &real_controls,
-                "StatusBadge",
-                Some("Text"),
-                "\n            visible: false;",
+            badge_fixture(
+                good_indicator,
+                "Text { visible: false; text: root.text; color: Tokens.text; font-size: Tokens.type-caption * 1rem; }",
             ),
         ),
         (
             "condition-only root.text",
-            replace_binding_in_component(
-                &real_controls,
-                "StatusBadge",
-                "text",
-                0,
-                "text: root.text == \"\" ? \"\" : \"●\";",
+            badge_fixture(
+                good_indicator,
+                "Text { text: root.text == \"\" ? \"\" : \"●\"; color: Tokens.text; font-size: Tokens.type-caption * 1rem; }",
             ),
         ),
         (
             "dead false ? root.text : \"\"",
-            replace_binding_in_component(
-                &real_controls,
-                "StatusBadge",
-                "text",
-                0,
-                "text: false ? root.text : \"\";",
-            ),
-        ),
-        (
-            "if false indicator",
-            prefix_subelement_in_component(
-                &real_controls,
-                "StatusBadge",
-                "Rectangle",
-                "if false: ",
-            ),
-        ),
-        (
-            "opacity: 0 indicator",
-            insert_into_element_in_component(
-                &real_controls,
-                "StatusBadge",
-                Some("Rectangle"),
-                "\n            opacity: 0;",
+            badge_fixture(
+                good_indicator,
+                "Text { text: false ? root.text : \"\"; color: Tokens.text; font-size: Tokens.type-caption * 1rem; }",
             ),
         ),
     ];
@@ -763,42 +745,60 @@ fn inline_notice_and_dialog_card_require_contained_inner_semantics() {
         "InlineNotice with blank Text must fail"
     );
 
-    // Moving accessible-live-region: polite off the message Text onto an empty sibling must fail.
-    let sibling_live_only = insert_into_element_in_component(
-        &replace_binding_in_component(
-            &real_controls,
-            "InlineNotice",
-            "accessible-live-region",
-            0,
-            "",
-        ),
+    let notice_no_text_live = replace_binding_in_component(
+        &real_controls,
         "InlineNotice",
-        None,
-        "\n    Rectangle { accessible-live-region: polite; }",
-    );
-    assert!(
-        check_sources(&[(CONTROLS_FILE.to_owned(), sibling_live_only)])
-            .iter()
-            .any(|v| v.contains("`InlineNotice` must pair")),
-        "InlineNotice with polite live region only on an unrelated sibling must fail"
+        "accessible-live-region",
+        0,
+        "",
     );
 
-    // Placing accessible-live-region: polite on an unhidden ancestor containing the message passes.
-    let ancestor_live_notice = insert_into_element_in_component(
-        &replace_binding_in_component(
-            &real_controls,
-            "InlineNotice",
-            "accessible-live-region",
-            0,
-            "",
+    // Moving accessible-live-region: polite off the message Text onto an empty sibling,
+    // a role-less Rectangle ancestor, or an accessible-role: none ancestor must all fail.
+    for (desc, elem_target, snippet) in [
+        (
+            "empty sibling",
+            Some("HorizontalLayout"),
+            "\n        Rectangle { accessible-role: AccessibleRole.text; accessible-label: root.text; accessible-live-region: polite; }",
         ),
+        (
+            "role-less ancestor",
+            Some("HorizontalLayout"),
+            "\n        accessible-live-region: polite;",
+        ),
+        (
+            "accessible-role: none ancestor",
+            Some("HorizontalLayout"),
+            "\n        accessible-role: none;\n        accessible-label: root.text;\n        accessible-live-region: polite;",
+        ),
+    ] {
+        let mutated = insert_into_element_in_component(
+            &notice_no_text_live,
+            "InlineNotice",
+            elem_target,
+            snippet,
+        );
+        let violations = check_sources(&[(CONTROLS_FILE.to_owned(), mutated)]);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("`InlineNotice` must pair")),
+            "InlineNotice mutation ({desc}) must fail, got: {violations:#?}"
+        );
+    }
+
+    // Placing accessible-role + accessible-label: root.text + accessible-live-region: polite
+    // on an unhidden ancestor containing the visible message Text passes full compilation & guard.
+    let ancestor_live_notice = insert_into_element_in_component(
+        &notice_no_text_live,
         "InlineNotice",
-        None,
-        "\n    accessible-live-region: polite;",
+        Some("HorizontalLayout"),
+        "\n        accessible-role: AccessibleRole.text;\n        accessible-label: root.text;\n        accessible-live-region: polite;",
     );
+    let ancestor_violations = check_sources(&[(CONTROLS_FILE.to_owned(), ancestor_live_notice)]);
     assert!(
-        check_sources(&[(CONTROLS_FILE.to_owned(), ancestor_live_notice)]).is_empty(),
-        "InlineNotice with polite live region on ancestor containing message Text must pass"
+        ancestor_violations.is_empty(),
+        "InlineNotice with exposed polite live-region ancestor must pass, got: {ancestor_violations:#?}"
     );
 
     let wrapper_only_dialog = insert_into_element_in_component(
@@ -904,22 +904,27 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
 fn stage_scrubber_semantics_hold_across_enum_and_snake_case_variants() {
     let real_stage = fs::read_to_string(root().join(STAGE_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read stage.slint: {e}"));
-    let alt_scrubber = replace_binding_in_component(
-        &replace_binding_in_component(
-            &real_stage,
-            "Scrubber",
-            "accessible-role",
-            0,
-            "accessible-role: AccessibleRole.slider;",
-        ),
-        "Scrubber",
-        "accessible-value-step",
-        0,
-        "accessible_value_step: root.step;",
-    );
+    let alt_scrubber = r#"
+        import { PressFocus } from "focus.slint";
+        export component Scrubber inherits PressFocus {
+            in property <string> label;
+            in property <string> value-text;
+            in property <int> value;
+            in property <int> maximum;
+            in property <int> step: 1;
+            accessible-role: AccessibleRole.slider;
+            accessible-label: root.label;
+            accessible-enabled: root.enabled;
+            accessible-value: root.value-text;
+            accessible-value-minimum: 0;
+            accessible-value-maximum: root.maximum;
+            accessible_value_step: root.step;
+        }
+    "#;
+    let alt_violations = check_sources(&[(STAGE_FILE.to_owned(), alt_scrubber.to_owned())]);
     assert!(
-        check_sources(&[(STAGE_FILE.to_owned(), alt_scrubber)]).is_empty(),
-        "Scrubber with AccessibleRole.slider and accessible_value_step must pass"
+        alt_violations.is_empty(),
+        "Scrubber with AccessibleRole.slider and accessible_value_step must pass, got: {alt_violations:#?}"
     );
 
     let missing_scrubber_val =
@@ -1016,6 +1021,22 @@ fn early_returns_local_arrays_and_chained_locals_in_typography_are_checked() {
         "early return of raw 700 in font-weight block must fail"
     );
 
+    let dead_short_circuit_return = r#"
+        import { Tokens } from "tokens.slint";
+        export component DeadReturnGood inherits Text {
+            in property <bool> compact: false;
+            font-weight: { if false && root.compact { return 700; } Tokens.weight-bold };
+        }
+    "#;
+    let dead_violations = check_sources(&[(
+        "crates/studio-app/ui/dead-return.slint".to_owned(),
+        dead_short_circuit_return.to_owned(),
+    )]);
+    assert!(
+        dead_violations.is_empty(),
+        "unreachable early return under `false && root.compact` must pass, got: {dead_violations:#?}"
+    );
+
     let local_array_and_early_good = r#"
         import { Tokens } from "tokens.slint";
         export component LocalArrayGood inherits Text {
@@ -1036,21 +1057,29 @@ fn early_returns_local_arrays_and_chained_locals_in_typography_are_checked() {
         "local tokenized array with tokenized early return must pass, got: {good_violations:#?}"
     );
 
-    let local_array_bad = r#"
-        import { Tokens } from "tokens.slint";
-        export component LocalArrayBad inherits Text {
-            font-weight: { let weights = [Tokens.weight-regular, 700]; weights[0] };
-        }
-    "#;
-    assert!(
-        check_sources(&[(
-            "crates/studio-app/ui/local-array-bad.slint".to_owned(),
-            local_array_bad.to_owned(),
-        )])
-        .iter()
-        .any(|v| v.contains("typography-token")),
-        "local array containing raw 700 must fail"
-    );
+    for (file, body) in [
+        (
+            "crates/studio-app/ui/local-array-bad.slint",
+            "font-weight: { let weights = [Tokens.weight-regular, 700]; weights[0] };",
+        ),
+        (
+            "crates/studio-app/ui/local-array-oob.slint",
+            "font-weight: { let weights = [Tokens.weight-regular, Tokens.weight-bold]; weights[2] };",
+        ),
+        (
+            "crates/studio-app/ui/local-array-block-oob.slint",
+            "in property <bool> compact: false; font-weight: { let weights = [Tokens.weight-regular, Tokens.weight-bold]; let idx = root.compact ? 2 : 0; weights[idx] };",
+        ),
+    ] {
+        let src = format!(
+            "import {{ Tokens }} from \"tokens.slint\";\nexport component BadArr inherits Text {{ {body} }}"
+        );
+        let violations = check_sources(&[(file.to_owned(), src)]);
+        assert!(
+            violations.iter().any(|v| v.contains("typography-token")),
+            "fixture {file} must fail typography-token, got: {violations:#?}"
+        );
+    }
 
     // 40 chained locals must evaluate in linear time without exponential blowup.
     let mut chain = String::from("let a0 = Tokens.weight-regular;\n");
