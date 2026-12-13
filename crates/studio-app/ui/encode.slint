@@ -174,7 +174,7 @@ component FileRow inherits Rectangle {
     in property <int> index;
     in property <int> count;
     in property <bool> actions-enabled;
-    callback select(length, length);
+    callback select(length, length, bool);
     callback act();
 
     background: root.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
@@ -186,13 +186,13 @@ component FileRow inherits Rectangle {
     accessible-item-index: root.index;
     accessible-item-count: root.count;
     accessible-action-default => {
-        root.select(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+        root.select(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2, false);
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            root.select(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            root.select(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true);
         }
     }
 
@@ -430,8 +430,10 @@ component FileList inherits PressFocus {
             selected: i == root.selected;
             ring: root.ring && i == root.selected;
             actions-enabled: root.actions-enabled;
-            select(x, y) => {
-                root.pointer-used();
+            select(x, y, from-pointer) => {
+                if from-pointer {
+                    root.pointer-used();
+                }
                 root.focus-at(x, y);
                 root.row-selected(i);
             }
