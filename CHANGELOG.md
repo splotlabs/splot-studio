@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Add off-system styling guard and keyboard/accessibility behavioral tests ([#394](https://github.com/splotlabs/splot-studio/pull/394))
 - *(compare)* isolate replacement streams across semantic cases ([#415](https://github.com/splotlabs/splot-studio/pull/415))
 - *(compare)* interrupt the preview worker on the first playback pair ([#411](https://github.com/splotlabs/splot-studio/pull/411))
 - *(analyze)* isolate report relink documents from earlier fixtures ([#410](https://github.com/splotlabs/splot-studio/pull/410))

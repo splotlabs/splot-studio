@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { CheckBox, ComboBox, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, Label, PanelCard } from "controls.slint";
+import { ComboBox, TextEdit } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, Label, PanelCard } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum SemanticAction {
@@ -67,12 +67,12 @@ export component SemanticPanel inherits PanelCard {
                 model: ["Sequence header", "Coded header", "Showing header", "Blocks", "Transforms"];
                 enabled: !root.running;
             }
-            point := CheckBox {
+            point := CheckField {
                 text: "Sample only";
                 checked <=> Semantic.single;
                 visible: root.regional;
                 enabled: !root.running;
-                accessible-description: "Restrict the region to the selected picture sample.";
+                description: "Restrict the region to the selected picture sample.";
             }
             ActionButton {
                 text: root.running ? "Stop" : "Inspect";
