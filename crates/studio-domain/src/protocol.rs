@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 52;
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -643,7 +643,12 @@ pub enum Command {
         /// The selected coded frame and capture limits.
         query: BlockQuery,
     },
-    /// Inspect process only. Stop a pending block request.
+    /// Inspect process only. Replay one exact tile of a larger stage region.
+    AnalysisStageTile {
+        /// Selection and tile index.
+        tile: Box<crate::stages::StageTile>,
+    },
+    /// Inspect process only. Stop a pending block or stage tile request.
     AnalysisCancelBlocks {
         /// The document generation.
         document: u64,
@@ -1229,7 +1234,7 @@ pub enum Event {
         /// Reference state and direct dependency candidates.
         evidence: Box<ReferenceEvidence>,
     },
-    /// Terminal answer to [`Command::AnalysisBlocks`].
+    /// Terminal answer to [`Command::AnalysisBlocks`] or [`Command::AnalysisStageTile`].
     AnalysisBlocksReady {
         /// The document generation.
         document: u64,
