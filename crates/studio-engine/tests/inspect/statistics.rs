@@ -13,7 +13,7 @@ use studio_domain::identity::IdentityCompletion;
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
-use studio_domain::protocol::{Command, Event};
+use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::statistics::{
     CapturePolicy, MAX_COST_PAGES, MAX_STATISTICS_FRAMES, MAX_STATISTICS_RECORDS,
     STATISTICS_SCHEMA, Statistics, StatisticsCoverage, StatisticsEnd, StatisticsKey,
@@ -279,6 +279,47 @@ fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
     Ok(())
 }
 
+fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
+    let job = engine.next_id;
+    engine.send(vec![
+        command(q),
+        Command::StatisticsCancel { document: 1, job },
+    ])?;
+    let mut acknowledged = false;
+    loop {
+        let reply = engine.next()?;
+        match reply.body {
+            Event::CancelRequested => acknowledged = true,
+            Event::StatisticsProgress { .. } => {}
+            Event::StatisticsReady { report } => {
+                assert_eq!(reply.request_id, job);
+                if report.end == StatisticsEnd::Cancelled {
+                    assert!(acknowledged);
+                    assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+                } else {
+                    assert_eq!(report.end, StatisticsEnd::FrameLimit);
+                    assert_eq!(report.frames.len(), MAX_STATISTICS_FRAMES as usize);
+                }
+                if !acknowledged {
+                    let late = engine.next()?;
+                    assert_eq!(late.request_id, job + 1);
+                    assert!(matches!(
+                        late.body,
+                        Event::Error {
+                            code: ErrorCode::WrongState,
+                            ..
+                        }
+                    ));
+                }
+                assert!(report.frames.len() <= MAX_STATISTICS_FRAMES as usize);
+                break;
+            }
+            other => return Err(format!("Unexpected cancellation reply {other:?}").into()),
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -292,26 +333,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
     fs::write(&path, data)?;
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &path)?;
-    let job = engine.next_id;
-    engine.send(vec![
-        command(&q),
-        Command::StatisticsCancel { document: 1, job },
-    ])?;
-    let mut acknowledged = false;
-    loop {
-        let reply = engine.next()?;
-        match reply.body {
-            Event::CancelRequested => acknowledged = true,
-            Event::StatisticsProgress { .. } => {}
-            Event::StatisticsReady { report } => {
-                assert!(acknowledged);
-                assert_eq!(report.end, StatisticsEnd::Cancelled);
-                assert!(report.frames.len() <= MAX_STATISTICS_FRAMES as usize);
-                break;
-            }
-            other => return Err(format!("Unexpected cancellation reply {other:?}").into()),
-        }
-    }
+    cancel_range(&mut engine, &q)?;
     q.key.policy.cost_pages = 0;
     for first in [0, 32, 64, 96] {
         q.key.policy.first = first;

@@ -133,3 +133,57 @@ fn close_precedes_settlement_even_when_the_evidence_thread_finishes() -> Result<
     assert_eq!(order, [4, 5, 3]);
     Ok(())
 }
+
+#[test]
+fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
+-> Result<(), Refusal> {
+    for early in [true, false] {
+        let (mut doc, query) = fixture()?;
+        let shared = Shared::new(Vec::new());
+        let operation = Pending::Statistics {
+            document: 1,
+            job: 3,
+        };
+        shared.ledger().queue(operation);
+        let cancel = Cancellation {
+            stopped: std::sync::Arc::clone(&shared.stopped),
+            requested: shared
+                .ledger()
+                .flag(operation)
+                .cloned()
+                .ok_or_else(|| invalid("Missing job."))?,
+        };
+        let task = prepare(doc.document_mut(), query)?;
+        if early {
+            shared.cancel(4, operation);
+        }
+        let outcome = task.run(&cancel, |_| {});
+        if !early {
+            shared.cancel(4, operation);
+        }
+        let answer = outcome.finish(doc.document_mut())?;
+        crate::inspect::settle_evidence(&shared, 3, operation, answer);
+        let output = shared.out();
+        let mut bytes = output.writer.as_slice();
+        let mut next = || {
+            read_event(&mut bytes)
+                .ok()
+                .flatten()
+                .map(|(event, _)| event.body)
+        };
+        assert!(matches!(next(), Some(Event::CancelRequested)));
+        let Some(Event::StatisticsReady { report }) = next() else {
+            return Err(invalid("Missing statistics reply."));
+        };
+        if early {
+            assert_eq!(report.end, StatisticsEnd::Cancelled);
+            assert_eq!(report.frames.len(), 0);
+            assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+        } else {
+            assert_eq!(report.end, StatisticsEnd::EndOfStream);
+            assert_eq!(report.frames.len(), 2);
+            assert_eq!(report.coverage(), StatisticsCoverage::Complete);
+        }
+    }
+    Ok(())
+}

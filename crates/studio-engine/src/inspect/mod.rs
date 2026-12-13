@@ -1611,13 +1611,8 @@ fn unknown_document(document: u64) -> Refusal {
     )
 }
 
-fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, mut answer: Event) {
+fn settle_evidence<W: Write>(shared: &Shared<W>, id: u64, operation: Pending, answer: Event) {
     let mut ledger = shared.ledger();
-    if ledger.is_cancelled(operation)
-        && let Event::StatisticsReady { report } = &mut answer
-    {
-        report.end = studio_domain::statistics::StatisticsEnd::Cancelled;
-    }
     ledger.settle(operation);
     shared.send(id, answer);
     drop(ledger);
