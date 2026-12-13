@@ -76,6 +76,26 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     assert!(rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
 
+    // A cancelled hit must leave the previous Forward destination available.
+    for jump in [
+        StatisticsInput::Timeline,
+        StatisticsInput::Inspect(studio_app::analysis::InspectDetail::Summary),
+    ] {
+        rig.session
+            .analysis_input(Input::Statistics(StatisticsInput::Select(0)));
+        rig.session.analysis_input(Input::Statistics(jump));
+        rig.session.analysis_input(Input::Back);
+        rig.idle("Back with a previous Forward destination");
+        assert!(rig.window.global::<StatisticsUi>().get_shown());
+        assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
+        assert!(
+            rig.session
+                .analysis()
+                .shown()
+                .is_some_and(studio_app::analysis::Document::can_go_forward)
+        );
+    }
+
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the matching timeline bucket");
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
@@ -121,6 +141,13 @@ fn replace_pending_jumps(rig: &mut Rig) {
     assert_eq!(rig.selected(), before);
     assert!(rig.window.global::<StatisticsUi>().get_shown());
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
+    rig.session.analysis_input(Input::Forward);
+    rig.idle("Forward to a manual row selection");
+    assert_eq!(rig.selected(), before);
+    assert_eq!(
+        rig.session.analysis().workbench().task,
+        studio_app::analysis::AnalyzeTask::Statistics
+    );
 }
 
 fn check_symbols(rig: &mut Rig, scratch: &Scratch) {

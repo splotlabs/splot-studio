@@ -278,7 +278,8 @@ impl Analysis {
     pub(super) fn cancel_pending_selection(&mut self, at: usize) {
         self.cancel_timeline_location(at);
         let doc = &mut self.documents[at];
-        if doc.timeline.statistics.following {
+        if let Some(jump) = &mut doc.timeline.statistics.jump {
+            jump.destination = None;
             doc.locating = None;
         }
         doc.output_target = None;
@@ -700,8 +701,10 @@ impl Analysis {
             doc.timeline.notice = Some("The linked OBU offset differs from the index.".into());
             return;
         }
-        let from_query = doc.timeline.statistics.following;
-        let changed = from_query
+        let jump = doc.timeline.statistics.jump.as_ref();
+        let from_query = !from_preview
+            && jump.and_then(|jump| jump.destination) == Some(super::statistics::History::Timeline);
+        let changed = jump.is_some()
             || doc.timeline.selection != Some(selection)
             || doc.bytes.cursor != offset
             || doc

@@ -41,11 +41,18 @@ pub(super) enum History {
     Inspect(InspectDetail),
 }
 
+/// Keep the query outside history until a selection commits. A replacement
+/// input can cancel the destination while Back still needs the origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Jump {
+    pub(super) origin: super::document::Place,
+    pub(super) destination: Option<History>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) visible: bool,
-    // The query is still the current place until its destination resolves.
-    pub(super) following: bool,
+    pub(super) jump: Option<Box<Jump>>,
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
     pub(crate) report: Option<Box<Statistics>>,
@@ -104,7 +111,7 @@ impl Analysis {
                 key.policy = policy;
                 key.filter = Some(filter);
                 let key = key.clone();
-                let following = view.following;
+                let following = view.jump.is_some();
                 let query = Box::new(StatisticsQuery {
                     key: key.clone(),
                     path: WirePath::from_path(doc.path()),
@@ -259,15 +266,16 @@ impl Analysis {
             _ => return,
         };
         doc.user_selected = true;
-        let previous = doc.history.get(doc.at).and_then(|place| place.view);
-        doc.remember_selection();
-        if let Some(place) = doc.history.get_mut(doc.at) {
-            place.view = previous;
-            place.statistics = Some(History::Query { job, selected });
-        }
-        doc.timeline.statistics.visible = false;
-        doc.timeline.statistics.following = true;
+        let mut origin = doc.current_place();
+        origin.view = doc.history.get(doc.at).and_then(|place| place.view);
+        origin.statistics = Some(History::Query { job, selected });
         self.cancel_pending_selection(at);
+        let view = &mut self.documents[at].timeline.statistics;
+        view.visible = false;
+        view.jump = Some(Box::new(Jump {
+            origin,
+            destination: Some(inspect.map_or(History::Timeline, History::Inspect)),
+        }));
         if let Some(detail) = inspect {
             self.choose_inspect_detail(detail, out);
             self.locate(
@@ -312,10 +320,11 @@ impl Analysis {
             job,
             selected: view.selected,
         };
-        if !view.following
+        let Some(jump) = &view.jump else { return false };
+        if jump.destination != Some(History::Inspect(self.workbench.inspect_detail))
             || at != self.shown
             || self.workbench.task != AnalyzeTask::Inspect
-            || doc.history.get(doc.at).and_then(|place| place.statistics) != Some(origin)
+            || jump.origin.statistics != Some(origin)
             || doc.layer_decode_selection() != key.selection
         {
             return false;
@@ -363,7 +372,7 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         let view = &mut self.documents[at].timeline.statistics;
-        view.following = false;
+        view.jump = None;
         view.visible = false;
         match history {
             Some(History::Query { job, selected })

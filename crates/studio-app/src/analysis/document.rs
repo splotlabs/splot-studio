@@ -419,10 +419,8 @@ impl Document {
         }
     }
 
-    pub(super) fn remember_selection(&mut self) {
-        self.timeline.statistics.following = false;
-        self.history.truncate(self.at.saturating_add(1));
-        self.history.push(Place {
+    pub(super) fn current_place(&self) -> Place {
+        Place {
             row: self
                 .selected
                 .as_ref()
@@ -437,10 +435,19 @@ impl Document {
             reference: None,
             block: None,
             view: None,
-        });
-        if self.history.len() > HISTORY {
-            self.history.remove(0);
         }
+    }
+
+    pub(super) fn remember_selection(&mut self) {
+        self.history.truncate(self.at.saturating_add(1));
+        if let Some(jump) = self.timeline.statistics.jump.take()
+            && self.history.last() != Some(&jump.origin)
+        {
+            self.history.push(jump.origin);
+        }
+        self.history.push(self.current_place());
+        self.history
+            .drain(..self.history.len().saturating_sub(HISTORY));
         self.at = self.history.len() - 1;
     }
 
@@ -663,7 +670,7 @@ impl Document {
     /// Back has somewhere to go.
     #[must_use]
     pub const fn can_go_back(&self) -> bool {
-        self.at > 0 || self.timeline.statistics.following
+        self.at > 0 || self.timeline.statistics.jump.is_some()
     }
 
     /// Forward has somewhere to go.

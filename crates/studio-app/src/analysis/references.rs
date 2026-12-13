@@ -129,7 +129,7 @@ impl Analysis {
         let Some(doc) = self.documents.get_mut(self.shown) else {
             return;
         };
-        if doc.timeline.statistics.following {
+        if doc.timeline.statistics.jump.is_some() {
             return;
         }
         let selection = doc.layer_decode_selection();

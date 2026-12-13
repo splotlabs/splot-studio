@@ -1710,6 +1710,11 @@ impl Analysis {
                     Purpose::Select { from_list: true } | Purpose::Restore
                 );
                 self.select(at, found, position, from_list, out);
+                if purpose == Purpose::InspectHit {
+                    let doc = &mut self.documents[at];
+                    doc.history[doc.at].statistics =
+                        Some(statistics::History::Inspect(self.workbench.inspect_detail));
+                }
                 if kept.is_some() {
                     self.documents[at].restore = kept;
                 }
@@ -1960,7 +1965,7 @@ impl Analysis {
         doc.locating = None;
         doc.evidence.selected = None;
         doc.timeline.clear_selection();
-        if !doc.timeline.statistics.following
+        if doc.timeline.statistics.jump.is_none()
             && doc
                 .selected
                 .as_ref()
@@ -1987,7 +1992,7 @@ impl Analysis {
             }
         }
         doc.selected = Some(Selected { row, position });
-        let from_query = doc.timeline.statistics.following;
+        let from_query = doc.timeline.statistics.jump.is_some();
         doc.remember_selection();
         if from_query {
             let block = self.overlay.selected.filter(|block| {
@@ -1995,9 +2000,7 @@ impl Analysis {
                     && block.policy == doc.layer_decode_selection()
                     && Some(block.frame.coded_offset) == doc.selected_coded_offset()
             });
-            let place = &mut doc.history[doc.at];
-            place.statistics = Some(statistics::History::Inspect(self.workbench.inspect_detail));
-            place.block = block;
+            doc.history[doc.at].block = block;
         }
         if let Position::Row(position) = position {
             self.reveal(at, position);
@@ -2009,18 +2012,16 @@ impl Analysis {
 
     fn travel(&mut self, at: usize, forward: bool, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        let to = if forward {
-            doc.at + 1
-        } else if doc.timeline.statistics.following {
-            doc.at
+        let (to, place) = if !forward && let Some(jump) = doc.timeline.statistics.jump.take() {
+            (doc.at, jump.origin)
         } else {
-            match doc.at.checked_sub(1) {
-                Some(to) => to,
-                None => return,
-            }
-        };
-        let Some(place) = doc.history.get(to).cloned() else {
-            return;
+            let Some(to) = doc.at.checked_add_signed(if forward { 1 } else { -1 }) else {
+                return;
+            };
+            let Some(place) = doc.history.get(to).cloned() else {
+                return;
+            };
+            (to, place)
         };
         self.clear_frame_evidence(at, out);
         self.restore_block_selection(place.block, out);

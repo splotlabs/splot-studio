@@ -214,7 +214,11 @@ fn query_history_keeps_only_the_block_of_the_selected_document() {
     assert_eq!(analysis.overlay.selected, selected);
 
     for (at, expected) in [(1, None), (0, selected)] {
-        analysis.documents[at].timeline.statistics.following = true;
+        let doc = &mut analysis.documents[at];
+        doc.timeline.statistics.jump = Some(Box::new(statistics::Jump {
+            origin: doc.current_place(),
+            destination: None,
+        }));
         analysis.select(
             at,
             obu(1, 8, 8, 7, 0),
@@ -225,6 +229,7 @@ fn query_history_keeps_only_the_block_of_the_selected_document() {
         let current = &analysis.documents[at];
         assert_eq!(current.selected_coded_offset(), Some(9));
         assert_eq!(current.history[current.at].block, expected);
+        assert_eq!(current.history[current.at].statistics, None);
     }
 }
 
