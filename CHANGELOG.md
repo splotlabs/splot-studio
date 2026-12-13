@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(ui)* avoid unused mut on DirBuilder for Windows clippy ([#373](https://github.com/splotlabs/splot-studio/pull/373)) ([#425](https://github.com/splotlabs/splot-studio/pull/425))
 - *(vmaf)* build and qualify native Windows packages with MSVC ([#406](https://github.com/splotlabs/splot-studio/pull/406))
 - *(analysis)* drop the block of a jump pick when its output is left ([#395](https://github.com/splotlabs/splot-studio/pull/395)) ([#396](https://github.com/splotlabs/splot-studio/pull/396))
 - *(compare)* key changed files by the canonical path ([#387](https://github.com/splotlabs/splot-studio/pull/387)) ([#390](https://github.com/splotlabs/splot-studio/pull/390))

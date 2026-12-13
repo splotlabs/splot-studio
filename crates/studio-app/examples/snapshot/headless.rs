@@ -268,12 +268,23 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn private_dir_builder() -> DirBuilder {
+    #[cfg(unix)]
+    {
+        let mut builder = DirBuilder::new();
+        builder.mode(0o700);
+        builder
+    }
+    #[cfg(not(unix))]
+    {
+        DirBuilder::new()
+    }
+}
+
 /// Atomically creates a brand-new private (`0700` on Unix) temporary directory
 /// directly inside `parent` using non-recursive creation and a unique suffix.
 pub fn create_private_temp_dir_in(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    builder.mode(0o700);
+    let builder = private_dir_builder();
 
     let pid = std::process::id();
     for attempt in 0..64_u32 {
@@ -494,9 +505,7 @@ pub fn ensure_pinned_env_or_reexec(candidate_out_dir: Option<&Path>) -> Result<P
     let temp_root = create_private_temp_dir("splot-visual-env")?;
     let _cleanup = TempDirGuard::new(temp_root.clone());
 
-    let mut sub_builder = DirBuilder::new();
-    #[cfg(unix)]
-    sub_builder.mode(0o700);
+    let sub_builder = private_dir_builder();
     let font_dir = temp_root.join("fonts");
     let cache_dir = temp_root.join("cache");
     sub_builder
