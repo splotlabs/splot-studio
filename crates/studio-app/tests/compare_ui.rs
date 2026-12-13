@@ -1,0 +1,850 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Fast headless UI regression checks for DS10 Compare (`DS01-009` above-the-fold
+//! pair identity and incompatibility verdict, `DS01-010` responsive `460×540`
+//! stacking and unclipped controls with resize focus retention, `DS01-015`
+//! `InlineNotice` for `Comparison.notice`, `DS01-016` `MetricsSection` table
+//! focus ring on `PageUp`/`PageDown`/`Home`/`End`, and a real `studio-engine`
+//! paired-stream compatible & incompatible Compare journey).
+
+use std::cell::RefCell;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::{
+    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    VecModel,
+};
+use studio_app::compare::pictures::{
+    self, Arrangement as PictureArrangement, Input as PictureInput, Stage as PictureStage,
+};
+use studio_app::compare::{Input as CompareInput, Status as CompareStatus};
+use studio_app::engine::{Delivery, ENGINE_NAME};
+use studio_app::metrics::Input as MetricInput;
+use studio_app::session::{Route, Session};
+use studio_app::state::{AppState, Intent};
+use studio_app::workspace::Workspace;
+use studio_app::{
+    AppWindow, ComparePictures, CompareState, Comparison, MetricFrame, Palette, QualityMetrics,
+    WorkspaceView,
+};
+use studio_domain::compare::metrics::MetricReportFormat;
+use studio_domain::compare::{Compatibility, Side};
+
+const IVF_8BIT_A: &[u8] =
+    include_bytes!("../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf");
+const IVF_8BIT_B: &[u8] = include_bytes!(
+    "../../../tests/fixtures/c01-reference-layout/c01-reference-layout-changed-8bit.ivf"
+);
+const IVF_10BIT_B: &[u8] =
+    include_bytes!("../../../tests/fixtures/c01-reference-layout/c01-reference-layout-10bit.ivf");
+
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const ERROR_FG: Rgb8Pixel = Rgb8Pixel::new(0xC0, 0x24, 0x5F);
+const ERROR_SUBTLE: Rgb8Pixel = Rgb8Pixel::new(0xFD, 0xEB, 0xF2);
+const WARNING_SUBTLE: Rgb8Pixel = Rgb8Pixel::new(0xFE, 0xF5, 0xE5);
+
+struct Headless(Rc<MinimalSoftwareWindow>, Rc<RefCell<String>>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            text.clone_into(&mut self.1.borrow_mut());
+        }
+    }
+}
+
+fn press(window: &AppWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn click(window: &AppWindow, x: usize, y: usize) {
+    let x = f32::from(u16::try_from(x).unwrap_or_else(|e| unreachable!("{e}")));
+    let y = f32::from(u16::try_from(y).unwrap_or_else(|e| unreachable!("{e}")));
+    let position = LogicalPosition::new(x, y);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+}
+
+fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
+    let size = window.window().size();
+    let width = size.width as usize;
+    let mut buf = vec![Rgb8Pixel::default(); width * size.height as usize];
+    window.window().request_redraw();
+    assert!(platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buf, width);
+    }));
+    buf
+}
+
+fn render_once(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let _ = pixels(platform, window);
+}
+
+fn ring_box(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) -> Option<(usize, usize, usize, usize)> {
+    let size = window.window().size();
+    let width = size.width as usize;
+    let buf = pixels(platform, window);
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0_usize;
+    let mut max_y = 0_usize;
+    let mut count = 0_usize;
+    for (at, px) in buf.iter().enumerate() {
+        if *px == RING {
+            let x = at % width;
+            let y = at / width;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            count += 1;
+        }
+    }
+    (count >= 12).then_some((min_x, min_y, max_x, max_y))
+}
+
+fn ring_right_edge_unclipped(
+    buf: &[Rgb8Pixel],
+    width: usize,
+    ring: (usize, usize, usize, usize),
+) -> bool {
+    let height = ring.3.saturating_sub(ring.1);
+    if height < 12 || ring.2 + 2 >= width {
+        return false;
+    }
+    let y0 = ring.1 + 4;
+    let y1 = ring.3.saturating_sub(4);
+    let right_col_hits = (y0..=y1)
+        .filter(|&y| buf[y * width + ring.2] == RING || buf[y * width + ring.2 - 1] == RING)
+        .count();
+    let total = y1.saturating_sub(y0) + 1;
+    right_col_hits * 4 >= total * 3
+}
+
+fn count_color_in_band(buf: &[Rgb8Pixel], width: usize, y_max: usize, color: Rgb8Pixel) -> usize {
+    let limit = (y_max * width).min(buf.len());
+    buf[..limit].iter().filter(|&&px| px == color).count()
+}
+
+fn collect_visible_accessible_labels(window: &AppWindow) -> Vec<String> {
+    fn visit(item: &ItemRc, out: &mut Vec<String>) {
+        if !item.is_visible() {
+            return;
+        }
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            out.push(label.to_string());
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            visit(&node, out);
+            child = node.next_sibling();
+        }
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let mut out = Vec::new();
+    visit(&root, &mut out);
+    out
+}
+
+fn check_ds01_009_above_the_fold_pair_and_incompatibility(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window.set_workspace(WorkspaceView::Compare);
+    let cmp = window.global::<Comparison>();
+    cmp.set_state(CompareState::Ready);
+    let mut a = cmp.get_a();
+    a.name = "baseline-8bit.ivf".into();
+    cmp.set_a(a);
+    let mut b = cmp.get_b();
+    b.name = "candidate-10bit.ivf".into();
+    cmp.set_b(b);
+    cmp.set_alignment("4 aligned pairs by output order".into());
+    cmp.set_alignment_problem(false);
+    cmp.set_verdict("Sample values cannot be compared.".into());
+    cmp.set_verdict_problem(true);
+    cmp.set_verdict_details(
+        Rc::new(VecModel::from(vec![SharedString::from(
+            "Bit depth differs: side A is 8-bit, side B is 10-bit.",
+        )]))
+        .into(),
+    );
+    window.global::<ComparePictures>().set_available(true);
+
+    for (w, h, y_band) in [
+        (1320_u32, 840_u32, 260_usize),
+        (460_u32, 540_u32, 340_usize),
+    ] {
+        window.window().set_size(PhysicalSize::new(w, h));
+        render_once(platform, window);
+        let buf = pixels(platform, window);
+        let subtle_px = count_color_in_band(&buf, w as usize, y_band, ERROR_SUBTLE);
+        let accent_px = count_color_in_band(&buf, w as usize, y_band, ERROR_FG);
+        assert!(
+            subtle_px >= 400 && accent_px >= 20,
+            "DS01-009: ComparePairBanner incompatibility verdict must render visibly above the fold at {w}x{h} (subtle_px={subtle_px}, accent_px={accent_px})"
+        );
+        let labels = collect_visible_accessible_labels(window);
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("baseline-8bit.ivf") && l.contains("candidate-10bit.ivf")),
+            "DS01-009: visible ComparePairBanner must expose both pair names at {w}x{h}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("Bit depth differs: side A is 8-bit, side B is 10-bit.")),
+            "DS01-009: visible ComparePairBanner must expose incompatibility detail text at {w}x{h}"
+        );
+    }
+}
+
+fn check_ds01_010_narrow_layout_and_resize_focus_stability(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window.set_workspace(WorkspaceView::Compare);
+    let cmp = window.global::<Comparison>();
+    cmp.set_state(CompareState::Empty);
+    cmp.set_reference_setup(false);
+    cmp.set_notice(SharedString::default());
+    window.global::<ComparePictures>().set_available(false);
+
+    let picks = Rc::new(RefCell::new(Vec::<i32>::new()));
+    cmp.on_pick({
+        let picks = picks.clone();
+        move |side| picks.borrow_mut().push(side)
+    });
+    let ref_picks = Rc::new(RefCell::new(0_usize));
+    cmp.on_pick_reference({
+        let ref_picks = ref_picks.clone();
+        move || *ref_picks.borrow_mut() += 1
+    });
+
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    render_once(platform, window);
+
+    // Tab to Side A Choose File…, Import Reference…, and Side B Choose File…; confirm vertical
+    // stacking (Side B below Side A) and unclipped right FocusRing borders at 460px width.
+    let mut first_side_ring = None;
+    let mut second_side_ring = None;
+    let mut ref_ring = None;
+    for _ in 0..32 {
+        press(window, Key::Tab);
+        let ring = ring_box(platform, window);
+        let buf = pixels(platform, window);
+        let before_picks = picks.borrow().len();
+        let before_refs = *ref_picks.borrow();
+        press(window, Key::Return);
+        if picks.borrow().len() > before_picks {
+            let side = *picks.borrow().last().unwrap_or(&-1);
+            let r = ring.unwrap_or_else(|| unreachable!("Choose File… must have FocusRing"));
+            assert!(
+                ring_right_edge_unclipped(&buf, 460, r),
+                "Side {side} Choose File… FocusRing clipped at 460px: {r:?}"
+            );
+            if side == 0 && first_side_ring.is_none() {
+                first_side_ring = Some(r);
+            } else if side == 1 && second_side_ring.is_none() {
+                second_side_ring = Some(r);
+            }
+        } else if *ref_picks.borrow() > before_refs && ref_ring.is_none() {
+            let r = ring.unwrap_or_else(|| unreachable!("Import Reference… must have FocusRing"));
+            assert!(
+                ring_right_edge_unclipped(&buf, 460, r),
+                "Import Reference… FocusRing clipped at 460px: {r:?}"
+            );
+            ref_ring = Some(r);
+        }
+        if first_side_ring.is_some() && second_side_ring.is_some() && ref_ring.is_some() {
+            break;
+        }
+    }
+    let a_rect =
+        first_side_ring.unwrap_or_else(|| unreachable!("did not reach Side A Choose File…"));
+    let b_rect =
+        second_side_ring.unwrap_or_else(|| unreachable!("did not reach Side B Choose File…"));
+    assert!(
+        b_rect.1 > a_rect.3,
+        "DS01-010: SideCard B must stack vertically below SideCard A at 460px (A={a_rect:?}, B={b_rect:?})"
+    );
+
+    // Side B Choose File… holds focus now: resize 460x540 -> 1320x840 -> 460x540 and press Return
+    // without re-Tabbing to confirm single-instance SideCard preserves focus across breakpoint.
+    let before = picks.borrow().len();
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    render_once(platform, window);
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    press(window, Key::Return);
+    assert_eq!(
+        picks.borrow().len(),
+        before + 1,
+        "resizing CompareView across 680px stacking breakpoint must preserve SideCard focus"
+    );
+    assert_eq!(picks.borrow().last().copied(), Some(1));
+}
+
+fn check_ds01_015_notice_inline_rendering(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let cmp = window.global::<Comparison>();
+    cmp.set_state(CompareState::Empty);
+    cmp.set_notice_problem(true);
+    let notice_text = "Side B changed on disk since the comparison started. Reload side B to compare the current file.";
+    cmp.set_notice(notice_text.into());
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    let buf = pixels(platform, window);
+    let warn_px = count_color_in_band(&buf, 460, 540, WARNING_SUBTLE);
+    assert!(
+        warn_px >= 600,
+        "DS01-015: Comparison.notice must render as a warning InlineNotice at 460x540 (warn_px={warn_px})"
+    );
+    let labels = collect_visible_accessible_labels(window);
+    assert!(
+        labels.iter().any(|l| l.contains(notice_text)),
+        "DS01-015: rendered InlineNotice must contain the full Comparison.notice text"
+    );
+    cmp.set_notice(SharedString::default());
+    cmp.set_notice_problem(false);
+}
+
+fn find_control_x_span(window: &AppWindow, label: &str) -> Option<(f32, f32)> {
+    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32)> {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            let rect = item.geometry();
+            let start = item.map_to_window(rect.origin);
+            let end = item.map_to_window(rect.max());
+            if end.x > start.x {
+                return Some((start.x, end.x));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(span) = visit(&node, label) {
+                return Some(span);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    visit(&root, label)
+}
+
+fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let cmp = window.global::<Comparison>();
+    cmp.set_state(CompareState::Ready);
+    cmp.set_verdict_problem(false);
+    cmp.set_verdict("Compatible 8-bit 4:2:0.".into());
+    cmp.set_verdict_details(Rc::new(VecModel::from(Vec::<SharedString>::new())).into());
+    window.global::<ComparePictures>().set_available(false);
+
+    // 1. Partial metric state: ranking jump ("Go to Lowest Score") must NOT appear on partial
+    // results, while paging buttons ("Earlier Rows", "Later Rows") wrap cleanly within 460px.
+    let metrics = window.global::<QualityMetrics>();
+    metrics.set_status("Measurement stopped after 2 of 4 pairs.".into());
+    metrics.set_partial(true);
+    let partial_scope =
+        "Partial result: 2 of 4 matched pairs measured (stopped before completion).";
+    metrics.set_scope(partial_scope.into());
+    metrics.set_page("Showing 1–2 of 4".into());
+    metrics.set_can_measure(true);
+    metrics.set_can_export(true);
+    metrics.set_can_select_lowest(false);
+    metrics.set_earlier(true);
+    metrics.set_later(true);
+
+    let lowest_hits = Rc::new(RefCell::new(0_usize));
+    metrics.on_select_lowest({
+        let hits = lowest_hits.clone();
+        move || *hits.borrow_mut() += 1
+    });
+
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    render_once(platform, window);
+    assert!(
+        find_control_x_span(window, "Go to Lowest Score").is_none(),
+        "partial metric results must not present a ranking jump control"
+    );
+    for control in ["Earlier Rows", "Later Rows"] {
+        let (x0, x1) = find_control_x_span(window, control)
+            .unwrap_or_else(|| unreachable!("expected {control} in partial metrics paging row"));
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "partial metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
+        );
+    }
+    assert!(
+        find_control_x_span(window, partial_scope).is_some(),
+        "partial metrics result must expose its partial coverage scope"
+    );
+
+    // 2. Complete multi-page result: "Go to Lowest Score" + paging controls wrap within 460px
+    // and remain keyboard-reachable.
+    metrics.set_partial(false);
+    metrics.set_scope("Measured 4 of 4 matched pairs.".into());
+    metrics.set_can_select_lowest(true);
+    render_once(platform, window);
+    for control in ["Go to Lowest Score", "Earlier Rows", "Later Rows"] {
+        let (x0, x1) = find_control_x_span(window, control)
+            .unwrap_or_else(|| unreachable!("expected {control} in complete metrics paging row"));
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
+        );
+    }
+    let mut reached_lowest = false;
+    for _ in 0..48 {
+        press(window, Key::Tab);
+        render_once(platform, window);
+        let before = *lowest_hits.borrow();
+        press(window, Key::Return);
+        if *lowest_hits.borrow() > before {
+            reached_lowest = true;
+            break;
+        }
+    }
+    assert!(
+        reached_lowest,
+        "complete metrics paging row must keep Go to Lowest Score keyboard-reachable at 460px"
+    );
+    metrics.set_scope(SharedString::default());
+    metrics.set_can_select_lowest(false);
+    metrics.set_earlier(false);
+    metrics.set_later(false);
+}
+
+fn check_ds01_016_metrics_table_paging_shows_focus_ring(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let cmp = window.global::<Comparison>();
+    cmp.set_state(CompareState::Ready);
+    cmp.set_verdict_problem(false);
+    cmp.set_verdict("Compatible 8-bit 4:2:0.".into());
+    cmp.set_verdict_details(Rc::new(VecModel::from(Vec::<SharedString>::new())).into());
+    window.global::<ComparePictures>().set_available(false);
+
+    let metrics = window.global::<QualityMetrics>();
+    metrics.set_status("Measured 3 of 3 pairs.".into());
+    metrics.set_page("Showing 1–3 of 3".into());
+    metrics.set_can_measure(true);
+    metrics.set_can_export(true);
+    metrics.set_frames(
+        Rc::new(VecModel::from(vec![
+            MetricFrame {
+                index: 0,
+                a: "0".into(),
+                b: "0".into(),
+                y: "42.10".into(),
+                u: "45.00".into(),
+                v: "46.00".into(),
+                all: "43.00".into(),
+                mse: "4.01".into(),
+                label: "Pair 0".into(),
+            },
+            MetricFrame {
+                index: 1,
+                a: "1".into(),
+                b: "1".into(),
+                y: "41.80".into(),
+                u: "44.50".into(),
+                v: "45.50".into(),
+                all: "42.70".into(),
+                mse: "4.30".into(),
+                label: "Pair 1".into(),
+            },
+        ]))
+        .into(),
+    );
+
+    let steps = Rc::new(RefCell::new(Vec::<i32>::new()));
+    metrics.on_step({
+        let steps = steps.clone();
+        move |dir| steps.borrow_mut().push(dir)
+    });
+
+    // Resize tall enough that MetricsSection table fits on screen without scrolling, then Tab to
+    // locate the table's exact coordinates.
+    window.window().set_size(PhysicalSize::new(1320, 1200));
+    render_once(platform, window);
+    let mut table_rect = None;
+    for _ in 0..48 {
+        press(window, Key::Tab);
+        let r = ring_box(platform, window);
+        let before = steps.borrow().len();
+        press(window, Key::DownArrow);
+        if steps.borrow().len() > before {
+            table_rect = r;
+            break;
+        }
+    }
+    let rect = table_rect.unwrap_or_else(|| unreachable!("could not Tab to MetricsSection table"));
+    let row_x = usize::midpoint(rect.0, rect.2);
+    let row_y = rect.1 + 14;
+
+    for (key, expected_step, name) in [
+        (Key::PageDown, 3_i32, "PageDown"),
+        (Key::PageUp, 2_i32, "PageUp"),
+        (Key::Home, 4_i32, "Home"),
+        (Key::End, 5_i32, "End"),
+    ] {
+        // Pointer-focus the table: ring must be hidden.
+        click(window, row_x, row_y);
+        assert!(
+            ring_box(platform, window).is_none(),
+            "pointer click on MetricsSection table must hide FocusRing before {name}"
+        );
+        let before = steps.borrow().len();
+        press(window, key);
+        assert_eq!(
+            steps.borrow().get(before).copied(),
+            Some(expected_step),
+            "{name} on MetricsSection table must emit QualityMetrics.step({expected_step})"
+        );
+        assert!(
+            ring_box(platform, window).is_some(),
+            "DS01-016: pressing {name} on pointer-focused MetricsSection table must show FocusRing"
+        );
+    }
+}
+
+static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let (secs, nanos) = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or((0, 0), |d| (d.as_secs(), u64::from(d.subsec_nanos())));
+        for _ in 0..64 {
+            let seq = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+            let tag = secs.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (nanos << 32)
+                ^ (u64::from(pid) << 16)
+                ^ seq;
+            let dir = base.join(format!("studio-app-{name}-{tag:016x}"));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => unreachable!("cannot create scratch dir {}: {err}", dir.display()),
+            }
+        }
+        unreachable!("failed to allocate unique scratch directory for {name}")
+    }
+
+    fn write_new(&self, filename: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(filename);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap_or_else(|e| unreachable!("cannot create {}: {e}", path.display()));
+        file.write_all(bytes)
+            .unwrap_or_else(|e| unreachable!("cannot write {}: {e}", path.display()));
+        path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn engine_binary() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
+        .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "build studio-engine first (`cargo build -p studio-engine`): missing {}",
+        path.display()
+    );
+    path
+}
+
+fn settle_session(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    ready: impl Fn(&Session) -> bool,
+) {
+    while !ready(session) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = rx
+            .recv_timeout(left)
+            .unwrap_or_else(|e| unreachable!("real engine did not settle Compare work: {e}"));
+        let _ = session.deliver(route, delivery, Instant::now());
+    }
+}
+
+fn render_compare_session(platform: &MinimalSoftwareWindow, window: &AppWindow, session: &Session) {
+    studio_app::render(window, session.state(), Instant::now());
+    studio_app::render_compare(window, session.compare());
+    studio_app::render_first_difference(window, session);
+    studio_app::render_metrics(window, session.compare(), session.metrics());
+    studio_app::render_compare_pictures(window, session.compare_pictures());
+    studio_app::render_compare_actions(window, session);
+    render_once(platform, window);
+}
+
+fn pick_compare_pair(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    a: PathBuf,
+    b: PathBuf,
+) {
+    for (side, path) in [(Side::A, a), (Side::B, b)] {
+        let _ = session.compare_input(CompareInput::Pick(side), Instant::now());
+        let generation = session.compare_dialog_generation();
+        let _ = session.compare_picked_for(generation, Some(path));
+    }
+    settle_session(session, rx, deadline, |s| {
+        !s.comparing() && matches!(s.compare().status(), CompareStatus::Ready(_))
+    });
+    let _ = session.compare_pictures_input(PictureInput::Resized {
+        width: 960,
+        height: 360,
+        gap: 4,
+    });
+    settle_session(session, rx, deadline, |s| {
+        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
+    });
+}
+
+fn verify_exported_json_report(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    scratch: &ScratchDir,
+) {
+    let report_path = scratch.0.join("compare-report.json");
+    let _ = session.metrics_input(MetricInput::Export(MetricReportFormat::Json));
+    let _ = session.metrics_export_picked(Some(&report_path));
+    settle_session(session, rx, deadline, |s| s.metrics().notice().is_some());
+    let notice = session
+        .metrics()
+        .notice()
+        .unwrap_or_else(|| unreachable!("expected export confirmation notice"));
+    assert!(
+        notice.starts_with("The report was exported: compare-report.json"),
+        "unexpected export notice: {notice}"
+    );
+    let text = fs::read_to_string(&report_path)
+        .unwrap_or_else(|e| unreachable!("expected exported JSON report: {e}"));
+    let report: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| unreachable!("invalid JSON report: {e}"));
+    let meta = &report["metadata"];
+    assert_eq!(meta["comparison"]["side_a"]["name"], "baseline-8bit.ivf");
+    assert_eq!(meta["comparison"]["side_b"]["name"], "candidate-8bit.ivf");
+    assert_eq!(meta["coverage"]["measured"], 4);
+    assert_eq!(meta["metric"]["policy"]["peak"], 255);
+    let frames = report["frames"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!("expected frames array in exported report"));
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[0]["y"]["sse"], 0);
+    assert!(
+        frames[2]["y"]["sse"].as_u64().unwrap_or(0) > 0,
+        "output 2 must report non-zero Y SSE matching the changed-8bit fixture"
+    );
+}
+
+fn check_real_incompatible_pair(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    a_path: PathBuf,
+    b10_path: PathBuf,
+) {
+    let _ = session.compare_input(CompareInput::Close, Instant::now());
+    render_compare_session(platform, window, session);
+    pick_compare_pair(session, rx, deadline, a_path, b10_path);
+    assert!(matches!(
+        session.compare().status(),
+        CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Refused { .. })
+    ));
+    assert!(!session.metrics().can_export());
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    render_compare_session(platform, window, session);
+    let buf = pixels(platform, window);
+    assert!(
+        count_color_in_band(&buf, 1320, 260, ERROR_SUBTLE) >= 400,
+        "real incompatible 8-bit vs 10-bit pair must display error verdict above the fold"
+    );
+    let labels = collect_visible_accessible_labels(window);
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("baseline-8bit.ivf") && l.contains("candidate-10bit.ivf")),
+        "real incompatible pair must expose both file names above the fold"
+    );
+}
+
+fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let scratch = ScratchDir::new("compare-ui-real");
+    let a_path = scratch.write_new("baseline-8bit.ivf", IVF_8BIT_A);
+    let b_path = scratch.write_new("candidate-8bit.ivf", IVF_8BIT_B);
+    let b10_path = scratch.write_new("candidate-10bit.ivf", IVF_10BIT_B);
+
+    let (tx, rx) = mpsc::channel();
+    let post = Arc::new(move |route, delivery| {
+        let _ = tx.send((route, delivery));
+    });
+    let mut session = Session::new(AppState::default(), Ok(engine_binary()), post, None);
+    let _ = session.dispatch(
+        Intent::WorkspaceRequested(Workspace::Compare),
+        Instant::now(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+
+    pick_compare_pair(&mut session, &rx, deadline, a_path.clone(), b_path);
+    assert!(matches!(
+        session.compare().status(),
+        CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Exact { .. })
+    ));
+    let _ = session.compare_pictures_input(PictureInput::Seek(2));
+    let _ = session.compare_pictures_input(PictureInput::Sample(Some(17), Some(9)));
+    settle_session(&mut session, &rx, deadline, |s| {
+        let v = pictures::view(s.compare_pictures());
+        v.stage == PictureStage::Picture && v.message.is_empty() && !v.sample_copy.is_empty()
+    });
+    let baseline_sample = pictures::view(session.compare_pictures()).sample_lines;
+    assert!(
+        baseline_sample.iter().any(|line| !line.is_empty()),
+        "expected non-empty native sample readout for compatible pair"
+    );
+
+    for (mode, expected_arr, expected_diff) in [
+        (0_usize, PictureArrangement::One, false),
+        (1, PictureArrangement::Two, false),
+        (2, PictureArrangement::Wipe, false),
+        (3, PictureArrangement::One, true),
+    ] {
+        let _ = session.compare_pictures_input(PictureInput::Mode(mode));
+        settle_session(&mut session, &rx, deadline, |s| {
+            let v = pictures::view(s.compare_pictures());
+            v.stage == PictureStage::Picture
+                && v.message.is_empty()
+                && v.mode == mode
+                && v.arrangement == expected_arr
+                && v.difference == expected_diff
+        });
+    }
+    let _ = session.compare_pictures_input(PictureInput::Signed(true));
+    let _ = session.compare_pictures_input(PictureInput::Gain(2));
+    let _ = session.compare_pictures_input(PictureInput::Zoom(3));
+    let _ = session.compare_pictures_input(PictureInput::Sample(Some(17), Some(9)));
+    settle_session(&mut session, &rx, deadline, |s| {
+        let v = pictures::view(s.compare_pictures());
+        v.stage == PictureStage::Picture
+            && v.message.is_empty()
+            && v.signed
+            && v.gain == 2
+            && v.zoom == 3
+            && v.magnification >= 4
+            && !v.sample_copy.is_empty()
+    });
+    assert_eq!(
+        pictures::view(session.compare_pictures()).sample_lines,
+        baseline_sample,
+        "zoom and display amplification must never alter reported native sample values"
+    );
+
+    let _ = session.metrics_input(MetricInput::Measure);
+    settle_session(&mut session, &rx, deadline, |s| s.metrics().can_export());
+    render_compare_session(platform, window, &session);
+    assert!(window.global::<QualityMetrics>().get_can_export());
+    verify_exported_json_report(&mut session, &rx, deadline, &scratch);
+
+    let _ = session.compare_input(CompareInput::Analyze(Side::A), Instant::now());
+    assert_eq!(session.state().workspace(), Workspace::Analyze);
+    let _ = session.dispatch(
+        Intent::WorkspaceRequested(Workspace::Compare),
+        Instant::now(),
+    );
+    assert!(matches!(
+        session.compare().status(),
+        CompareStatus::Ready(_)
+    ));
+
+    check_real_incompatible_pair(
+        platform,
+        window,
+        &mut session,
+        &rx,
+        deadline,
+        a_path,
+        b10_path,
+    );
+    let _ = session.shutdown();
+}
+
+#[test]
+fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
+    let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let clipboard = Rc::new(RefCell::new(String::new()));
+    slint::platform::set_platform(Box::new(Headless(platform.clone(), clipboard)))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
+    window
+        .global::<Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.show().unwrap_or_else(|e| unreachable!("{e}"));
+
+    check_ds01_009_above_the_fold_pair_and_incompatibility(&platform, &window);
+    check_ds01_010_narrow_layout_and_resize_focus_stability(&platform, &window);
+    check_ds01_015_notice_inline_rendering(&platform, &window);
+    check_ds01_016_metrics_table_paging_shows_focus_ring(&platform, &window);
+    check_partial_metrics_and_compact_paging(&platform, &window);
+    check_real_engine_compare_journey(&platform, &window);
+}

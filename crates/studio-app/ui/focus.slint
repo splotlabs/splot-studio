@@ -126,6 +126,10 @@ export component PressFocus inherits FocusScope {
         point.keyboard-used();
     }
 
+    public function pointer-used() {
+        point.pointer-used();
+    }
+
     point := KeyboardFocus {
         focus-on-tab-navigation: root.tab-stop;
         x: root.pressed ? root.press-x : 0;
