@@ -829,8 +829,8 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     let _ = session.shutdown();
 }
 
-fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, String)> {
-    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32, String)> {
+fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, f32, f32, String)> {
+    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32, f32, f32, String)> {
         if !item.is_visible() {
             return None;
         }
@@ -846,7 +846,7 @@ fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, S
                 let description = item
                     .accessible_string_property(AccessibleStringProperty::Description)
                     .map_or_else(String::new, |s| s.to_string());
-                return Some((start.x, end.x, description));
+                return Some((start.x, start.y, end.x, end.y, description));
             }
         }
         let mut child = item.first_child();
@@ -860,6 +860,22 @@ fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, S
     }
     let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
     visit(&root, label)
+}
+
+fn assert_semantic_control_in_viewport(window: &AppWindow, label: &str, needs_description: bool) {
+    let (x0, y0, x1, y1, description) = find_semantic_control(window, label).unwrap_or_else(|| {
+        unreachable!("DS11 SemanticPanel control {label:?} must be visible at 460x540")
+    });
+    assert!(
+        x0 >= 0.0 && x1 <= 460.0 && y0 >= 0.0 && y1 <= 540.0,
+        "DS11 SemanticPanel control {label:?} clipped outside 460x540 viewport: x=[{x0}, {x1}] y=[{y0}, {y1}]"
+    );
+    if needs_description {
+        assert!(
+            !description.trim().is_empty(),
+            "DS11 SemanticPanel control {label:?} must expose an accessible description"
+        );
+    }
 }
 
 fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &AppWindow) {
@@ -904,19 +920,7 @@ fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &
         ("Previous", true),
         ("Next", true),
     ] {
-        let (x0, x1, description) = find_semantic_control(window, label).unwrap_or_else(|| {
-            unreachable!("DS11 SemanticPanel control {label:?} must be visible at 460x540")
-        });
-        assert!(
-            x0 >= 0.0 && x1 <= 460.0,
-            "DS11 SemanticPanel control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
-        );
-        if needs_description {
-            assert!(
-                !description.trim().is_empty(),
-                "DS11 SemanticPanel control {label:?} must expose an accessible description"
-            );
-        }
+        assert_semantic_control_in_viewport(window, label, needs_description);
     }
 
     // Scroll down inside CompareView to bring the 6-button destination row into the 540px viewport.
@@ -939,17 +943,7 @@ fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &
         "Locate",
         "Cells",
     ] {
-        let (x0, x1, description) = find_semantic_control(window, label).unwrap_or_else(|| {
-            unreachable!("DS11 SemanticPanel control {label:?} must be visible at 460x540")
-        });
-        assert!(
-            x0 >= 0.0 && x1 <= 460.0,
-            "DS11 SemanticPanel control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
-        );
-        assert!(
-            !description.trim().is_empty(),
-            "DS11 SemanticPanel control {label:?} must expose an accessible description"
-        );
+        assert_semantic_control_in_viewport(window, label, true);
     }
 
     // Scroll back to top and confirm non-regional header scope omits "Sample only" from layout.
@@ -960,12 +954,7 @@ fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &
         find_semantic_control(window, "Sample only").is_none(),
         "Sample only checkbox should be omitted when non-regional scope is selected"
     );
-    let (ix0, ix1, _) = find_semantic_control(window, "Inspect")
-        .unwrap_or_else(|| unreachable!("Inspect must remain visible in header scope"));
-    assert!(
-        ix0 >= 0.0 && ix1 <= 460.0,
-        "Inspect overflowed 460px width in header scope: x=[{ix0}, {ix1}]"
-    );
+    assert_semantic_control_in_viewport(window, "Inspect", true);
 
     semantic.set_view(SemanticView::default());
     window.window().set_size(PhysicalSize::new(1320, 840));

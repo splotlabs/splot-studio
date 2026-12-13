@@ -63,7 +63,7 @@ export component SemanticPanel inherits PanelCard {
                 vertical-alignment: center;
             }
             scope := ComboBox {
-                width: min(184px, max(128px, header-row.width - 24px));
+                width: min(184px, header-row.width);
                 current-index <=> Semantic.scope-index;
                 accessible-label: "Evidence to compare";
                 model: ["Sequence header", "Coded header", "Showing header", "Blocks", "Transforms"];

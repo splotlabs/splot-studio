@@ -124,6 +124,7 @@ component Navigator inherits KeyboardFocus {
             enabled: row.loaded;
             mouse-cursor: row.loaded ? pointer : default;
             clicked => {
+                root.pointer-used();
                 root.focus();
                 Analysis.row-clicked(i);
             }
@@ -324,6 +325,7 @@ component Inspector inherits KeyboardFocus {
                 prop-hit := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        root.pointer-used();
                         root.focus();
                         root.current = i;
                     }
