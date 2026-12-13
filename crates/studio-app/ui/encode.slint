@@ -7,7 +7,7 @@
 // scrollable column below 910px so narrow windows and split-screen layouts
 // stay fully usable without clipping.
 
-import { Button, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
@@ -533,10 +533,11 @@ component SourcePane inherits VerticalLayout {
                 alignment: center;
                 padding-top: Tokens.space-1;
 
-                Button {
+                PrimaryButton {
+                    horizontal-stretch: 0;
                     text: "Open…";
                     enabled: root.can-add;
-                    accessible-description: "Choose a video file (" + root.open-shortcut + ")";
+                    description: "Choose a video file (" + root.open-shortcut + ")";
                     clicked => {
                         root.open-requested();
                     }
@@ -762,6 +763,7 @@ component InspectorPane inherits VerticalLayout {
     in property <[AdvancedOptionRow]> advanced-options;
     in property <[FieldRow]> advanced-fields;
     in property <string> advanced-selected;
+    in property <bool> advanced-selected-visible: true;
     in property <string> advanced-label;
     in property <string> advanced-help;
     in property <string> advanced-effective;
@@ -1044,10 +1046,11 @@ component InspectorPane inherits VerticalLayout {
                             vertical-alignment: center;
                         }
 
-                        Button {
+                        ActionButton {
                             text: root.job-view == JobView.cancelling ? "Cancelling…" : "Cancel";
+                            busy: root.job-view == JobView.cancelling;
                             enabled: root.job-view == JobView.running;
-                            accessible-description: "Stop converting. Nothing is published.";
+                            description: "Stop converting. Nothing is published.";
                             clicked => { root.cancel-requested(); }
                         }
                     }
@@ -1123,9 +1126,9 @@ component InspectorPane inherits VerticalLayout {
                         clicked => { root.reveal-requested(); }
                     }
 
-                    Button {
+                    ActionButton {
                         text: "Convert Another";
-                        accessible-description: "Clear this result and choose another video";
+                        description: "Clear this result and choose another video";
                         clicked => { root.reset-requested(); }
                     }
                 }
@@ -1262,6 +1265,8 @@ component InspectorPane inherits VerticalLayout {
             options: root.advanced-options;
             fields: root.advanced-fields;
             selected: root.advanced-selected;
+            selected-visible: root.advanced-selected-visible;
+            compact: root.compact-advanced;
             label: root.advanced-label;
             help: root.advanced-help;
             effective: root.advanced-effective;
@@ -1545,6 +1550,7 @@ export component EncodeView inherits Rectangle {
     in property <[AdvancedOptionRow]> advanced-options;
     in property <[FieldRow]> advanced-fields;
     in property <string> advanced-selected;
+    in property <bool> advanced-selected-visible: true;
     in property <string> advanced-label;
     in property <string> advanced-help;
     in property <string> advanced-effective;
@@ -1746,6 +1752,7 @@ export component EncodeView inherits Rectangle {
                     advanced-options: root.advanced-options;
                     advanced-fields: root.advanced-fields;
                     advanced-selected: root.advanced-selected;
+                    advanced-selected-visible: root.advanced-selected-visible;
                     advanced-label: root.advanced-label;
                     advanced-help: root.advanced-help;
                     advanced-effective: root.advanced-effective;
@@ -1919,6 +1926,7 @@ export component EncodeView inherits Rectangle {
                 advanced-options: root.advanced-options;
                 advanced-fields: root.advanced-fields;
                 advanced-selected: root.advanced-selected;
+                advanced-selected-visible: root.advanced-selected-visible;
                 advanced-label: root.advanced-label;
                 advanced-help: root.advanced-help;
                 advanced-effective: root.advanced-effective;

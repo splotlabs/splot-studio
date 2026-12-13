@@ -6,8 +6,8 @@
 // trial. Rust owns every value, every string and the path of the plot.
 // This view computes no number.
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, LinkButton } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, LinkButton, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -123,7 +123,7 @@ export component ExperimentPanel inherits Rectangle {
     private property <bool> compact-table: body.width < 640px;
 
     public function focus-start() {
-        crf-edit.focus();
+        crf-edit.focus-input();
     }
 
     background: Tokens.raised;
@@ -184,6 +184,8 @@ export component ExperimentPanel inherits Rectangle {
                     width: parent.visible-width;
                     height: self.preferred-height;
                     spacing: Tokens.space-2;
+                    padding-left: Tokens.space-1;
+                    padding-top: Tokens.space-1;
                     padding-right: Tokens.space-4;
 
                     Label {
@@ -200,9 +202,10 @@ export component ExperimentPanel inherits Rectangle {
                             Caption {
                                 text: "Rate factors (CRF), at most 4";
                             }
-                            crf-edit := LineEdit {
+                            crf-edit := TextField {
                                 text <=> Experiment.crfs;
-                                accessible-label: "Rate factors of the trials, separated by commas";
+                                label: "Rate factors of the trials, separated by commas";
+                                invalid: Experiment.plan-problem;
                                 edited(text) => {
                                     Experiment.edited(text, Experiment.presets);
                                 }
@@ -219,9 +222,10 @@ export component ExperimentPanel inherits Rectangle {
                             Caption {
                                 text: "Speed presets, at most 3";
                             }
-                            LineEdit {
+                            TextField {
                                 text <=> Experiment.presets;
-                                accessible-label: "Speed presets of the trials, separated by commas";
+                                label: "Speed presets of the trials, separated by commas";
+                                invalid: Experiment.plan-problem;
                                 edited(text) => {
                                     Experiment.edited(Experiment.crfs, text);
                                 }
