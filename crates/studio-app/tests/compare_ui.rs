@@ -37,6 +37,7 @@ use studio_app::{
     AppWindow, ComparePictures, CompareState, Comparison, MetricFrame, Palette, QualityMetrics,
     WorkspaceView,
 };
+use studio_domain::compare::metrics::MetricReportFormat;
 use studio_domain::compare::{Compatibility, Side};
 
 const IVF_8BIT_A: &[u8] =
@@ -380,6 +381,8 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     cmp.set_verdict_details(Rc::new(VecModel::from(Vec::<SharedString>::new())).into());
     window.global::<ComparePictures>().set_available(false);
 
+    // 1. Partial metric state: ranking jump ("Go to Lowest Score") must NOT appear on partial
+    // results, while paging buttons ("Earlier Rows", "Later Rows") wrap cleanly within 460px.
     let metrics = window.global::<QualityMetrics>();
     metrics.set_status("Measurement stopped after 2 of 4 pairs.".into());
     metrics.set_partial(true);
@@ -389,7 +392,7 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     metrics.set_page("Showing 1–2 of 4".into());
     metrics.set_can_measure(true);
     metrics.set_can_export(true);
-    metrics.set_can_select_lowest(true);
+    metrics.set_can_select_lowest(false);
     metrics.set_earlier(true);
     metrics.set_later(true);
 
@@ -402,9 +405,32 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
+    assert!(
+        find_control_x_span(window, "Go to Lowest Score").is_none(),
+        "partial metric results must not present a ranking jump control"
+    );
+    for control in ["Earlier Rows", "Later Rows"] {
+        let (x0, x1) = find_control_x_span(window, control)
+            .unwrap_or_else(|| unreachable!("expected {control} in partial metrics paging row"));
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "partial metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
+        );
+    }
+    assert!(
+        find_control_x_span(window, partial_scope).is_some(),
+        "partial metrics result must expose its partial coverage scope"
+    );
+
+    // 2. Complete multi-page result: "Go to Lowest Score" + paging controls wrap within 460px
+    // and remain keyboard-reachable.
+    metrics.set_partial(false);
+    metrics.set_scope("Measured 4 of 4 matched pairs.".into());
+    metrics.set_can_select_lowest(true);
+    render_once(platform, window);
     for control in ["Go to Lowest Score", "Earlier Rows", "Later Rows"] {
         let (x0, x1) = find_control_x_span(window, control)
-            .unwrap_or_else(|| unreachable!("expected {control} in metrics paging row at 460px"));
+            .unwrap_or_else(|| unreachable!("expected {control} in complete metrics paging row"));
         assert!(
             x0 >= 0.0 && x1 <= 460.0,
             "metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
@@ -423,13 +449,8 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     }
     assert!(
         reached_lowest,
-        "partial metrics paging row must keep Go to Lowest Score keyboard-reachable at 460px"
+        "complete metrics paging row must keep Go to Lowest Score keyboard-reachable at 460px"
     );
-    assert!(
-        find_control_x_span(window, partial_scope).is_some(),
-        "partial metrics result must expose its partial coverage scope"
-    );
-    metrics.set_partial(false);
     metrics.set_scope(SharedString::default());
     metrics.set_can_select_lowest(false);
     metrics.set_earlier(false);
@@ -638,6 +659,44 @@ fn pick_compare_pair(
     });
 }
 
+fn verify_exported_json_report(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    scratch: &ScratchDir,
+) {
+    let report_path = scratch.0.join("compare-report.json");
+    let _ = session.metrics_input(MetricInput::Export(MetricReportFormat::Json));
+    let _ = session.metrics_export_picked(Some(&report_path));
+    settle_session(session, rx, deadline, |s| s.metrics().notice().is_some());
+    let notice = session
+        .metrics()
+        .notice()
+        .unwrap_or_else(|| unreachable!("expected export confirmation notice"));
+    assert!(
+        notice.starts_with("The report was exported: compare-report.json"),
+        "unexpected export notice: {notice}"
+    );
+    let text = fs::read_to_string(&report_path)
+        .unwrap_or_else(|e| unreachable!("expected exported JSON report: {e}"));
+    let report: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| unreachable!("invalid JSON report: {e}"));
+    let meta = &report["metadata"];
+    assert_eq!(meta["comparison"]["side_a"]["name"], "baseline-8bit.ivf");
+    assert_eq!(meta["comparison"]["side_b"]["name"], "candidate-8bit.ivf");
+    assert_eq!(meta["coverage"]["measured"], 4);
+    assert_eq!(meta["metric"]["policy"]["peak"], 255);
+    let frames = report["frames"]
+        .as_array()
+        .unwrap_or_else(|| unreachable!("expected frames array in exported report"));
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[0]["y"]["sse"], 0);
+    assert!(
+        frames[2]["y"]["sse"].as_u64().unwrap_or(0) > 0,
+        "output 2 must report non-zero Y SSE matching the changed-8bit fixture"
+    );
+}
+
 fn check_real_incompatible_pair(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -745,6 +804,7 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     settle_session(&mut session, &rx, deadline, |s| s.metrics().can_export());
     render_compare_session(platform, window, &session);
     assert!(window.global::<QualityMetrics>().get_can_export());
+    verify_exported_json_report(&mut session, &rx, deadline, &scratch);
 
     let _ = session.compare_input(CompareInput::Analyze(Side::A), Instant::now());
     assert_eq!(session.state().workspace(), Workspace::Analyze);

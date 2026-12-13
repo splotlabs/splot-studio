@@ -446,7 +446,7 @@ impl Previews {
         let mut opened = [false; 2];
         let outcome = self.pair_pictures_of(context, sides, kind, display, &mut opened);
         self.finish(context, sides, opened, outcome, |(header, pixels)| {
-            context.pair(header, pixels);
+            context.pair(header, pixels, false);
         })
     }
 
@@ -834,7 +834,7 @@ impl Previews {
                     if let Some(stopped) = unverified {
                         return Err(stopped);
                     }
-                    context.pair(header, pixels);
+                    context.pair(header, pixels, row == request.from);
                     *summary = PlaySummary {
                         last_row: Some(row),
                         displayed: scheduler.displayed().saturating_add(1),
@@ -888,7 +888,7 @@ impl Previews {
             match step {
                 SchedulerStep::Present { row, .. } => {
                     last_skipped = None;
-                    context.pair(header, pixels);
+                    context.pair(header, pixels, row == request.from);
                     *summary = PlaySummary {
                         last_row: Some(row),
                         displayed: scheduler.displayed(),
@@ -950,7 +950,7 @@ impl Previews {
         if unverified.is_some() {
             return Ok(());
         }
-        context.pair(skipped.header, skipped.pixels);
+        context.pair(skipped.header, skipped.pixels, false);
         scheduler.record_flushed_skipped(skipped.row);
         *summary = PlaySummary {
             last_row: scheduler.last_shown_row(),
