@@ -50,12 +50,17 @@ pub(crate) fn replay_tile(
         )
     };
     let query = tile.query().ok_or_else(invalid)?;
-    let mut evidence = replay(
+    let sequence = (tile.explain
+        && tile.capture.stage == DecodeStage::Ccso
+        && tile.capture.plane != SamplePlane::Y)
+        .then_some(tile.capture.frame.sequence_offset);
+    let mut evidence = replay_frame(
         input,
         tile.capture.digest.bytes,
         partial,
         query,
         cancellation,
+        sequence,
     )?;
     evidence
         .stages
@@ -73,6 +78,17 @@ pub(super) fn replay(
     query: BlockQuery,
     cancellation: Cancellation,
 ) -> Result<BlockEvidence, Refusal> {
+    replay_frame(input, limit, partial, query, cancellation, None)
+}
+
+fn replay_frame(
+    input: impl Read,
+    limit: u64,
+    partial: bool,
+    query: BlockQuery,
+    cancellation: Cancellation,
+    chroma_sequence: Option<u64>,
+) -> Result<BlockEvidence, Refusal> {
     let selection =
         operating_point_selection(query.selection).map_err(|error| decode_failed(&error))?;
     let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
@@ -87,6 +103,8 @@ pub(super) fn replay(
         .map_err(|error| decode_failed(&error))?;
     let mut progress = ReplayProgress {
         target: query.coded_offset,
+        chroma_sequence,
+        subsampling: None,
         limit,
         partial,
         replayed_through: 0,
@@ -251,6 +269,11 @@ fn assemble(
                 report.residual,
                 report.calculation,
                 &stages,
+                if stage_scope.is_some_and(|s| s.plane == SamplePlane::Y) {
+                    Some([false, false])
+                } else {
+                    progress.subsampling
+                },
             )?));
         } else {
             stages.clear();
@@ -287,6 +310,8 @@ fn assemble(
 
 struct ReplayProgress {
     target: u64,
+    chroma_sequence: Option<u64>,
+    subsampling: Option<[bool; 2]>,
     limit: u64,
     partial: bool,
     replayed_through: u64,
@@ -343,6 +368,14 @@ fn feed(
             return Err(unsupported(
                 "The index does not verify the last raw temporal unit in this prefix.",
             ));
+        }
+        if let Some(offset) = progress.chroma_sequence
+            && (base..end).contains(&offset)
+        {
+            progress.subsampling = stages::subsampling(&unit, offset, &cancelled);
+            if cancelled() {
+                break;
+            }
         }
         if decoder
             .send_data(unit.bytes, DataProps::default().with_user_data(base))

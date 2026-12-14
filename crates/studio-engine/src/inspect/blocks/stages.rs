@@ -16,11 +16,12 @@ pub(super) fn operation(
     residual: Option<splot_decode::block_evidence::ResidualEvidence>,
     calculation: Option<splot_decode::block_evidence::SampleCalculation>,
     stages: &[StageSamples],
+    subsampling: Option<[bool; 2]>,
 ) -> Result<studio_domain::blocks::SampleOperation, Refusal> {
     use splot_decode::block_evidence::ResidualEvidence;
     use studio_domain::blocks::{DctEvidence, SampleOperation};
     if let (None, None, Some(c), [stage]) = (&prediction, &residual, calculation, stages) {
-        return calculation_input(requested, c, &stage.samples);
+        return calculation_input(requested, c, &stage.samples, subsampling);
     }
     match (requested, prediction, residual, calculation) {
         (DecodeStage::Prediction, Some(p), None, None) => {
@@ -64,6 +65,7 @@ fn calculation_input(
     requested: DecodeStage,
     calculation: splot_decode::block_evidence::SampleCalculation,
     samples: &[i32],
+    subsampling: Option<[bool; 2]>,
 ) -> Result<studio_domain::blocks::SampleOperation, Refusal> {
     use splot_decode::block_evidence::{CcsoEvidence, SampleCalculation};
     use studio_domain::blocks::{
@@ -109,6 +111,8 @@ fn calculation_input(
                         })
                     };
                     CcsoBranch::Applied(CcsoLookup {
+                        subsampling: subsampling
+                            .ok_or_else(|| unsupported("The CCSO sample layout is unavailable."))?,
                         luma: [read(t.center)?, read(a)?, read(b)?],
                         band_shift: t.band_shift,
                         bands: u8::try_from(t.bands).map_err(|_| invalid())?,
@@ -124,6 +128,34 @@ fn calculation_input(
         }
         _ => Err(invalid()),
     }
+}
+
+// The tile names the sequence header from the original probe. Tile validation
+// also checks this offset against the replayed frame's decoder provenance.
+pub(super) fn subsampling(
+    unit: &splot_core::stream_reader::TemporalUnit<'_>,
+    offset: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<[bool; 2]> {
+    use splot_core::annexb::AnnexBObuCursor;
+    use splot_core::obu::{ParsedObu, PayloadStatus};
+    let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
+    while !cancelled() {
+        let obu = cursor.next_obu().ok()??;
+        if obu.offset.get() < offset {
+            continue;
+        }
+        if obu.offset.get() != offset {
+            return None;
+        }
+        let PayloadStatus::Parsed(ParsedObu::SequenceHeader(header)) = obu.payload_status().ok()?
+        else {
+            return None;
+        };
+        let layout = header.general.chroma_format_idc;
+        return (!layout.is_monochrome()).then(|| layout.subsampling().into());
+    }
+    None
 }
 
 pub(super) fn region(r: SampleRect) -> Result<PlaneRect, Refusal> {

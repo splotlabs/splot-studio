@@ -9,7 +9,9 @@ use super::*;
 use DecodeStage::{Ccso, Reconstruction};
 use studio_domain::blocks::{BlockEvidence, CcsoBranch, ResidualInput, SampleOperation};
 use studio_domain::preview::SamplePlane::{U, V, Y};
-use studio_domain::protocol::{Envelope, ProtocolError, read_event, write_inspect_event};
+use studio_domain::protocol::{
+    Envelope, ProtocolError, read_event, write_inspect_event, write_message,
+};
 
 const MULTI: &[u8] = include_bytes!("../../fixtures/syn-bru-multitile-256x128-q220.ivf");
 const BRU: &[u8] = include_bytes!("../../fixtures/syn-bru-444-256x128-q220.ivf");
@@ -248,6 +250,45 @@ fn edge_lookups_use_deblocked_luma_and_post_cdef_input() -> TestResult {
         );
         assert_eq!(t.classes(), Some((classes, band)));
         assert_eq!((t.index, t.offset), (index, delta));
+    }
+    Ok(())
+}
+
+#[test]
+fn chroma_reads_must_follow_the_selected_sequence_layout() -> TestResult {
+    let source = observed(TEN, 73, U, (16, 16), Ccso, 709)?;
+    for case in 0..4 {
+        let mut reply = source.clone();
+        let Some(SampleOperation::Ccso {
+            branch: CcsoBranch::Applied(t),
+            ..
+        }) = reply.operation.as_deref_mut()
+        else {
+            unreachable!()
+        };
+        assert_eq!(t.subsampling, [true, false]);
+        match case {
+            // Keep the relative tap geometry and values. Only the mapping changes.
+            0 => t.luma.iter_mut().for_each(|s| s.x -= 16),
+            1 => t.luma.iter_mut().for_each(|s| s.y += 16),
+            2 => t.subsampling = [false, true],
+            _ => reply.stages[0].bit_depth = 255,
+        }
+        let mut header = Vec::new();
+        write_message(
+            &mut header,
+            &Envelope::new(
+                1,
+                Event::AnalysisBlocksReady {
+                    document: 1,
+                    evidence: Box::new(reply),
+                },
+            ),
+        )?;
+        assert!(matches!(
+            read_event(&mut header.as_slice()),
+            Err(ProtocolError::InvalidStageSamples)
+        ));
     }
     Ok(())
 }

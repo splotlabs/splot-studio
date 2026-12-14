@@ -37,6 +37,8 @@ pub enum CcsoBranch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CcsoLookup {
+    /// Horizontal and vertical subsampling of the destination relative to luma.
+    pub subsampling: [bool; 2],
     /// Center, first tap and second tap after edge extension.
     pub luma: [SampleOperand; 3],
     /// Number of low bits discarded for the band.
@@ -62,12 +64,16 @@ impl CcsoBranch {
             return self == Self::UnitDisabled;
         };
         let [center, a, b] = table.luma;
-        let aligned = |luma, point: u32| {
-            luma == point || (scope.plane != SamplePlane::Y && point.checked_mul(2) == Some(luma))
+        let [sx, sy] = table.subsampling;
+        let aligned = |luma, point: u32, subsampled| {
+            point.checked_mul(if subsampled { 2 } else { 1 }) == Some(luma)
         };
         // A tap can read padding outside the visible extent.
-        aligned(center.x, scope.region.x)
-            && aligned(center.y, scope.region.y)
+        matches!(depth, 8 | 10)
+            && (!sy || sx)
+            && (scope.plane != SamplePlane::Y || !sx)
+            && aligned(center.x, scope.region.x, sx)
+            && aligned(center.y, scope.region.y, sy)
             && [a, b]
                 .iter()
                 .all(|t| t.x.abs_diff(center.x) <= 2 && t.y.abs_diff(center.y) <= 1)
