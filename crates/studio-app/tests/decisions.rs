@@ -23,8 +23,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Clipboard, Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{
+    AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+};
+use slint::{
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+};
 use studio_app::analysis::{BlockOverlayInput, Input as AnalysisInput};
 use studio_app::decisions::{Input, List};
 use studio_app::engine::{Delivery, ENGINE_NAME};
@@ -739,6 +744,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
 
     #[cfg(unix)]
     stop_the_trace_process(&mut rig, &launcher);
+    check_header_close_icon_and_focus_restoration(&mut rig);
     let _ = rig.session.shutdown();
 }
 
@@ -906,4 +912,208 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
     });
     assert!(rig.global().get_attached());
     assert_eq!(rig.global().get_codings_total(), codings);
+}
+
+fn find_decisions_close_button(window: &AppWindowHandle) -> Option<(f32, f32, f32, f32, String)> {
+    fn visit(item: &ItemRc) -> Option<(f32, f32, f32, f32, String)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some("Close")
+            && item.accessible_role() == AccessibleRole::Button
+        {
+            let rect = item.geometry();
+            let start = item.map_to_native_window(rect.origin);
+            let end = item.map_to_native_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                let description = item
+                    .accessible_string_property(AccessibleStringProperty::Description)
+                    .map_or_else(String::new, |s| s.to_string());
+                return Some((start.x, start.y, end.x, end.y, description));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    for popup in inner.active_popups().iter() {
+        let root = ItemRc::new_root(popup.component.clone());
+        if let Some(found) = visit(&root) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn render_window_frame(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindowHandle,
+    width: u32,
+    height: u32,
+) -> Vec<Rgb8Pixel> {
+    let mut buf = vec![Rgb8Pixel::default(); (width * height) as usize];
+    window.window().request_redraw();
+    assert!(platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buf, width as usize);
+    }));
+    buf
+}
+
+fn ring_bounds_in_frame(frame: &[Rgb8Pixel], width: usize) -> Option<(usize, usize, usize, usize)> {
+    const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0_usize;
+    let mut max_y = 0_usize;
+    let mut count = 0_usize;
+    for (at, px) in frame.iter().enumerate() {
+        if *px == RING {
+            let x = at % width;
+            let y = at / width;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            count += 1;
+        }
+    }
+    (count >= 12).then_some((min_x, min_y, max_x, max_y))
+}
+
+fn check_header_close_icon_and_focus_restoration(rig: &mut Rig) {
+    // 1. Clicking the unified 1.5px × header IconButton dismisses DecisionsPanel cleanly.
+    assert!(rig.global().get_shown());
+    let _ = render_window_frame(&rig.platform, &rig.window, SIZE.0, SIZE.1);
+    let (x0, y0, x1, y1, description) = find_decisions_close_button(&rig.window)
+        .unwrap_or_else(|| unreachable!("DecisionsPanel must expose header Close IconButton"));
+    assert_eq!(description, "Close the encoder decisions panel.");
+    #[allow(clippy::cast_precision_loss)]
+    let half_w = (SIZE.0 as f32) / 2.0;
+    assert!(
+        x0 > half_w && y0 < 120.0 && (x1 - x0) <= 36.0 && (y1 - y0) <= 36.0,
+        "DecisionsPanel Close IconButton must sit in the top-right header as a compact icon button, got x=[{x0}, {x1}] y=[{y0}, {y1}]"
+    );
+
+    let center = LogicalPosition::new(f32::midpoint(x0, x1), f32::midpoint(y0, y1));
+    let native = rig.window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position: center });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        !rig.inputs.borrow().is_empty(),
+        "clicking header Close IconButton at {center:?} (bounds=({x0}, {y0}, {x1}, {y1}), window={:?}) did not emit Input::Close",
+        native.size()
+    );
+    rig.settle("closed via header × IconButton", |s| {
+        !s.decisions().is_open()
+    });
+    assert!(!rig.global().get_shown());
+
+    // 2. When unattached (`attached = false`), `focus-start()` triggers `focus-close-seq` and sets
+    // `active-target = 11`, focusing the new header × IconButton with a visible ring and preserving
+    // that focus across responsive compact resize.
+    rig.global().set_attached(false);
+    let _ = render_window_frame(&rig.platform, &rig.window, SIZE.0, SIZE.1);
+    rig.global().set_shown(true);
+    slint::platform::update_timers_and_animations();
+    let wide_frame = render_window_frame(&rig.platform, &rig.window, SIZE.0, SIZE.1);
+    let close_rect = find_decisions_close_button(&rig.window)
+        .unwrap_or_else(|| unreachable!("header Close IconButton when unattached"));
+    let focus_box = ring_bounds_in_frame(&wide_frame, SIZE.0 as usize)
+        .unwrap_or_else(|| unreachable!("focus-close-seq must show FocusRing on header Close"));
+    #[allow(clippy::cast_precision_loss)]
+    let (rx0, ry0, rx1, ry1) = (
+        focus_box.0 as f32,
+        focus_box.1 as f32,
+        focus_box.2 as f32,
+        focus_box.3 as f32,
+    );
+    assert!(
+        (rx0 - close_rect.0).abs() <= 6.0
+            && (ry0 - close_rect.1).abs() <= 6.0
+            && (rx1 - close_rect.2).abs() <= 6.0
+            && (ry1 - close_rect.3).abs() <= 6.0,
+        "focus-close-seq FocusRing {focus_box:?} must target header Close IconButton {close_rect:?}"
+    );
+    assert_eq!(
+        rig.probe(Key::Return),
+        [Input::Close],
+        "focus-close-seq must focus header Close IconButton for Return activation"
+    );
+
+    // Resize to compact 460x540 while active-target == 11 and confirm Return still activates Close.
+    rig.window.window().set_size(PhysicalSize::new(460, 540));
+    let _ = render_window_frame(&rig.platform, &rig.window, 460, 540);
+    assert_eq!(
+        rig.probe(Key::Return),
+        [Input::Close],
+        "active-target == 11 must restore focus to header Close IconButton across resize"
+    );
+
+    check_long_unbroken_title_compact_close(rig);
+
+    rig.global().set_shown(false);
+    rig.window
+        .window()
+        .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    let _ = render_window_frame(&rig.platform, &rig.window, SIZE.0, SIZE.1);
+}
+
+fn check_long_unbroken_title_compact_close(rig: &mut Rig) {
+    rig.global().set_shown(false);
+    let _ = render_window_frame(&rig.platform, &rig.window, 460, 540);
+    let prev_title = rig.global().get_title();
+    rig.global().set_title(
+        "Encoder Decisions · very_long_unbroken_av2_stream_filename_without_spaces_1920x1080_10bit_preset4.ivf"
+            .into(),
+    );
+    rig.global().set_attached(true);
+    rig.global().set_shown(true);
+    slint::platform::update_timers_and_animations();
+    let _ = render_window_frame(&rig.platform, &rig.window, 460, 540);
+    let compact_close = find_decisions_close_button(&rig.window).unwrap_or_else(|| {
+        unreachable!("header Close IconButton with long unbroken title at 460x540")
+    });
+    assert!(
+        compact_close.0 >= 0.0 && compact_close.2 <= 460.0 && compact_close.1 >= 0.0,
+        "header × IconButton must stay inside [0, 460] with long unbroken title, got {compact_close:?}"
+    );
+    rig.inputs.borrow_mut().clear();
+    let compact_center = LogicalPosition::new(
+        f32::midpoint(compact_close.0, compact_close.2),
+        f32::midpoint(compact_close.1, compact_close.3),
+    );
+    let native = rig.window.window();
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: compact_center,
+    });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: compact_center,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: compact_center,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::Close],
+        "clicking header × IconButton at 460x540 with long unbroken title must emit Input::Close"
+    );
+    rig.global().set_title(prev_title);
 }

@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{
+    AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
     VecModel,
@@ -239,6 +242,7 @@ fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
     assert!(warning && queue, "{space}");
 
     click_cut_trial_table_keeps_scroll(&window, &platform);
+    check_experiment_header_close_icon_button(&window, &platform);
 }
 
 #[test]
@@ -694,5 +698,93 @@ fn click_cut_trial_table_keeps_scroll(window: &AppWindow, platform: &MinimalSoft
     assert!(
         got.contains(&("select", 0)) && got.contains(&("step", 1)),
         "expected select(0) and step(1) after click + DownArrow, got {got:?}"
+    );
+}
+
+fn find_popup_close_button(window: &AppWindow) -> Option<(f32, f32, f32, f32, String)> {
+    fn visit(item: &ItemRc) -> Option<(f32, f32, f32, f32, String)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some("Close")
+            && item.accessible_role() == AccessibleRole::Button
+        {
+            let rect = item.geometry();
+            let start = item.map_to_native_window(rect.origin);
+            let end = item.map_to_native_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                let description = item
+                    .accessible_string_property(AccessibleStringProperty::Description)
+                    .map_or_else(String::new, |s| s.to_string());
+                return Some((start.x, start.y, end.x, end.y, description));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    for popup in inner.active_popups().iter() {
+        let root = ItemRc::new_root(popup.component.clone());
+        if let Some(found) = visit(&root) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn check_experiment_header_close_icon_button(window: &AppWindow, platform: &MinimalSoftwareWindow) {
+    let panel = window.global::<Experiment>();
+    let closed = Rc::new(RefCell::new(0_usize));
+    panel.on_close({
+        let weak = window.as_weak();
+        let closed = closed.clone();
+        move || {
+            *closed.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.global::<Experiment>().set_shown(false);
+            }
+        }
+    });
+    panel.set_shown(true);
+    animate(window, platform);
+
+    let (x0, y0, x1, y1, description) = find_popup_close_button(window)
+        .unwrap_or_else(|| unreachable!("ExperimentPanel must expose header Close IconButton"));
+    assert_eq!(description, "Close the panel. The trials go on.");
+    #[allow(clippy::cast_precision_loss)]
+    let half_w = (SIZE.0 as f32) / 2.0;
+    assert!(
+        x0 > half_w && y0 < 100.0 && (x1 - x0) <= 36.0 && (y1 - y0) <= 36.0,
+        "ExperimentPanel Close IconButton must sit in the top-right header as a compact icon button, got x=[{x0}, {x1}] y=[{y0}, {y1}]"
+    );
+
+    let center = LogicalPosition::new(f32::midpoint(x0, x1), f32::midpoint(y0, y1));
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position: center });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(
+        *closed.borrow(),
+        1,
+        "clicking ExperimentPanel header × IconButton must invoke close"
+    );
+    assert!(
+        !panel.get_shown(),
+        "ExperimentPanel must close when header × IconButton is clicked"
     );
 }

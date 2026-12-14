@@ -7,7 +7,7 @@
 // the rows that Rust gives it, and says how many rows the list has.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, FactRow, InlineNotice, Label, LinkButton, SectionTitle, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, FactRow, IconButton, Icons, InlineNotice, Label, LinkButton, SectionTitle, Tone } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -510,12 +510,32 @@ export component DecisionsPanel inherits Rectangle {
             padding: root.compact ? Tokens.space-3 : Tokens.space-4;
             spacing: Tokens.space-2;
 
-            Text {
-                text: EncoderDecisions.title;
-                color: Tokens.text;
-                font-size: Tokens.type-title * 1rem;
-                font-weight: Tokens.weight-semibold;
-                wrap: word-wrap;
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: EncoderDecisions.title;
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    wrap: char-wrap;
+                    vertical-alignment: center;
+                }
+
+                IconButton {
+                    property <int> focus-seq: root.focus-close-seq;
+                    changed focus-seq => { self.focus-visible(); }
+                    compact: true;
+                    stroked: true;
+                    icon: Icons.close;
+                    label: "Close";
+                    description: "Close the encoder decisions panel.";
+                    init => { if root.active-target == 11 { if root.active-ring { self.focus-visible(); } else { self.focus(); } } }
+                    focused => { root.active-target = 11; root.active-ring = self.ring; }
+                    clicked => { root.close(); }
+                }
             }
 
             Text {
@@ -675,21 +695,6 @@ export component DecisionsPanel inherits Rectangle {
                         EncoderDecisions.export();
                     }
                 }
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-
-                ActionButton {
-                    property <int> focus-seq: root.focus-close-seq;
-                    changed focus-seq => { self.focus-visible(); }
-                    text: "Close";
-                    init => { if root.active-target == 11 { if root.active-ring { self.focus-visible(); } else { self.focus(); } } }
-                    focused => { root.active-target = 11; root.active-ring = self.ring; }
-                    clicked => {
-                        root.close();
-                    }
-                }
             }
 
             if root.compact: VerticalLayout {
@@ -752,22 +757,6 @@ export component DecisionsPanel inherits Rectangle {
                         focused => { root.active-target = 10; root.active-ring = self.ring; }
                         clicked => {
                             EncoderDecisions.export();
-                        }
-                    }
-
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
-
-                    ActionButton {
-                        property <int> focus-seq: root.focus-close-seq;
-                        changed focus-seq => { self.focus-visible(); }
-                        compact: true;
-                        text: "Close";
-                        init => { if root.active-target == 11 { if root.active-ring { self.focus-visible(); } else { self.focus(); } } }
-                        focused => { root.active-target = 11; root.active-ring = self.ring; }
-                        clicked => {
-                            root.close();
                         }
                     }
                 }

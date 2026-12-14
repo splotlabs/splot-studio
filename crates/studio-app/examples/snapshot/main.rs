@@ -509,6 +509,7 @@ fn restored_scenario(now: Instant) -> AppState {
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
         workbench: None,
+        reduce_motion: None,
         view: studio_app::journal::JournalView::default(),
         version: studio_app::journal::VERSION,
         next_id: 4,

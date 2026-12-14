@@ -323,6 +323,10 @@ pub struct Session {
     saved_view: Option<JournalView>,
     /// The top-level workbench preferences in them.
     saved_workbench: Option<journal::WorkbenchPrefs>,
+    /// The user's reduce-motion preference.
+    reduce_motion: crate::motion::ReduceMotionPref,
+    /// The top-level reduce-motion preference in the last saved journal.
+    saved_reduce_motion: Option<crate::motion::ReduceMotionPref>,
     /// The temporary report files of the inspect processes in them.
     saved_staged: Vec<journal::StagedFile>,
     /// The disk that destination checks, source size reads and temporary
@@ -360,6 +364,9 @@ impl Session {
         let experiment = view.experiment.take();
         let exports = state.take_restored_exports();
         let restored_workbench = state.take_restored_workbench();
+        let reduce_motion = state
+            .take_restored_reduce_motion()
+            .unwrap_or(crate::motion::ReduceMotionPref::System);
         let mut analysis = Analysis::restored(view);
         if let Some(workbench) = restored_workbench {
             analysis.set_workbench(workbench);
@@ -429,6 +436,8 @@ impl Session {
             saved: None,
             saved_view: None,
             saved_workbench: None,
+            reduce_motion,
+            saved_reduce_motion: None,
             saved_staged: Vec::new(),
             disk: Arc::new(RealDisk),
             shut_down: false,
@@ -494,6 +503,21 @@ impl Session {
     #[must_use]
     pub const fn analysis(&self) -> &Analysis {
         &self.analysis
+    }
+
+    /// Returns the user's reduce-motion preference.
+    #[must_use]
+    pub const fn reduce_motion(&self) -> crate::motion::ReduceMotionPref {
+        self.reduce_motion
+    }
+
+    /// Updates the user's reduce-motion preference and persists the journal if changed.
+    pub fn set_reduce_motion(&mut self, pref: crate::motion::ReduceMotionPref) {
+        if self.shut_down || self.reduce_motion == pref {
+            return;
+        }
+        self.reduce_motion = pref;
+        self.persist_view();
     }
 
     /// The user did something to the picture area or the window. The
@@ -1753,14 +1777,21 @@ impl Session {
             view
         };
         let workbench = journal::WorkbenchPrefs::from_layout(self.analysis.workbench());
+        let reduce_motion = self.persisted_reduce_motion();
         let changed = self
             .saved_view
             .as_ref()
             .is_none_or(|saved| outline(saved) != outline(&self.view()))
-            || self.saved_workbench != workbench;
+            || self.saved_workbench != workbench
+            || self.saved_reduce_motion != reduce_motion;
         if self.journal.is_some() && changed {
             self.persist();
         }
+    }
+
+    fn persisted_reduce_motion(&self) -> Option<crate::motion::ReduceMotionPref> {
+        (self.reduce_motion != crate::motion::ReduceMotionPref::System)
+            .then_some(self.reduce_motion)
     }
 
     /// How report writers on other threads record their temporary files in
@@ -1781,6 +1812,7 @@ impl Session {
         let journal = self.journal_snapshot(view.clone());
         self.saved_view = Some(view);
         self.saved_workbench = journal.workbench;
+        self.saved_reduce_motion = journal.reduce_motion;
         self.saved_staged.clone_from(&journal.staged);
         let Ok(bytes) = journal::encode(&journal) else {
             return false;
@@ -1826,6 +1858,7 @@ impl Session {
         snapshot.earlier_metrics = self.metrics.earlier().to_vec();
         snapshot.staged = self.engine_staged();
         snapshot.workbench = journal::WorkbenchPrefs::from_layout(self.analysis.workbench());
+        snapshot.reduce_motion = self.persisted_reduce_motion();
         snapshot
     }
 
@@ -2090,6 +2123,70 @@ mod tests {
         );
         let result = session.shutdown();
         assert!(result.is_err_and(|error| error.contains("The data folder is unavailable")));
+    }
+
+    #[test]
+    fn reduce_motion_restores_from_journal_and_persists_without_view_change()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::motion::ReduceMotionPref;
+
+        let scratch = Scratch::new("reduce-motion-session");
+        let folder = scratch.path("data");
+        fs::create_dir(&folder)?;
+        let path = folder.join(journal::FILE_NAME);
+
+        // Fresh session defaults to System and persists without `"reduce_motion"`.
+        let writer = Writer::spawn(path.clone(), |_| {})?;
+        let mut session = Session::new(
+            AppState::new(Startup::default()),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+        assert_eq!(session.reduce_motion(), ReduceMotionPref::System);
+        session.confirm_journal()?;
+        let journal::Loaded::Found(initial) = journal::load(&path) else {
+            return Err(io::Error::other("The initial journal does not load.").into());
+        };
+        assert_eq!(initial.reduce_motion, None);
+
+        // Changing reduce_motion without touching view or workbench persists immediately.
+        session.set_reduce_motion(ReduceMotionPref::On);
+        assert_eq!(session.reduce_motion(), ReduceMotionPref::On);
+        session.confirm_journal()?;
+        let journal::Loaded::Found(saved_on) = journal::load(&path) else {
+            return Err(io::Error::other("The updated journal does not load.").into());
+        };
+        assert_eq!(saved_on.reduce_motion, Some(ReduceMotionPref::On));
+
+        // Setting back to System persists None.
+        session.set_reduce_motion(ReduceMotionPref::System);
+        assert_eq!(session.reduce_motion(), ReduceMotionPref::System);
+        session.confirm_journal()?;
+        let journal::Loaded::Found(saved_sys) = journal::load(&path) else {
+            return Err(io::Error::other("The reset journal does not load.").into());
+        };
+        assert_eq!(saved_sys.reduce_motion, None);
+
+        // Setting Off and restarting restores Off from the journal.
+        session.set_reduce_motion(ReduceMotionPref::Off);
+        session.shutdown()?;
+
+        let journal::Loaded::Found(reloaded) = journal::load(&path) else {
+            return Err(io::Error::other("The journal before restart does not load.").into());
+        };
+        let recovered = crate::recovery::recover(reloaded, &RealDisk);
+        let restored = Session::new(
+            AppState::new(Startup {
+                recovered: Some(recovered),
+                problem: None,
+            }),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        assert_eq!(restored.reduce_motion(), ReduceMotionPref::Off);
+        Ok(())
     }
 }
 
