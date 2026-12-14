@@ -60,6 +60,16 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 
+### Explain a prediction
+
+1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
+2. Select **Prediction** in A or B. Click the image or enter native X and Y coordinates and select **Read**.
+3. Select **Explain Prediction**. Use **Back to Samples** to return to the same location.
+
+The inspector shows the recorded prediction before residual addition. A single-edge DC prediction uses the left or upper edge with equal weights. Horizontal subpixel motion uses one unscaled reference. The list index and slot identify the reference at the selected coded frame. Motion uses eighths of a luma sample. Tap positions use the selected plane. Repeated coordinates show edge extension.
+
+The formulas give the AV2 integer precision and rounding. Splot supplies the result. Studio verifies it against the selected stage sample. Other prediction families and missing operands have no derivation. **Stop** cancels the observation.
+
 ### Export native stage samples
 
 1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.

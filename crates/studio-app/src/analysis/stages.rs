@@ -4,6 +4,8 @@
 //! Stage replay and local numerical inspection.
 
 mod browser;
+mod prediction;
+pub(crate) use prediction::Explanation;
 
 use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::preview::{SamplePlane, SampleRect};
@@ -22,6 +24,8 @@ pub enum StageInput {
     Capture(i32, String, String, bool),
     /// Browse the full plane or a native rectangle (column, row, width, height).
     Browse([String; 4]),
+    /// Inspect the selected prediction or return to the stage images.
+    Explain,
     /// Use the selected block's visible origin in luma coordinates.
     UseBlock,
     /// Change the plane for the next capture.
@@ -51,6 +55,7 @@ pub(crate) struct Stages {
     pub(super) pending: Option<u64>,
     pub(crate) stopping: bool,
     pub(crate) browser: Option<Box<browser::Browser>>,
+    pub(crate) explanation: Option<Explanation>,
     pub(crate) evidence: Option<Box<BlockEvidence>>,
     pub(crate) input_error: Option<&'static str>,
     pub(crate) failure: Option<String>,
@@ -71,6 +76,7 @@ impl Default for Stages {
             pending: None,
             stopping: false,
             browser: None,
+            explanation: None,
             evidence: None,
             input_error: None,
             failure: None,
@@ -99,7 +105,9 @@ impl Stages {
         self.pending = None;
         let selected = self.selected();
         let stopped = std::mem::take(&mut self.stopping);
-        if stopped || evidence.coverage == BlockCoverage::Cancelled {
+        if matches!(evidence.query.kind, BlockEvidenceKind::Prediction(_)) {
+            self.accept_prediction(evidence, stopped);
+        } else if stopped || evidence.coverage == BlockCoverage::Cancelled {
             self.stopped();
         } else if let Some(browser) = &mut self.browser {
             if let Err(error) = browser.accept(*evidence, selected) {
@@ -123,6 +131,12 @@ impl Stages {
 
     pub(super) fn fail(&mut self, id: u64, code: Option<AnalysisFailure>, message: &str) {
         if self.pending == Some(id) {
+            if matches!(self.explanation, Some(Explanation::Loading)) {
+                self.pending = None;
+                self.stopping = false;
+                self.explanation = Some(Explanation::Failed(message.to_owned()));
+                return;
+            }
             self.stopped();
             if code != Some(AnalysisFailure::Cancelled) {
                 self.failure = Some(format!(
@@ -255,6 +269,7 @@ impl Analysis {
                 self.capture_stages(at, plane, &x, &y, grain, out);
             }
             StageInput::Browse(bounds) => self.browse(at, &bounds, out),
+            StageInput::Explain => self.explain(at, out),
             StageInput::Cancel => self.stop_stages(at, out),
             StageInput::UseBlock => {
                 if let Some(origin) = self.stage_block_origin(&self.documents[at]) {
@@ -271,7 +286,16 @@ impl Analysis {
                 self.stage_policy(at, plane, grain, out);
             }
             input => {
-                self.documents[at].stages.navigate(input);
+                let stages = &mut self.documents[at].stages;
+                let previous = stages.sample;
+                stages.navigate(input);
+                if stages.sample != previous
+                    || !stages
+                        .selected()
+                        .contains(&studio_domain::stages::DecodeStage::Prediction)
+                {
+                    stages.explanation = None;
+                }
                 self.next_stage_tile(at, out);
             }
         }

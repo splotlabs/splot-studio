@@ -422,3 +422,53 @@ For grain, compare all 4,096 luma samples of output two against the
 [c09-generator]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tools/decoder-fixtures/generate.py
 [c09-avm]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tests/conformance/decoder-oracle.toml
 [c09-stages]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/crates/splot-decode/tests/block_evidence.rs
+
+## Prediction operands
+
+`c10-prediction-derivation` uses project-owned synthetic IVF streams from
+[Splot v0.6.0][c10-source] under PolyForm Noncommercial 1.0.0. Copy the
+named files from `tests/conformance/vectors/valid` at that revision.
+The [AVM manifest][c10-avm] pins the raw output hashes for AVM
+`457cd58681a747465661baccb1f32095bc5b7774`. Read native planar Y, U, V
+in display order. Ten-bit samples use little-endian 16-bit words.
+All offsets are absolute file bytes. All positions start at zero.
+
+| IVF and SHA-256 | Coded byte | Observation |
+| --- | ---: | --- |
+| `syn-2sb-intra-128x64-q80.ivf` · `867b2640febf24415f587cf0536199ddf572465bdda4a3b564eb100b2033c4c9` | 60 | 8-bit I420 Y (64, 0), left column 63, 64 × 80 |
+| `syn-2sb-intra-128x64-10bit-q80.ivf` · `d8e097994c2706fc943627aa988da02d41073614dc1c14017a805fc4a7fff5aa` | 60 | 10-bit I420 Y (64, 0), 64 × 400. U (32, 0), 32 × 472 |
+| `syn-2sbcol-intra-64x128-q80.ivf` · `763dd3a52884b80d39d3c6cdfe06504aecd32c4e59ca1302ce7f269e7081927f` | 60 | 8-bit I420 Y (9, 67), upper row 63, 64 × 80 |
+| `syn-2frame-subpel-inter-64x64.ivf` · `4bb2504e5c47e3431cdb705e588dbd6325af1f95a9cb2021e5a5343031091d40` | 101 | 8-bit I420 Y (1, 1) and (16, 0) |
+| `syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` · `81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad` | 7835 | 10-bit I422 U (0, 64), shared with the native sample viewer |
+
+The first three streams use two flat superblocks and QP 80. The fourth
+uses horizontal half-cosine luma, flat chroma, QP 180 and a 64 × 64
+partition. The [generator][c10-generator] specifies the last stream at
+QP 150. These cases use no random seed.
+
+For the intra checks, read the adjacent reconstructed edge in the first
+picture. AV2 §7.13.2.10 rounds the sum by six bits for 64 samples or
+five bits for 32 samples. Each constant edge gives its original value.
+
+For inter, read the first picture to check prediction in the second.
+AV2 §7.13.3.18 gives H = (weighted sum + 4) >> 3. Clip
+(128 × H + 1024) >> 11 to the native sample range. Both filters use
+phase 8/16. The [upstream tests][c10-checks] also compare the decoder
+output with capture on and off at one and four threads.
+
+- Y (1, 1) uses row 1 and columns 0, 0, 0, 0, 1, 2, 3, 4.
+  The first seven values are 167. The last is 166. The sharp weights
+  −4, 12, −24, 80, 80, −24, 12, −4 give 21380 → 2673 → 167.
+- Y (16, 0) uses row 0 and columns 12 through 19. The same weights
+  with 159, 159, 157, 157, 154, 154, 151, 151 give 19896 → 2487 → 155.
+- U (0, 64) uses row 64 and columns 0 through 5. Smooth weights
+  −2, 14, 52, 52, 14, −2 with 425, 438, 439, 465, 484, 399
+  give 58268 → 7284 → 455.
+- Remove the access frame from the two-frame stream. Join bytes
+  [44, 69) and [100, 111) into one 36-byte IVF packet. The decoder
+  has no reference and cannot supply a prediction.
+
+[c10-source]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/tests/conformance/manifest.toml
+[c10-avm]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/tests/conformance/decoder-oracle.toml
+[c10-generator]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/tools/decoder-fixtures/generate.py
+[c10-checks]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/crates/splot-decode/tests/block_evidence/prediction.rs

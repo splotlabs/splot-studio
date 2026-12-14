@@ -23,7 +23,6 @@ use splot_core::types::ObuType;
 use splot_decode::{
     DataProps, DecodeOptions, Decoder, DecoderSettings, PictureFrame, SendStatus, ThreadCount,
 };
-use splot_recon::DecodedFrameHashInput;
 use studio_domain::job::{CheckKind, CheckOutcome};
 use studio_domain::protocol::Event;
 use studio_domain::settings::{Crf, OutputKind, SpeedPreset};
@@ -370,17 +369,10 @@ fn drain_pictures(decoder: &mut Decoder, out: &mut Vec<u8>) -> Result<(), String
             .decoded_frame()
             .ok_or_else(|| "decoded picture had no backing frame".to_owned())?
         {
-            PictureFrame::Eight(frame) => {
-                DecodedFrameHashInput::new(frame)
-                    .write_to(out)
-                    .map_err(|e| e.to_string())?;
-            }
-            PictureFrame::Ten(frame) => {
-                DecodedFrameHashInput::new(frame)
-                    .write_to(out)
-                    .map_err(|e| e.to_string())?;
-            }
+            PictureFrame::Eight(frame) => frame.write_raw(out),
+            PictureFrame::Ten(frame) => frame.write_raw(out),
         }
+        .map_err(|e| e.to_string())?;
     }
     Ok(())
 }

@@ -186,6 +186,104 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(!ui.get_visual_a() && ui.get_sample_text().is_empty());
     viewer.session.analysis_input(AnalysisInput::Close);
     chroma(platform, &mut viewer, &scratch);
+    intra_prediction(platform, &mut viewer, &scratch);
+}
+
+fn intra_prediction(
+    platform: &MinimalSoftwareWindow,
+    viewer: &mut Viewer<'_>,
+    scratch: &ScratchDir,
+) {
+    use slint::Model;
+    use studio_app::engine::Ending;
+
+    viewer.session.analysis_input(AnalysisInput::Close);
+    let path = scratch.0.join("dc.ivf");
+    fs::write(
+        &path,
+        include_bytes!(
+            "../../../studio-engine/tests/inspect/fixtures/syn-2sb-intra-128x64-q80.ivf"
+        ),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    viewer.open(path, "60", 0);
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
+    viewer.settle();
+    ui.invoke_explain();
+    viewer.settle();
+    assert!(
+        ui.get_explanation().contains("unavailable"),
+        "{}",
+        ui.get_explanation()
+    );
+    assert_eq!(ui.get_operands().row_count(), 0);
+    ui.invoke_explain();
+    ui.invoke_sample("64".into(), "0".into());
+    viewer.settle();
+    ui.invoke_explain();
+    viewer.settle();
+    assert!(ui.get_explanation().contains("prediction = 80"));
+    assert!(
+        ui.get_explanation()
+            .contains("DC · left edge · 64 equal weights")
+    );
+    assert!(ui.get_explanation().contains("Round2(sum, 6)"));
+    let rows = ui.get_operands();
+    assert_eq!(rows.row_count(), 64);
+    assert!(rows.iter().all(|row| row.value == "80"));
+    scroll_prediction(platform, viewer.window);
+    ui.invoke_explain();
+    viewer.settle();
+    ui.invoke_explain();
+    let (route, late) = viewer.hold_tile();
+    viewer.session.deliver(
+        route,
+        Delivery::Ended(Ending {
+            error: None,
+            exit: "exit status 1".into(),
+        }),
+        Instant::now(),
+    );
+    viewer.session.deliver(route, late, Instant::now());
+    viewer.flush();
+    assert!(!ui.get_has_evidence() && !ui.get_busy());
+    assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
+}
+
+fn scroll_prediction(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+    render_once(platform, window);
+    let inner = WindowInner::from_pub(window.window());
+    let root = ItemRc::new_root(inner.component());
+    let panel = accessibility::find_accessible_item(&root, &|_, name| name == "Prediction details")
+        .unwrap_or_else(|| unreachable!("Missing prediction details"));
+    for _ in 0..96 {
+        press(window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+        if inner
+            .focus_item
+            .borrow()
+            .upgrade()
+            .is_some_and(|focus| accessibility::contains_focus(&panel, &focus, None))
+        {
+            let top = || panel.map_to_window(panel.geometry().origin).y;
+            press(window, Key::Home);
+            render_once(platform, window);
+            let start = top();
+            press(window, Key::PageDown);
+            render_once(platform, window);
+            assert!(top() < start);
+            press(window, Key::End);
+            render_once(platform, window);
+            assert!(top() < start - 500.);
+            press(window, Key::Home);
+            render_once(platform, window);
+            assert!((top() - start).abs() < 1.);
+            return;
+        }
+    }
+    unreachable!("Cannot reach prediction details with Tab");
 }
 
 fn incomplete_tiles(viewer: &mut Viewer<'_>) {
@@ -248,6 +346,7 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
         viewer.sample(x, y, a, b);
     }
     scaled_pick(platform, viewer);
+    prediction(platform, viewer);
     viewer.session.analysis_input(AnalysisInput::Close);
     let path = scratch.0.join("dense.ivf");
     fs::write(&path, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
@@ -256,7 +355,6 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
 }
 
 fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
-    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
     let view = window.global::<StageInspector>();
     assert!(view.get_can_export_a() && view.get_can_export_b());
     let selected = Rc::new(RefCell::new(Vec::new()));
@@ -264,31 +362,36 @@ fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let selected = selected.clone();
         move |right| selected.borrow_mut().push(right)
     });
-    let inner = WindowInner::from_pub(window.window());
-    let root = ItemRc::new_root(inner.component());
     for label in ["Export A…", "Export B…"] {
-        let button = accessibility::find_accessible_item(&root, &|item, name| {
-            item.accessible_role() == AccessibleRole::Button && name == label
-        })
-        .unwrap_or_else(|| unreachable!("Missing {label}"));
-        let mut reached = false;
-        for _ in 0..96 {
-            press(window, Key::Tab);
-            slint::platform::update_timers_and_animations();
-            reached = inner
-                .focus_item
-                .borrow()
-                .upgrade()
-                .is_some_and(|focus| accessibility::contains_focus(&button, &focus, None));
-            if reached {
-                render_once(platform, window);
-                press(window, Key::Return);
-                break;
-            }
-        }
-        assert!(reached, "Cannot reach {label} with Tab");
+        activate_button(platform, window, label);
     }
     assert_eq!(selected.take(), [false, true]);
+}
+
+fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
+    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+    let inner = WindowInner::from_pub(window.window());
+    let root = ItemRc::new_root(inner.component());
+    let button = accessibility::find_accessible_item(&root, &|item, name| {
+        item.accessible_role() == AccessibleRole::Button && name == label
+    })
+    .unwrap_or_else(|| unreachable!("Missing {label}"));
+    let mut reached = false;
+    for _ in 0..96 {
+        press(window, Key::Tab);
+        slint::platform::update_timers_and_animations();
+        reached = inner
+            .focus_item
+            .borrow()
+            .upgrade()
+            .is_some_and(|focus| accessibility::contains_focus(&button, &focus, None));
+        if reached {
+            render_once(platform, window);
+            press(window, Key::Return);
+            break;
+        }
+    }
+    assert!(reached, "Cannot reach {label} with Tab");
 }
 
 // Click the centre of a native sample on the 67 by 69 chroma plane.
@@ -467,4 +570,95 @@ fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool) {
     assert!(!viewer.session.analysis().waiting());
     assert!(!ui.get_busy() && !ui.get_browsing() && !ui.get_has_evidence());
     assert!(!ui.get_can_capture() && !ui.get_can_copy());
+}
+
+fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
+    use slint::Model;
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_browse("0".into(), "64".into(), "16".into(), "4".into());
+    viewer.settle();
+    assert!(ui.get_can_explain(), "{}", ui.get_status());
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Explain Prediction");
+    viewer.settle();
+    let text = ui.get_explanation();
+    assert!(
+        text.contains("U (0, 64) · 10-bit prediction = 455"),
+        "{text}"
+    );
+    assert!(text.contains("List 0 · slot 0 · unscaled"));
+    assert!(text.contains("phase 8/16"));
+    assert!(text.contains("Round2(Q7 weighted sum, 3)"));
+    assert!(text.contains("Round2(128 × H, 11)"));
+    assert!(ui.get_provenance().contains("Coded byte 7835"));
+    let rows = ui.get_operands();
+    assert_eq!(rows.row_count(), 6);
+    for (i, term) in [
+        "425 × -2",
+        "438 × 14",
+        "439 × 52",
+        "465 × 52",
+        "484 × 14",
+        "399 × -2",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = rows.row_data(i).unwrap_or_else(|| unreachable!());
+        assert!(row.label.ends_with(&format!("({i}, 64)")));
+        assert_eq!(row.value.as_str(), term);
+    }
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Back to Samples");
+    viewer.settle();
+    assert!(ui.get_explanation().is_empty() && ui.get_visual_a());
+    for change in 0..4 {
+        ui.invoke_sample("0".into(), "64".into());
+        viewer.settle();
+        ui.invoke_explain();
+        let (route, mut delivery) = viewer.hold_tile();
+        assert!(ui.get_busy() && ui.get_operands().row_count() == 0);
+        match change {
+            0 => ui.invoke_sample("1".into(), "64".into()),
+            1 => ui.invoke_stop(),
+            _ => {
+                let Delivery::Event(reply) = &mut delivery else {
+                    unreachable!()
+                };
+                let Event::AnalysisBlocksReady { evidence, .. } = &mut reply.body else {
+                    unreachable!()
+                };
+                if change == 2 {
+                    evidence.stages[0].samples[0] += 1;
+                } else {
+                    evidence
+                        .frame
+                        .as_mut()
+                        .unwrap_or_else(|| unreachable!())
+                        .layers
+                        .extended ^= 1;
+                }
+            }
+        }
+        viewer.flush();
+        viewer.session.deliver(route, delivery, Instant::now());
+        viewer.settle();
+        assert_eq!(ui.get_operands().row_count(), 0);
+        assert!(ui.get_provenance().is_empty());
+        if change == 0 {
+            assert!(ui.get_explanation().is_empty());
+        } else {
+            assert!(
+                ui.get_explanation().contains(if change == 1 {
+                    "stopped"
+                } else {
+                    "unavailable"
+                }),
+                "{}",
+                ui.get_explanation()
+            );
+            ui.invoke_explain();
+            viewer.settle();
+        }
+    }
 }

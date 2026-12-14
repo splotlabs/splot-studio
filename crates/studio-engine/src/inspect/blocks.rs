@@ -78,7 +78,7 @@ pub(super) fn replay(
     let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
         .with_operating_point_selection(selection);
     let stage_scope = match query.kind {
-        BlockEvidenceKind::Stages(scope) => Some(scope),
+        BlockEvidenceKind::Stages(scope) | BlockEvidenceKind::Prediction(scope) => Some(scope),
         _ => None,
     };
     let reader_cancellation = cancellation.clone();
@@ -138,7 +138,7 @@ fn capture_request(
         BlockEvidenceKind::Partitions => NativeKind::Partitions,
         BlockEvidenceKind::Coding => NativeKind::Blocks,
         BlockEvidenceKind::Transforms | BlockEvidenceKind::Coefficients => NativeKind::Transforms,
-        BlockEvidenceKind::Stages(_) => NativeKind::Stages,
+        BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_) => NativeKind::Stages,
     })
     .with_cancellation(move || cancellation.is_set());
     let request = match query.detail {
@@ -153,6 +153,14 @@ fn capture_request(
             request
                 .with_entropy(entropy::native_scope(scope)?)
                 .with_entropy_start(start)
+        } else if let BlockEvidenceKind::Prediction(scope) = query.kind {
+            request
+                .with_prediction_sample(
+                    stages::plane(scope.plane),
+                    scope.region.x as usize,
+                    scope.region.y as usize,
+                )
+                .map_err(|error| unsupported(error.to_string()))?
         } else if let Some(scope) = stage_scope {
             request.with_stage_samples(stages::plane(scope.plane), stages::region(scope.region)?)
         } else {
@@ -230,7 +238,23 @@ fn assemble(
         stages.clear();
         coverage = BlockCoverage::Cancelled;
     }
+    let prediction = if matches!(query.kind, BlockEvidenceKind::Prediction(_)) {
+        if coverage == BlockCoverage::Complete {
+            stages.retain(|stage| stage.stage == studio_domain::stages::DecodeStage::Prediction);
+            report
+                .prediction
+                .map(prediction::operands)
+                .transpose()?
+                .map(Box::new)
+        } else {
+            stages.clear();
+            None
+        }
+    } else {
+        None
+    };
     let evidence = BlockEvidence {
+        prediction,
         query,
         frame,
         coverage,

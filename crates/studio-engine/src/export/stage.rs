@@ -69,6 +69,7 @@ pub(super) fn write(
         .map_err(|e| artifact::failed(control, e))?;
     let cancellation = Cancellation::for_export(control.cancel_flag());
     let mut tile = StageTile {
+        explain: false,
         capture: capture.clone(),
         index: 0,
     };

@@ -8,11 +8,9 @@ use std::io::{self, Write};
 use std::rc::Rc;
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use splot_decode::{Picture, PictureFrame};
-use splot_recon::{
-    DecodedFrame, DecodedFrameHash, DecodedFrameHashInput, ReconSample, Y4mError, Y4mFrameRate,
-    Y4mWriter,
-};
+use splot_recon::{DecodedFrame, ReconSample, Y4mError, Y4mFrameRate, Y4mWriter};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::RawReferenceLayout;
 use studio_domain::export::{
@@ -27,6 +25,9 @@ use super::samples::{self, Layout, Metadata, ReferenceInterpretation, unsupporte
 use super::timing::{Evidence, Status};
 use crate::job::Stop;
 use crate::output::{ExportControl, FileId};
+
+// Keep the version 1 export identifiers across the Splot 0.6 raw sample API change.
+const BYTE_STREAM: &str = "av2-output-samples-v1";
 
 pub(super) enum Writers<'a> {
     Y4m(Box<Video<'a>>),
@@ -279,7 +280,7 @@ impl Raw<'_> {
             self.description.start(
                 &RawHeader {
                     common,
-                    sample_layout: DecodedFrameHash::BYTE_STREAM_ID,
+                    sample_layout: BYTE_STREAM,
                     layout: &layout,
                 },
                 control,
@@ -291,8 +292,8 @@ impl Raw<'_> {
             .frames
             .checked_mul(layout.frame_bytes)
             .ok_or_else(|| unsupported("The packed sample file is too large."))?;
-        DecodedFrameHashInput::new(frame)
-            .write_to(&mut self.samples)
+        frame
+            .write_raw(&mut self.samples)
             .map_err(|e| artifact::failed(control, e))?;
         self.description.add(&RawRecord { record, offset }, control)
     }
@@ -323,16 +324,18 @@ fn hash<T: ReconSample>(
         report.start(
             &HashHeader {
                 common,
-                contract: DecodedFrameHash::CONTRACT_ID,
-                version: DecodedFrameHash::CONTRACT_VERSION,
-                algorithm: DecodedFrameHash::ALGORITHM_ID,
-                byte_stream: DecodedFrameHash::BYTE_STREAM_ID,
-                variant: DecodedFrameHash::VARIANT_ID,
+                contract: "splot.decoded_frame_hash",
+                version: 1,
+                algorithm: "splot-dfh-sha256-v1",
+                byte_stream: BYTE_STREAM,
+                variant: "raw_intermediate_output",
             },
             control,
         )?;
     }
-    let hash = DecodedFrameHashInput::new(frame).compute_hash().to_hex();
+    let mut digest = Sha256::new();
+    frame.for_each_visible_byte_chunk(|chunk| digest.update(chunk));
+    let hash = crate::artifact::hex(&digest.finalize());
     report.add(
         &HashRecord {
             record,

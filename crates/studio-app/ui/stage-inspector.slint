@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, NumericText, SelectField, TextField } from "controls.slint";
 import { DecodeExport } from "export-setup.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
@@ -46,6 +47,11 @@ export global StageInspector {
     in property <string> sample-heading;
     in property <[StageValue]> sample-values;
     in property <bool> can-copy;
+    in property <bool> can-explain;
+    in property <string> explanation;
+    in property <[StageValue]> operands;
+    in property <string> provenance;
+    callback explain();
     callback use-block();
     callback capture(int, string, string, bool);
     callback browse(string, string, string, string);
@@ -225,8 +231,37 @@ component StageSetup inherits VerticalLayout {
     }
 }
 
+component PredictionDetails inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    Caption {
+        text: StageInspector.explanation;
+        color: Tokens.text;
+        accessible-live-region: polite;
+    }
+    if StageInspector.operands.length > 0: VerticalLayout {
+        accessible-role: list;
+        accessible-label: "Reference samples in decoder order";
+        for row[index] in StageInspector.operands: Rectangle {
+            background: Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
+            accessible-role: list-item;
+            accessible-label: row.label + " " + row.value;
+            accessible-item-index: index;
+            accessible-item-count: StageInspector.operands.length;
+            HorizontalLayout {
+                padding: Tokens.space-1;
+                spacing: Tokens.space-2;
+                NumericText { text: row.label; horizontal-stretch: 1; color: Tokens.text-secondary; wrap: word-wrap; accessible-role: none; }
+                NumericText { text: row.value; accessible-role: none; }
+            }
+        }
+    }
+    Caption { text: StageInspector.provenance; wrap: char-wrap; }
+}
+
 export component StageControls inherits ScrollView {
     private property <bool> editing;
+    private property <bool> explaining: StageInspector.explanation != "";
+    changed explaining => { root.content-y = 0px; }
     private property <bool> loading: StageInspector.browsing && StageInspector.busy;
     changed loading => { if root.loading { root.editing = false; } }
 
@@ -245,13 +280,54 @@ export component StageControls inherits ScrollView {
         padding-bottom: Tokens.space-4;
         spacing: Tokens.space-1 + 2px;
 
-        Caption {
+        if !root.explaining: Caption {
             text: StageInspector.status;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
 
-        if StageInspector.browsing && !root.editing: HorizontalLayout {
+        if StageInspector.browsing && !root.editing: ActionButton {
+            compact: true;
+            text: root.explaining ? (StageInspector.busy ? "Stop" : "Back to Samples") : "Explain Prediction";
+            description: root.explaining
+                ? (StageInspector.busy ? "Stop reading prediction operands." : "Show the stage images again.")
+                : "Select Prediction in A or B and read a sample. Inspect the reference samples and rounding.";
+            enabled: root.explaining || StageInspector.can-explain;
+            busy: root.explaining && StageInspector.stopping;
+            clicked => {
+                if StageInspector.busy { StageInspector.stop(); }
+                else { StageInspector.explain(); }
+            }
+        }
+        if root.explaining: details := KeyboardFocus {
+            height: readout.preferred-height;
+            focus-on-tab-navigation: root.content-height > root.visible-height;
+            accessible-role: groupbox;
+            accessible-label: "Prediction details";
+            accessible-description: "Use the arrow keys or Page Up and Page Down to scroll.";
+            key-pressed(event) => {
+                let step = event.text == Key.UpArrow ? Tokens.dense-row-height
+                    : event.text == Key.DownArrow ? -Tokens.dense-row-height
+                    : event.text == Key.PageUp ? root.visible-height
+                    : event.text == Key.PageDown ? -root.visible-height
+                    : event.text == Key.Home ? root.content-height
+                    : event.text == Key.End ? -root.content-height : 0px;
+                if step == 0px { return reject; }
+                self.keyboard-used();
+                root.content-y = clamp(root.content-y + step, min(0px, root.visible-height - root.content-height), 0px);
+                accept
+            }
+            readout := PredictionDetails { width: parent.width; }
+            FocusRing {
+                shown: details.ring;
+                x: -3px;
+                width: parent.width + 6px;
+                y: max(-3px, Tokens.space-1 - root.content-y - details.y);
+                height: min(parent.height + 3px - self.y, root.visible-height - root.content-y - details.y - self.y - Tokens.space-1);
+                radius: Tokens.radius-small;
+            }
+        }
+        if StageInspector.browsing && !root.editing && !root.explaining: HorizontalLayout {
             spacing: Tokens.space-2;
             ActionButton {
                 compact: true;
@@ -277,7 +353,7 @@ export component StageControls inherits ScrollView {
             visible: !StageInspector.browsing || root.editing;
             height: self.visible ? self.preferred-height : 0px;
         }
-        if StageInspector.has-evidence: VerticalLayout {
+        if StageInspector.has-evidence && !root.explaining: VerticalLayout {
             spacing: Tokens.space-1 + 2px;
             if StageInspector.browsing: StagePictures { }
             HorizontalLayout {

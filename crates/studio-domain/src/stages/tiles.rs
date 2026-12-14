@@ -89,6 +89,8 @@ impl StageRegion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageTile {
+    /// Request the prediction operands for a one-sample region.
+    pub explain: bool,
     /// Source, frame, stage and geometry.
     pub capture: StageRegion,
     /// Zero-based raster index relative to the requested rectangle.
@@ -96,22 +98,38 @@ pub struct StageTile {
 }
 
 impl StageTile {
-    /// The decoder observes all boundaries within its existing 40 KiB budget.
+    /// Regular tiles use the stage budget. An explanation has a smaller, separate limit.
     #[must_use]
     pub fn query(&self) -> Option<BlockQuery> {
         let capture = &self.capture;
+        let scope = StageScope {
+            plane: capture.plane,
+            include_grain: capture.include_grain,
+            region: capture.tile(self.index)?,
+        };
+        let (kind, max_bytes) = if self.explain {
+            if capture.stage != DecodeStage::Prediction
+                || capture.include_grain
+                || capture.region.width != 1
+                || capture.region.height != 1
+            {
+                return None;
+            }
+            (
+                BlockEvidenceKind::Prediction(scope),
+                crate::blocks::MAX_PREDICTION_BYTES,
+            )
+        } else {
+            (BlockEvidenceKind::Stages(scope), MAX_STAGE_BYTES)
+        };
         Some(BlockQuery {
             coded_offset: capture.frame.coded_offset,
             selection: capture.selection,
-            kind: BlockEvidenceKind::Stages(StageScope {
-                plane: capture.plane,
-                include_grain: capture.include_grain,
-                region: capture.tile(self.index)?,
-            }),
+            kind,
             region: None,
             detail: None,
             max_events: 1,
-            max_bytes: MAX_STAGE_BYTES,
+            max_bytes,
         })
     }
 
@@ -217,6 +235,7 @@ impl StageStream {
 
     fn current(&self) -> StageTile {
         StageTile {
+            explain: false,
             capture: self.capture.clone(),
             index: self.completed,
         }

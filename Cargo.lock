@@ -4424,8 +4424,8 @@ dependencies = [
 
 [[package]]
 name = "splot-core"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "fearless_simd",
  "serde",
@@ -4435,8 +4435,8 @@ dependencies = [
 
 [[package]]
 name = "splot-decode"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "fearless_simd",
  "parking_lot 0.13.0",
@@ -4449,8 +4449,8 @@ dependencies = [
 
 [[package]]
 name = "splot-encode"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "fearless_simd",
  "md-5",
@@ -4463,21 +4463,19 @@ dependencies = [
 
 [[package]]
 name = "splot-parallel"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "parking_lot 0.13.0",
- "rayon",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "splot-recon"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "fearless_simd",
- "sha2",
  "splot-core",
  "splot-tables",
  "thiserror 2.0.21",
@@ -4485,13 +4483,13 @@ dependencies = [
 
 [[package]]
 name = "splot-tables"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 
 [[package]]
 name = "splot-validate"
-version = "0.4.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.4.0#f0481eb702e8ad7ceb354927b671687b8f5d3c46"
+version = "0.6.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.6.0#5d43bb2aa65c514f6d0a546ff5afc1ef3c217641"
 dependencies = [
  "serde",
  "splot-core",

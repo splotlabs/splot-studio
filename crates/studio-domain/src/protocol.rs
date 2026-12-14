@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 54;
+pub const PROTOCOL_VERSION: u32 = 55;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1514,7 +1514,12 @@ pub fn write_inspect_event(
     envelope: &Envelope<Event>,
 ) -> Result<(), ProtocolError> {
     if let Event::AnalysisBlocksReady { evidence, .. } = &envelope.body
-        && !evidence.stages.is_empty()
+        && (!evidence.stages.is_empty()
+            || evidence.prediction.is_some()
+            || matches!(
+                evidence.query.kind,
+                crate::blocks::BlockEvidenceKind::Prediction(_)
+            ))
     {
         if !evidence.matches(evidence.query) {
             return Err(ProtocolError::InvalidStageSamples);
@@ -1523,6 +1528,12 @@ pub fn write_inspect_event(
             .stages
             .iter()
             .flat_map(crate::stages::StageSamples::native_bytes)
+            .chain(
+                evidence
+                    .prediction
+                    .iter()
+                    .flat_map(|p| p.operands.iter().flat_map(|o| o.value.to_le_bytes())),
+            )
             .collect();
         write_header(writer, envelope)?;
         writer.write_all(&samples)?;
@@ -1687,6 +1698,16 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
                 .map(i32::from_le_bytes)
                 .collect();
             if !stage.values_are_valid() {
+                return Err(ProtocolError::InvalidStageSamples);
+            }
+        }
+        if let Some(prediction) = &mut evidence.prediction {
+            for operand in &mut prediction.operands {
+                let mut bytes = [0; 2];
+                read_payload(reader, &mut bytes)?;
+                operand.value = u16::from_le_bytes(bytes);
+            }
+            if !evidence.matches(evidence.query) {
                 return Err(ProtocolError::InvalidStageSamples);
             }
         }
