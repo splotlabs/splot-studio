@@ -294,3 +294,44 @@ fn blend(blend: BlockCompoundBlend) -> Option<BlockBlend> {
         _ => return None,
     })
 }
+
+#[test]
+fn exhausted_prediction_budget_discards_the_stage_and_operands() -> Result<(), Refusal> {
+    use studio_domain::blocks::{BlockCoverage, BlockEvidenceKind, BlockQuery};
+    use studio_domain::layers::LayerDecodeSelection;
+    use studio_domain::preview::{SamplePlane, SampleRect};
+    use studio_domain::stages::StageScope;
+
+    let bytes = include_bytes!("../../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+    let mut query = BlockQuery {
+        coded_offset: 101,
+        selection: LayerDecodeSelection::Default,
+        kind: BlockEvidenceKind::Prediction(StageScope {
+            plane: SamplePlane::Y,
+            region: SampleRect {
+                x: 1,
+                y: 1,
+                width: 1,
+                height: 1,
+            },
+            include_grain: false,
+        }),
+        region: None,
+        detail: None,
+        max_events: 1,
+        max_bytes: 2049,
+    };
+    assert!(!query.is_valid());
+    query.max_bytes = 100;
+    assert!(query.is_valid());
+    let evidence = super::replay(
+        &bytes[..],
+        bytes.len() as u64,
+        false,
+        query,
+        super::Cancellation::for_export(std::sync::Arc::default()),
+    )?;
+    assert_eq!(evidence.coverage, BlockCoverage::Truncated);
+    assert!(evidence.prediction.is_none() && evidence.stages.is_empty());
+    Ok(())
+}

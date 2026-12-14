@@ -11,8 +11,8 @@ use studio_domain::protocol::{
 };
 
 use super::{
-    AnalysisFailure, BlockCoverage, BlockEvidenceKind, Command, DecodeStage, Event, Inspect,
-    SamplePlane, StageRegion, StageTile, TEN, TestResult, TileError, failure, probe, query, rect,
+    AnalysisFailure, BlockCoverage, Command, DecodeStage, Event, Inspect, SamplePlane, StageRegion,
+    StageTile, TEN, TestResult, TileError, failure, probe, rect,
 };
 
 const LEFT: &[u8] = include_bytes!("../../fixtures/syn-2sb-intra-128x64-q80.ivf");
@@ -171,30 +171,38 @@ fn incomplete_operations_cannot_supply_a_derivation() -> TestResult {
     let path = dir.path().join("subpel.ivf");
     fs::write(&path, SUBPEL)?;
     let mut engine = Inspect::spawn()?;
-    engine.open(1, &path)?;
-    let request = |offset, max_bytes| {
-        let mut query = query(offset, rect(1, 1, 1, 1));
-        let BlockEvidenceKind::Stages(mut scope) = query.kind else {
-            unreachable!()
-        };
-        scope.include_grain = false;
-        query.kind = BlockEvidenceKind::Prediction(scope);
-        query.max_bytes = max_bytes;
-        Command::AnalysisBlocks { document: 1, query }
+    let mut tile = StageTile {
+        capture: StageRegion {
+            stage: DecodeStage::Prediction,
+            region: rect(1, 1, 1, 1),
+            ..probe(&mut engine, &path, 101, SamplePlane::Y)?
+        },
+        index: 0,
+        explain: true,
     };
-    for (offset, budget, coverage) in [
-        (101, 100, BlockCoverage::Truncated),
-        (70, 2048, BlockCoverage::Unavailable),
-    ] {
-        let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(request(offset, budget))?
-        else {
-            return Err("Missing coverage".into());
-        };
-        assert_eq!(evidence.coverage, coverage);
-        assert!(evidence.prediction.is_none() && evidence.stages.is_empty());
+    let unbound = engine.ask(Command::AnalysisBlocks {
+        document: 1,
+        query: tile.query().ok_or("Missing query")?,
+    })?;
+    assert_eq!(failure(&unbound), Some(AnalysisFailure::InvalidRequest));
+    let request = |tile| Command::AnalysisStageTile {
+        tile: Box::new(tile),
+    };
+    let mut wrong_codec = tile.clone();
+    wrong_codec.capture.codec_revision.push('0');
+    let mut wrong_source = tile.clone();
+    wrong_source.capture.digest.sha256.push('0');
+    for stale in [wrong_codec, wrong_source] {
+        let invalid = engine.ask(request(stale))?;
+        assert_eq!(failure(&invalid), Some(AnalysisFailure::InvalidRequest));
     }
-    let invalid = engine.ask(request(101, 2049))?;
-    assert_eq!(failure(&invalid), Some(AnalysisFailure::InvalidRequest));
+
+    tile.capture.frame = probe(&mut Inspect::spawn()?, &path, 70, SamplePlane::Y)?.frame;
+    let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(request(tile.clone()))? else {
+        return Err("Missing coverage".into());
+    };
+    assert_eq!(evidence.coverage, BlockCoverage::Unavailable);
+    assert!(evidence.prediction.is_none() && evidence.stages.is_empty());
 
     // Remove the access frame. Retain the delimiter, sequence and inter OBU.
     let mut data = SUBPEL[..69].to_vec();
@@ -204,8 +212,8 @@ fn incomplete_operations_cannot_supply_a_derivation() -> TestResult {
     let path = dir.path().join("missing.ivf");
     fs::write(&path, data)?;
     let mut missing = Inspect::spawn()?;
-    missing.open(1, &path)?;
-    let reply = missing.ask(request(70, 2048))?;
+    tile.capture.digest = *missing.open(1, &path)?.digest.ok_or("Missing digest")?;
+    let reply = missing.ask(request(tile))?;
     assert_eq!(
         failure(&reply),
         Some(AnalysisFailure::Unsupported),

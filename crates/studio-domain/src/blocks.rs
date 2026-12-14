@@ -42,6 +42,7 @@ pub enum BlockEvidenceKind {
     /// Exact samples for one requested plane and region.
     Stages(crate::stages::StageScope),
     /// Prediction operation and actual reference reads for one native sample.
+    /// Only a stage tile can request these reads from the worker.
     Prediction(crate::stages::StageScope),
     /// Entropy operations in one exact block or transform.
     Entropy {
