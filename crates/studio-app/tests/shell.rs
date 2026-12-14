@@ -3045,4 +3045,14 @@ fn ds2_appearance_file_drag_and_about_scrim(
         after_scrim_click == before_about,
         "clicking outside About card on ModalScrim must dismiss About cleanly"
     );
+
+    // Replacing About with Updates must clear the stale About flag so Escape clears overlay_open.
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    assert!(window.get_overlay_open());
+    press(window, Key::Escape);
+    assert!(
+        !window.get_overlay_open(),
+        "dismissing Updates after sibling replacement from About must clear overlay_open"
+    );
 }

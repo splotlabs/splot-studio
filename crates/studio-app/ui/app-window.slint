@@ -456,8 +456,14 @@ export component AppWindow inherits Window {
         root.stage-geometry-changed();
     }
 
+    function clear-info-overlays() {
+        root.about-open = false;
+        root.updates-open = false;
+    }
+
     public function show-about() {
         if !root.modal-open {
+            root.updates-open = false;
             root.about-open = true;
             about.show();
         }
@@ -465,6 +471,7 @@ export component AppWindow inherits Window {
 
     public function show-updates() {
         if !root.modal-open {
+            root.about-open = false;
             root.updates-open = true;
             updates-popup.show();
         }
@@ -472,6 +479,7 @@ export component AppWindow inherits Window {
 
     public function show-jobs() {
         if !root.modal-open {
+            root.clear-info-overlays();
             root.transient-invoker = TransientInvoker.none;
             jobs-popup.show();
         }
@@ -479,6 +487,7 @@ export component AppWindow inherits Window {
 
     public function show-investigation() {
         if !root.modal-open {
+            root.clear-info-overlays();
             root.transient-invoker = TransientInvoker.none;
             if Investigation.preview-text != "" {
                 Investigation.preview-report(false);
@@ -504,6 +513,7 @@ export component AppWindow inherits Window {
     property <bool> experiment-dismissing: false;
     changed experiment-open => {
         if root.experiment-open {
+            root.clear-info-overlays();
             root.experiment-dismissing = false;
             experiment-popup.show();
         } else {
@@ -523,6 +533,7 @@ export component AppWindow inherits Window {
     property <bool> decisions-dismissing: false;
     changed decisions-open => {
         if root.decisions-open {
+            root.clear-info-overlays();
             root.decisions-dismissing = false;
             decisions-popup.show();
         } else {
@@ -554,6 +565,7 @@ export component AppWindow inherits Window {
     out property <bool> overlay-open: root.modal-open || root.about-open || root.updates-open;
 
     public function show-export-setup() {
+        root.clear-info-overlays();
         root.export-open = true;
         export-setup.show();
     }
@@ -570,6 +582,7 @@ export component AppWindow inherits Window {
     }
 
     public function show-validation-setup() {
+        root.clear-info-overlays();
         root.validation-open = true;
         validation-setup.show();
     }
@@ -580,6 +593,7 @@ export component AppWindow inherits Window {
     }
 
     public function show-sheet() {
+        root.clear-info-overlays();
         root.sheet-dismissing = false;
         root.sheet-open = true;
         sheet.show();
@@ -779,13 +793,13 @@ export component AppWindow inherits Window {
             title: "Help";
             MenuItem {
                 title: "Software Updates…";
-                enabled: !root.update-transition && !root.modal-open;
+                enabled: !root.update-transition && !root.overlay-open;
                 activated => { root.show-updates(); }
             }
             MenuItem {
                 title: "About Splot Studio";
                 role: MenuItemRole.about;
-                enabled: !root.modal-open;
+                enabled: !root.overlay-open;
                 activated => {
                     root.show-about();
                 }
