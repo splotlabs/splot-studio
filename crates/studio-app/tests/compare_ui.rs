@@ -1426,6 +1426,7 @@ fn check_compare_ready_drop_overlay(
     side_b.name = "candidate.ivf".into();
     cmp.set_b(side_b);
     cmp.set_state(CompareState::Ready);
+    cmp.set_drop_targets_side_a(false);
     let ready_idle = pixels(platform, window);
     assert!(
         find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
@@ -1438,12 +1439,25 @@ fn check_compare_ready_drop_overlay(
     assert!(
         find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
             .is_some(),
-        "Ready CompareView must render full-pane drop overlay when file_drag_active=true"
+        "Ready CompareView must render Side B drop overlay when drop_targets_side_a=false"
     );
     assert!(
         find_visible_accessible_item(window, "Compare is running — stop pass before dropping")
             .is_none()
     );
+
+    cmp.set_drop_targets_side_a(true);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side A or stage reference")
+            .is_some(),
+        "Ready CompareView must render Side A drop overlay when drop_targets_side_a=true"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
+            .is_none()
+    );
+    cmp.set_drop_targets_side_a(false);
 
     cmp.set_setup_locked(true);
     render_once(platform, window);
@@ -1469,6 +1483,36 @@ fn check_compare_ready_drop_overlay(
         ready_idle, ready_restored,
         "Ready CompareView must hide drop overlay completely when file_drag_active=false"
     );
+
+    // Comparison.drop-notice must remain visible in CompareView even when Focus Viewer is active.
+    let pics = window.global::<ComparePictures>();
+    let prev_avail = pics.get_available();
+    let prev_focus_avail = pics.get_focus_viewer_available();
+    let prev_focus = pics.get_focus_viewer();
+    let prev_drop_notice = cmp.get_drop_notice();
+    let prev_drop_problem = cmp.get_drop_notice_problem();
+
+    pics.set_available(true);
+    pics.set_focus_viewer_available(true);
+    pics.set_focus_viewer(true);
+    cmp.set_drop_notice("Dropped stream loaded into Side B.".into());
+    cmp.set_drop_notice_problem(false);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Close Comparison").is_none(),
+        "focus-active=true must hide secondary Compare chrome outside Focus Viewer"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Dropped stream loaded into Side B.").is_some(),
+        "Comparison.drop-notice must remain visible in CompareView when focus-active=true"
+    );
+
+    cmp.set_drop_notice(prev_drop_notice);
+    cmp.set_drop_notice_problem(prev_drop_problem);
+    pics.set_focus_viewer(prev_focus);
+    pics.set_focus_viewer_available(prev_focus_avail);
+    pics.set_available(prev_avail);
+    cmp.set_drop_targets_side_a(true);
 }
 
 fn check_compare_dropped_session_routing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
@@ -1501,7 +1545,14 @@ fn check_compare_dropped_session_routing(platform: &MinimalSoftwareWindow, windo
         session.state().items().is_empty(),
         "Compare drops must never queue into Encode"
     );
-    assert!(session.compare().notice_is_problem());
+    assert_eq!(
+        session.compare().drop_notice(),
+        Some((
+            "Unsupported file for Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw).",
+            true,
+        ))
+    );
+    assert_eq!(session.compare().notice(), None);
     render_compare_session(platform, window, &session);
     assert!(
         find_visible_accessible_item(
@@ -1548,11 +1599,14 @@ fn check_compare_dropped_session_routing(platform: &MinimalSoftwareWindow, windo
     );
     let busy_outcome = session.compare_dropped(a_path, Instant::now());
     assert!(busy_outcome.compare);
-    assert!(session.compare().notice_is_problem());
     assert_eq!(
-        session.compare().notice(),
-        Some("Stop the active compare pass before dropping a new file.")
+        session.compare().drop_notice(),
+        Some((
+            "Stop the active compare pass before dropping a new file.",
+            true
+        ))
     );
+    assert_eq!(session.compare().notice(), None);
     assert_eq!(session.state().items(), []);
 
     let _ = session.compare_input(CompareInput::Stop, Instant::now());

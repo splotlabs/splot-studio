@@ -23,6 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use slint::winit_030::{
@@ -71,8 +72,10 @@ pub struct Controller {
     visible: Cell<bool>,
     os_reduce_motion: Cell<bool>,
     reduce_motion_mode: Cell<crate::motion::ReduceMotionPref>,
+    motion_probe_needs_apply: Cell<bool>,
+    motion_probe_pending: Arc<AtomicBool>,
     #[cfg(all(unix, not(target_os = "macos")))]
-    motion_probe_in_flight: Arc<std::sync::atomic::AtomicBool>,
+    motion_probe_in_flight: Arc<AtomicBool>,
     updates: updates::Updates,
 }
 
@@ -191,8 +194,10 @@ impl Controller {
             visible: Cell::new(true),
             os_reduce_motion: Cell::new(false),
             reduce_motion_mode: Cell::new(initial_reduce_motion),
+            motion_probe_needs_apply: Cell::new(false),
+            motion_probe_pending: Arc::new(AtomicBool::new(false)),
             #[cfg(all(unix, not(target_os = "macos")))]
-            motion_probe_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            motion_probe_in_flight: Arc::new(AtomicBool::new(false)),
             updates: updates::Updates::default(),
         });
         CONTROLLER.with(|c| *c.borrow_mut() = Rc::downgrade(&ctl));
@@ -332,15 +337,31 @@ impl Controller {
         });
     }
 
+    fn complete_os_motion_probe(self: &Rc<Self>, window: &AppWindow, os_reduce: bool) {
+        self.os_reduce_motion.set(os_reduce);
+        if self.updates.frozen() {
+            self.motion_probe_needs_apply.set(true);
+            return;
+        }
+        self.motion_probe_needs_apply.set(false);
+        self.apply_reduce_motion(window);
+        if self.motion_probe_pending.swap(false, Ordering::AcqRel) {
+            self.probe_os_reduce_motion();
+        }
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     fn probe_os_reduce_motion(self: &Rc<Self>) {
-        use std::sync::atomic::Ordering;
-
+        if self.updates.frozen() {
+            self.motion_probe_pending.store(true, Ordering::Release);
+            return;
+        }
         if self
             .motion_probe_in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
+            self.motion_probe_pending.store(true, Ordering::Release);
             return;
         }
         let in_flight = Arc::clone(&self.motion_probe_in_flight);
@@ -355,11 +376,8 @@ impl Controller {
                     let Some(window) = weak_win.upgrade() else {
                         return;
                     };
-                    if let Some(ctl) = current()
-                        && !ctl.updates.frozen()
-                    {
-                        ctl.os_reduce_motion.set(os_reduce);
-                        ctl.apply_reduce_motion(&window);
+                    if let Some(ctl) = current() {
+                        ctl.complete_os_motion_probe(&window, os_reduce);
                     }
                 })
                 .is_err()
@@ -374,10 +392,13 @@ impl Controller {
 
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     fn probe_os_reduce_motion(self: &Rc<Self>) {
+        if self.updates.frozen() {
+            self.motion_probe_pending.store(true, Ordering::Release);
+            return;
+        }
         let os_reduce = crate::motion::detect_os_reduce_motion();
-        self.os_reduce_motion.set(os_reduce);
         if let Some(window) = self.window.upgrade() {
-            self.apply_reduce_motion(&window);
+            self.complete_os_motion_probe(&window, os_reduce);
         }
     }
 
@@ -406,7 +427,13 @@ impl Controller {
                 return EventResult::Propagate;
             }
             if let WinitWindowEvent::Focused(true) = event {
-                with(&weak_ctl, Controller::probe_os_reduce_motion);
+                if let Some(ctl) = weak_ctl.upgrade() {
+                    if ctl.updates.frozen() {
+                        ctl.motion_probe_pending.store(true, Ordering::Release);
+                    } else {
+                        ctl.probe_os_reduce_motion();
+                    }
+                }
                 return EventResult::Propagate;
             }
             let frozen = weak_ctl.upgrade().is_none_or(|ctl| ctl.updates.frozen());

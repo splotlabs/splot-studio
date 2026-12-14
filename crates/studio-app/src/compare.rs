@@ -244,21 +244,6 @@ impl<'a> Status<'a> {
     }
 }
 
-/// Why [`Compare`] holds a notice, distinguishing check confirmations and
-/// drag-and-drop guidance from accepted-pair problem notices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum NoticeKind {
-    #[default]
-    None,
-    /// Notice about the accepted pair (unchecked job, restored identity
-    /// mismatch, or dropped offset). Always a problem.
-    AcceptedProblem,
-    /// Result of a `Check` operation confirming the files did not change.
-    Check,
-    /// Notice emitted by drag-and-drop routing (staging guidance or refusal).
-    Drop { problem: bool },
-}
-
 /// The Compare workspace's model.
 #[derive(Debug, Default)]
 pub struct Compare {
@@ -266,6 +251,8 @@ pub struct Compare {
     picked: (Option<Reference>, Option<StreamInput>),
     reference_path: Option<WirePath>,
     reference_error: Option<String>,
+    /// Monotonic counter incremented whenever a new reference draft is opened or replaced.
+    reference_draft_seq: u64,
     /// The accepted pair.
     pair: Option<Pair>,
     /// The read that runs now.
@@ -273,14 +260,21 @@ pub struct Compare {
     /// The identity of the facts of the accepted pair, or the identity that
     /// the journal recorded for it.
     expected: Option<EvidenceIdentity>,
-    /// A message about the accepted pair or a workspace action.
+    /// A message about the accepted pair.
     notice: Option<String>,
-    /// What kind of notice is currently held.
-    notice_kind: NoticeKind,
+    /// The notice reports a check of the files. It is not a problem.
+    notice_is_check: bool,
+    /// Separate drag-and-drop guidance or refusal notice (`(message, is_problem)`).
+    drop_notice: Option<(String, bool)>,
+    /// Operation sequence ID that emitted an active busy-drop notice, so it
+    /// retires once that pass finishes.
+    drop_notice_operation: Option<u64>,
     /// How the last read that kept the accepted pair ended: a stop, an
     /// engine end or a refusal. The next read clears it.
     outcome: Option<String>,
     next_request: u64,
+    next_operation: u64,
+    running_operation: Option<u64>,
     dirty: bool,
 }
 
@@ -302,6 +296,8 @@ impl Compare {
     pub(crate) fn replace(&mut self, saved: Option<SavedComparison>) -> Vec<Effect> {
         *self = Self {
             next_request: self.next_request,
+            next_operation: self.next_operation,
+            reference_draft_seq: self.reference_draft_seq,
             dirty: true,
             ..Self::restored(saved)
         };
@@ -352,6 +348,13 @@ impl Compare {
         matches!(self.status(), Status::Reading(_)) || self.setup_locked()
     }
 
+    /// Whether Compare is reading or running any pass (including `Check`) that
+    /// declines file drops.
+    #[must_use]
+    pub fn drop_busy(&self) -> bool {
+        self.busy() || self.running.is_some()
+    }
+
     /// Which side slots are unset when no pair is accepted or reading (`(a_empty, b_empty)`).
     #[must_use]
     pub(crate) fn empty_slots(&self) -> (bool, bool) {
@@ -359,6 +362,19 @@ impl Compare {
             Status::Empty((a, b)) => (a.is_none(), b.is_none()),
             Status::Reading(_) | Status::Ready(_) | Status::Failed { .. } => (false, false),
         }
+    }
+
+    /// Whether the next dropped AV2 stream targets Side A (otherwise Side B).
+    #[must_use]
+    pub fn drop_targets_side_a(&self) -> bool {
+        (self.empty_slots().0 && self.reference_draft().is_none()) || self.pending_b().is_some()
+    }
+
+    /// Monotonic sequence counter incremented whenever a new reference draft is
+    /// opened or replaced, so `ReferenceSetup` can reset its inputs.
+    #[must_use]
+    pub fn reference_draft_seq(&self) -> i32 {
+        i32::try_from(self.reference_draft_seq & u64::from(i32::MAX as u32)).unwrap_or(0)
     }
 
     /// Whether the accepted pair uses an encode job's source as Side A.
@@ -409,32 +425,55 @@ impl Compare {
     }
 
     /// Whether the notice is a problem. The result of a check that found no
-    /// change and informational drop guidance are not.
+    /// change is not.
     #[must_use]
     pub const fn notice_is_problem(&self) -> bool {
-        self.notice.is_some()
-            && matches!(
-                self.notice_kind,
-                NoticeKind::AcceptedProblem | NoticeKind::Drop { problem: true }
-            )
+        self.notice.is_some() && !self.notice_is_check
     }
 
-    /// Sets an explicit Compare workspace notice and marks the model dirty.
+    /// Separate drag-and-drop guidance or refusal notice (`(message, is_problem)`).
+    #[must_use]
+    pub fn drop_notice(&self) -> Option<(&str, bool)> {
+        self.drop_notice
+            .as_ref()
+            .map(|(message, problem)| (message.as_str(), *problem))
+    }
+
+    /// Sets the drag-and-drop notice without disturbing accepted-pair or check notices.
     pub(crate) fn set_notice(&mut self, message: impl Into<String>, problem: bool) {
-        self.notice = Some(message.into());
-        self.notice_kind = NoticeKind::Drop { problem };
+        self.drop_notice = Some((message.into(), problem));
+        self.drop_notice_operation = None;
+        self.dirty = true;
+    }
+
+    /// Records a busy-drop refusal tied to the active running operation so it
+    /// retires automatically when that pass ends.
+    pub(crate) fn set_busy_drop_notice(&mut self, message: impl Into<String>) {
+        self.drop_notice = Some((message.into(), true));
+        self.drop_notice_operation = self.running.as_ref().and(self.running_operation);
         self.dirty = true;
     }
 
     fn clear_notice(&mut self) {
         self.notice = None;
-        self.notice_kind = NoticeKind::None;
+        self.notice_is_check = false;
     }
 
-    /// Clears a drag-and-drop notice without disturbing accepted-pair or check notices.
+    /// Clears the drag-and-drop notice without disturbing accepted-pair or check notices.
     pub(crate) fn clear_drop_notice(&mut self) {
-        if matches!(self.notice_kind, NoticeKind::Drop { .. }) {
-            self.clear_notice();
+        let had_notice = self.drop_notice.take().is_some();
+        let had_op = self.drop_notice_operation.take().is_some();
+        if had_notice || had_op {
+            self.dirty = true;
+        }
+    }
+
+    fn retire_drop_notice(&mut self, finished_op: Option<u64>) {
+        if let (Some(finished), Some(waiting)) = (finished_op, self.drop_notice_operation)
+            && finished == waiting
+        {
+            self.drop_notice = None;
+            self.drop_notice_operation = None;
             self.dirty = true;
         }
     }
@@ -509,7 +548,7 @@ impl Compare {
         };
         let setup = session.setup.clone();
         // The result of an earlier check does not apply while this one runs.
-        if self.notice_kind == NoticeKind::Check {
+        if self.notice_is_check {
             self.clear_notice();
         }
         self.begin(OperationKind::Check, setup)
@@ -526,6 +565,9 @@ impl Compare {
     pub(crate) fn set_reference_draft(&mut self, path: Option<WirePath>) {
         if self.waiting_for_b() {
             self.picked.0 = None;
+        }
+        if path.is_some() {
+            self.reference_draft_seq = self.reference_draft_seq.wrapping_add(1);
         }
         self.reference_path = path;
         self.reference_error = None;
@@ -702,6 +744,8 @@ impl Compare {
                 self.picked = (a, b);
                 self.pair = None;
                 self.running = None;
+                let finished_op = self.running_operation.take();
+                self.retire_drop_notice(finished_op);
                 self.expected = None;
                 self.clear_notice();
                 self.outcome = None;
@@ -759,6 +803,8 @@ impl Compare {
             .filter(|(_, reads)| *reads)
             .map(|((side, request), _)| setup.describe(side).map(|input| (request, input)))
             .collect();
+        self.next_operation += 1;
+        self.running_operation = Some(self.next_operation);
         self.running = Some(Operation {
             kind,
             setup,
@@ -824,6 +870,8 @@ impl Compare {
     pub(crate) fn close(&mut self) -> Vec<Effect> {
         *self = Self {
             next_request: self.next_request,
+            next_operation: self.next_operation,
+            reference_draft_seq: self.reference_draft_seq,
             dirty: true,
             ..Self::default()
         };
@@ -867,6 +915,8 @@ impl Compare {
         let Some(operation) = self.running.take() else {
             return Vec::new();
         };
+        let finished_op = self.running_operation.take();
+        self.retire_drop_notice(finished_op);
         self.dirty = true;
         match operation.kind {
             // The accepted pair does not read now. Its earlier facts do not apply.
@@ -1131,13 +1181,11 @@ impl Compare {
         let Some(operation) = self.running.take() else {
             return Vec::new();
         };
+        let finished_op = self.running_operation.take();
+        self.retire_drop_notice(finished_op);
         let identity = session.identity();
         self.notice = job_notice;
-        self.notice_kind = if self.notice.is_some() {
-            NoticeKind::AcceptedProblem
-        } else {
-            NoticeKind::None
-        };
+        self.notice_is_check = false;
         if !operation.kind.automatic() {
             self.outcome = None;
         }
@@ -1155,14 +1203,12 @@ impl Compare {
                  Earlier results for it do not apply."
                     .into(),
             );
-            self.notice_kind = NoticeKind::AcceptedProblem;
         }
         if let Some(offset_notice) = offset_notice {
             self.notice = Some(match self.notice.take() {
                 Some(notice) => format!("{notice} {offset_notice}"),
                 None => offset_notice,
             });
-            self.notice_kind = NoticeKind::AcceptedProblem;
         }
         // The read verified the files that it read. A report during the read
         // stays: the record clears only reports before its first read.
@@ -1204,6 +1250,8 @@ impl Compare {
         let Some(operation) = self.running.take() else {
             return Vec::new();
         };
+        let finished_op = self.running_operation.take();
+        self.retire_drop_notice(finished_op);
         let Some(Pair::Ready(session)) = self.pair.take() else {
             return Vec::new();
         };
@@ -1223,7 +1271,7 @@ impl Compare {
             });
             self.pair = Some(Pair::Ready(session));
             self.notice = Some("Studio read both files again. They did not change.".into());
-            self.notice_kind = NoticeKind::Check;
+            self.notice_is_check = true;
             return vec![
                 Effect::Stop,
                 Effect::Verified {
@@ -1278,7 +1326,7 @@ impl Compare {
     /// The record of changed files has a report about a file of the pair
     /// after the check. The notice that the files did not change goes.
     pub(crate) fn file_changed_after_check(&mut self) {
-        if self.notice_kind == NoticeKind::Check {
+        if std::mem::take(&mut self.notice_is_check) {
             self.clear_notice();
             self.dirty = true;
         }
@@ -1288,7 +1336,7 @@ impl Compare {
     /// that came during the check. The check does not say that the files
     /// did not change.
     pub(crate) fn changed_during_check(&mut self) {
-        if self.notice_kind != NoticeKind::Check {
+        if !std::mem::take(&mut self.notice_is_check) {
             return;
         }
         self.clear_notice();
@@ -1362,6 +1410,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod drop_tests {
     use super::*;
+    use crate::compare::tests::Reply;
 
     fn stream(name: &str) -> StreamInput {
         StreamInput {
@@ -1371,54 +1420,153 @@ mod drop_tests {
         }
     }
 
-    #[test]
-    fn set_notice_distinguishes_problem_and_informational_notices() {
-        let mut compare = Compare::default();
-        assert_eq!(compare.notice(), None);
-        assert!(!compare.notice_is_problem());
+    fn describe_event(len: u64, outputs: u64) -> Event {
+        use studio_domain::analysis::SourceDigest;
+        use studio_domain::compare::{Clock, SampleDomain};
+        use studio_domain::job::{ChromaLayout, Rational, SourceFingerprint};
 
-        compare.set_notice("Informational guidance.", false);
-        assert!(compare.take_dirty());
-        assert_eq!(compare.notice(), Some("Informational guidance."));
-        assert!(!compare.notice_is_problem());
-
-        // Check-specific change handlers must not disturb a drop notice.
-        compare.file_changed_after_check();
-        compare.changed_during_check();
-        assert_eq!(compare.notice(), Some("Informational guidance."));
-        assert_eq!(compare.outcome(), None);
-
-        compare.set_notice("Problem guidance.", true);
-        assert!(compare.take_dirty());
-        assert_eq!(compare.notice(), Some("Problem guidance."));
-        assert!(compare.notice_is_problem());
-
-        compare.clear_drop_notice();
-        assert!(compare.take_dirty());
-        assert_eq!(compare.notice(), None);
-        assert!(!compare.notice_is_problem());
+        Event::CompareDescribed {
+            codec_revision: "658ace72".into(),
+            facts: Box::new(SideFacts {
+                file: None,
+                y4m_header_proof: None,
+                fingerprint: SourceFingerprint {
+                    len,
+                    modified: Some((1_800_000_000, 0)),
+                },
+                digest: Some(SourceDigest {
+                    sha256: "aa".repeat(32),
+                    bytes: len,
+                }),
+                outputs: Some(outputs),
+                domain: Some(SampleDomain {
+                    width: 64,
+                    height: 48,
+                    bit_depth: 8,
+                    chroma: ChromaLayout::Yuv420,
+                    primaries: None,
+                    transfer: None,
+                    matrix: None,
+                    full_range: None,
+                    chroma_position: None,
+                    film_grain: false,
+                }),
+                clock: Clock::constant(Rational { num: 25, den: 1 }),
+                operating_points: Vec::new(),
+            }),
+        }
     }
 
     #[test]
-    fn busy_empty_slots_and_encode_source_helpers_reflect_compare_state() {
+    fn set_notice_keeps_drop_notice_separate_from_accepted_pair_and_check_notices() {
+        let mut compare = Compare::default();
+        assert_eq!(compare.drop_notice(), None);
+        assert_eq!(compare.notice(), None);
+        assert!(!compare.notice_is_problem());
+
+        // Simulate an accepted-pair problem notice alongside a drop notice.
+        compare.notice = Some("The file of side B is not the file.".into());
+        compare.notice_is_check = false;
+
+        compare.set_notice("Informational guidance.", false);
+        assert!(compare.take_dirty());
+        assert_eq!(
+            compare.drop_notice(),
+            Some(("Informational guidance.", false))
+        );
+        assert_eq!(
+            compare.notice(),
+            Some("The file of side B is not the file.")
+        );
+        assert!(compare.notice_is_problem());
+
+        compare.set_notice("Problem guidance.", true);
+        assert!(compare.take_dirty());
+        assert_eq!(compare.drop_notice(), Some(("Problem guidance.", true)));
+        assert_eq!(
+            compare.notice(),
+            Some("The file of side B is not the file.")
+        );
+
+        compare.clear_drop_notice();
+        assert!(compare.take_dirty());
+        assert_eq!(compare.drop_notice(), None);
+        assert_eq!(
+            compare.notice(),
+            Some("The file of side B is not the file.")
+        );
+        assert!(compare.notice_is_problem());
+    }
+
+    #[test]
+    fn drop_busy_and_target_helpers_reflect_check_draft_and_pending_b() {
         let mut compare = Compare::default();
         assert!(!compare.busy());
+        assert!(!compare.drop_busy());
         assert!(!compare.setup_locked());
-        assert_eq!(compare.empty_slots(), (true, true));
-        assert!(!compare.accepted_has_encode_source());
+        assert!(compare.drop_targets_side_a());
+        assert_eq!(compare.reference_draft_seq(), 0);
+
+        // Opening a reference draft keeps Empty((true, true)) targeting Side B
+        // and increments reference_draft_seq.
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/ref.y4m".into())));
+        assert_eq!(compare.reference_draft_seq(), 1);
+        assert!(!compare.drop_targets_side_a());
+
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/ref2.y4m".into())));
+        assert_eq!(compare.reference_draft_seq(), 2);
+
+        compare.set_reference_draft(None);
+        assert_eq!(compare.reference_draft_seq(), 2);
+        assert!(compare.drop_targets_side_a());
 
         compare.pick(Side::A, stream("a.ivf"));
-        assert_eq!(compare.empty_slots(), (false, true));
-        assert!(!compare.busy());
+        assert!(!compare.drop_targets_side_a());
+        assert!(!compare.drop_busy());
 
         compare.pick(Side::B, stream("b.ivf"));
-        assert_eq!(compare.empty_slots(), (false, false));
         assert!(compare.busy());
+        assert!(compare.drop_busy());
         assert!(compare.setup_locked());
 
+        // Check leaves manual picker unlocked, but drop_busy() declines drops.
         let running_check = tests::running(OperationKind::Check);
         assert!(!running_check.setup_locked());
         assert!(!running_check.busy());
+        assert!(running_check.drop_busy());
         assert!(running_check.accepted_has_encode_source());
+
+        // Staging pending_b on EncodeSource targets Side A for the next drop.
+        let mut encode_check = tests::running(OperationKind::Check);
+        let _ = encode_check.stop(StopCause::User);
+        assert!(!encode_check.drop_busy());
+        assert!(!encode_check.drop_targets_side_a());
+        assert_eq!(encode_check.pick(Side::B, stream("staged.ivf")), []);
+        assert!(encode_check.pending_b().is_some());
+        assert!(encode_check.drop_targets_side_a());
+    }
+
+    #[test]
+    fn busy_drop_notice_retires_when_blocking_pass_ends_or_errors() {
+        // 1. Retires when Check finishes cleanly.
+        let mut compare = tests::running(OperationKind::Check);
+        compare.set_busy_drop_notice("Stop the active compare pass before dropping a new file.");
+        assert!(compare.drop_notice().is_some());
+        let Some(op) = compare.running.as_ref() else {
+            unreachable!();
+        };
+        let reqs = op.rounds.current().requests;
+        compare.reply(reqs[0], describe_event(9_000, 5));
+        compare.reply(reqs[1], describe_event(700, 5));
+        assert!(!compare.drop_busy());
+        assert_eq!(compare.drop_notice(), None);
+
+        // 2. Retires on engine error.
+        let mut compare = tests::running(OperationKind::ReplaceB);
+        compare.set_busy_drop_notice("Stop the active compare pass before dropping a new file.");
+        assert!(compare.drop_notice().is_some());
+        let _ = compare.stop(StopCause::Engine("worker exited"));
+        assert!(!compare.drop_busy());
+        assert_eq!(compare.drop_notice(), None);
     }
 }

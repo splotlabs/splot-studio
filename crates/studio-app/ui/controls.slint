@@ -2948,7 +2948,7 @@ export component TooltipOverlay inherits Rectangle {
             ),
         );
         y: self.below-y + self.height <= root.height - Tokens.space-2 ? self.below-y : self.above-y;
-        visible: root.shown || self.opacity > 0.0;
+        visible: root.shown || (self.opacity > 0.0 && !TooltipState.pending);
         opacity: root.shown ? 1.0 : 0.0;
         background: Tokens.raised;
         border-width: 1px;

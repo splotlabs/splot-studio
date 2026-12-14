@@ -173,7 +173,13 @@ export component AppWindow inherits Window {
     out property <bool> update-draft-open: root.advanced-open || root.modal-open;
     callback update-draft-changed();
     changed update-draft-open => { root.update-draft-changed(); }
-    changed modal-open => { root.update-draft-changed(); }
+    changed modal-open => {
+        root.update-draft-changed();
+        if root.modal-open {
+            TooltipState.clear("");
+            root.file-drag-active = false;
+        }
+    }
     callback check-updates();
     callback automatic-updates-changed(bool);
     callback restart-for-update();
@@ -1206,7 +1212,7 @@ export component AppWindow inherits Window {
     TooltipOverlay {
         width: 100%;
         height: 100%;
-        allowed: !root.overlay-open;
+        allowed: !root.overlay-open && !root.modal-open;
     }
 
     public function copy-text(text: string) {

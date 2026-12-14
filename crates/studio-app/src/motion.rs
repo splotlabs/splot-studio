@@ -81,6 +81,50 @@ pub(crate) const fn parse_portal_reduced_motion(value: u32) -> bool {
     value == 1
 }
 
+/// Runs `query` on a helper thread bounded by `timeout`, guarded by `in_flight`
+/// so a permanently wedged session bus cannot spawn unbounded threads.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn run_bounded_probe(
+    in_flight: &'static std::sync::atomic::AtomicBool,
+    timeout: std::time::Duration,
+    query: impl FnOnce() -> bool + Send + 'static,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::thread;
+
+    struct ResetGuard(&'static std::sync::atomic::AtomicBool);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    let spawned = thread::Builder::new()
+        .name("os-motion-dbus".to_owned())
+        .spawn(move || {
+            let guard = ResetGuard(in_flight);
+            let result = query();
+            drop(guard);
+            let _ = tx.send(result);
+        });
+
+    if spawned.is_err() {
+        in_flight.store(false, Ordering::Release);
+        return false;
+    }
+
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     pub(super) fn detect_os_reduce_motion() -> bool {
@@ -118,14 +162,20 @@ mod platform {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     use zbus::blocking::connection::Builder;
     use zbus::zvariant::OwnedValue;
 
     const PORTAL_TIMEOUT: Duration = Duration::from_secs(2);
+    static HUNG_PROBE: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn detect_os_reduce_motion() -> bool {
+        super::run_bounded_probe(&HUNG_PROBE, PORTAL_TIMEOUT, query_portal_reduce_motion)
+    }
+
+    fn query_portal_reduce_motion() -> bool {
         let Ok(builder) = Builder::session() else {
             return false;
         };
@@ -234,6 +284,63 @@ mod tests {
         assert!(parse_portal_reduced_motion(1));
         assert!(!parse_portal_reduced_motion(2));
         assert!(!parse_portal_reduced_motion(u32::MAX));
+    }
+
+    #[test]
+    fn bounded_probe_times_out_deduplicates_and_recovers_when_unblocked() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+        let runs = Arc::new(AtomicUsize::new(0));
+        let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+
+        // Wedged probe times out cleanly and keeps `IN_FLIGHT` latched.
+        let runs_clone = Arc::clone(&runs);
+        assert!(!run_bounded_probe(
+            &IN_FLIGHT,
+            Duration::from_millis(20),
+            move || {
+                runs_clone.fetch_add(1, Ordering::SeqCst);
+                let _ = release_rx.recv();
+                let _ = done_tx.send(());
+                true
+            }
+        ));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        assert!(IN_FLIGHT.load(Ordering::Acquire));
+
+        // While still wedged, a subsequent probe returns immediately without spawning.
+        let runs_clone = Arc::clone(&runs);
+        assert!(!run_bounded_probe(
+            &IN_FLIGHT,
+            Duration::from_millis(20),
+            move || {
+                runs_clone.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        ));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        // Once the wedged call finishes, `IN_FLIGHT` clears and a new probe succeeds.
+        let _ = release_tx.send(());
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        for _ in 0..50 {
+            if !IN_FLIGHT.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!IN_FLIGHT.load(Ordering::Acquire));
+        assert!(run_bounded_probe(
+            &IN_FLIGHT,
+            Duration::from_millis(200),
+            || true
+        ));
+        assert!(!IN_FLIGHT.load(Ordering::Acquire));
     }
 
     #[cfg(target_os = "macos")]

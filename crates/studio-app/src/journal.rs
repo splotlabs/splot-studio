@@ -43,6 +43,7 @@
 //! and experiments. It also adds them to earlier measurements.
 //! Version 23 adds external reference inputs. Version 24 adds first-difference
 //! bookmarks. Version 25 adds VMAF metrics. Version 26 adds native stage exports.
+//! Version 27 adds the top-level reduce-motion preference (`reduce_motion`).
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -104,9 +105,10 @@ const EXTERNAL_REFERENCE_VERSION: u32 = 23;
 const MISMATCH_BOOKMARK_VERSION: u32 = 24;
 const VMAF_METRICS_VERSION: u32 = 25;
 const STAGE_EXPORT_VERSION: u32 = 26;
+const REDUCE_MOTION_VERSION: u32 = 27;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = STAGE_EXPORT_VERSION;
+pub const VERSION: u32 = REDUCE_MOTION_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -172,7 +174,9 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.has_stage_export() {
+        if self.reduce_motion.is_some() {
+            REDUCE_MOTION_VERSION
+        } else if self.has_stage_export() {
             STAGE_EXPORT_VERSION
         } else if self.has_vmaf_metrics() {
             VMAF_METRICS_VERSION
@@ -207,6 +211,11 @@ impl Journal {
         if version < STAGE_EXPORT_VERSION && self.has_stage_export() {
             return Err(serde::de::Error::custom(
                 "A stage export requires journal version 26.",
+            ));
+        }
+        if version < REDUCE_MOTION_VERSION && self.reduce_motion.is_some() {
+            return Err(serde::de::Error::custom(
+                "A reduce-motion preference requires journal version 27.",
             ));
         }
         Ok(self)
@@ -2422,10 +2431,14 @@ mod tests {
         let dir = Scratch::new("reduce-motion");
         let path = dir.path(FILE_NAME);
 
-        // None is omitted in JSON and older journals without the key load as None.
+        // None is omitted in JSON and older journals without the key stay at prior version.
         let mut entry = journal();
         assert_eq!(entry.reduce_motion, None);
         let bytes = encode(&entry)?;
+        assert_eq!(
+            serde_json::from_slice::<Header>(&bytes)?.version,
+            PRE_REFERENCE_VERSION
+        );
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("reduce_motion"), "{text}");
         assert!(write_atomically(&path, &bytes).is_ok());
@@ -2447,11 +2460,34 @@ mod tests {
         ] {
             entry.reduce_motion = Some(pref);
             let bytes = encode(&entry)?;
+            assert_eq!(
+                serde_json::from_slice::<Header>(&bytes)?.version,
+                REDUCE_MOTION_VERSION
+            );
             let text = String::from_utf8_lossy(&bytes);
             assert!(text.contains(expected_json), "{text}");
             assert!(write_atomically(&path, &bytes).is_ok());
-            assert_eq!(load(&path), Loaded::Found(entry.clone()));
+            assert_eq!(
+                load(&path),
+                Loaded::Found(Journal {
+                    version: REDUCE_MOTION_VERSION,
+                    ..entry.clone()
+                })
+            );
         }
+
+        // An earlier format version declaring `reduce_motion` is rejected cleanly.
+        let mut stale = serde_json::to_value(&entry)?;
+        stale["version"] = serde_json::json!(STAGE_EXPORT_VERSION);
+        assert!(write_atomically(&path, &serde_json::to_vec(&stale)?).is_ok());
+        assert!(
+            matches!(
+                load(&path),
+                Loaded::MovedAside { error, .. }
+                    if error.contains("journal version 27")
+            ),
+            "version 26 must not accept reduce_motion"
+        );
         Ok(())
     }
 

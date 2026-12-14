@@ -60,6 +60,12 @@ export global Comparison {
     // A change the user must know about that did not stop the comparison.
     in property <string> notice;
     in property <bool> notice-problem;
+    // Separate drag-and-drop guidance or refusal notice.
+    in property <string> drop-notice;
+    in property <bool> drop-notice-problem;
+    in property <bool> drop-busy;
+    in property <bool> drop-targets-side-a: true;
+    in property <int> reference-draft-seq;
     // How far the engine has read the side it reads now, while it reads.
     in property <string> progress;
     in property <CompareSide> a;
@@ -365,6 +371,12 @@ component ReferenceSetup inherits Section {
     private property <int> format-index;
     private property <int> grain-index;
     private property <string> layout;
+    property <int> draft-seq: Comparison.reference-draft-seq;
+    changed draft-seq => {
+        root.format-index = 0;
+        root.grain-index = 0;
+        root.layout = "";
+    }
     callback copy(string);
 
     VerticalLayout {
@@ -624,6 +636,9 @@ export component CompareView inherits Rectangle {
         && Comparison.a.exact.length == 0 && Comparison.a.lines.length == 0;
     property <bool> b-unset: (Comparison.b.name == "" || Comparison.b.name == "No file")
         && Comparison.b.exact.length == 0 && Comparison.b.lines.length == 0;
+    property <bool> targets-side-a: Comparison.state == CompareState.empty
+        ? (Comparison.drop-targets-side-a && !Comparison.reference-setup && root.a-unset)
+        : Comparison.drop-targets-side-a;
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
     property <bool> compact-cards: scroller.visible-width < 680px;
     property <CompareState> compare-state: Comparison.state;
@@ -659,6 +674,11 @@ export component CompareView inherits Rectangle {
         padding: Tokens.space-3;
         spacing: root.focus-active ? 0px : Tokens.space-3;
 
+        if Comparison.drop-notice != "": InlineNotice {
+            tone: Comparison.drop-notice-problem ? Tone.warning : Tone.neutral;
+            text: Comparison.drop-notice;
+        }
+
         if !root.focus-active && Comparison.state == CompareState.ready: ComparePairBanner { }
 
         if !root.focus-active && Comparison.state == CompareState.ready: FirstDifferencePanel { }
@@ -692,7 +712,7 @@ export component CompareView inherits Rectangle {
                 point <=> Comparison.a-point;
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
-                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && root.a-unset;
+                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && root.targets-side-a;
                 actions: Comparison.a-actions;
                 pick => {
                     Comparison.pick(0);
@@ -718,7 +738,7 @@ export component CompareView inherits Rectangle {
                 point <=> Comparison.b-point;
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
-                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && !root.a-unset && root.b-unset;
+                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && !root.targets-side-a;
                 actions: Comparison.b-actions;
                 pick => {
                     Comparison.pick(1);
@@ -928,7 +948,7 @@ export component CompareView inherits Rectangle {
         background: Tokens.scrim;
 
         drop-card := Rectangle {
-            property <bool> blocked: Comparison.state == CompareState.reading || Comparison.setup-locked;
+            property <bool> blocked: Comparison.drop-busy || Comparison.state == CompareState.reading || Comparison.setup-locked;
             width: min(460px, max(240px, parent.width - 2 * Tokens.space-6));
             height: drop-card-layout.preferred-height;
             x: (parent.width - self.width) / 2;
@@ -978,7 +998,9 @@ export component CompareView inherits Rectangle {
                 Text {
                     text: drop-card.blocked
                         ? "Compare is running — stop pass before dropping"
-                        : "Release to load Compare Side B or stage reference";
+                        : root.targets-side-a
+                            ? "Release to load Compare Side A or stage reference"
+                            : "Release to load Compare Side B or stage reference";
                     color: Tokens.text;
                     font-size: Tokens.type-title * 1rem;
                     font-weight: Tokens.weight-semibold;
@@ -990,7 +1012,9 @@ export component CompareView inherits Rectangle {
                 Caption {
                     text: drop-card.blocked
                         ? "Active comparison reads and reference imports lock new drops until stopped."
-                        : "Drop an AV2 stream (.ivf, .obu) for Side B or a reference (.y4m, .yuv, .raw) for Reference Setup.";
+                        : root.targets-side-a
+                            ? "Drop an AV2 stream (.ivf, .obu) for Side A or a reference (.y4m, .yuv, .raw) for Reference Setup."
+                            : "Drop an AV2 stream (.ivf, .obu) for Side B or a reference (.y4m, .yuv, .raw) for Reference Setup.";
                     horizontal-alignment: center;
                 }
             }

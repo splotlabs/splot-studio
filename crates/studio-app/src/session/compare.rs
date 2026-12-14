@@ -350,11 +350,9 @@ impl Session {
         if self.shut_down {
             return Outcome::nothing();
         }
-        if self.compare.busy() {
-            self.compare.set_notice(
-                "Stop the active compare pass before dropping a new file.",
-                true,
-            );
+        if self.compare.drop_busy() {
+            self.compare
+                .set_busy_drop_notice("Stop the active compare pass before dropping a new file.");
             return Outcome {
                 compare: self.compare.take_dirty(),
                 ..Outcome::nothing()
@@ -378,7 +376,7 @@ impl Session {
             Some("ivf" | "obu") => {
                 self.compare_dialog = None;
                 self.compare.clear_drop_notice();
-                let side = if self.compare.empty_slots().0 || self.compare.pending_b().is_some() {
+                let side = if self.compare.drop_targets_side_a() {
                     Side::A
                 } else {
                     Side::B
@@ -388,7 +386,7 @@ impl Session {
                 let mut outcome = self.compare_pick_path(side, path, now);
                 if encode_source_staging {
                     self.compare.set_notice(
-                        "Side B staged. Drop or choose a Side A stream to replace the encoded source.",
+                        "Side B staged for this session. Drop or choose a Side A stream to replace the encoded source.",
                         false,
                     );
                     outcome.compare |= self.compare.take_dirty();
@@ -852,7 +850,7 @@ mod tests {
         session.compare = compared((5, 8), (5, 8));
         let now = Instant::now();
         let new_b = PathBuf::from("/media/replacement.obu");
-        let outcome = session.compare_dropped(new_b, now);
+        let outcome = session.compare_dropped(new_b.clone(), now);
         assert!(outcome.compare);
         // Without an engine, ReplaceB ends cleanly and preserves the accepted pair.
         assert!(matches!(session.compare().status(), Status::Ready(_)));
@@ -862,6 +860,33 @@ mod tests {
                 .outcome()
                 .is_some_and(|text| text.contains("replacement.obu"))
         );
+
+        // Complete the ReplaceB read and verify Side A stays /media/a.ivf while Side B
+        // becomes replacement.obu.
+        let effects = session.compare.pick(
+            Side::B,
+            StreamInput {
+                path: WirePath::from_path(&new_b),
+                selection: LayerDecodeSelection::Default,
+                encode: None,
+            },
+        );
+        let [Effect::Read(reqs)] = effects.as_slice() else {
+            unreachable!("{effects:?}");
+        };
+        session.compare.reply(reqs[0].0, facts(500, 5, 8));
+        let confirm = session.compare.reply(reqs[1].0, facts(800, 5, 8));
+        let [Effect::Read(confirm_reqs)] = confirm.as_slice() else {
+            unreachable!("{confirm:?}");
+        };
+        let finished = session.compare.reply(confirm_reqs[0].0, facts(500, 5, 8));
+        session.perform_compare(finished);
+        assert!(matches!(
+            session.compare().status(),
+            Status::Ready(ready)
+                if matches!(&ready.setup.a, Reference::Stream(a) if a.path == WirePath::Utf8("/media/a.ivf".into()))
+                    && ready.setup.b.path == WirePath::from_path(&new_b)
+        ));
     }
 
     #[test]
@@ -880,10 +905,12 @@ mod tests {
         assert!(outcome.compare);
         assert_eq!(reading_session.compare().saved(), saved);
         assert_eq!(
-            reading_session.compare().notice(),
-            Some("Stop the active compare pass before dropping a new file.")
+            reading_session.compare().drop_notice(),
+            Some((
+                "Stop the active compare pass before dropping a new file.",
+                true
+            ))
         );
-        assert!(reading_session.compare().notice_is_problem());
 
         // 2. Active ReplaceB pass lock.
         let mut locked_session = test_session();
@@ -894,10 +921,53 @@ mod tests {
         assert!(outcome.compare);
         assert_eq!(locked_session.compare().saved(), locked_saved);
         assert_eq!(
-            locked_session.compare().notice(),
-            Some("Stop the active compare pass before dropping a new file.")
+            locked_session.compare().drop_notice(),
+            Some((
+                "Stop the active compare pass before dropping a new file.",
+                true
+            ))
         );
-        assert!(locked_session.compare().notice_is_problem());
+
+        // 3. Active Check pass: declines drop while Check runs, retires notice when
+        // Check finishes, and then accepts a subsequent drop.
+        let mut check_session = test_session();
+        check_session.compare = encode_source_pair();
+        let Status::Ready(accepted) = check_session.compare().status() else {
+            unreachable!();
+        };
+        let check_b = accepted.setup.b.clone();
+        let check_effects = check_session.compare.pair_encode(check_b);
+        let [Effect::Read(check_reqs)] = check_effects.as_slice() else {
+            unreachable!("expected Check read");
+        };
+        let (req_a, req_b) = (check_reqs[0].0, check_reqs[1].0);
+        assert!(check_session.compare().drop_busy());
+        let declined = check_session.compare_dropped(PathBuf::from("/media/during-check.ivf"), now);
+        assert!(declined.compare);
+        assert_eq!(
+            check_session.compare().drop_notice(),
+            Some((
+                "Stop the active compare pass before dropping a new file.",
+                true
+            ))
+        );
+        assert_eq!(check_session.compare().pending_b(), None);
+
+        check_session.compare.reply(req_a, facts(9_000, 5, 8));
+        let finished = check_session.compare.reply(req_b, facts(700, 5, 8));
+        check_session.perform_compare(finished);
+        assert!(!check_session.compare().drop_busy());
+        assert_eq!(check_session.compare().drop_notice(), None);
+
+        let accepted_drop =
+            check_session.compare_dropped(PathBuf::from("/media/after-check.ivf"), now);
+        assert!(accepted_drop.compare);
+        assert_eq!(
+            check_session.compare().pending_b().map(|input| &input.path),
+            Some(&WirePath::from_path(std::path::Path::new(
+                "/media/after-check.ivf"
+            )))
+        );
     }
 
     #[test]
@@ -913,12 +983,12 @@ mod tests {
             session.compare().status(),
             Status::Empty((None, None))
         ));
-        assert!(session.compare().notice_is_problem());
         assert_eq!(
-            session.compare().notice(),
-            Some(
-                "Folders cannot be dropped into Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw)."
-            )
+            session.compare().drop_notice(),
+            Some((
+                "Folders cannot be dropped into Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw).",
+                true
+            ))
         );
         assert_eq!(session.state().items(), []);
         Ok(())
@@ -939,23 +1009,30 @@ mod tests {
             Some(&WirePath::from_path(&staged_b))
         );
         assert_eq!(
-            session.compare().notice(),
-            Some("Side B staged. Drop or choose a Side A stream to replace the encoded source.")
+            session.compare().drop_notice(),
+            Some((
+                "Side B staged for this session. Drop or choose a Side A stream to replace the encoded source.",
+                false
+            ))
         );
+        assert_eq!(session.compare().notice(), None);
         assert!(!session.compare().notice_is_problem());
+        assert!(session.compare().drop_targets_side_a());
 
         let view = crate::present::compare::view(session.compare());
-        assert!(!view.notice_problem);
-        assert!(view.notice.contains(
-            "Side B staged. Drop or choose a Side A stream to replace the encoded source."
-        ));
+        assert!(!view.drop_notice_problem);
+        assert!(view.drop_targets_side_a);
+        assert_eq!(
+            view.drop_notice,
+            "Side B staged for this session. Drop or choose a Side A stream to replace the encoded source."
+        );
 
         // Dropping a follow-up Side A stream consumes the staged Side B and starts
         // ReplacePair with (Side::A, staged_b), clearing the staging notice.
         let replacement_a = PathBuf::from("/media/replacement-a.obu");
         let follow_up = session.compare_dropped(replacement_a.clone(), Instant::now());
         assert!(follow_up.compare);
-        assert_eq!(session.compare().notice(), None);
+        assert_eq!(session.compare().drop_notice(), None);
         assert!(
             session
                 .compare()
@@ -989,7 +1066,9 @@ mod tests {
         let finished = session.compare.reply(reqs[1].0, facts(700, 5, 8));
         session.perform_compare(finished);
         assert_eq!(session.compare().pending_b(), None);
+        assert_eq!(session.compare().drop_notice(), None);
         assert_eq!(session.compare().notice(), None);
+        assert!(!session.compare().drop_targets_side_a());
         assert!(matches!(
             session.compare().status(),
             Status::Ready(ready)
@@ -1011,12 +1090,45 @@ mod tests {
                 Some((&WirePath::from_path(&path), "")),
                 "{name}"
             );
+            assert_eq!(session.compare().reference_draft_seq(), 1, "{name}");
+            assert!(!session.compare().drop_targets_side_a(), "{name}");
             assert!(matches!(
                 session.compare().status(),
                 Status::Empty((None, None))
             ));
             assert_eq!(session.state().items(), []);
         }
+
+        // Dropping ref.y4m then candidate.ivf keeps ReferenceSetup open and stages Side B,
+        // while replacing the draft increments reference_draft_seq.
+        let mut session = test_session();
+        let ref1 = PathBuf::from("/media/ref1.y4m");
+        let candidate_b = PathBuf::from("/media/candidate.ivf");
+        let ref2 = PathBuf::from("/media/ref2.y4m");
+        session.compare_dropped(ref1.clone(), Instant::now());
+        let seq1 = session.compare().reference_draft_seq();
+        assert!(!session.compare().drop_targets_side_a());
+
+        session.compare_dropped(candidate_b.clone(), Instant::now());
+        assert_eq!(
+            session.compare().reference_draft(),
+            Some((&WirePath::from_path(&ref1), ""))
+        );
+        assert!(matches!(
+            session.compare().status(),
+            Status::Empty((None, Some(b))) if b.path == WirePath::from_path(&candidate_b)
+        ));
+
+        session.compare_dropped(ref2.clone(), Instant::now());
+        assert_eq!(
+            session.compare().reference_draft(),
+            Some((&WirePath::from_path(&ref2), ""))
+        );
+        assert_eq!(session.compare().reference_draft_seq(), seq1 + 1);
+        assert!(matches!(
+            session.compare().status(),
+            Status::Empty((None, Some(b))) if b.path == WirePath::from_path(&candidate_b)
+        ));
     }
 
     #[test]
@@ -1035,14 +1147,15 @@ mod tests {
                 before_status,
                 "{name}"
             );
-            assert!(session.compare().notice_is_problem(), "{name}");
             assert_eq!(
-                session.compare().notice(),
-                Some(
-                    "Unsupported file for Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw)."
-                ),
+                session.compare().drop_notice(),
+                Some((
+                    "Unsupported file for Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw).",
+                    true
+                )),
                 "{name}"
             );
+            assert_eq!(session.compare().notice(), None, "{name}");
             assert_eq!(session.state().items(), [], "{name}");
         }
     }

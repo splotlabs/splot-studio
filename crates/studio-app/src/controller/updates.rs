@@ -419,6 +419,17 @@ impl Controller {
             self.preview_input(super::geometry(&window));
             self.show_updates_when_unblocked(&window);
         }
+        if self.motion_probe_needs_apply.replace(false)
+            && let Some(window) = self.window.upgrade()
+        {
+            self.apply_reduce_motion(&window);
+        }
+        if self
+            .motion_probe_pending
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.probe_os_reduce_motion();
+        }
         self.draw_updates();
     }
 }
@@ -516,6 +527,18 @@ mod tests {
         ctl.updates
             .transition
             .set(Some(Transition::Preparing { restart: true }));
+        let motion = window.global::<crate::Motion>();
+        let initial_freeze = motion.get_freeze();
+        // A probe completing while frozen stores the OS state and defers applying
+        // until `resume_after_update`; a subsequent probe request while frozen stays pending.
+        ctl.complete_os_motion_probe(&window, !initial_freeze);
+        assert!(ctl.motion_probe_needs_apply.get());
+        assert_eq!(motion.get_freeze(), initial_freeze);
+        ctl.probe_os_reduce_motion();
+        assert!(
+            ctl.motion_probe_pending
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
         layout.invoke_resize_dock(20);
         // A window with no source uses a fixed logical preview size.
         // Moving it to a denser screen changes the physical size.
@@ -526,7 +549,13 @@ mod tests {
         assert_eq!(dock(), initial_dock);
         assert_eq!(size(), initial_size);
 
+        ctl.motion_probe_pending
+            .store(false, std::sync::atomic::Ordering::Release);
         ctl.resume_after_update(String::new());
+        assert!(!ctl.motion_probe_needs_apply.get());
+        assert_eq!(motion.get_freeze(), !initial_freeze);
+        ctl.complete_os_motion_probe(&window, initial_freeze);
+        assert_eq!(motion.get_freeze(), initial_freeze);
         let crate::preview::Input::Resized { stage, .. } = super::super::geometry(&window) else {
             unreachable!("Expected preview geometry.")
         };

@@ -2863,8 +2863,8 @@ fn find_control_bounds(window: &AppWindow, label: &str) -> Option<(f32, f32, Str
             == Some(label)
         {
             let rect = item.geometry();
-            let start = item.map_to_native_window(rect.origin);
-            let end = item.map_to_native_window(rect.max());
+            let start = item.map_to_window(rect.origin);
+            let end = item.map_to_window(rect.max());
             if end.x > start.x && end.y > start.y {
                 let description = item
                     .accessible_string_property(AccessibleStringProperty::Description)
@@ -3350,7 +3350,7 @@ fn analyze_file_drag_drop_target_feedback(platform: &MinimalSoftwareWindow, wind
     assert!(
         find_item_rect(
             window,
-            "Replaces the open stream with the dropped .ivf or .obu file",
+            "Drop an .ivf or .obu file to open it in Analyze.",
             false,
             None,
         )
@@ -3591,14 +3591,66 @@ fn delayed_non_focus_stealing_toolbar_tooltips(
     window.invoke_set_appearance(1);
     let _ = pixels_sized(platform, window, 1320, 840);
 
-    // 2. Adjacent ControlGroup transition (Navigator -> Inspector): outgoing clear("Navigator")
-    // must NOT cancel incoming Inspector, and delay-timer restarts from 0ms.
+    // 2. Adjacent ControlGroup transition (Navigator -> Inspector):
+    // a) Moving from a visible Navigator tooltip (>=500ms) directly to Inspector hides the bubble
+    // immediately (!TooltipState.visible and zero visible bubble pixels) until Inspector's 500ms expires.
     move_away();
     ts.invoke_clear("".into());
+    tick(250);
+    let toolbar_idle = pixels_sized(platform, window, 1320, 840);
     let nav_rect = find_item_rect(window, "Navigator", false, Some(AccessibleRole::Button))
         .unwrap_or_else(|| unreachable!("Navigator button"));
     let insp_rect = find_item_rect(window, "Inspector", false, Some(AccessibleRole::Button))
         .unwrap_or_else(|| unreachable!("Inspector button"));
+    let toolbar_bottom = nav_rect.3.max(insp_rect.3) + 2.0;
+    let has_bubble_pixels_below_toolbar = |frame: &[Rgb8Pixel]| -> bool {
+        toolbar_idle
+            .as_chunks::<1320>()
+            .0
+            .iter()
+            .zip(frame.as_chunks::<1320>().0.iter())
+            .enumerate()
+            .any(|(y, (a, b))| {
+                u16::try_from(y).is_ok_and(|py| f32::from(py) > toolbar_bottom) && a != b
+            })
+    };
+
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible() && ts.get_label().as_str() == "Navigator");
+    tick(250);
+    let nav_bubble_frame = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        has_bubble_pixels_below_toolbar(&nav_bubble_frame),
+        "Navigator tooltip bubble must paint below toolbar once revealed"
+    );
+
+    hover_rect_center(window, insp_rect);
+    tick(0);
+    assert!(
+        ts.get_pending() && !ts.get_visible() && ts.get_label().as_str() == "Inspector",
+        "moving Navigator -> Inspector must hide visible tooltip immediately while Inspector pends"
+    );
+    let immediately_after_move = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !has_bubble_pixels_below_toolbar(&immediately_after_move),
+        "TooltipOverlay bubble must show zero pixels immediately after moving to Inspector"
+    );
+    tick(250);
+    let mid_delay_frame = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible() && !has_bubble_pixels_below_toolbar(&mid_delay_frame),
+        "Inspector tooltip must remain hidden with zero bubble pixels before 500ms (250ms elapsed)"
+    );
+    tick(300);
+    assert!(
+        ts.get_visible() && ts.get_label().as_str() == "Inspector",
+        "Inspector tooltip must reveal after >=500ms on Inspector"
+    );
+
+    // b) Moving during pending delay (<500ms) restarts the 500ms timer from 0ms.
+    move_away();
+    ts.invoke_clear("".into());
     hover_rect_center(window, nav_rect);
     tick(350);
     assert!(!ts.get_visible());
@@ -3676,6 +3728,45 @@ fn delayed_non_focus_stealing_toolbar_tooltips(
     press(window, Key::Escape);
     assert!(!window.get_overlay_open());
 
+    // Opening a modal (validation-active / modal-open = true) while a tooltip is visible
+    // must clear and suppress TooltipState.
+    move_away();
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible());
+    window.set_validation_active(true);
+    window.invoke_show_validation_setup();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        window.get_modal_open(),
+        "show_validation_setup must set modal_open=true"
+    );
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "opening modal (modal-open = true) must clear visible tooltip"
+    );
+    ts.invoke_request(
+        "ModalSuppressed".into(),
+        "Navigator".into(),
+        "".into(),
+        nav_rect.0,
+        nav_rect.1,
+        nav_rect.2 - nav_rect.0,
+        nav_rect.3 - nav_rect.1,
+    );
+    tick(600);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible(),
+        "modal-open = true must keep TooltipState suppressed after >=500ms"
+    );
+    ts.invoke_clear("".into());
+    window.invoke_close_validation_setup();
+    window.set_validation_active(false);
+    slint::platform::update_timers_and_animations();
+    assert!(!window.get_modal_open());
+
     move_away();
     hover_rect_center(window, nav_rect);
     tick(550);
@@ -3694,6 +3785,10 @@ fn delayed_non_focus_stealing_toolbar_tooltips(
     let _ = pixels_sized(platform, window, 1320, 840);
     let jobs_close = find_item_rect(window, "Close", true, Some(AccessibleRole::Button))
         .unwrap_or_else(|| unreachable!("Jobs DrawerSheet Close IconButton"));
+    assert!(
+        jobs_close.0 > 872.0,
+        "find_item_rect must return native window coordinates for DrawerSheet Close, got {jobs_close:?}"
+    );
     hover_rect_center(window, jobs_close);
     tick(600);
     assert!(
