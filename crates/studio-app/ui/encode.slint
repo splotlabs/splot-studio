@@ -7,12 +7,12 @@
 // scrollable column below 910px so narrow windows and split-screen layouts
 // stay fully usable without clipping.
 
-import { ScrollView } from "std-widgets.slint";
 import { Motion, Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
     ActionButton, Bar, Caption, FactRow, FormRow, Icons, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
-    PanelCard, PrimaryButton, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone, Tones
+    PanelCard, PrimaryButton, ScrollContainer, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone,
+    Tones, VirtualScrollContainer
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
@@ -418,7 +418,7 @@ component FileList inherits PressFocus {
         reject
     }
 
-    scroll := ScrollView {
+    scroll := VirtualScrollContainer {
         width: root.width;
         height: root.height;
         content-width: self.visible-width;
@@ -1726,12 +1726,15 @@ export component EncodeView inherits Rectangle {
 
     // Balanced, purposeful first-run drop-target hero when no source is loaded
     // and Advanced options are collapsed — eliminates the half-empty right card.
-    if root.empty-hero: hero-scroll := ScrollView {
+    if root.empty-hero: hero-scroll := ScrollContainer {
         width: root.width;
         height: root.height;
         horizontal-scrollbar-policy: always-off;
-        content-width: self.visible-width;
-        content-height: max(self.visible-height, hero-wrap.preferred-height);
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
 
         hero-wrap := VerticalLayout {
             width: hero-scroll.visible-width;
@@ -1845,11 +1848,14 @@ export component EncodeView inherits Rectangle {
         padding: Tokens.space-4;
         spacing: Tokens.space-4;
 
-        left-scroll := ScrollView {
+        left-scroll := ScrollContainer {
             horizontal-stretch: 1.1;
             horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: left-pane.preferred-height;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
 
             left-pane := SourcePane {
                 width: left-scroll.visible-width;
@@ -1887,12 +1893,15 @@ export component EncodeView inherits Rectangle {
             horizontal-stretch: 1.0;
             min-width: 416px;
 
-            right-scroll := ScrollView {
+            right-scroll := ScrollContainer {
                 width: parent.width;
                 height: parent.height;
                 horizontal-scrollbar-policy: always-off;
-                content-width: self.visible-width;
-                content-height: right-col.preferred-height;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
 
                 right-col := InspectorPane {
                     width: right-scroll.visible-width;
@@ -2028,12 +2037,15 @@ export component EncodeView inherits Rectangle {
         }
     }
 
-    if !root.empty-hero && !root.wide-layout: narrow-scroll := ScrollView {
+    if !root.empty-hero && !root.wide-layout: narrow-scroll := ScrollContainer {
         width: root.width;
         height: root.height;
         horizontal-scrollbar-policy: always-off;
-        content-width: self.visible-width;
-        content-height: narrow-col.preferred-height;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
 
         narrow-col := VerticalLayout {
             width: narrow-scroll.visible-width;

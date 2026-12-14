@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Icons, Label, LinkButton, PanelCard, SegmentedStepper, SelectField } from "controls.slint";
+import { ActionButton, Caption, Icons, Label, LinkButton, PanelCard, ScrollContainer, SegmentedStepper, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct HitRow {
@@ -173,14 +172,18 @@ export component StatisticsPane inherits PanelCard {
             text: StatisticsUi.frame;
             accessible-live-region: polite;
         }
-        ScrollView {
+        stats-scroll := ScrollContainer {
             vertical-stretch: 1;
             min-height: 2 * Tokens.dense-row-height;
             horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: rows.preferred-height;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
+
             rows := VerticalLayout {
-                width: parent.visible-width;
+                width: stats-scroll.visible-width;
                 height: self.preferred-height;
                 spacing: Tokens.space-2;
                 padding: Tokens.space-1;

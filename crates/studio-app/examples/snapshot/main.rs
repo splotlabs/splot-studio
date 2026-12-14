@@ -1305,7 +1305,7 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
     let mut entries = Vec::with_capacity(CANONICAL_CASES.len());
 
     for case in CANONICAL_CASES {
-        let rest = vec![case.scenario.to_owned()];
+        let rest: Vec<String> = case.args.iter().map(|&arg| arg.to_owned()).collect();
         let image = render_headless_case(&runtime, case.scheme, &rest)?;
         if image.width != case.width || image.height != case.height {
             return Err(format!(
@@ -1316,6 +1316,10 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
         }
         let file = format!("{}.png", case.id);
         let bytes = write_png_exclusive(&staging_path.join(&file), &image)?;
+        let byte_len = u64::try_from(bytes.len())?;
+        let mut args = Vec::with_capacity(1 + case.args.len());
+        args.push(case.scheme_name.to_owned());
+        args.extend(rest);
         entries.push(ManifestCase {
             id: case.id,
             file,
@@ -1324,8 +1328,9 @@ fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>>
             width: image.width,
             height: image.height,
             fixture: case.fixture,
-            args: vec![case.scheme_name.to_owned(), case.scenario.to_owned()],
+            args,
             sha256: sha256_hex(&bytes),
+            bytes: byte_len,
         });
     }
 

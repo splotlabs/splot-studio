@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Label, ScrollContainer, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct ReferenceLinkRow {
@@ -70,12 +69,16 @@ export component ReferencePane inherits VerticalLayout {
         }
     }
 
-    if References.frame != "": ScrollView {
+    if References.frame != "": ref-scroll := ScrollContainer {
         vertical-stretch: 1;
-        content-width: self.visible-width;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
 
         VerticalLayout {
-            width: parent.content-width;
+            width: ref-scroll.visible-width;
             padding-top: 4px;
             padding-left: 4px;
             padding-right: Tokens.space-2;
