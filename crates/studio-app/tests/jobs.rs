@@ -434,11 +434,24 @@ fn validation_setup_keyboard(rig: &Rig) {
     validation_setup_compact_scrollable_dialog(rig);
 }
 
+fn popup_bounds(item: &ItemRc) -> (f32, f32, f32, f32) {
+    let rect = item.geometry();
+    let start = item.map_to_native_window(rect.origin);
+    let end = item.map_to_native_window(rect.max());
+    (start.x, start.y, end.x, end.y)
+}
+
 fn find_popup_item_bounds(
     window: &AppWindow,
     label_substring: &str,
 ) -> Option<(f32, f32, f32, f32)> {
-    fn visit(item: &ItemRc, target: &str) -> Option<(f32, f32, f32, f32)> {
+    find_popup_item(window, label_substring)
+        .as_ref()
+        .map(popup_bounds)
+}
+
+fn find_popup_item(window: &AppWindow, label_substring: &str) -> Option<ItemRc> {
+    fn visit(item: &ItemRc, target: &str) -> Option<ItemRc> {
         if !item.is_visible() {
             return None;
         }
@@ -446,11 +459,9 @@ fn find_popup_item_bounds(
             .accessible_string_property(AccessibleStringProperty::Label)
             .is_some_and(|label| label.contains(target))
         {
-            let rect = item.geometry();
-            let start = item.map_to_native_window(rect.origin);
-            let end = item.map_to_native_window(rect.max());
-            if end.x > start.x && end.y > start.y {
-                return Some((start.x, start.y, end.x, end.y));
+            let (left, top, right, bottom) = popup_bounds(item);
+            if right > left && bottom > top {
+                return Some(item.clone());
             }
         }
         let mut child = item.first_child();
@@ -465,8 +476,8 @@ fn find_popup_item_bounds(
     let inner = WindowInner::from_pub(window.window());
     for popup in inner.active_popups().iter() {
         let root = ItemRc::new_root(popup.component.clone());
-        if let Some(bounds) = visit(&root, label_substring) {
-            return Some(bounds);
+        if let Some(item) = visit(&root, label_substring) {
+            return Some(item);
         }
     }
     None
@@ -520,7 +531,7 @@ fn validation_setup_compact_scrollable_dialog(rig: &Rig) {
     let (choose_hits, cancel_hits) = wire_validation_setup_callbacks(window);
 
     window.window().set_size(PhysicalSize::new(460, 540));
-    let long_context = format!("{}context.obu", "/very/long/validation/context/".repeat(16));
+    let long_context = format!("{}context.obu", "/very/long/validation/context/".repeat(48));
     let long_notice = format!("Validation notice: {}", "detail ".repeat(40));
     window.set_validation_context(long_context.into());
     window.set_validation_notice(long_notice.into());
@@ -555,8 +566,11 @@ fn validation_setup_compact_scrollable_dialog(rig: &Rig) {
         );
     }
 
-    let check_before = find_popup_item_bounds(window, "Treat warnings as failure")
+    // Text wrapping can move the checkbox entirely out of the viewport.
+    // Keep the original visible item so the second measurement uses the same control.
+    let checkbox = find_popup_item(window, "Treat warnings as failure")
         .unwrap_or_else(|| unreachable!("CheckField inside ScrollContainer"));
+    let check_before = popup_bounds(&checkbox);
     let scroll_pos = LogicalPosition::new(
         f32::midpoint(card.0, card.2),
         f32::midpoint(check_before.3, cancel_bounds.1),
@@ -569,11 +583,20 @@ fn validation_setup_compact_scrollable_dialog(rig: &Rig) {
         .dispatch_event(WindowEvent::PointerScrolled {
             position: scroll_pos,
             delta_x: 0.0,
-            delta_y: -300.0,
+            delta_y: -540.0,
         });
     render_compact();
-    let check_after = find_popup_item_bounds(window, "Treat warnings as failure")
-        .unwrap_or_else(|| unreachable!("CheckField after scrolling"));
+    let check_after = popup_bounds(&checkbox);
+    assert!(
+        check_after.3 < card.1,
+        "The checkbox did not pass the top of the card. {check_after:?}"
+    );
+    let notice = find_popup_item_bounds(window, "Validation notice:")
+        .unwrap_or_else(|| unreachable!("Missing validation notice after scrolling"));
+    assert!(
+        notice.1 >= card.1 && notice.3 <= cancel_bounds.1,
+        "Expected the validation notice above the footer, got {notice:?} (cancel={cancel_bounds:?})"
+    );
     assert!(
         check_after.1 < check_before.1,
         "ValidationSetup ScrollContainer must scroll content at 460x540 (before={check_before:?}, after={check_after:?})"
