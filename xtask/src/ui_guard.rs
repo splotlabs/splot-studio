@@ -600,7 +600,115 @@ fn check_brand_and_gradients(
     }
 }
 
-fn eval_const_bool(expr: &Expression) -> Option<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstBoolOutcome {
+    Unreachable,
+    Known(bool),
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct ConstBoolPaths {
+    fallthrough: ConstBoolOutcome,
+    returns: ConstBoolOutcome,
+}
+
+fn merge_const_bool_outcome(a: ConstBoolOutcome, b: ConstBoolOutcome) -> ConstBoolOutcome {
+    match (a, b) {
+        (ConstBoolOutcome::Unreachable, x) | (x, ConstBoolOutcome::Unreachable) => x,
+        (ConstBoolOutcome::Known(x), ConstBoolOutcome::Known(y)) if x == y => {
+            ConstBoolOutcome::Known(x)
+        }
+        (ConstBoolOutcome::Known(_) | ConstBoolOutcome::Unknown, _) => ConstBoolOutcome::Unknown,
+    }
+}
+
+fn eval_const_bool_paths(expr: &Expression) -> ConstBoolPaths {
+    match expr {
+        Expression::ReturnStatement(Some(sub)) => {
+            let s = eval_const_bool_paths(sub);
+            ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unreachable,
+                returns: merge_const_bool_outcome(s.fallthrough, s.returns),
+            }
+        }
+        Expression::ReturnStatement(None) => ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Unreachable,
+            returns: ConstBoolOutcome::Unknown,
+        },
+        Expression::Cast { from, .. } => eval_const_bool_paths(from),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let c = eval_const_bool_paths(condition);
+            if c.fallthrough == ConstBoolOutcome::Unreachable {
+                return c;
+            }
+            let branch = match eval_const_bool(condition) {
+                Some(true) => eval_const_bool_paths(true_expr),
+                Some(false) => eval_const_bool_paths(false_expr),
+                None => {
+                    let t = eval_const_bool_paths(true_expr);
+                    let f = eval_const_bool_paths(false_expr);
+                    ConstBoolPaths {
+                        fallthrough: merge_const_bool_outcome(t.fallthrough, f.fallthrough),
+                        returns: merge_const_bool_outcome(t.returns, f.returns),
+                    }
+                }
+            };
+            ConstBoolPaths {
+                fallthrough: branch.fallthrough,
+                returns: merge_const_bool_outcome(c.returns, branch.returns),
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            if stmts.is_empty() {
+                return ConstBoolPaths {
+                    fallthrough: ConstBoolOutcome::Unknown,
+                    returns: ConstBoolOutcome::Unreachable,
+                };
+            }
+            let mut returns = ConstBoolOutcome::Unreachable;
+            for (idx, stmt) in stmts.iter().enumerate() {
+                let s = eval_const_bool_paths(stmt);
+                returns = merge_const_bool_outcome(returns, s.returns);
+                if s.fallthrough == ConstBoolOutcome::Unreachable {
+                    return ConstBoolPaths {
+                        fallthrough: ConstBoolOutcome::Unreachable,
+                        returns,
+                    };
+                }
+                if idx + 1 == stmts.len() {
+                    return ConstBoolPaths {
+                        fallthrough: s.fallthrough,
+                        returns,
+                    };
+                }
+            }
+            ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unknown,
+                returns,
+            }
+        }
+        _ => {
+            let mut returns = ConstBoolOutcome::Unreachable;
+            expr.visit(|sub: &Expression| {
+                let s = eval_const_bool_paths(sub);
+                returns = merge_const_bool_outcome(returns, s.returns);
+            });
+            ConstBoolPaths {
+                fallthrough: eval_const_bool_direct(expr)
+                    .map_or(ConstBoolOutcome::Unknown, ConstBoolOutcome::Known),
+                returns,
+            }
+        }
+    }
+}
+
+fn eval_const_bool_direct(expr: &Expression) -> Option<bool> {
     match expr {
         Expression::BoolLiteral(b) => Some(*b),
         Expression::UnaryOp { sub, op: '!' } => eval_const_bool(sub).map(|b| !b),
@@ -618,24 +726,15 @@ fn eval_const_bool(expr: &Expression) -> Option<bool> {
             (Some(false), Some(false)) => Some(false),
             _ => None,
         },
-        Expression::Condition {
-            condition,
-            true_expr,
-            false_expr,
-            ..
-        } => match eval_const_bool(condition) {
-            Some(true) => eval_const_bool(true_expr),
-            Some(false) => eval_const_bool(false_expr),
-            None => match (eval_const_bool(true_expr), eval_const_bool(false_expr)) {
-                (Some(a), Some(b)) if a == b => Some(a),
-                _ => None,
-            },
-        },
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            eval_const_bool(from)
-        }
-        Expression::CodeBlock(stmts) => stmts.last().and_then(eval_const_bool),
         _ => None,
+    }
+}
+
+fn eval_const_bool(expr: &Expression) -> Option<bool> {
+    let paths = eval_const_bool_paths(expr);
+    match merge_const_bool_outcome(paths.fallthrough, paths.returns) {
+        ConstBoolOutcome::Known(b) => Some(b),
+        ConstBoolOutcome::Unreachable | ConstBoolOutcome::Unknown => None,
     }
 }
 
@@ -1203,11 +1302,12 @@ fn expr_is_exact_root_prop(expr: &Expression, comp_root: &ElementRc, prop_name: 
     }
 }
 
-fn expr_writes_global_motion_freeze(expr: &Expression) -> bool {
+fn expr_writes_motion_sync_vars(expr: &Expression, comp_root: &ElementRc) -> bool {
     let mut writes = false;
     expr.visit_recursive(&mut |sub| {
         if let Expression::SelfAssignment { lhs, .. } = sub
-            && expr_is_global_motion_freeze(lhs)
+            && (expr_is_global_motion_freeze(lhs)
+                || expr_is_exact_root_prop(lhs, comp_root, "freeze-motion"))
         {
             writes = true;
         }
@@ -1224,7 +1324,9 @@ fn eval_motion_sync_expr(
 ) -> (Option<bool>, bool) {
     match expr {
         Expression::SelfAssignment { lhs, rhs, op, .. } if expr_is_global_motion_freeze(lhs) => {
-            if *op == '=' && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion") {
+            if expr_writes_motion_sync_vars(rhs, comp_root) {
+                (Some(false), false)
+            } else if *op == '=' && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion") {
                 (Some(true), true)
             } else if *op == '=' && expr_is_global_motion_freeze(rhs) {
                 (Some(in_synced), true)
@@ -1232,9 +1334,11 @@ fn eval_motion_sync_expr(
                 (Some(false), true)
             }
         }
-        Expression::SelfAssignment { rhs, .. } => {
-            if expr_writes_global_motion_freeze(rhs) {
+        Expression::SelfAssignment { lhs, rhs, .. } => {
+            if expr_writes_motion_sync_vars(rhs, comp_root) {
                 (Some(false), false)
+            } else if expr_is_exact_root_prop(lhs, comp_root, "freeze-motion") {
+                (Some(false), true)
             } else {
                 (Some(in_synced), true)
             }
@@ -1287,7 +1391,7 @@ fn eval_motion_sync_expr(
             }
             (Some(cur), true)
         }
-        _ if expr_writes_global_motion_freeze(expr) => (Some(false), false),
+        _ if expr_writes_motion_sync_vars(expr, comp_root) => (Some(false), false),
         _ => (Some(in_synced), true),
     }
 }

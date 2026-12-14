@@ -1314,6 +1314,19 @@ fn motion_token_guards_reject_broken_sync_handlers_with_root_and_child_diagnosti
                 }
             "#,
         ),
+        (
+            "crates/studio-app/ui/bad-motion-sync-root-freeze-overwritten.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                import { Bar } from "controls.slint";
+                export component Bad inherits Window {
+                    in-out property <bool> freeze-motion: false;
+                    changed freeze-motion => { Motion.freeze = root.freeze-motion; root.freeze-motion = false; }
+                    init => { Motion.freeze = root.freeze-motion; }
+                    Bar { known: false; freeze-motion: root.freeze-motion; }
+                }
+            "#,
+        ),
     ];
 
     for (file, src) in sync_bad_cases {
@@ -1559,7 +1572,34 @@ fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
 }
 
 #[test]
-fn drawer_sheet_requires_enabled_unconditional_dismiss_click() {
+fn drawer_sheet_requires_unconditional_dismiss_click() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+    let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
+
+    for (desc, close_btn) in [
+        (
+            "missing close clicked dismissed",
+            "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; }",
+        ),
+        (
+            "conditional close clicked dismissed",
+            "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { if root.focus-close-on-init { root.dismissed(); } } }",
+        ),
+    ] {
+        let mutated = drawer_sheet_fixture(&real_controls, good_title, close_btn, "");
+        let violations = check_sources(&[(CONTROLS_FILE.to_owned(), mutated)]);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("`DrawerSheet` header must render an unhidden `Text`")),
+            "DrawerSheet mutation ({desc}) must fail, got: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn drawer_sheet_requires_unconditionally_enabled_dismiss_button() {
     let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
     let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
@@ -1595,24 +1635,6 @@ export component DrawerSheet inherits Rectangle {{
 
     let mutations = [
         (
-            "missing close clicked dismissed",
-            drawer_sheet_fixture(
-                &real_controls,
-                good_title,
-                "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; }",
-                "",
-            ),
-        ),
-        (
-            "conditional close clicked dismissed",
-            drawer_sheet_fixture(
-                &real_controls,
-                good_title,
-                "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { if root.focus-close-on-init { root.dismissed(); } } }",
-                "",
-            ),
-        ),
-        (
             "disabled close button",
             drawer_sheet_fixture(
                 &real_controls,
@@ -1627,6 +1649,15 @@ export component DrawerSheet inherits Rectangle {{
                 &real_controls,
                 good_title,
                 "close-btn := IconButton { enabled: root.focus-close-on-init; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+                "",
+            ),
+        ),
+        (
+            "early-return disabled close button block",
+            drawer_sheet_fixture(
+                &real_controls,
+                good_title,
+                "close-btn := IconButton { enabled: { if !root.focus-close-on-init { return false; } true }; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
                 "",
             ),
         ),
@@ -1648,14 +1679,29 @@ export component DrawerSheet inherits Rectangle {{
         );
     }
 
-    let overridden_enabled_ok = disabled_subclass_drawer(
-        "close-btn := DisabledIconButton { enabled: true; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
-    );
-    let ok_violations = check_sources(&[(CONTROLS_FILE.to_owned(), overridden_enabled_ok)]);
-    assert!(
-        ok_violations.is_empty(),
-        "DisabledIconButton overridden with enabled: true must pass, got: {ok_violations:#?}"
-    );
+    for (desc, passing_src) in [
+        (
+            "DisabledIconButton overridden with enabled: true",
+            disabled_subclass_drawer(
+                "close-btn := DisabledIconButton { enabled: true; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+            ),
+        ),
+        (
+            "enabled: { return true; }",
+            drawer_sheet_fixture(
+                &real_controls,
+                good_title,
+                "close-btn := IconButton { enabled: { return true; }; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+                "",
+            ),
+        ),
+    ] {
+        let ok_violations = check_sources(&[(CONTROLS_FILE.to_owned(), passing_src)]);
+        assert!(
+            ok_violations.is_empty(),
+            "{desc} must pass, got: {ok_violations:#?}"
+        );
+    }
 }
 
 #[test]
