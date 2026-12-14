@@ -213,8 +213,8 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
 
 fn status(doc: &Document) -> String {
     let stages = &doc.stages;
-    if let Some(notice) = &stages.notice {
-        return notice.clone();
+    if let Some(message) = stages.input_error.or(stages.failure.as_deref()) {
+        return message.to_owned();
     }
     if stages.stopping {
         return "Stopping stage capture. The current decode unit must finish.".to_owned();

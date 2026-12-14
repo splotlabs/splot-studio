@@ -272,6 +272,9 @@ fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     viewer.settle();
     assert!(!ui.get_busy());
     assert!(ui.get_status().contains("stopped"));
+    ui.invoke_sample("32".into(), "32".into());
+    viewer.flush();
+    assert!(!ui.get_busy() && ui.get_status().contains("stopped"));
     assert!(viewer.inputs.borrow().is_empty());
     ui.invoke_browse("32".into(), "32".into(), "32".into(), "16".into());
     viewer.settle();
@@ -305,6 +308,14 @@ fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratc
     assert!(ui.get_busy() && !ui.get_visual_a());
     assert!(ui.get_sample_text().contains("A 249"));
     viewer.settle();
+    ui.invoke_browse("0".into(), "0".into(), "513".into(), "256".into());
+    viewer.settle();
+    assert!(ui.get_browsing() && ui.get_status().contains("inside the plane"));
+    ui.invoke_sample("503".into(), "122".into());
+    viewer.flush();
+    assert!(ui.get_busy() && ui.get_status().contains("Reading tiles"));
+    viewer.settle();
+    assert!(ui.get_visual_a() && ui.get_visual_b());
     let mut times = Vec::new();
     for x in [9, 106, 206, 306, 406, 503, 9] {
         let start = Instant::now();

@@ -52,7 +52,8 @@ pub(crate) struct Stages {
     pub(crate) stopping: bool,
     pub(crate) browser: Option<Box<browser::Browser>>,
     pub(crate) evidence: Option<Box<BlockEvidence>>,
-    pub(crate) notice: Option<String>,
+    pub(crate) input_error: Option<&'static str>,
+    pub(crate) failure: Option<String>,
     pub(crate) selections: [usize; 2],
     pub(crate) mode: i32,
     pub(crate) gain: i32,
@@ -71,7 +72,8 @@ impl Default for Stages {
             stopping: false,
             browser: None,
             evidence: None,
-            notice: None,
+            input_error: None,
+            failure: None,
             selections: [0, 8],
             mode: 0,
             gain: 0,
@@ -101,7 +103,7 @@ impl Stages {
             self.stopped();
         } else if let Some(browser) = &mut self.browser {
             if let Err(error) = browser.accept(*evidence, selected) {
-                self.notice = Some(format!("{error} Select Change Region to try again."));
+                self.failure = Some(format!("{error} Select Change Region to try again."));
             }
         } else {
             self.evidence = Some(evidence);
@@ -111,7 +113,7 @@ impl Stages {
     fn stopped(&mut self) {
         self.pending = None;
         self.stopping = false;
-        self.notice = Some(if let Some(browser) = &mut self.browser {
+        self.failure = Some(if let Some(browser) = &mut self.browser {
             browser.cancel();
             "Stage inspection stopped. Select Change Region to start again.".into()
         } else {
@@ -123,7 +125,7 @@ impl Stages {
         if self.pending == Some(id) {
             self.stopped();
             if code != Some(AnalysisFailure::Cancelled) {
-                self.notice = Some(format!(
+                self.failure = Some(format!(
                     "Studio could not inspect the decoder stages. {message}"
                 ));
             }
@@ -247,6 +249,7 @@ impl Analysis {
         if self.documents[at].evidence.tab != TAB || self.documents[at].layers.shown {
             return;
         }
+        self.documents[at].stages.input_error = None;
         match input {
             StageInput::Capture(plane, x, y, grain) => {
                 self.capture_stages(at, plane, &x, &y, grain, out);
@@ -302,7 +305,7 @@ impl Analysis {
             return;
         }
         let Some((x, y)) = coords(x, y) else {
-            doc.stages.notice = Some("Enter a nonnegative column and row.".into());
+            doc.stages.input_error = Some("Enter a nonnegative column and row.");
             return;
         };
         let sample_plane = match plane {
@@ -325,7 +328,7 @@ impl Analysis {
             },
         };
         if !scope.is_valid() {
-            doc.stages.notice = Some("The region exceeds the coordinate limit.".into());
+            doc.stages.input_error = Some("The region exceeds the coordinate limit.");
             return;
         }
         let query = BlockQuery {

@@ -319,7 +319,7 @@ impl Analysis {
         let browser = match Browser::new(doc, bounds) {
             Ok(browser) => browser,
             Err(error) => {
-                self.documents[at].stages.notice = Some(error.into());
+                self.documents[at].stages.input_error = Some(error);
                 return;
             }
         };
@@ -331,7 +331,7 @@ impl Analysis {
         });
         let stages = &mut self.documents[at].stages;
         stages.pending = Some(id);
-        stages.notice = None;
+        stages.failure = None;
         stages.zoom = 0;
         stages.pan = (0, 0);
         stages.sample = Some((browser.window.x, browser.window.y));
@@ -351,7 +351,7 @@ impl Analysis {
         }
         stages.pending = None;
         let Some(codec) = codec.filter(|s| !s.is_empty()) else {
-            stages.notice =
+            stages.failure =
                 Some("The engine did not report its codec revision. Reopen the source.".into());
             return;
         };
@@ -364,7 +364,7 @@ impl Analysis {
     pub(in crate::analysis) fn next_stage_tile(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         let selected = doc.stages.selected();
-        if doc.stages.busy() || doc.stages.notice.is_some() || !doc.block_query_ready() {
+        if doc.stages.busy() || doc.stages.failure.is_some() || !doc.block_query_ready() {
             return;
         }
         let Some(browser) = &mut doc.stages.browser else {
