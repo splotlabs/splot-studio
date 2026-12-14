@@ -430,6 +430,7 @@ impl Analysis {
         {
             self.documents[at].locating = None;
             self.stop_request(id);
+            self.maybe_sync_deferred_selection(at, out);
         }
         let doc = &mut self.documents[at];
         doc.stages.replay = None;

@@ -204,6 +204,12 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     report
         .save(&path, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
+    check_journal(
+        viewer,
+        scratch,
+        viewer.session.investigation_snapshot().view,
+        stage,
+    );
     viewer.session.investigation_opened(loaded, Instant::now());
     viewer.settle();
     viewer
@@ -268,4 +274,26 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
         viewer.session.investigation().status()
     );
     assert!(ui.get_provenance().contains(id));
+}
+
+fn check_journal(
+    viewer: &Viewer<'_>,
+    scratch: &ScratchDir,
+    view: studio_app::journal::JournalView,
+    stage: i32,
+) {
+    use studio_app::journal;
+    let state = viewer.session.state();
+    let mut entry = journal::snapshot(
+        state.next_id(),
+        state.option_request().clone(),
+        state.items(),
+        view,
+    );
+    entry.view.investigation.notes = "Keep these notes on rollback.".into();
+    let path = scratch.0.join(format!("journal-{stage}.json"));
+    let bytes = journal::encode(&entry).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(&path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(entry.version, 28);
+    assert_eq!(journal::load(&path), journal::Loaded::Found(entry));
 }

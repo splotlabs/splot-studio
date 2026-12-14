@@ -69,6 +69,8 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 
 **Investigation** can bookmark the operation or export the displayed values and arithmetic. A transform report includes the selected coefficient row. The HTML report can reopen the operation. Relink the source and select **Operation**. Studio checks the source, version, build marker, protocol and codec before it requests a fresh observation. If neither development build records a commit, Studio cannot verify build identity. The report retains the original text if a check fails.
 
+An operation bookmark requires journal format 28 and investigation format 14. Older versions of Studio leave the newer journal untouched and disable automatic saving for the session.
+
 A complete operation can be part of a partial chain. A first difference does not identify its cause.
 
 ### Explain a prediction

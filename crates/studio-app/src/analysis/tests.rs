@@ -2356,6 +2356,45 @@ fn explicit_timeline_select_clears_pending_sync_output() {
 }
 
 #[test]
+fn leaving_stages_resumes_timeline_sync_at_the_preserved_selection() {
+    use studio_domain::timeline::TimelineTarget;
+    let (mut analysis, engine) = opened(6);
+    let clicked = analysis.input(Input::RowClicked(0));
+    engine.settle(&mut analysis, clicked);
+    let original = doc(&analysis).selected_coded_offset();
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.input(Input::EvidenceView(stages::TAB));
+    let mut effects = Vec::new();
+    analysis.locate(
+        0,
+        LocateTarget::Offset { offset: 20 },
+        Purpose::Operation,
+        &mut effects,
+    );
+    let request = effects[0].request_id;
+    analysis.event(scan, timeline_finished());
+    assert_eq!(doc(&analysis).locating, Some(request));
+    let synced = analysis.input(Input::EvidenceView(0));
+    assert!(
+        commands(&synced)
+            .iter()
+            .any(|cmd| matches!(cmd,Command::AnalysisTimelineLocate{
+        target:TimelineTarget::CodedOffset{offset},..
+    } if Some(*offset)==original))
+    );
+    analysis.event(
+        request,
+        Event::AnalysisLocated {
+            document: 1,
+            row: Some(2),
+            found: Box::new(engine.rows[2].clone()),
+        },
+    );
+    assert_eq!(doc(&analysis).selected_coded_offset(), original);
+}
+
+#[test]
 fn pending_goto_defers_auto_init_selection_sync_until_located() {
     use studio_domain::timeline::TimelineTarget;
 

@@ -1735,6 +1735,7 @@ impl Analysis {
                     .then(|| doc.stages.replay.take())
                     .flatten();
                 if purpose == Purpose::Operation && operation.is_none() {
+                    self.maybe_sync_deferred_selection(at, out);
                     return;
                 }
                 // Preserve view settings on restoration.

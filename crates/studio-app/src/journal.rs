@@ -44,6 +44,7 @@
 //! Version 23 adds external reference inputs. Version 24 adds first-difference
 //! bookmarks. Version 25 adds VMAF metrics. Version 26 adds native stage exports.
 //! Version 27 adds the top-level reduce-motion preference (`reduce_motion`).
+//! Version 28 adds sample operation bookmarks.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -106,9 +107,10 @@ const MISMATCH_BOOKMARK_VERSION: u32 = 24;
 const VMAF_METRICS_VERSION: u32 = 25;
 const STAGE_EXPORT_VERSION: u32 = 26;
 const REDUCE_MOTION_VERSION: u32 = 27;
+const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = REDUCE_MOTION_VERSION;
+pub const VERSION: u32 = SAMPLE_OPERATION_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -174,7 +176,9 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.reduce_motion.is_some() {
+        if self.view.investigation.has_operation() {
+            SAMPLE_OPERATION_VERSION
+        } else if self.reduce_motion.is_some() {
             REDUCE_MOTION_VERSION
         } else if self.has_stage_export() {
             STAGE_EXPORT_VERSION
@@ -211,6 +215,11 @@ impl Journal {
         if version < STAGE_EXPORT_VERSION && self.has_stage_export() {
             return Err(serde::de::Error::custom(
                 "A stage export requires journal version 26.",
+            ));
+        }
+        if version < SAMPLE_OPERATION_VERSION && self.view.investigation.has_operation() {
+            return Err(serde::de::Error::custom(
+                "A sample operation requires journal version 28.",
             ));
         }
         if version < REDUCE_MOTION_VERSION && self.reduce_motion.is_some() {
