@@ -147,6 +147,10 @@ pub struct Journal {
     /// version 20 or when matching defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<WorkbenchPrefs>,
+    /// User reduce-motion preference (`system`, `on`, `off`). Absent when
+    /// matching default (`system`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduce_motion: Option<crate::motion::ReduceMotionPref>,
 }
 
 impl Journal {
@@ -682,6 +686,7 @@ pub fn snapshot(
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
         workbench: None,
+        reduce_motion: None,
     };
     snapshot.version = snapshot.write_version();
     snapshot
@@ -1626,6 +1631,7 @@ mod tests {
                 destination: WirePath::from_path(&abs("/m/report.txt")),
             }],
             workbench: None,
+            reduce_motion: None,
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 experiment: None,
@@ -2409,6 +2415,44 @@ mod tests {
             staging.record(file("late.txt")),
             Err("Studio is closing.".to_owned())
         );
+    }
+
+    #[test]
+    fn reduce_motion_round_trips_and_omits_none_from_json() -> serde_json::Result<()> {
+        let dir = Scratch::new("reduce-motion");
+        let path = dir.path(FILE_NAME);
+
+        // None is omitted in JSON and older journals without the key load as None.
+        let mut entry = journal();
+        assert_eq!(entry.reduce_motion, None);
+        let bytes = encode(&entry)?;
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("reduce_motion"), "{text}");
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(entry.clone()));
+
+        for (pref, expected_json) in [
+            (
+                crate::motion::ReduceMotionPref::On,
+                "\"reduce_motion\": \"on\"",
+            ),
+            (
+                crate::motion::ReduceMotionPref::Off,
+                "\"reduce_motion\": \"off\"",
+            ),
+            (
+                crate::motion::ReduceMotionPref::System,
+                "\"reduce_motion\": \"system\"",
+            ),
+        ] {
+            entry.reduce_motion = Some(pref);
+            let bytes = encode(&entry)?;
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(text.contains(expected_json), "{text}");
+            assert!(write_atomically(&path, &bytes).is_ok());
+            assert_eq!(load(&path), Loaded::Found(entry.clone()));
+        }
+        Ok(())
     }
 
     mod compatibility;

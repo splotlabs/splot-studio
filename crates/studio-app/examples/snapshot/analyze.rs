@@ -391,6 +391,7 @@ fn restored(path: PathBuf) -> AppState {
         recovered: Some(Recovered {
             exports: studio_app::export_jobs::ExportJobs::default(),
             workbench: None,
+            reduce_motion: None,
             items: Vec::new(),
             next_id: 1,
             settings: INITIAL_SETTINGS.into(),

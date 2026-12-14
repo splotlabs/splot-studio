@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! OS accessibility reduce-motion detection and user preference model.
+
+use serde::{Deserialize, Serialize};
+
+/// User preference for reducing UI motion and animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReduceMotionPref {
+    /// Follow the host operating system's reduce-motion setting.
+    #[default]
+    System,
+    /// Always freeze UI motion regardless of OS settings.
+    On,
+    /// Always allow UI motion regardless of OS settings.
+    Off,
+}
+
+impl ReduceMotionPref {
+    /// Returns the Slint menu/radio index for this preference (`0 = System`, `1 = On`, `2 = Off`).
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        match self {
+            Self::System => 0,
+            Self::On => 1,
+            Self::Off => 2,
+        }
+    }
+
+    /// Converts a Slint menu/radio index to a preference, defaulting out-of-range values to [`Self::System`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::On,
+            2 => Self::Off,
+            _ => Self::System,
+        }
+    }
+
+    /// Computes whether UI motion should be frozen given the OS reduce-motion flag.
+    #[must_use]
+    pub const fn effective_freeze(self, os_reduce_motion: bool) -> bool {
+        match self {
+            Self::System => os_reduce_motion,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+/// Detects whether the host operating system requests reduced motion.
+///
+/// Always fails safe to `false` when the OS setting cannot be queried.
+#[must_use]
+pub fn detect_os_reduce_motion() -> bool {
+    platform::detect_os_reduce_motion()
+}
+
+/// Interprets the Win32 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, ...)` result.
+///
+/// Returns `true` only when the API call succeeded (`api_ok != 0`) and client area
+/// animations are explicitly disabled (`animations_enabled == 0`).
+#[cfg(any(test, target_os = "windows"))]
+#[must_use]
+pub(crate) const fn parse_client_area_animation_result(
+    api_ok: i32,
+    animations_enabled: i32,
+) -> bool {
+    api_ok != 0 && animations_enabled == 0
+}
+
+/// Interprets the XDG Desktop Portal `org.freedesktop.appearance` `reduced-motion` value.
+///
+/// Per the portal specification, `1` means reduced motion is requested, `0` means no
+/// preference, and any unrecognized value fails safe to `false`.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[must_use]
+pub(crate) const fn parse_portal_reduced_motion(value: u32) -> bool {
+    value == 1
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    pub(super) fn detect_os_reduce_motion() -> bool {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+#[deny(
+    clippy::undocumented_unsafe_blocks,
+    clippy::multiple_unsafe_ops_per_block
+)]
+mod platform {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+
+    pub(super) fn detect_os_reduce_motion() -> bool {
+        let mut animations_enabled: i32 = 1;
+        // SAFETY: `animations_enabled` is a valid, stack-allocated, properly aligned
+        // `BOOL` (`i32`) writable for the duration of this synchronous Win32 query;
+        // `fWinIni` is 0 because we are only reading (`SPI_GETCLIENTAREAANIMATION`).
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                (&raw mut animations_enabled).cast::<core::ffi::c_void>(),
+                0,
+            )
+        };
+        super::parse_client_area_animation_result(ok, animations_enabled)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod platform {
+    use std::time::Duration;
+
+    use zbus::blocking::connection::Builder;
+    use zbus::zvariant::OwnedValue;
+
+    const PORTAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+    pub(super) fn detect_os_reduce_motion() -> bool {
+        let Ok(builder) = Builder::session() else {
+            return false;
+        };
+        let Ok(connection) = builder.method_timeout(PORTAL_TIMEOUT).build() else {
+            return false;
+        };
+        let Ok(reply) = connection.call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.Settings"),
+            "ReadOne",
+            &("org.freedesktop.appearance", "reduced-motion"),
+        ) else {
+            return false;
+        };
+        let Ok(value) = reply.body().deserialize::<OwnedValue>() else {
+            return false;
+        };
+        let Ok(raw) = u32::try_from(value) else {
+            return false;
+        };
+        super::parse_portal_reduced_motion(raw)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
+mod platform {
+    pub(super) const fn detect_os_reduce_motion() -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pref_index_round_trips_and_clamps_out_of_range_to_system() {
+        assert_eq!(ReduceMotionPref::default(), ReduceMotionPref::System);
+        for (pref, idx) in [
+            (ReduceMotionPref::System, 0),
+            (ReduceMotionPref::On, 1),
+            (ReduceMotionPref::Off, 2),
+        ] {
+            assert_eq!(pref.as_index(), idx);
+            assert_eq!(ReduceMotionPref::from_index(idx), pref);
+        }
+        for invalid in [i32::MIN, -1, 3, 99, i32::MAX] {
+            assert_eq!(
+                ReduceMotionPref::from_index(invalid),
+                ReduceMotionPref::System
+            );
+        }
+    }
+
+    #[test]
+    fn effective_freeze_respects_mode_and_os_flag() {
+        assert!(!ReduceMotionPref::System.effective_freeze(false));
+        assert!(ReduceMotionPref::System.effective_freeze(true));
+        assert!(ReduceMotionPref::On.effective_freeze(false));
+        assert!(ReduceMotionPref::On.effective_freeze(true));
+        assert!(!ReduceMotionPref::Off.effective_freeze(false));
+        assert!(!ReduceMotionPref::Off.effective_freeze(true));
+    }
+
+    #[test]
+    fn pref_serde_uses_snake_case() -> serde_json::Result<()> {
+        assert_eq!(
+            serde_json::to_string(&ReduceMotionPref::System)?,
+            r#""system""#
+        );
+        assert_eq!(serde_json::to_string(&ReduceMotionPref::On)?, r#""on""#);
+        assert_eq!(serde_json::to_string(&ReduceMotionPref::Off)?, r#""off""#);
+        assert_eq!(
+            serde_json::from_str::<ReduceMotionPref>(r#""system""#)?,
+            ReduceMotionPref::System
+        );
+        assert_eq!(
+            serde_json::from_str::<ReduceMotionPref>(r#""on""#)?,
+            ReduceMotionPref::On
+        );
+        assert_eq!(
+            serde_json::from_str::<ReduceMotionPref>(r#""off""#)?,
+            ReduceMotionPref::Off
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn windows_client_area_animation_parser_handles_boundaries() {
+        // API failure (0) must fail safe to false regardless of buffer content.
+        assert!(!parse_client_area_animation_result(0, 0));
+        assert!(!parse_client_area_animation_result(0, 1));
+        assert!(!parse_client_area_animation_result(0, -1));
+        // API success (non-zero) with animations disabled (0) => reduce motion true.
+        assert!(parse_client_area_animation_result(1, 0));
+        assert!(parse_client_area_animation_result(-1, 0));
+        // API success with animations enabled (non-zero) => reduce motion false.
+        assert!(!parse_client_area_animation_result(1, 1));
+        assert!(!parse_client_area_animation_result(1, 2));
+    }
+
+    #[test]
+    fn linux_portal_reduced_motion_parser_handles_boundaries() {
+        assert!(!parse_portal_reduced_motion(0));
+        assert!(parse_portal_reduced_motion(1));
+        assert!(!parse_portal_reduced_motion(2));
+        assert!(!parse_portal_reduced_motion(u32::MAX));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_detect_os_reduce_motion_runs_without_panicking() {
+        let _ = detect_os_reduce_motion();
+    }
+}

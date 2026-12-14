@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, InlineNotice, ModalScrim, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, DialogCard, InlineNotice, ModalScrim, ScrollContainer, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export component ValidationSetup inherits Rectangle {
@@ -16,125 +15,115 @@ export component ValidationSetup inherits Rectangle {
     callback pick-context();
     callback clear-context();
 
+    width: 100%;
+    height: 100%;
     background: transparent;
 
     ModalScrim {
         dismissed => { root.cancel(); }
 
-        Rectangle {
-            width: min(424px, max(240px, root.width - 2 * Tokens.space-6));
-            height: min(root.height - 2 * Tokens.space-3, card.preferred-height);
-            x: (parent.width - self.width) / 2;
-            y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
-            background: Tokens.raised;
-            border-color: Tokens.border-strong;
-            border-width: 1px;
-            border-radius: Tokens.radius-large;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: Tokens.shadow-overlay;
-            drop-shadow-offset-y: 8px;
-            accessible-role: groupbox;
-            accessible-label: "Validate Files";
+        DialogCard {
+            scrollable: true;
+            title: "Validate Files";
+            max-card-width: 424px;
 
-            ScrollView {
+            Text {
+                text: "Validate Files";
+                color: Tokens.text;
+                font-size: Tokens.type-title * 1rem;
+                font-weight: Tokens.weight-semibold;
+            }
+
+            ScrollContainer {
+                preferred-height: self.content-preferred-height + 2px;
+                vertical-stretch: 1;
+                min-height: 0px;
                 horizontal-scrollbar-policy: always-off;
-                vertical-scrollbar-policy: root.height - 2 * Tokens.space-3 < card.preferred-height ? always-on : always-off;
-                content-width: self.visible-width;
-                content-height: card.preferred-height;
+                pad-top: 4px;
+                pad-left: 4px;
+                pad-right: Tokens.space-4;
+                pad-bottom: 4px;
+                content-spacing: Tokens.space-3;
 
-                card := VerticalLayout {
-                    width: parent.visible-width;
-                    height: self.preferred-height;
-                    padding: Tokens.space-6;
-                    spacing: Tokens.space-3;
+                CheckField {
+                    text: "Treat warnings as failure";
+                    description: "Strict policy changes the result and preserves the severity of each finding.";
+                    checked <=> root.strict;
+                    enabled: !root.busy;
+                }
 
-                    Text {
-                        text: "Validate Files";
-                        color: Tokens.text;
-                        font-size: Tokens.type-title * 1rem;
-                        font-weight: Tokens.weight-semibold;
-                    }
+                Caption {
+                    text: "Optional context supplies sequence headers and operating point sets from a local Annex B file. Use it for streams that depend on external context.";
+                    wrap: word-wrap;
+                }
 
-                    CheckField {
-                        text: "Treat warnings as failure";
-                        description: "Strict policy changes the result and preserves the severity of each finding.";
-                        checked <=> root.strict;
+                if root.context != "": Caption {
+                    text: "Context · " + root.context;
+                    wrap: char-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+
+                    ActionButton {
+                        compact: true;
+                        text: root.context == "" ? "Choose Context…" : "Change Context…";
+                        description: "Choose a small local Annex B context file";
                         enabled: !root.busy;
+                        clicked => { root.pick-context(); }
                     }
 
-                    Caption {
-                        text: "Optional context supplies sequence headers and operating point sets from a local Annex B file. Use it for streams that depend on external context.";
-                        wrap: word-wrap;
+                    if root.context != "": ActionButton {
+                        compact: true;
+                        text: "Remove";
+                        description: "Validate without external context";
+                        enabled: !root.busy;
+                        clicked => { root.clear-context(); }
+                    }
+                }
+
+                Caption {
+                    text: "Studio keeps the results in Jobs until you remove them or close the app.";
+                    wrap: word-wrap;
+                }
+
+                if root.notice != "": InlineNotice {
+                    text: root.notice;
+                    tone: Tone.error;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                padding-top: Tokens.space-2;
+
+                Rectangle {
+                    width: cancel-btn.preferred-width + Tokens.space-2 + choose-btn.preferred-width;
+                    height: max(max(cancel-btn.min-height, cancel-btn.preferred-height), max(choose-btn.min-height, choose-btn.preferred-height));
+
+                    cancel-btn := ActionButton {
+                        x: root.confirm-first ? choose-btn.preferred-width + Tokens.space-2 : 0px;
+                        y: (parent.height - self.height) / 2;
+                        width: self.preferred-width;
+                        height: max(self.min-height, self.preferred-height);
+                        text: "Cancel";
+                        description: "Close without starting validation";
+                        init => { self.focus-visible(); }
+                        clicked => { root.cancel(); }
                     }
 
-                    if root.context != "": Caption {
-                        text: "Context · " + root.context;
-                        wrap: char-wrap;
-                    }
-
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: Tokens.space-2;
-
-                        ActionButton {
-                            compact: true;
-                            text: root.context == "" ? "Choose Context…" : "Change Context…";
-                            description: "Choose a small local Annex B context file";
-                            enabled: !root.busy;
-                            clicked => { root.pick-context(); }
-                        }
-
-                        if root.context != "": ActionButton {
-                            compact: true;
-                            text: "Remove";
-                            description: "Validate without external context";
-                            enabled: !root.busy;
-                            clicked => { root.clear-context(); }
-                        }
-                    }
-
-                    Caption {
-                        text: "Studio keeps the results in Jobs until you remove them or close the app.";
-                        wrap: word-wrap;
-                    }
-
-                    if root.notice != "": InlineNotice {
-                        text: root.notice;
-                        tone: Tone.error;
-                    }
-
-                    HorizontalLayout {
-                        alignment: end;
-                        padding-top: Tokens.space-2;
-
-                        Rectangle {
-                            width: cancel-btn.preferred-width + Tokens.space-2 + choose-btn.preferred-width;
-                            height: max(max(cancel-btn.min-height, cancel-btn.preferred-height), max(choose-btn.min-height, choose-btn.preferred-height));
-
-                            cancel-btn := ActionButton {
-                                x: root.confirm-first ? choose-btn.preferred-width + Tokens.space-2 : 0px;
-                                y: (parent.height - self.height) / 2;
-                                width: self.preferred-width;
-                                height: max(self.min-height, self.preferred-height);
-                                text: "Cancel";
-                                description: "Close without starting validation";
-                                init => { self.focus-visible(); }
-                                clicked => { root.cancel(); }
-                            }
-
-                            choose-btn := ActionButton {
-                                x: root.confirm-first ? 0px : cancel-btn.preferred-width + Tokens.space-2;
-                                y: (parent.height - self.height) / 2;
-                                width: self.preferred-width;
-                                height: max(self.min-height, self.preferred-height);
-                                primary: true;
-                                busy: root.busy;
-                                text: "Choose Files…";
-                                description: "Start validation for the selected files";
-                                enabled: !root.busy;
-                                clicked => { root.choose-files(); }
-                            }
-                        }
+                    choose-btn := ActionButton {
+                        x: root.confirm-first ? 0px : cancel-btn.preferred-width + Tokens.space-2;
+                        y: (parent.height - self.height) / 2;
+                        width: self.preferred-width;
+                        height: max(self.min-height, self.preferred-height);
+                        primary: true;
+                        busy: root.busy;
+                        text: "Choose Files…";
+                        description: "Start validation for the selected files";
+                        enabled: !root.busy;
+                        clicked => { root.choose-files(); }
                     }
                 }
             }

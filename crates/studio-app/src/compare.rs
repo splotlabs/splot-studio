@@ -244,6 +244,21 @@ impl<'a> Status<'a> {
     }
 }
 
+/// Why [`Compare`] holds a notice, distinguishing check confirmations and
+/// drag-and-drop guidance from accepted-pair problem notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum NoticeKind {
+    #[default]
+    None,
+    /// Notice about the accepted pair (unchecked job, restored identity
+    /// mismatch, or dropped offset). Always a problem.
+    AcceptedProblem,
+    /// Result of a `Check` operation confirming the files did not change.
+    Check,
+    /// Notice emitted by drag-and-drop routing (staging guidance or refusal).
+    Drop { problem: bool },
+}
+
 /// The Compare workspace's model.
 #[derive(Debug, Default)]
 pub struct Compare {
@@ -258,11 +273,12 @@ pub struct Compare {
     /// The identity of the facts of the accepted pair, or the identity that
     /// the journal recorded for it.
     expected: Option<EvidenceIdentity>,
-    /// A message about the accepted pair.
+    /// A message about the accepted pair or a workspace action.
     notice: Option<String>,
-    /// The notice reports a check of the files. It is not a problem.
-    notice_is_check: bool,
-    /// How the last read that kept the accepted pair ended. It is a problem.
+    /// What kind of notice is currently held.
+    notice_kind: NoticeKind,
+    /// How the last read that kept the accepted pair ended: a stop, an
+    /// engine end or a refusal. The next read clears it.
     outcome: Option<String>,
     next_request: u64,
     dirty: bool,
@@ -316,10 +332,40 @@ impl Compare {
 
     /// Whether a running read replaces the accepted pair only when it
     /// succeeds. Inputs that change the pair wait until it ends.
-    fn locked(&self) -> bool {
+    pub(crate) fn locked(&self) -> bool {
         self.running
             .as_ref()
             .is_some_and(|operation| operation.kind.replaces_accepted())
+    }
+
+    /// Whether a running read locks the reference setup and side picks.
+    #[must_use]
+    pub fn setup_locked(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|operation| operation.kind.locks_reference_setup())
+    }
+
+    /// Whether Compare is reading a pair or locked by an active pass.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        matches!(self.status(), Status::Reading(_)) || self.setup_locked()
+    }
+
+    /// Which side slots are unset when no pair is accepted or reading (`(a_empty, b_empty)`).
+    #[must_use]
+    pub(crate) fn empty_slots(&self) -> (bool, bool) {
+        match self.status() {
+            Status::Empty((a, b)) => (a.is_none(), b.is_none()),
+            Status::Reading(_) | Status::Ready(_) | Status::Failed { .. } => (false, false),
+        }
+    }
+
+    /// Whether the accepted pair uses an encode job's source as Side A.
+    #[must_use]
+    pub(crate) fn accepted_has_encode_source(&self) -> bool {
+        self.accepted()
+            .is_some_and(|pair| pair.setup().a == Reference::EncodeSource)
     }
 
     /// What the journal records.
@@ -363,10 +409,34 @@ impl Compare {
     }
 
     /// Whether the notice is a problem. The result of a check that found no
-    /// change is not.
+    /// change and informational drop guidance are not.
     #[must_use]
     pub const fn notice_is_problem(&self) -> bool {
-        self.notice.is_some() && !self.notice_is_check
+        self.notice.is_some()
+            && matches!(
+                self.notice_kind,
+                NoticeKind::AcceptedProblem | NoticeKind::Drop { problem: true }
+            )
+    }
+
+    /// Sets an explicit Compare workspace notice and marks the model dirty.
+    pub(crate) fn set_notice(&mut self, message: impl Into<String>, problem: bool) {
+        self.notice = Some(message.into());
+        self.notice_kind = NoticeKind::Drop { problem };
+        self.dirty = true;
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice = None;
+        self.notice_kind = NoticeKind::None;
+    }
+
+    /// Clears a drag-and-drop notice without disturbing accepted-pair or check notices.
+    pub(crate) fn clear_drop_notice(&mut self) {
+        if matches!(self.notice_kind, NoticeKind::Drop { .. }) {
+            self.clear_notice();
+            self.dirty = true;
+        }
     }
 
     /// How the last read that kept the accepted pair ended: a stop, an
@@ -439,9 +509,8 @@ impl Compare {
         };
         let setup = session.setup.clone();
         // The result of an earlier check does not apply while this one runs.
-        if self.notice_is_check {
-            self.notice = None;
-            self.notice_is_check = false;
+        if self.notice_kind == NoticeKind::Check {
+            self.clear_notice();
         }
         self.begin(OperationKind::Check, setup)
     }
@@ -634,8 +703,7 @@ impl Compare {
                 self.pair = None;
                 self.running = None;
                 self.expected = None;
-                self.notice = None;
-                self.notice_is_check = false;
+                self.clear_notice();
                 self.outcome = None;
                 vec![Effect::Stop]
             }
@@ -647,8 +715,7 @@ impl Compare {
         self.picked = (None, None);
         self.set_reference_draft(None);
         self.pair = None;
-        self.notice = None;
-        self.notice_is_check = false;
+        self.clear_notice();
         self.expected = None;
         self.begin(OperationKind::NewPair, setup)
     }
@@ -677,6 +744,7 @@ impl Compare {
     fn begin(&mut self, kind: OperationKind, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
         if !kind.automatic() {
+            self.clear_drop_notice();
             self.outcome = self
                 .running()
                 .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
@@ -803,8 +871,7 @@ impl Compare {
         match operation.kind {
             // The accepted pair does not read now. Its earlier facts do not apply.
             OperationKind::Check if refused => {
-                self.notice = None;
-                self.notice_is_check = false;
+                self.clear_notice();
                 if let Some(pair) = self.pair.take() {
                     self.pair = Some(Pair::Failed {
                         setup: pair.setup().clone(),
@@ -1066,7 +1133,11 @@ impl Compare {
         };
         let identity = session.identity();
         self.notice = job_notice;
-        self.notice_is_check = false;
+        self.notice_kind = if self.notice.is_some() {
+            NoticeKind::AcceptedProblem
+        } else {
+            NoticeKind::None
+        };
         if !operation.kind.automatic() {
             self.outcome = None;
         }
@@ -1084,12 +1155,14 @@ impl Compare {
                  Earlier results for it do not apply."
                     .into(),
             );
+            self.notice_kind = NoticeKind::AcceptedProblem;
         }
         if let Some(offset_notice) = offset_notice {
             self.notice = Some(match self.notice.take() {
                 Some(notice) => format!("{notice} {offset_notice}"),
                 None => offset_notice,
             });
+            self.notice_kind = NoticeKind::AcceptedProblem;
         }
         // The read verified the files that it read. A report during the read
         // stays: the record clears only reports before its first read.
@@ -1150,7 +1223,7 @@ impl Compare {
             });
             self.pair = Some(Pair::Ready(session));
             self.notice = Some("Studio read both files again. They did not change.".into());
-            self.notice_is_check = true;
+            self.notice_kind = NoticeKind::Check;
             return vec![
                 Effect::Stop,
                 Effect::Verified {
@@ -1181,8 +1254,7 @@ impl Compare {
                 })
             })
             .collect();
-        self.notice = None;
-        self.notice_is_check = false;
+        self.clear_notice();
         self.pair = Some(Pair::Failed {
             setup: session.setup,
             message: format!(
@@ -1206,8 +1278,8 @@ impl Compare {
     /// The record of changed files has a report about a file of the pair
     /// after the check. The notice that the files did not change goes.
     pub(crate) fn file_changed_after_check(&mut self) {
-        if std::mem::take(&mut self.notice_is_check) {
-            self.notice = None;
+        if self.notice_kind == NoticeKind::Check {
+            self.clear_notice();
             self.dirty = true;
         }
     }
@@ -1216,10 +1288,10 @@ impl Compare {
     /// that came during the check. The check does not say that the files
     /// did not change.
     pub(crate) fn changed_during_check(&mut self) {
-        if !std::mem::take(&mut self.notice_is_check) {
+        if self.notice_kind != NoticeKind::Check {
             return;
         }
-        self.notice = None;
+        self.clear_notice();
         if let Some(Pair::Ready(session)) = &self.pair {
             let running = Running {
                 kind: OperationKind::Check,
@@ -1286,3 +1358,67 @@ fn drop_unchecked_jobs(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    fn stream(name: &str) -> StreamInput {
+        StreamInput {
+            path: WirePath::Utf8(format!("/media/{name}")),
+            selection: LayerDecodeSelection::Default,
+            encode: None,
+        }
+    }
+
+    #[test]
+    fn set_notice_distinguishes_problem_and_informational_notices() {
+        let mut compare = Compare::default();
+        assert_eq!(compare.notice(), None);
+        assert!(!compare.notice_is_problem());
+
+        compare.set_notice("Informational guidance.", false);
+        assert!(compare.take_dirty());
+        assert_eq!(compare.notice(), Some("Informational guidance."));
+        assert!(!compare.notice_is_problem());
+
+        // Check-specific change handlers must not disturb a drop notice.
+        compare.file_changed_after_check();
+        compare.changed_during_check();
+        assert_eq!(compare.notice(), Some("Informational guidance."));
+        assert_eq!(compare.outcome(), None);
+
+        compare.set_notice("Problem guidance.", true);
+        assert!(compare.take_dirty());
+        assert_eq!(compare.notice(), Some("Problem guidance."));
+        assert!(compare.notice_is_problem());
+
+        compare.clear_drop_notice();
+        assert!(compare.take_dirty());
+        assert_eq!(compare.notice(), None);
+        assert!(!compare.notice_is_problem());
+    }
+
+    #[test]
+    fn busy_empty_slots_and_encode_source_helpers_reflect_compare_state() {
+        let mut compare = Compare::default();
+        assert!(!compare.busy());
+        assert!(!compare.setup_locked());
+        assert_eq!(compare.empty_slots(), (true, true));
+        assert!(!compare.accepted_has_encode_source());
+
+        compare.pick(Side::A, stream("a.ivf"));
+        assert_eq!(compare.empty_slots(), (false, true));
+        assert!(!compare.busy());
+
+        compare.pick(Side::B, stream("b.ivf"));
+        assert_eq!(compare.empty_slots(), (false, false));
+        assert!(compare.busy());
+        assert!(compare.setup_locked());
+
+        let running_check = tests::running(OperationKind::Check);
+        assert!(!running_check.setup_locked());
+        assert!(!running_check.busy());
+        assert!(running_check.accepted_has_encode_source());
+    }
+}

@@ -7,7 +7,7 @@
 // Rust owns every value and string. This view computes no number.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, InlineNotice, Label, MultilineTextField, NumberStepper, PanelCard, SectionTitle, SelectField, StatusBadge, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, Icons, InlineNotice, Label, MultilineTextField, NumberStepper, PanelCard, SectionTitle, SelectField, StatusBadge, Tone } from "controls.slint";
 import { Semantic, SemanticPanel } from "semantic.slint";
 import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
@@ -128,6 +128,7 @@ component SideCard inherits PanelCard {
     in property <bool> allow-reference;
     // A pair exists: the card offers the actions of its side.
     in property <bool> paired;
+    in property <bool> drop-highlighted: false;
     in property <CompareActions> actions;
     in-out property <int> point;
     callback pick();
@@ -136,7 +137,9 @@ component SideCard inherits PanelCard {
     callback clone-settings();
     callback reencode();
 
-    background: Tokens.raised;
+    background: root.drop-highlighted ? Tokens.accent-subtle : Tokens.raised;
+    border-width: root.drop-highlighted ? 2px : 1px;
+    border-color: root.drop-highlighted ? Tokens.accent : Tokens.border;
     accessible-role: groupbox;
     accessible-label: root.title + ": " + root.side.name;
 
@@ -272,6 +275,16 @@ component SideCard inherits PanelCard {
         if root.paired && root.actions.reason != "": Caption {
             text: root.actions.reason;
             wrap: word-wrap;
+        }
+
+        if root.drop-highlighted: Caption {
+            text: root.allow-reference
+                ? "Release to load into Side A or stage reference"
+                : "Release to load AV2 stream into Side B";
+            color: Tokens.accent;
+            font-weight: Tokens.weight-semibold;
+            wrap: word-wrap;
+            accessible-live-region: polite;
         }
     }
 }
@@ -602,14 +615,21 @@ component ComparePairBanner inherits PanelCard {
     }
 }
 
-export component CompareView inherits ScrollView {
+export component CompareView inherits Rectangle {
     in property <bool> modal-open;
+    in property <bool> overlay-open: false;
+    in property <bool> file-drag-active: false;
+    property <bool> drop-active: root.file-drag-active && !root.modal-open && !root.overlay-open;
+    property <bool> a-unset: (Comparison.a.name == "" || Comparison.a.name == "No file")
+        && Comparison.a.exact.length == 0 && Comparison.a.lines.length == 0;
+    property <bool> b-unset: (Comparison.b.name == "" || Comparison.b.name == "No file")
+        && Comparison.b.exact.length == 0 && Comparison.b.lines.length == 0;
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
-    property <bool> compact-cards: root.visible-width < 680px;
+    property <bool> compact-cards: scroller.visible-width < 680px;
     property <CompareState> compare-state: Comparison.state;
     changed compare-state => {
         if self.compare-state == CompareState.empty {
-            root.content-y = 0px;
+            scroller.content-y = 0px;
         }
     }
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
@@ -624,12 +644,17 @@ export component CompareView inherits ScrollView {
     // The window copies `text` to the clipboard.
     callback copy(string);
 
-    content-width: self.visible-width;
+    background: transparent;
     accessible-role: main;
     accessible-label: "Compare";
 
+    scroller := ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+
     VerticalLayout {
-        width: root.visible-width;
+        width: scroller.visible-width;
         alignment: start;
         padding: Tokens.space-3;
         spacing: root.focus-active ? 0px : Tokens.space-3;
@@ -667,6 +692,7 @@ export component CompareView inherits ScrollView {
                 point <=> Comparison.a-point;
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
+                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && root.a-unset;
                 actions: Comparison.a-actions;
                 pick => {
                     Comparison.pick(0);
@@ -692,6 +718,7 @@ export component CompareView inherits ScrollView {
                 point <=> Comparison.b-point;
                 busy: root.busy;
                 paired: Comparison.state != CompareState.empty;
+                drop-highlighted: root.drop-active && Comparison.state == CompareState.empty && !root.a-unset && root.b-unset;
                 actions: Comparison.b-actions;
                 pick => {
                     Comparison.pick(1);
@@ -887,6 +914,84 @@ export component CompareView inherits ScrollView {
                     } else {
                         Comparison.close();
                     }
+                }
+            }
+        }
+    }
+    }
+
+    if root.drop-active && Comparison.state != CompareState.empty: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Tokens.scrim;
+
+        drop-card := Rectangle {
+            property <bool> blocked: Comparison.state == CompareState.reading || Comparison.setup-locked;
+            width: min(460px, max(240px, parent.width - 2 * Tokens.space-6));
+            height: drop-card-layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Tokens.raised;
+            border-width: 2px;
+            border-color: self.blocked ? Tokens.warning : Tokens.accent;
+            border-radius: Tokens.radius-large;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Tokens.shadow-overlay;
+            drop-shadow-offset-y: 8px;
+
+            drop-card-layout := VerticalLayout {
+                padding: Tokens.space-6;
+                spacing: Tokens.space-2;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: Tokens.radius-large;
+                        background: drop-card.blocked ? Tokens.warning-subtle : Tokens.accent-subtle;
+                        border-width: 1px;
+                        border-color: drop-card.blocked ? Tokens.warning : Tokens.accent;
+
+                        Path {
+                            width: 24px;
+                            height: 24px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: Icons.upload;
+                            fill: transparent;
+                            stroke: drop-card.blocked ? Tokens.warning : Tokens.accent;
+                            stroke-width: 1.5px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                Text {
+                    text: drop-card.blocked
+                        ? "Compare is running — stop pass before dropping"
+                        : "Release to load Compare Side B or stage reference";
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                Caption {
+                    text: drop-card.blocked
+                        ? "Active comparison reads and reference imports lock new drops until stopped."
+                        : "Drop an AV2 stream (.ivf, .obu) for Side B or a reference (.y4m, .yuv, .raw) for Reference Setup.";
+                    horizontal-alignment: center;
                 }
             }
         }

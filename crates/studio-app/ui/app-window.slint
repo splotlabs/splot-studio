@@ -9,7 +9,7 @@
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Appearance, Motion, Tokens } from "tokens.slint";
 import {
-    ActionButton, Caption, CheckField, DialogCard, IconButton, Icons, ModalScrim, PrimaryButton, Tone, Wordmark, WorkspaceSwitch,
+    ActionButton, Caption, CheckField, DialogCard, IconButton, Icons, ModalScrim, PrimaryButton, Tone, TooltipOverlay, TooltipState, Wordmark, WorkspaceSwitch,
 } from "controls.slint";
 import { Playback, StageState } from "stage.slint";
 import {
@@ -32,6 +32,7 @@ export { Experiment, TrialRow } from "experiment.slint";
 export { DecisionRow, EncoderDecisions } from "decisions.slint";
 export { AdvancedOptionRow, FieldRow }
 export { Appearance, Motion, Palette, Playback, StageState }
+export { TooltipState } from "controls.slint";
 export { StatisticsUi } from "statistics.slint";
 export { TimelineBar, TimelineUi } from "timeline.slint";
 export { FilmstripCellState, FilmstripItem, FilmstripUi } from "filmstrip.slint";
@@ -147,6 +148,8 @@ component ChromeActions inherits HorizontalLayout {
                 : Icons.monitor;
             stroked: true;
             tab-stop: false;
+            show-tooltip: true;
+            tooltip-id: "appearance";
             enabled: root.actions-enabled;
             clicked => {
                 root.cycle-appearance();
@@ -185,6 +188,15 @@ export component AppWindow inherits Window {
     in property <int> workspace-index;
     in-out property <bool> file-drag-active: false;
     in-out property <int> appearance-mode: 0;
+    in-out property <int> reduce-motion-mode: 0;
+    callback set-reduce-motion-mode(int);
+    changed workspace => { TooltipState.clear(""); }
+    changed overlay-open => {
+        if root.overlay-open {
+            TooltipState.clear("");
+            root.file-drag-active = false;
+        }
+    }
     property <int> advanced-search-focus-seq: 0;
     property <int> analyze-search-focus-seq: 0;
 
@@ -755,6 +767,27 @@ export component AppWindow inherits Window {
                     activated => { root.set-appearance(2); }
                 }
             }
+            Menu {
+                title: "Reduce Motion";
+                MenuItem {
+                    title: "System";
+                    checkable: true;
+                    checked: root.reduce-motion-mode == 0;
+                    activated => { root.set-reduce-motion-mode(0); }
+                }
+                MenuItem {
+                    title: "On";
+                    checkable: true;
+                    checked: root.reduce-motion-mode == 1;
+                    activated => { root.set-reduce-motion-mode(1); }
+                }
+                MenuItem {
+                    title: "Off";
+                    checkable: true;
+                    checked: root.reduce-motion-mode == 2;
+                    activated => { root.set-reduce-motion-mode(2); }
+                }
+            }
             MenuSeparator { }
             MenuItem {
                 title: "Focus Viewer";
@@ -991,6 +1024,8 @@ export component AppWindow inherits Window {
                 open-shortcut: root.analyze-keys.to-string();
                 timeline-active: !root.minimized;
                 modal-open: root.modal-open;
+                overlay-open: root.overlay-open;
+                file-drag-active: root.file-drag-active;
                 search-focus-seq: root.analyze-search-focus-seq;
                 copy(text) => {
                     root.copy-text(text);
@@ -1002,6 +1037,8 @@ export component AppWindow inherits Window {
                 height: 100%;
                 visible: parent.compare;
                 modal-open: root.modal-open;
+                overlay-open: root.overlay-open;
+                file-drag-active: root.file-drag-active;
                 copy(text) => {
                     root.copy-text(text);
                 }
@@ -1166,6 +1203,12 @@ export component AppWindow inherits Window {
         }
     }
 
+    TooltipOverlay {
+        width: 100%;
+        height: 100%;
+        allowed: !root.overlay-open;
+    }
+
     public function copy-text(text: string) {
         clip.text = text;
         clip.select-all();
@@ -1292,6 +1335,8 @@ export component AppWindow inherits Window {
         height: root.height;
 
         ValidationSetup {
+            width: 100%;
+            height: 100%;
             strict <=> root.validation-strict;
             busy: root.validation-busy;
             context: root.validation-context;
@@ -1312,6 +1357,8 @@ export component AppWindow inherits Window {
         height: root.height;
 
         ExportSetup {
+            width: 100%;
+            height: 100%;
             confirm-first: root.confirm-first;
         }
     }

@@ -7,7 +7,7 @@
 // This view computes no number.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, LinkButton, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, IconButton, Icons, Label, LinkButton, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -165,11 +165,14 @@ export component ExperimentPanel inherits Rectangle {
                     color: Tokens.text;
                     font-size: Tokens.type-title * 1rem;
                     font-weight: Tokens.weight-semibold;
+                    vertical-alignment: center;
                 }
 
-                ActionButton {
+                IconButton {
                     compact: true;
-                    text: "Close";
+                    stroked: true;
+                    icon: Icons.close;
+                    label: "Close";
                     description: "Close the panel. The trials go on.";
                     clicked => {
                         root.close();

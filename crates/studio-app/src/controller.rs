@@ -69,6 +69,10 @@ pub struct Controller {
     export_draft: RefCell<Option<crate::export_setup::Draft>>,
     /// The window was not minimized when last looked at.
     visible: Cell<bool>,
+    os_reduce_motion: Cell<bool>,
+    reduce_motion_mode: Cell<crate::motion::ReduceMotionPref>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    motion_probe_in_flight: Arc<std::sync::atomic::AtomicBool>,
     updates: updates::Updates,
 }
 
@@ -169,6 +173,7 @@ impl Controller {
         data_dir: Option<PathBuf>,
     ) -> Rc<Self> {
         let report_writers = Rc::new(timeline::ReportWriters::new(session.staging()));
+        let initial_reduce_motion = session.reduce_motion();
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
@@ -184,10 +189,16 @@ impl Controller {
             investigation_task: RefCell::default(),
             export_draft: RefCell::default(),
             visible: Cell::new(true),
+            os_reduce_motion: Cell::new(false),
+            reduce_motion_mode: Cell::new(initial_reduce_motion),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            motion_probe_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             updates: updates::Updates::default(),
         });
         CONTROLLER.with(|c| *c.borrow_mut() = Rc::downgrade(&ctl));
         ctl.draw(window);
+        ctl.apply_reduce_motion(window);
+        ctl.probe_os_reduce_motion();
 
         let on = |intent: fn(i32) -> Intent| {
             let ctl = Rc::downgrade(&ctl);
@@ -247,6 +258,7 @@ impl Controller {
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
+        ctl.wire_reduce_motion(window);
         ctl.wire_file_drop(window);
 
         let client = BuildIdentity {
@@ -299,6 +311,76 @@ impl Controller {
         self.handle(outcome);
     }
 
+    fn apply_reduce_motion(&self, window: &AppWindow) {
+        let mode = self.reduce_motion_mode.get();
+        let freeze = mode.effective_freeze(self.os_reduce_motion.get());
+        window.set_reduce_motion_mode(mode.as_index());
+        window.global::<crate::Motion>().set_freeze(freeze);
+    }
+
+    fn wire_reduce_motion(self: &Rc<Self>, window: &AppWindow) {
+        let weak = Rc::downgrade(self);
+        window.on_set_reduce_motion_mode(move |index| {
+            with(&weak, |ctl| {
+                let mode = crate::motion::ReduceMotionPref::from_index(index);
+                ctl.reduce_motion_mode.set(mode);
+                ctl.session.borrow_mut().set_reduce_motion(mode);
+                if let Some(window) = ctl.window.upgrade() {
+                    ctl.apply_reduce_motion(&window);
+                }
+            });
+        });
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn probe_os_reduce_motion(self: &Rc<Self>) {
+        use std::sync::atomic::Ordering;
+
+        if self
+            .motion_probe_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let in_flight = Arc::clone(&self.motion_probe_in_flight);
+        let weak_win = self.window.clone();
+        let spawned = std::thread::Builder::new()
+            .name("os-motion-probe".to_owned())
+            .spawn(move || {
+                let os_reduce = crate::motion::detect_os_reduce_motion();
+                let reset = Arc::clone(&in_flight);
+                if slint::invoke_from_event_loop(move || {
+                    reset.store(false, Ordering::Release);
+                    let Some(window) = weak_win.upgrade() else {
+                        return;
+                    };
+                    if let Some(ctl) = current()
+                        && !ctl.updates.frozen()
+                    {
+                        ctl.os_reduce_motion.set(os_reduce);
+                        ctl.apply_reduce_motion(&window);
+                    }
+                })
+                .is_err()
+                {
+                    in_flight.store(false, Ordering::Release);
+                }
+            });
+        if spawned.is_err() {
+            self.motion_probe_in_flight.store(false, Ordering::Release);
+        }
+    }
+
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    fn probe_os_reduce_motion(self: &Rc<Self>) {
+        let os_reduce = crate::motion::detect_os_reduce_motion();
+        self.os_reduce_motion.set(os_reduce);
+        if let Some(window) = self.window.upgrade() {
+            self.apply_reduce_motion(&window);
+        }
+    }
+
     fn wire_file_drop(self: &Rc<Self>, window: &AppWindow) {
         // Seed live OS dark-mode tracking for System appearance (`ColorScheme::Unknown`)
         // before the first paint; ignored cleanly on headless non-winit test windows.
@@ -312,8 +394,8 @@ impl Controller {
         let weak_ctl = Rc::downgrade(self);
         let weak_win = window.as_weak();
         // Headless test platforms are not backed by winit; this callback is a
-        // no-op there while live desktop windows receive native OS file drops
-        // and runtime OS light/dark theme changes.
+        // no-op there while live desktop windows receive native OS file drops,
+        // runtime OS light/dark theme changes, and focus-triggered motion probes.
         window.window().on_winit_window_event(move |_win, event| {
             let Some(w) = weak_win.upgrade() else {
                 return EventResult::Propagate;
@@ -321,6 +403,10 @@ impl Controller {
             if let WinitWindowEvent::ThemeChanged(theme) = event {
                 w.global::<Appearance>()
                     .set_system_dark(*theme == WinitTheme::Dark);
+                return EventResult::Propagate;
+            }
+            if let WinitWindowEvent::Focused(true) = event {
+                with(&weak_ctl, Controller::probe_os_reduce_motion);
                 return EventResult::Propagate;
             }
             let frozen = weak_ctl.upgrade().is_none_or(|ctl| ctl.updates.frozen());
@@ -339,6 +425,19 @@ impl Controller {
                             .session
                             .borrow_mut()
                             .analysis_input(crate::analysis::Input::Open(vec![path]));
+                        ctl.handle(outcome);
+                    });
+                }
+                FileDropOutcome::DropToCompare(path) => {
+                    w.set_file_drag_active(false);
+                    with(&weak_ctl, |ctl| {
+                        if ctl.updates.frozen() {
+                            return;
+                        }
+                        let outcome = ctl
+                            .session
+                            .borrow_mut()
+                            .compare_dropped(path, Instant::now());
                         ctl.handle(outcome);
                     });
                 }
@@ -971,12 +1070,13 @@ fn show_engine(window: &AppWindow, status: &EngineStatus) {
     );
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum FileDropOutcome {
     Ignore,
     SetDragActive(bool),
     DropToEncode(PathBuf),
     DropToAnalyze(PathBuf),
+    DropToCompare(PathBuf),
 }
 
 fn classify_file_drop(
@@ -993,12 +1093,16 @@ fn classify_file_drop(
                 FileDropOutcome::SetDragActive(true)
             }
         }
-        WinitWindowEvent::HoveredFileCancelled => FileDropOutcome::SetDragActive(false),
+        WinitWindowEvent::HoveredFileCancelled | WinitWindowEvent::Focused(false) => {
+            FileDropOutcome::SetDragActive(false)
+        }
         WinitWindowEvent::DroppedFile(path) => {
             if overlay_open || frozen {
                 FileDropOutcome::SetDragActive(false)
             } else if workspace == WorkspaceView::Analyze {
                 FileDropOutcome::DropToAnalyze(path.clone())
+            } else if workspace == WorkspaceView::Compare {
+                FileDropOutcome::DropToCompare(path.clone())
             } else {
                 FileDropOutcome::DropToEncode(path.clone())
             }
@@ -1079,5 +1183,82 @@ mod tests {
             ),
             FileDropOutcome::SetDragActive(false)
         );
+    }
+
+    #[test]
+    fn compare_file_drop_events_respect_overlays_and_update_freeze() {
+        let clip = PathBuf::from("/media/sample.ivf");
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFile(clip.clone()),
+                false,
+                false,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::SetDragActive(true)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFileCancelled,
+                false,
+                false,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip.clone()),
+                false,
+                false,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::DropToCompare(clip.clone())
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFile(clip.clone()),
+                true,
+                false,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip.clone()),
+                true,
+                false,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip),
+                false,
+                true,
+                WorkspaceView::Compare,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+    }
+
+    #[test]
+    fn focus_loss_clears_file_drag_active_across_workspaces() {
+        for workspace in [
+            WorkspaceView::Encode,
+            WorkspaceView::Analyze,
+            WorkspaceView::Compare,
+        ] {
+            assert_eq!(
+                classify_file_drop(&WinitWindowEvent::Focused(false), false, false, workspace),
+                FileDropOutcome::SetDragActive(false)
+            );
+            assert_eq!(
+                classify_file_drop(&WinitWindowEvent::Focused(true), false, false, workspace),
+                FileDropOutcome::Ignore
+            );
+        }
     }
 }

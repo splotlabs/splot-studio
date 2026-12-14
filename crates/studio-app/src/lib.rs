@@ -51,6 +51,7 @@ pub mod investigation;
 pub mod jobs;
 pub mod journal;
 pub mod metrics;
+pub mod motion;
 mod open;
 pub mod portable_preset;
 pub mod present;
@@ -101,7 +102,7 @@ pub use ui::{
     FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, JobAction, JobRow, JobView, Motion,
     NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow, ReferenceLinkRow,
     References, RowState, SourceView, StageInspector, StageState, StatisticsUi, TimelineUi, Tone,
-    ViewMode, WorkspaceView,
+    TooltipState, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, FirstDifference,
