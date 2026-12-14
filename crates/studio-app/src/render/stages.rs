@@ -22,6 +22,10 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         let submit = submit.clone();
         move |plane, x, y, grain| submit(StageInput::Capture(plane, x.into(), y.into(), grain))
     });
+    view.on_browse({
+        let submit = submit.clone();
+        move |x, y, w, h| submit(StageInput::Browse([x.into(), y.into(), w.into(), h.into()]))
+    });
     view.on_choose_grain({
         let submit = submit.clone();
         move |include| submit(StageInput::Grain(include))
@@ -74,8 +78,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         .filter(|doc| doc.evidence.tab == TAB && !doc.layers.shown)
     else {
         view.set_has_evidence(false);
-        view.set_image_a(Image::default());
-        view.set_image_b(Image::default());
+        clear_evidence(&view);
         return;
     };
     let stages = &doc.stages;
@@ -84,6 +87,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_can_capture(ready && !busy);
     view.set_can_use_block(analysis.stage_block_origin(doc).is_some() && ready);
     view.set_busy(busy);
+    view.set_browsing(stages.browser.is_some());
     view.set_stopping(stages.stopping);
     view.set_status(status(doc).into());
     view.set_origin_x(stages.origin.0.to_string().into());
@@ -97,11 +101,24 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_gain(stages.gain);
     view.set_zoom(stages.zoom);
     let Some(evidence) = stages.evidence.as_ref() else {
-        view.set_image_a(Image::default());
-        view.set_image_b(Image::default());
+        clear_evidence(&view);
         return;
     };
     render_evidence(&view, stages, evidence);
+}
+
+fn clear_evidence(view: &StageInspector<'_>) {
+    view.set_browsing(false);
+    view.set_visual_a(false);
+    view.set_visual_b(false);
+    view.set_image_a(Image::default());
+    view.set_image_b(Image::default());
+    view.set_label_a("".into());
+    view.set_label_b("".into());
+    view.set_sample_heading("".into());
+    view.set_sample_text("".into());
+    view.set_sample_values(model(Vec::new()));
+    view.set_can_copy(false);
 }
 
 fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockEvidence) {
@@ -112,6 +129,9 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
         DecodeStage::ALL
             .into_iter()
             .map(|kind| {
+                if stages.browser.is_some() {
+                    return SharedString::from(label(kind));
+                }
                 let status = evidence
                     .stages
                     .iter()
@@ -121,7 +141,14 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
             })
             .collect(),
     ));
-    let [a, b] = [stages.stage(false), stages.stage(true)];
+    let [left, right] = stages
+        .selected()
+        .map(|kind| stages.browser.as_ref()?.assemble(kind));
+    let [a, b] = if stages.browser.is_some() {
+        [left.as_ref(), right.as_ref()]
+    } else {
+        [stages.stage(false), stages.stage(true)]
+    };
     let plane = match scope.plane {
         studio_domain::preview::SamplePlane::Y => "Y",
         studio_domain::preview::SamplePlane::U => "U",
@@ -139,6 +166,14 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
             (
                 image(stages, b, Some(a)),
                 format!("{} · {}", operator, caption(stages, true, Some(b), plane)),
+            )
+        } else if stages.browser.is_some() && (a.is_none() || b.is_none()) {
+            (
+                None,
+                format!(
+                    "Difference needs both views. {}",
+                    caption(stages, true, b, plane)
+                ),
             )
         } else {
             (
@@ -166,7 +201,14 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
     );
     view.set_sample_x(x);
     view.set_sample_y(y);
-    render_readout(view, stages.sample, a, b, plane);
+    if let Some(browser) = &stages.browser {
+        let [a, b] = stages
+            .selected()
+            .map(|stage| browser.at(stage, stages.sample?));
+        render_readout(view, stages.sample, a, b, plane);
+    } else {
+        render_readout(view, stages.sample, a, b, plane);
+    }
 }
 
 fn status(doc: &Document) -> String {
@@ -176,6 +218,26 @@ fn status(doc: &Document) -> String {
     }
     if stages.stopping {
         return "Stopping stage capture. The current decode unit must finish.".to_owned();
+    }
+    if let Some(browser) = &stages.browser {
+        let r = browser.scope.region;
+        let w = browser.window;
+        let progress = if stages.busy() {
+            "Reading tiles… "
+        } else {
+            ""
+        };
+        let scope = &browser.scope;
+        let grain = if scope.include_grain { "on" } else { "off" };
+        let region = if r == scope.extent {
+            "Full plane".to_owned()
+        } else {
+            format!("Region ({}, {}) · {} × {}", r.x, r.y, r.width, r.height)
+        };
+        return format!(
+            "{progress}Coded byte {} · {}-bit · Grain {grain}. {region}. View ({}, {}) · {} × {}. Display 0–255 · Signed zero 128.",
+            scope.frame.coded_offset, scope.bit_depth, w.x, w.y, w.width, w.height
+        );
     }
     if stages.busy() {
         return "Decoding the selected frame and its prerequisites…".to_owned();
@@ -198,7 +260,7 @@ fn status(doc: &Document) -> String {
         );
     }
     if doc.block_query_ready() {
-        "Capture up to 32 × 32 samples on one plane. Studio may decode earlier frames.".to_owned()
+        "Capture up to 32 × 32 samples. Then view a region or the full plane.".to_owned()
     } else {
         "Select an indexed coded frame in the timeline or OBU list.".to_owned()
     }
@@ -231,6 +293,20 @@ const fn availability(status: StageStatus) -> &'static str {
 fn caption(stages: &Stages, right: bool, stage: Option<&StageSamples>, plane: &str) -> String {
     let name = label(DecodeStage::ALL[stages.selections[usize::from(right)]]);
     let side = if right { "B" } else { "A" };
+    if let Some(browser) = &stages.browser {
+        let kind = stages.selected()[usize::from(right)];
+        let coverage = browser.coverage(kind);
+        let domain = if kind.is_residual() {
+            "signed"
+        } else {
+            "unsigned"
+        };
+        let value = stages
+            .sample
+            .and_then(|(x, y)| browser.at(kind, (x, y))?.sample(x, y));
+        let reading = value.map_or_else(String::new, |v| format!(" {v}"));
+        return format!("{side}{reading} · {name} · {plane} {domain} · {coverage}");
+    }
     let Some(stage) = stage else {
         return format!("{side} · {name} · Uncaptured");
     };
@@ -301,7 +377,12 @@ fn render_readout(
     plane: &str,
 ) {
     let Some((x, y)) = point else {
-        view.set_sample_heading("Enter a nonnegative column and row.".into());
+        let message = if view.get_browsing() {
+            "Enter a sample inside the region."
+        } else {
+            "Enter a nonnegative column and row."
+        };
+        view.set_sample_heading(message.into());
         view.set_sample_values(model(Vec::new()));
         view.set_sample_text("".into());
         view.set_can_copy(false);

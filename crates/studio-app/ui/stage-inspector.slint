@@ -18,6 +18,7 @@ export global StageInspector {
     in property <bool> busy;
     in property <bool> stopping;
     in property <bool> has-evidence;
+    in property <bool> browsing;
     in property <string> origin-x;
     in property <string> origin-y;
     in-out property <int> plane;
@@ -42,6 +43,7 @@ export global StageInspector {
     in property <bool> can-copy;
     callback use-block();
     callback capture(int, string, string, bool);
+    callback browse(string, string, string, string);
     callback choose-grain(bool);
     callback stop();
     callback choose(bool, int);
@@ -68,12 +70,12 @@ component StageImage inherits Stage {
     in property <string> label;
     in property <bool> available;
     horizontal-stretch: 1;
-    height: 142px;
+    height: StageInspector.browsing ? 116px : 142px;
     state: root.available ? StageState.picture : StageState.unavailable;
     precise: true;
     pixelated: true;
     use-block-overlay: false;
-    linked-pan: StageInspector.zoom > 0;
+    linked-pan: StageInspector.browsing || StageInspector.zoom > 0;
     can-sample: root.available;
     accessible-text: root.label;
     message: root.label;
@@ -115,7 +117,113 @@ component StagePictures inherits VerticalLayout {
     }
 }
 
+component StageSetup inherits VerticalLayout {
+    spacing: Tokens.space-1 + 2px;
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        ComboBox {
+            width: 106px;
+            model: ["Y luma", "U chroma", "V chroma"];
+            current-index <=> StageInspector.plane;
+            accessible-label: "Capture plane";
+            selected => { StageInspector.choose-plane(self.current-index); }
+            enabled: !StageInspector.busy;
+        }
+        Caption { text: "X"; vertical-alignment: center; }
+        capture-x := Coordinate {
+            coordinate: StageInspector.origin-x;
+            placeholder: "Column";
+            label: "Capture column";
+            enabled: !StageInspector.busy;
+            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
+        }
+        Caption { text: "Y"; vertical-alignment: center; }
+        capture-y := Coordinate {
+            coordinate: StageInspector.origin-y;
+            placeholder: "Row";
+            label: "Capture row";
+            enabled: !StageInspector.busy;
+            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        ActionButton {
+            compact: true;
+            text: "Use Block Origin";
+            description: "Use the selected block's column and row on the luma plane.";
+            enabled: StageInspector.can-use-block && !StageInspector.busy;
+            clicked => {
+                StageInspector.use-block();
+                capture-x.text = StageInspector.origin-x;
+                capture-y.text = StageInspector.origin-y;
+            }
+        }
+        ActionButton {
+            compact: true;
+            primary: !StageInspector.busy;
+            busy: StageInspector.busy && StageInspector.stopping;
+            text: StageInspector.busy ? "Stop" : "Capture";
+            description: StageInspector.busy
+                ? "Stop the stage replay."
+                : "Decode the selected frame and capture up to 32 by 32 samples.";
+            enabled: StageInspector.busy || StageInspector.can-capture;
+            clicked => {
+                if StageInspector.busy {
+                    StageInspector.stop();
+                } else {
+                    StageInspector.capture(StageInspector.plane, capture-x.text, capture-y.text, StageInspector.include-grain);
+                }
+            }
+        }
+    }
+
+    ToggleChip {
+        text: "Capture Film Grain";
+        label: "Capture film grain";
+        description: "Synthesize grain for the direct display of the selected coded frame.";
+        checked: StageInspector.include-grain;
+        enabled: !StageInspector.busy;
+        toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
+    }
+
+    if StageInspector.has-evidence: VerticalLayout {
+        spacing: Tokens.space-1 + 2px;
+        Caption {
+            text: "Leave both sizes blank for the full plane. For a region, use X and Y above.";
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Tokens.space-1;
+            region-width := Coordinate {
+                placeholder: "Width";
+                label: "Region width in plane samples";
+                enabled: !StageInspector.busy;
+                accepted(text) => { if StageInspector.can-capture { StageInspector.browse(capture-x.text, capture-y.text, text, region-height.text); } }
+            }
+            region-height := Coordinate {
+                placeholder: "Height";
+                label: "Region height in plane samples";
+                enabled: !StageInspector.busy;
+                accepted(text) => { if StageInspector.can-capture { StageInspector.browse(capture-x.text, capture-y.text, region-width.text, text); } }
+            }
+            ActionButton {
+                compact: true;
+                text: region-width.text == "" && region-height.text == "" ? "View Plane" : "View Region";
+                enabled: StageInspector.can-capture;
+                description: "Read visible tiles. Use W, A, S or D on either image to pan.";
+                clicked => { StageInspector.browse(capture-x.text, capture-y.text, region-width.text, region-height.text); }
+            }
+        }
+    }
+}
+
 export component StageControls inherits ScrollView {
+    private property <bool> editing;
+    private property <bool> loading: StageInspector.browsing && StageInspector.busy;
+    changed loading => { if root.loading { root.editing = false; } }
+
     callback copy(string);
     min-height: 120px;
     horizontal-scrollbar-policy: always-off;
@@ -126,6 +234,7 @@ export component StageControls inherits ScrollView {
         width: root.visible-width;
         height: self.preferred-height;
         padding: Tokens.space-1;
+        padding-right: Tokens.space-3;
         spacing: Tokens.space-1 + 2px;
 
         Caption {
@@ -134,77 +243,35 @@ export component StageControls inherits ScrollView {
             accessible-live-region: polite;
         }
 
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            ComboBox {
-                width: 106px;
-                model: ["Y luma", "U chroma", "V chroma"];
-                current-index <=> StageInspector.plane;
-                accessible-label: "Capture plane";
-                selected => { StageInspector.choose-plane(self.current-index); }
-                enabled: !StageInspector.busy;
-            }
-            Caption { text: "X"; vertical-alignment: center; }
-            capture-x := Coordinate {
-                coordinate: StageInspector.origin-x;
-                placeholder: "Column";
-                label: "Capture column";
-                enabled: !StageInspector.busy;
-                accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
-            }
-            Caption { text: "Y"; vertical-alignment: center; }
-            capture-y := Coordinate {
-                coordinate: StageInspector.origin-y;
-                placeholder: "Row";
-                label: "Capture row";
-                enabled: !StageInspector.busy;
-                accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
-            }
-        }
-
-        HorizontalLayout {
+        if StageInspector.browsing && !root.editing: HorizontalLayout {
             spacing: Tokens.space-2;
             ActionButton {
                 compact: true;
-                text: "Use Block Origin";
-                description: "Use the selected block's column and row on the luma plane.";
-                enabled: StageInspector.can-use-block && !StageInspector.busy;
-                clicked => {
-                    StageInspector.use-block();
-                    capture-x.text = StageInspector.origin-x;
-                    capture-y.text = StageInspector.origin-y;
-                }
-            }
-            ActionButton {
-                compact: true;
-                primary: !StageInspector.busy;
-                busy: StageInspector.busy && StageInspector.stopping;
-                text: StageInspector.busy ? "Stop" : "Capture";
-                description: StageInspector.busy
-                    ? "Stop the stage replay."
-                    : "Decode the selected frame and capture up to 32 by 32 samples.";
-                enabled: StageInspector.busy || StageInspector.can-capture;
+                text: StageInspector.busy ? "Stop" : "Change Region";
+                description: StageInspector.busy ? "Stop reading tiles." : "Choose the plane, grain policy or region.";
+                busy: StageInspector.stopping;
                 clicked => {
                     if StageInspector.busy {
                         StageInspector.stop();
                     } else {
-                        StageInspector.capture(StageInspector.plane, capture-x.text, capture-y.text, StageInspector.include-grain);
+                        root.editing = true;
                     }
                 }
             }
+            Caption {
+                horizontal-stretch: 1;
+                text: "Pan with W, A, S or D.";
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
         }
-
-        ToggleChip {
-            text: "Capture Film Grain";
-            label: "Capture film grain";
-            description: "Synthesize grain for the direct display of the selected coded frame.";
-            checked: StageInspector.include-grain;
-            enabled: !StageInspector.busy;
-            toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
+        StageSetup {
+            visible: !StageInspector.browsing || root.editing;
+            height: self.visible ? self.preferred-height : 0px;
         }
-
         if StageInspector.has-evidence: VerticalLayout {
             spacing: Tokens.space-1 + 2px;
+            if StageInspector.browsing: StagePictures { }
             HorizontalLayout {
                 spacing: Tokens.space-1;
                 ComboBox {
@@ -238,13 +305,13 @@ export component StageControls inherits ScrollView {
                     min-width: 54px;
                     preferred-width: 66px;
                     max-width: 80px;
-                    model: ["Fit", "2×", "4×", "8×"];
+                    model: StageInspector.browsing ? ["1×", "2×", "4×", "8×"] : ["Fit", "2×", "4×", "8×"];
                     current-index <=> StageInspector.zoom;
                     accessible-label: "Linked zoom";
                     selected => { StageInspector.choose-zoom(self.current-index); }
                 }
                 ComboBox {
-                    min-width: 72px;
+                    min-width: 82px;
                     preferred-width: 86px;
                     max-width: 96px;
                     model: ["Gain 1×", "Gain 4×", "Gain 16×"];
@@ -254,7 +321,7 @@ export component StageControls inherits ScrollView {
                     selected => { StageInspector.choose-gain(self.current-index); }
                 }
             }
-            StagePictures { }
+            if !StageInspector.browsing: StagePictures { }
             HorizontalLayout {
                 spacing: Tokens.space-2;
                 Caption { text: "X"; vertical-alignment: center; }

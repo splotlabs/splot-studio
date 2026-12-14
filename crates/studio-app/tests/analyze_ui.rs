@@ -1287,4 +1287,8 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_compact_dock_graph_tab_persists_across_pane_switches(&platform, &window);
     check_slow_analyze_work_responsiveness(&platform, &window);
     check_real_engine_in_flight_responsiveness(&platform, &window);
+    stages::inspect(&platform, &window);
 }
+
+#[path = "analyze_ui/stages.rs"]
+mod stages;
