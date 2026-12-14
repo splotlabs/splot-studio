@@ -48,7 +48,8 @@ export global StageInspector {
     in property <[StageValue]> sample-values;
     in property <bool> can-copy;
     in property <bool> can-explain;
-    in property <bool> residual;
+    in property <string> operation-label;
+    in property <string> operation-description;
     in property <string> arithmetic;
     in property <[string]> dct-rows;
     in-out property <int> selected-row;
@@ -246,9 +247,9 @@ component OperationDetails inherits VerticalLayout {
     }
     if StageInspector.operands.length > 0: VerticalLayout {
         accessible-role: list;
-        accessible-label: StageInspector.residual ? "Coefficients and inverse transform terms" : "Reference samples in decoder order";
+        accessible-label: StageInspector.dct-rows.length > 0 ? "Coefficients and inverse transform terms" : "Sample inputs in decoder order";
         for row[index] in StageInspector.operands: VerticalLayout {
-            if StageInspector.residual && (index == 0 || index == StageInspector.operands.length - StageInspector.dct-rows.length): HorizontalLayout {
+            if StageInspector.dct-rows.length > 0 && (index == 0 || index == StageInspector.operands.length - StageInspector.dct-rows.length): HorizontalLayout {
                 padding: Tokens.space-1;
                 Caption { text: index == 0 ? "Scan · (x, y)" : "Row"; horizontal-stretch: 1; }
                 Caption { text: index == 0 ? "Level → D · H" : "Result × V"; }
@@ -318,11 +319,10 @@ export component StageControls inherits ScrollView {
             if root.explaining || StageInspector.can-explain: ActionButton {
                 compact: true;
                 text: root.explaining ? (StageInspector.busy ? "Stop" : "Back to Samples")
-                    : StageInspector.residual ? "Explain Residual" : "Explain Prediction";
+                    : "Explain " + StageInspector.operation-label;
                 description: root.explaining
                     ? (StageInspector.busy ? "Stop reading sample operands." : "Show the stage images again.")
-                    : StageInspector.residual ? "Inspect the coefficients and inverse transform for this luma sample."
-                    : "Inspect the reference samples and rounding for the selected prediction.";
+                    : StageInspector.operation-description;
                 busy: root.explaining && StageInspector.stopping;
                 clicked => {
                     if StageInspector.busy { StageInspector.stop(); }
@@ -348,7 +348,7 @@ export component StageControls inherits ScrollView {
             height: readout.preferred-height;
             focus-on-tab-navigation: root.content-height > root.visible-height;
             accessible-role: groupbox;
-            accessible-label: StageInspector.residual ? "Residual details" : "Prediction details";
+            accessible-label: StageInspector.operation-label + " details";
             accessible-description: "Use the arrow keys or Page Up and Page Down to scroll.";
             key-pressed(event) => {
                 let step = event.text == Key.UpArrow ? Tokens.dense-row-height

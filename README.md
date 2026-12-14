@@ -84,6 +84,18 @@ For a primary luma DCT, each entry gives the zero-based scan position, local (co
 
 Capture supports lossy DCT × DCT blocks with each side from 4 to 32. Chroma, cross-component and secondary transforms, quantization matrices, DPCM and upsampling have no residual derivation. **Stop** discards unfinished work.
 
+### Explain reconstruction and cross-component sample offset (CCSO)
+
+1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
+2. Select **Pre-filter reconstruction** for Y or **CCSO** for Y, U or V in A.
+3. Select a sample. Select **Explain Sum** or **Explain CCSO**.
+
+**Explain Sum** shows the prediction and signed residual before loop filters. A skipped residual leaves the prediction unchanged. For an addition, the inspector shows the sum and the recorded result after clipping to the native range.
+
+**Explain CCSO** shows the local decision before restoration. An active plane can contain a disabled unit. An applied filter can leave the sample unchanged. The edge classifier reads deblocked Y before CDEF, even for chroma. The destination input comes from the CDEF boundary. Each lookup shows the two classes, band, table index and scaled offset. The addition uses native integers without rounding.
+
+These stages precede the final reference and presentation grain. Select those stages separately to compare their samples. Studio cannot explain chroma reconstruction, band-only CCSO or other filter families. Missing inputs leave the operation unavailable. Select **Stop** to cancel or **Back to Samples** to return.
+
 ### Export native stage samples
 
 1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.

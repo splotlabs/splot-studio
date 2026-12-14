@@ -26,6 +26,7 @@
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
+//! `analyze-reconstruction` and `analyze-ccso` show native sample calculations.
 //! `analyze-residual` shows a signed luma DCT sample at a padded edge.
 //! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
@@ -173,10 +174,7 @@ impl Scenario {
             }
         }
         let mode = overlay_mode(name);
-        let stages = matches!(
-            name,
-            "analyze-stage-region" | "analyze-prediction" | "analyze-residual"
-        );
+        let stages = stage_scenario(name);
         if mode.is_some()
             || stages
             || matches!(
@@ -269,7 +267,7 @@ impl Scenario {
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
         let path = if name == "analyze-residual" {
             self.file("transform.ivf",include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"))?
-        } else if matches!(name, "analyze-stage-region" | "analyze-prediction") {
+        } else if stage_scenario(name) {
             self.file("stage samples.ivf", include_bytes!(
                 "../../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
             ))?
@@ -461,16 +459,13 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     );
     match name {
         "analyze-empty"
-        | "analyze-stage-region"
-        | "analyze-prediction"
-        | "analyze-residual"
         | "analyze-playback"
         | "analyze-compact"
         | "analyze-sample"
         | "analyze-export-setup"
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
-        name if overlay_mode(name).is_some() => {}
+        name if overlay_mode(name).is_some() || stage_scenario(name) => {}
         "analyze-layers" => layer_evidence(&mut scenario)?,
         "analyze-coding-tools" => coding_tools(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
@@ -542,12 +537,30 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     Ok(Some(scenario))
 }
 
+fn stage_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "analyze-stage-region"
+            | "analyze-prediction"
+            | "analyze-ccso"
+            | "analyze-reconstruction"
+            | "analyze-residual"
+    )
+}
+
 fn stage_region(
     scenario: &mut Scenario,
     window: &studio_app::AppWindow,
     name: &str,
 ) -> Result<(), String> {
     use studio_app::analysis::StageInput;
+    let (plane, stage, x, y, expected) = match name {
+        "analyze-residual" => (0, 1, "65", "58", "signed residual = 3"),
+        "analyze-reconstruction" => (0, 2, "65", "56", "659 − 658 = 1"),
+        "analyze-ccso" => (0, 5, "127", "50", "CCSO = 895"),
+        "analyze-prediction" => (1, 0, "0", "64", "prediction = 455"),
+        _ => (1, 1, "32", "32", "A -184"),
+    };
     let residual = name == "analyze-residual";
     let explain = name != "analyze-stage-region";
     if !residual {
@@ -563,23 +576,14 @@ fn stage_region(
     scenario.settle()?;
     scenario.input(Input::EvidenceView(6));
     scenario.input(Input::Stage(StageInput::Capture(
-        i32::from(!residual),
+        plane,
         "0".into(),
         "0".into(),
         false,
     )));
     scenario.settle()?;
-    if !explain || residual {
-        scenario.input(Input::Stage(StageInput::Choose(false, 1)));
-    }
+    scenario.input(Input::Stage(StageInput::Choose(false, stage)));
     scenario.input(Input::Stage(StageInput::Browse(Default::default())));
-    let (x, y) = if residual {
-        ("65", "58")
-    } else if explain {
-        ("0", "64")
-    } else {
-        ("32", "32")
-    };
     scenario.input(Input::Stage(StageInput::Sample(x.into(), y.into())));
     scenario.settle()?;
     if explain {
@@ -593,13 +597,12 @@ fn stage_region(
         || !ui.get_visual_b()
         || !ui.get_can_export_a()
         || !ui.get_can_export_b()
-        || if residual {
-            !ui.get_explanation().contains("signed residual = 3")
-        } else if explain {
-            !ui.get_explanation().contains("prediction = 455")
+        || !(if explain {
+            ui.get_explanation()
         } else {
-            !ui.get_sample_text().contains("A -184")
-        }
+            ui.get_sample_text()
+        })
+        .contains(expected)
     {
         return Err(format!(
             "Missing stage observation. {} {}",

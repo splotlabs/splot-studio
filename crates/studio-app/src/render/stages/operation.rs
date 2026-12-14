@@ -5,18 +5,39 @@
 
 use studio_domain::blocks::{BlockEvidence, DctEvidence, PredictionOperation, SampleOperation};
 use studio_domain::protocol::PROTOCOL_VERSION;
-use studio_domain::stages::StageRegion;
+use studio_domain::stages::{DecodeStage, StageRegion};
+
+mod filtering;
 
 use super::{Document, StageInspector, StageValue, model};
 use crate::analysis::stages::Explanation;
 
 pub(super) fn render(view: &StageInspector<'_>, doc: &Document) {
     let stages = &doc.stages;
-    let residual = stages
-        .operation_stage()
-        .is_some_and(studio_domain::stages::DecodeStage::is_residual);
-    let name = if residual { "residual" } else { "prediction" };
-    view.set_residual(residual);
+    let (label, name, description) = match stages.operation_stage() {
+        Some(DecodeStage::Reconstruction) => (
+            "Sum",
+            "reconstruction",
+            "Inspect prediction, residual addition and clipping before loop filters.",
+        ),
+        Some(DecodeStage::Ccso) => (
+            "CCSO",
+            "CCSO",
+            "Inspect the local filter decision, luma reads and offset before restoration.",
+        ),
+        Some(DecodeStage::Residual) => (
+            "Residual",
+            "residual",
+            "Inspect the coefficients and inverse transform for this luma sample.",
+        ),
+        _ => (
+            "Prediction",
+            "prediction",
+            "Inspect the reference samples and rounding for the selected prediction.",
+        ),
+    };
+    view.set_operation_label(label.into());
+    view.set_operation_description(description.into());
     view.set_arithmetic("".into());
     view.set_dct_rows(model(Vec::new()));
     view.set_can_explain(doc.can_explain());
@@ -52,10 +73,12 @@ fn details(
     let stage = evidence.stages.first()?;
     let region = stage.region?;
     let result = stage.samples.first()?;
-    let name = if stage.stage.is_residual() {
-        "signed residual"
-    } else {
-        "prediction"
+    let (name, rounding) = match stage.stage {
+        DecodeStage::Reconstruction => ("reconstruction", "Native integers · no rounding"),
+        DecodeStage::Ccso => ("CCSO", "Native offset · no rounding"),
+        DecodeStage::Prediction => ("prediction", "Round2(s, n) = (s + 2^(n−1)) >> n"),
+        DecodeStage::Residual => ("signed residual", "Round2(s, n) = (s + 2^(n−1)) >> n"),
+        _ => return None,
     };
     let heading = format!(
         "{:?} ({}, {}) · {}-bit {name} = {result}",
@@ -68,11 +91,18 @@ fn details(
             block.x, block.y, block.width, block.height
         ),
         SampleOperation::Dct(d) => transform(view, d, row),
+        SampleOperation::Reconstruction {
+            prediction,
+            residual,
+        } => filtering::reconstruction(*prediction, *residual, stage.bit_depth, *result),
+        SampleOperation::Ccso { input, branch } => {
+            filtering::ccso(view, *input, *branch, stage.bit_depth, *result)?
+        }
     };
     let frame = scope.frame;
     let layers = frame.layers;
     view.set_provenance(format!(
-        "Round2(s, n) = (s + 2^(n−1)) >> n\nOperation {id}\nCoded byte {} · sequence byte {}\nLayers E/M/T {}/{}/{} · {:?}\nAV2 1.0.0 · Studio {} · protocol {}\nSplot {}\nSHA-256 of {} indexed bytes\n{}",
+        "{rounding}\nOperation {id}\nCoded byte {} · sequence byte {}\nLayers E/M/T {}/{}/{} · {:?}\nAV2 1.0.0 · Studio {} · protocol {}\nSplot {}\nSHA-256 of {} indexed bytes\n{}",
         frame.coded_offset, frame.sequence_offset, layers.extended, layers.embedded, layers.temporal,
         scope.selection, env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION, scope.codec_revision, scope.digest.bytes, scope.digest.sha256
     ).into());

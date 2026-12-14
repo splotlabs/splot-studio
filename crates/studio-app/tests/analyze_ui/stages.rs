@@ -187,6 +187,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(!ui.get_visual_a() && ui.get_sample_text().is_empty());
     viewer.session.analysis_input(AnalysisInput::Close);
     chroma(platform, &mut viewer, &scratch);
+    filtering(platform, &mut viewer, &scratch);
     residual(platform, &mut viewer, &scratch);
     intra_prediction(platform, &mut viewer, &scratch);
 }
@@ -235,7 +236,7 @@ fn intra_prediction(
     let rows = ui.get_operands();
     assert_eq!(rows.row_count(), 64);
     assert!(rows.iter().all(|row| row.value == "80"));
-    scroll_details(platform, viewer.window, "Prediction details");
+    scroll_details(platform, viewer.window, "Prediction details", 500.);
     ui.invoke_explain();
     viewer.settle();
     ui.invoke_explain();
@@ -254,7 +255,12 @@ fn intra_prediction(
     assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
 }
 
-fn scroll_details(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
+fn scroll_details(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    label: &str,
+    minimum_scroll: f32,
+) {
     use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
     render_once(platform, window);
     let inner = WindowInner::from_pub(window.window());
@@ -279,7 +285,19 @@ fn scroll_details(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &
             assert!(top() < start);
             press(window, Key::End);
             render_once(platform, window);
-            assert!(top() < start - 500.);
+            assert!(
+                top() < start - minimum_scroll,
+                "{label} scrolled {} px",
+                start - top()
+            );
+            assert!(
+                top() + panel.geometry().height()
+                    <= window
+                        .window()
+                        .size()
+                        .to_logical(window.window().scale_factor())
+                        .height
+            );
             press(window, Key::Home);
             render_once(platform, window);
             assert!((top() - start).abs() < 1.);
@@ -695,6 +713,75 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     }
 }
 
+fn filtering(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+    use slint::Model;
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "7835", 0);
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_choose(false, 5);
+    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
+    viewer.settle();
+    ui.invoke_sample("127".into(), "50".into());
+    viewer.settle();
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Explain CCSO");
+    viewer.settle();
+    let text = ui.get_explanation();
+    assert!(
+        text.contains("CCSO = 895") && text.contains("Input after CDEF 916"),
+        "{text}"
+    );
+    assert!(text.contains("Applied · changed"));
+    let rows = ui.get_operands();
+    assert_eq!(rows.row_count(), 3);
+    for (row, (y, value)) in rows.iter().zip([(50, "935"), (49, "827"), (51, "939")]) {
+        assert!(row.label.ends_with(&format!("Y (127, {y})")));
+        assert_eq!(row.value.as_str(), value);
+    }
+    let math = ui.get_arithmetic();
+    for term in [
+        "Below -48 → 0",
+        "-108 → 0 · 4 → 1",
+        "935 >> 9 = 1",
+        "(0 × 3 + 1) × 2 + 1 = 3",
+        "916 − 21 = 895",
+    ] {
+        assert!(math.contains(term), "{math}");
+    }
+    assert!(ui.get_provenance().contains("ccso/7835/Y/127/50/edge"));
+    scroll_details(platform, viewer.window, "CCSO details", 100.);
+    ui.invoke_explain();
+    viewer.settle();
+    ui.invoke_explain();
+    let (route, late) = viewer.hold_tile();
+    ui.invoke_stop();
+    viewer.flush();
+    viewer.session.deliver(route, late, Instant::now());
+    viewer.settle();
+    assert!(ui.get_operands().row_count() == 0 && ui.get_arithmetic().is_empty());
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "10422", 0);
+    ui.invoke_choose(false, 2);
+    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
+    viewer.settle();
+    ui.invoke_sample("63".into(), "50".into());
+    viewer.settle();
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Explain Sum");
+    viewer.settle();
+    let text = ui.get_explanation();
+    assert!(
+        text.contains("reconstruction = 0") && text.contains("439 − 440 = -1"),
+        "{text}"
+    );
+    assert!(text.contains("Clipped · Clip1(-1, 0…1023) = 0"));
+    assert!(!ui.get_provenance().contains("Round2"));
+    assert!(
+        ui.get_provenance()
+            .contains("reconstruction/10422/Y/63/50/add")
+    );
+}
+
 fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     use slint::Model;
     viewer.session.analysis_input(AnalysisInput::Close);
@@ -714,7 +801,7 @@ fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
     ui.invoke_sample("65".into(), "58".into());
     viewer.settle();
     assert!(
-        ui.get_can_explain() && ui.get_residual(),
+        ui.get_can_explain() && ui.get_operation_label() == "Residual",
         "{}",
         ui.get_status()
     );
@@ -766,7 +853,7 @@ fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
         .unwrap_or_else(|| unreachable!());
     assert_eq!(first.label.as_str(), "1 · (0, 1)");
     assert_eq!(first.value.as_str(), "-1 → -624 · 64");
-    scroll_details(platform, viewer.window, "Residual details");
+    scroll_details(platform, viewer.window, "Residual details", 500.);
     ui.invoke_sample("66".into(), "58".into());
     viewer.settle();
     assert!(ui.get_dct_rows().row_count() == 0 && ui.get_arithmetic().is_empty());

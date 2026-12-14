@@ -159,6 +159,8 @@ fn capture_request(
             match stage {
                 DecodeStage::Prediction => request.with_prediction_sample(plane, x, y),
                 DecodeStage::Residual => request.with_residual_sample(plane, x, y),
+                DecodeStage::Reconstruction => request.with_reconstruction_sample(plane, x, y),
+                DecodeStage::Ccso => request.with_ccso_sample(plane, x, y),
                 _ => return Err(unsupported("Select a supported stage.")),
             }
             .map_err(|error| unsupported(error.to_string()))?
@@ -247,6 +249,8 @@ fn assemble(
                 requested,
                 report.prediction,
                 report.residual,
+                report.calculation,
+                &stages,
             )?));
         } else {
             stages.clear();
@@ -644,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_residual_cannot_retain_an_operation() -> Result<(), String> {
+    fn interrupted_capture_cannot_retain_an_operation() -> Result<(), String> {
         let scope = StageScope {
             plane: SamplePlane::Y,
             include_grain: false,
@@ -655,11 +659,17 @@ mod tests {
                 height: 1,
             },
         };
-        let evidence = interrupt(
-            BlockEvidenceKind::Explain(scope, DecodeStage::Residual),
-            8612,
-        )?;
-        assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        for stage in [
+            DecodeStage::Residual,
+            DecodeStage::Reconstruction,
+            DecodeStage::Ccso,
+        ] {
+            let evidence = interrupt(
+                BlockEvidenceKind::Explain(scope, stage),
+                studio_domain::blocks::operation_budget(stage, scope.plane),
+            )?;
+            assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        }
         Ok(())
     }
 
@@ -711,7 +721,12 @@ mod tests {
     fn exhausted_operation_budget_discards_the_stage_and_operands() -> Result<(), Refusal> {
         use studio_domain::preview::SampleRect;
 
+        let ten = &include_bytes!(
+            "../../tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
+        )[..];
         for (bytes, coded_offset, x, y, stage, limit) in [
+            (ten, 7835, 65, 56, DecodeStage::Reconstruction, 36),
+            (ten, 7835, 127, 50, DecodeStage::Ccso, 36),
             (
                 &include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf")[..],
                 101,
@@ -753,7 +768,7 @@ mod tests {
                 max_bytes: limit + 1,
             };
             assert!(!query.is_valid());
-            query.max_bytes = 100;
+            query.max_bytes = 100.min(limit / 2);
             assert!(query.is_valid());
             let evidence = replay(
                 bytes,
