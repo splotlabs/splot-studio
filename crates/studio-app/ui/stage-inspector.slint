@@ -296,13 +296,16 @@ export component StageControls inherits ScrollView {
                     selected => { StageInspector.choose(true, self.current-index); }
                 }
             }
+            if StageInspector.browsing && !root.editing: Caption {
+                text: "Choose a private folder. Temporary files contain native samples.";
+            }
             if StageInspector.browsing && !root.editing: HorizontalLayout {
                 spacing: Tokens.space-1;
                 ActionButton {
                     compact: true;
                     horizontal-stretch: 1;
                     text: "Export A…";
-                    description: "Save native stage A samples for the entire selected region. Display gain has no effect.";
+                    description: "Save native stage A samples for the entire selected region in a private folder. Display gain has no effect.";
                     enabled: StageInspector.can-export-a && !DecodeExport.active && !StageInspector.choosing-file;
                     clicked => { StageInspector.export-stage(false); }
                 }
@@ -310,7 +313,7 @@ export component StageControls inherits ScrollView {
                     compact: true;
                     horizontal-stretch: 1;
                     text: "Export B…";
-                    description: "Save native stage B samples for the entire selected region. Difference and gain settings have no effect.";
+                    description: "Save native stage B samples for the entire selected region in a private folder. Difference and gain settings have no effect.";
                     enabled: StageInspector.can-export-b && !DecodeExport.active && !StageInspector.choosing-file;
                     clicked => { StageInspector.export-stage(true); }
                 }

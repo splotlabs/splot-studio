@@ -225,7 +225,7 @@ pub(crate) fn prepare_new(destination: &Path) -> Result<NamedTempFile, Stop> {
     temporary(destination, false)
 }
 
-/// Starts a no-clobber transaction with owner-only permissions on Unix.
+/// Requests mode 0600 on Unix. The destination can also supply inherited access rules.
 pub(crate) fn prepare_private(destination: &Path) -> Result<NamedTempFile, Stop> {
     check_absent(destination)?;
     temporary(destination, true)

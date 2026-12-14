@@ -64,7 +64,9 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 
 1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.
 2. Select **View Plane** for the full plane. For a smaller region, enter X, Y, width and height in plane samples and select **View Region**.
-3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file.
+3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file in a private folder.
+
+Studio writes the source digest and native samples to a temporary file in that folder. Other users with access can read the data before verification, even if you cancel the export. Studio requests mode `0600` on Unix. It does not change the folder's access rules or remove inherited permissions on macOS or Windows.
 
 The export includes the entire selected region of one plane. Zoom, gain, pan and difference mode affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limits are 65,536 tiles and 8 GiB of cumulative decoder input per export, including read-ahead. For a late frame, select a smaller region if the repeated decodes exceed this limit.
 
@@ -72,7 +74,7 @@ The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stag
 
 Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
 
-On Unix, Studio creates the temporary and published stage file with owner-only permissions. Each stage job requires queue journal version 26. Earlier versions of Studio leave the entire newer journal untouched. Before you switch back, finish or cancel all stage jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
+Each stage job requires queue journal version 26. Earlier versions of Studio leave the entire newer journal untouched. Before you switch back, finish or cancel all stage jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
 ## Compare. Sample for sample.
 
