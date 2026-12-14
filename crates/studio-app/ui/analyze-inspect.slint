@@ -425,21 +425,20 @@ export component InspectInspectorPane inherits VerticalLayout {
             }
 
             // Contextual Summary: sample picker & byte links first for fast Tab reachability.
-            if Analysis.inspect-detail == 0: summary-scroll := ScrollContainer {
+            if Analysis.inspect-detail == 0: ScrollContainer {
                 vertical-stretch: 1;
                 min-height: 96px;
                 preferred-height: 96px;
                 horizontal-scrollbar-policy: always-off;
-                pad-top: 0px;
-                pad-left: 0px;
-                pad-right: 0px;
-                pad-bottom: 0px;
+                pad-top: 4px;
+                pad-left: 4px;
+                pad-right: Tokens.space-4;
+                pad-bottom: Tokens.space-4;
                 content-spacing: 0px;
 
                 summary-col := VerticalLayout {
-                    width: summary-scroll.visible-width;
                     height: self.preferred-height;
-                    padding: 3px;
+                    padding: 0px;
                     spacing: Tokens.space-2;
                     alignment: start;
 
