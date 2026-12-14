@@ -4,8 +4,7 @@
 // Shared Jobs popup and job list: encodes, stream reads, validations and
 // decoded exports running while the window is open.
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Bar, Caption, DrawerSheet, InlineNotice, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
+import { ActionButton, Bar, Caption, DrawerSheet, InlineNotice, Label, LinkButton, ScrollContainer, StatusBadge, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
@@ -346,15 +345,18 @@ export component JobsPanel inherits Rectangle {
                 tone: Tone.error;
             }
 
-            ScrollView {
+            jobs-scroll := ScrollContainer {
                 min-height: 0px;
                 vertical-stretch: 1;
-                content-width: self.visible-width;
-                content-height: jobs-body.preferred-height;
                 horizontal-scrollbar-policy: always-off;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
 
                 jobs-body := VerticalLayout {
-                    width: parent.visible-width;
+                    width: jobs-scroll.visible-width;
                     height: self.preferred-height;
                     spacing: Tokens.space-2;
                     padding-top: 4px;

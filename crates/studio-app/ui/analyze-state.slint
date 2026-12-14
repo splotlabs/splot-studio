@@ -4,10 +4,9 @@
 // Shared Analyze state, enums, row structs, and linked hex byte components.
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
-import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
-import { ActionButton, Caption, MicroText, PanelCard } from "controls.slint";
+import { ActionButton, Caption, MicroText, PanelCard, ScrollContainer } from "controls.slint";
 
 // What the shown document is doing; `empty` when none is open.
 // `attention`: a restored document whose file changed or is missing.
@@ -420,14 +419,18 @@ export component ByteWindowCard inherits PanelCard {
             border-width: 1px;
             border-color: Tokens.border-subtle;
 
-            byte-scroll := ScrollView {
+            byte-scroll := ScrollContainer {
                 x: 1px;
                 y: 1px;
                 width: parent.width - 2px;
                 height: byte-view.preferred-height + 4px;
+                horizontal: true;
                 vertical-scrollbar-policy: always-off;
-                content-width: max(self.visible-width, byte-view.preferred-width + 4px);
-                content-height: byte-view.preferred-height + 4px;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
 
                 HorizontalLayout {
                     padding: 2px;

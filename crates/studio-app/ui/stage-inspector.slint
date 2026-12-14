@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, NumericText, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, NumericText, ScrollContainer, SelectField, TextField } from "controls.slint";
 import { DecodeExport } from "export-setup.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
@@ -282,7 +281,7 @@ component OperationDetails inherits VerticalLayout {
     Caption { text: StageInspector.provenance; wrap: char-wrap; }
 }
 
-export component StageControls inherits ScrollView {
+export component StageControls inherits ScrollContainer {
     private property <bool> editing;
     private property <bool> explaining: StageInspector.explanation != "";
     changed explaining => { root.content-y = 0px; }
@@ -292,8 +291,11 @@ export component StageControls inherits ScrollView {
     callback copy(string);
     min-height: 120px;
     horizontal-scrollbar-policy: always-off;
-    content-width: self.visible-width;
-    content-height: body.preferred-height;
+    pad-top: 0px;
+    pad-left: 0px;
+    pad-right: 0px;
+    pad-bottom: 0px;
+    content-spacing: 0px;
 
     body := VerticalLayout {
         width: root.visible-width;

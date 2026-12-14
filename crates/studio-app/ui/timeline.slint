@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, SegmentedStepper, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -462,19 +461,22 @@ export component TimelinePane inherits VerticalLayout {
                     }
                 }
 
-                if TimelineUi.show-table && TimelineUi.bars.length > 0: ScrollView {
+                if TimelineUi.show-table && TimelineUi.bars.length > 0: timeline-table-scroll := ScrollContainer {
                     vertical-stretch: root.full-view ? 1 : 0;
                     min-height: 114px;
                     preferred-height: 114px;
                     max-height: root.full-view ? 10000px : 114px;
                     accessible-role: list;
                     accessible-label: "Exact timeline buckets";
-                    content-width: self.visible-width;
-                    content-height: table-rows.preferred-height;
                     horizontal-scrollbar-policy: always-off;
+                    pad-top: 0px;
+                    pad-left: 0px;
+                    pad-right: 0px;
+                    pad-bottom: 0px;
+                    content-spacing: 0px;
 
                     table-rows := VerticalLayout {
-                        width: parent.visible-width;
+                        width: timeline-table-scroll.visible-width;
                         height: self.preferred-height;
                         padding: Tokens.space-1;
                         spacing: 2px;

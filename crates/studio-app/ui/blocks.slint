@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { ActionButton, Caption, ScrollContainer } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct BlockTableRow {
@@ -82,12 +81,16 @@ export component BlockPane inherits VerticalLayout {
             }
         }
 
-        ScrollView {
+        block-scroll := ScrollContainer {
             vertical-stretch: 1;
-            content-width: self.visible-width;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
 
             VerticalLayout {
-                width: parent.content-width;
+                width: block-scroll.visible-width;
                 padding-bottom: Tokens.space-4;
                 spacing: 0px;
                 accessible-role: list;
