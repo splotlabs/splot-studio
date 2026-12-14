@@ -531,7 +531,7 @@ mod tests {
         let initial_freeze = motion.get_freeze();
         // A probe completing while frozen stores the OS state and defers applying
         // until `resume_after_update`; a subsequent probe request while frozen stays pending.
-        ctl.complete_os_motion_probe(&window, !initial_freeze);
+        ctl.complete_os_motion_probe(&window, Some(!initial_freeze));
         assert!(ctl.motion_probe_needs_apply.get());
         assert_eq!(motion.get_freeze(), initial_freeze);
         ctl.probe_os_reduce_motion();
@@ -554,7 +554,7 @@ mod tests {
         ctl.resume_after_update(String::new());
         assert!(!ctl.motion_probe_needs_apply.get());
         assert_eq!(motion.get_freeze(), !initial_freeze);
-        ctl.complete_os_motion_probe(&window, initial_freeze);
+        ctl.complete_os_motion_probe(&window, Some(initial_freeze));
         assert_eq!(motion.get_freeze(), initial_freeze);
         let crate::preview::Input::Resized { stage, .. } = super::super::geometry(&window) else {
             unreachable!("Expected preview geometry.")

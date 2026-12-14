@@ -337,15 +337,17 @@ impl Controller {
         });
     }
 
-    fn complete_os_motion_probe(self: &Rc<Self>, window: &AppWindow, os_reduce: bool) {
-        self.os_reduce_motion.set(os_reduce);
-        if self.updates.frozen() {
-            self.motion_probe_needs_apply.set(true);
-            return;
+    fn complete_os_motion_probe(self: &Rc<Self>, window: &AppWindow, os_reduce: Option<bool>) {
+        if let Some(os_reduce) = os_reduce {
+            self.os_reduce_motion.set(os_reduce);
+            if self.updates.frozen() {
+                self.motion_probe_needs_apply.set(true);
+                return;
+            }
+            self.motion_probe_needs_apply.set(false);
+            self.apply_reduce_motion(window);
         }
-        self.motion_probe_needs_apply.set(false);
-        self.apply_reduce_motion(window);
-        if self.motion_probe_pending.swap(false, Ordering::AcqRel) {
+        if !self.updates.frozen() && self.motion_probe_pending.swap(false, Ordering::AcqRel) {
             self.probe_os_reduce_motion();
         }
     }
@@ -369,7 +371,7 @@ impl Controller {
         let spawned = std::thread::Builder::new()
             .name("os-motion-probe".to_owned())
             .spawn(move || {
-                let os_reduce = crate::motion::detect_os_reduce_motion();
+                let os_reduce = crate::motion::query_os_reduce_motion();
                 let reset = Arc::clone(&in_flight);
                 if slint::invoke_from_event_loop(move || {
                     reset.store(false, Ordering::Release);
@@ -396,7 +398,7 @@ impl Controller {
             self.motion_probe_pending.store(true, Ordering::Release);
             return;
         }
-        let os_reduce = crate::motion::detect_os_reduce_motion();
+        let os_reduce = crate::motion::query_os_reduce_motion();
         if let Some(window) = self.window.upgrade() {
             self.complete_os_motion_probe(&window, os_reduce);
         }
@@ -1287,5 +1289,44 @@ mod tests {
                 FileDropOutcome::Ignore
             );
         }
+    }
+
+    #[test]
+    fn failed_os_motion_probe_preserves_cached_reduce_motion_reading() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use slint::{PhysicalSize, PlatformError};
+
+        struct Headless(Rc<MinimalSoftwareWindow>);
+
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let _ = slint::platform::set_platform(Box::new(Headless(surface)));
+        let window = crate::new_window().unwrap_or_else(|error| unreachable!("{error}"));
+        window.window().set_size(PhysicalSize::new(900, 680));
+        window
+            .show()
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let session = Session::new(
+            crate::state::AppState::default(),
+            Err("No engine for this test.".into()),
+            post(),
+            None,
+        );
+        let ctl = Controller::start(&window, session, Vec::new(), None);
+        let motion = window.global::<crate::Motion>();
+
+        ctl.complete_os_motion_probe(&window, Some(true));
+        assert!(ctl.os_reduce_motion.get());
+        assert!(motion.get_freeze());
+
+        ctl.complete_os_motion_probe(&window, None);
+        assert!(ctl.os_reduce_motion.get());
+        assert!(motion.get_freeze());
     }
 }
