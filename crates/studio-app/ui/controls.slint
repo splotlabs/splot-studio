@@ -1282,9 +1282,13 @@ export component TextField inherits Rectangle {
                     padding-left: Tokens.space-2;
                     padding-right: Tokens.space-2;
 
-                    viewport := Rectangle {
+                    // Non-interactive Flickable clips horizontal overflow while keeping
+                    // `is_visible_or_clipped_by_flickable()` true for Tab navigation inside ScrollViews.
+                    viewport := Flickable {
                         horizontal-stretch: 1;
-                        clip: true;
+                        interactive: false;
+                        content-width: self.width;
+                        content-height: self.height;
 
                         if root.text == "" && input.preedit-text == "": Text {
                             width: 100%;

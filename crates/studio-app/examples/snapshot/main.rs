@@ -787,10 +787,9 @@ fn populate_validation_setup(window: &studio_app::AppWindow, long: bool) {
 
 fn populate_investigation(window: &studio_app::AppWindow, cli_result: bool, long: bool) {
     let inv = window.global::<Investigation>();
-    inv.set_label("Investigation · 2".into());
     inv.set_notes("Checked output #1 chroma residual at block (64, 32).".into());
     inv.set_can_bookmark(true);
-    let bookmarks = vec![
+    let mut bookmarks = vec![
         BookmarkRow {
             title: "baseline-8bit.ivf · Output #1 · Block (0, 0) 16×16".into(),
             state: "Verified file".into(),
@@ -816,6 +815,16 @@ fn populate_investigation(window: &studio_app::AppWindow, cli_result: bool, long
             usable: !long,
         },
     ];
+    if long {
+        bookmarks.push(BookmarkRow {
+            title: "baseline-8bit.ivf · Output #3 · Sample (12, 8)".into(),
+            state: "Verified file".into(),
+            note: "Check the bottom edge of this block against the reference before you export the report.".into(),
+            workspace: "Analyze".into(),
+            usable: true,
+        });
+    }
+    inv.set_label(format!("Investigation · {}", bookmarks.len()).into());
     inv.set_bookmarks(std::rc::Rc::new(slint::VecModel::from(bookmarks)).into());
     if cli_result {
         inv.set_result_verdict("FAIL — 1 regression above threshold".into());
