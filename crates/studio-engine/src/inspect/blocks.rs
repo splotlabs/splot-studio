@@ -25,7 +25,7 @@ use studio_domain::blocks::{
 };
 use studio_domain::identity::DecodeLayers;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
-use studio_domain::stages::StageScope;
+use studio_domain::stages::{StageScope, StageTile, TileError};
 
 mod entropy;
 mod prediction;
@@ -36,6 +36,35 @@ mod stages;
 use super::Cancellation;
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 use crate::stream::{operating_point_selection, preview_decoder_settings};
+
+pub(crate) fn replay_tile(
+    input: impl Read,
+    partial: bool,
+    tile: &StageTile,
+    cancellation: Cancellation,
+) -> Result<BlockEvidence, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            AnalysisFailure::InvalidRequest,
+            "Select the current frame and native stage geometry.",
+        )
+    };
+    let query = tile.query().ok_or_else(invalid)?;
+    let mut evidence = replay(
+        input,
+        tile.capture.digest.bytes,
+        partial,
+        query,
+        cancellation,
+    )?;
+    evidence
+        .stages
+        .retain(|stage| stage.stage == tile.capture.stage);
+    if tile.samples(&evidence) == Err(TileError::Mismatch) {
+        return Err(invalid());
+    }
+    Ok(evidence)
+}
 
 pub(super) fn replay(
     input: impl Read,

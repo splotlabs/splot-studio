@@ -56,9 +56,25 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
-| **Stages, Coefficients & Entropy** | Up to 32×32 reconstruction stage diffs (`B − A` / `\|B − A\|`), quantized/dequantized transform tables, and bounded entropy symbol replays with CDF cutoffs |
+| **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
+
+### Export native stage samples
+
+1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.
+2. Select **View Plane** for the full plane. For a smaller region, enter X, Y, width and height in plane samples and select **View Region**.
+3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file in a private folder.
+
+Studio writes the source digest and native samples to a temporary file in that folder. Other users with access can read the data before verification, even if you cancel the export. Studio requests mode `0600` on Unix. It does not change the folder's access rules or remove inherited permissions on macOS or Windows.
+
+The export includes the entire selected region of one plane. Zoom, gain, pan and difference mode affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limits are 65,536 tiles and 8 GiB of cumulative decoder input per export, including read-ahead. For a late frame, select a smaller region if the repeated decodes exceed this limit.
+
+The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v1`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. No source path is included.
+
+Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
+
+Each stage job requires queue journal version 26. Earlier versions of Studio leave the entire newer journal untouched. Before you switch back, finish or cancel all stage jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
 ## Compare. Sample for sample.
 

@@ -3,6 +3,7 @@
 
 import { ComboBox, ScrollView } from "std-widgets.slint";
 import { ActionButton, Caption, TextField } from "controls.slint";
+import { DecodeExport } from "export-setup.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
@@ -19,6 +20,10 @@ export global StageInspector {
     in property <bool> stopping;
     in property <bool> has-evidence;
     in property <bool> browsing;
+    in property <bool> can-export-a;
+    in property <bool> can-export-b;
+    in property <bool> choosing-file;
+    callback export-stage(bool);
     in property <string> origin-x;
     in property <string> origin-y;
     in-out property <int> plane;
@@ -289,6 +294,28 @@ export component StageControls inherits ScrollView {
                     current-index <=> StageInspector.stage-b;
                     accessible-label: "Stage B";
                     selected => { StageInspector.choose(true, self.current-index); }
+                }
+            }
+            if StageInspector.browsing && !root.editing: Caption {
+                text: "Choose a private folder. Temporary files contain native samples.";
+            }
+            if StageInspector.browsing && !root.editing: HorizontalLayout {
+                spacing: Tokens.space-1;
+                ActionButton {
+                    compact: true;
+                    horizontal-stretch: 1;
+                    text: "Export A…";
+                    description: "Save native stage A samples for the entire selected region in a private folder. Display gain has no effect.";
+                    enabled: StageInspector.can-export-a && !DecodeExport.active && !StageInspector.choosing-file;
+                    clicked => { StageInspector.export-stage(false); }
+                }
+                ActionButton {
+                    compact: true;
+                    horizontal-stretch: 1;
+                    text: "Export B…";
+                    description: "Save native stage B samples for the entire selected region in a private folder. Difference and gain settings have no effect.";
+                    enabled: StageInspector.can-export-b && !DecodeExport.active && !StageInspector.choosing-file;
+                    clicked => { StageInspector.export-stage(true); }
                 }
             }
             HorizontalLayout {

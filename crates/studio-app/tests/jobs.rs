@@ -395,6 +395,7 @@ fn jobs_and_documents_survive_cancel_close_worker_death_and_restart() {
     let scratch = Scratch::new("lifecycle");
     validation_setup_keyboard(&rig);
     export::shared_worker_and_restore(&mut rig).unwrap_or_else(|error| unreachable!("{error}"));
+    export::stage_region(&mut rig).unwrap_or_else(|error| unreachable!("{error}"));
     batch_reports_in_jobs_and_analyze(&mut rig);
     partial_batch_reports_can_export_without_attaching(&mut rig);
     concurrent_encode_and_inspection(&mut rig, &scratch);

@@ -23,3 +23,23 @@ pub(super) fn find_accessible_item(
     }
     None
 }
+
+// Standard buttons delegate focus to an inner item. Their accessible
+// names belong to the button, not necessarily to that item.
+pub(super) fn contains_focus(item: &ItemRc, focus: &ItemRc, label: Option<&str>) -> bool {
+    let label = label.filter(|label| {
+        item.accessible_string_property(AccessibleStringProperty::Label)
+            .is_none_or(|text| text != *label)
+    });
+    if item == focus {
+        return label.is_none();
+    }
+    let mut child = item.first_child();
+    while let Some(next) = child {
+        if contains_focus(&next, focus, label) {
+            return true;
+        }
+        child = next.next_sibling();
+    }
+    false
+}

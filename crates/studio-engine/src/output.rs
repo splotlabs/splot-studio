@@ -28,6 +28,9 @@ use crate::job::Stop;
 
 /// Synchronous worker services for the decoded export job.
 pub(crate) trait ExportControl {
+    /// The same cancellation flag for callbacks retained by the decoder.
+    fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool>;
+
     /// Whether the worker accepted a cancellation.
     fn cancelled(&self) -> bool;
 
@@ -222,7 +225,7 @@ pub(crate) fn prepare_new(destination: &Path) -> Result<NamedTempFile, Stop> {
     temporary(destination, false)
 }
 
-/// Starts a no-clobber transaction with owner-only permissions on Unix.
+/// Requests mode 0600 on Unix. The destination can also supply inherited access rules.
 pub(crate) fn prepare_private(destination: &Path) -> Result<NamedTempFile, Stop> {
     check_absent(destination)?;
     temporary(destination, true)
