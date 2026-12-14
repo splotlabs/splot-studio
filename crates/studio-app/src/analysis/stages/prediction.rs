@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Keep one prediction observation tied to the current native sample.
+
+use studio_domain::blocks::{BlockCoverage, BlockEvidence};
+use studio_domain::preview::SampleRect;
+use studio_domain::protocol::Command;
+use studio_domain::stages::{DecodeStage, StageRegion, StageTile, TileError};
+
+use super::{Analysis, Asked, Document, Effect, Stages};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Explanation {
+    Loading,
+    Ready(Box<BlockEvidence>),
+    Failed(String),
+}
+
+impl Stages {
+    fn prediction_tile(&self) -> Option<(StageTile, i32)> {
+        let browser = self.browser.as_ref()?;
+        let (x, y) = self.sample?;
+        let stage = DecodeStage::Prediction;
+        let expected = browser.at(stage, (x, y))?.sample(x, y)?;
+        Some((
+            StageTile {
+                capture: StageRegion {
+                    stage,
+                    region: SampleRect {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                    include_grain: false,
+                    ..browser.scope.clone()
+                },
+                index: 0,
+                explain: true,
+            },
+            expected,
+        ))
+    }
+
+    pub(super) fn accept_prediction(&mut self, evidence: Box<BlockEvidence>, stopped: bool) {
+        if self.explanation != Some(Explanation::Loading) {
+            return;
+        }
+        let Some((tile, expected)) = self.prediction_tile() else {
+            self.explanation = None;
+            return;
+        };
+        let result = if stopped {
+            Err(TileError::Incomplete(BlockCoverage::Cancelled))
+        } else {
+            tile.samples(&evidence).and_then(|stage| {
+                (stage.samples == [expected])
+                    .then_some(())
+                    .ok_or(TileError::Mismatch)
+            })
+        };
+        self.explanation = Some(match result {
+            Ok(()) => Explanation::Ready(evidence),
+            Err(error) => Explanation::Failed(match error {
+                TileError::Incomplete(BlockCoverage::Unavailable) => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.".into(),
+                TileError::Incomplete(BlockCoverage::Truncated) => "The prediction exceeded the capture budget.".into(),
+                TileError::Incomplete(BlockCoverage::Cancelled) => "Prediction inspection stopped.".into(),
+                _ => format!("Prediction unavailable. {error}"),
+            }),
+        });
+    }
+}
+
+impl Document {
+    pub(crate) fn can_explain(&self) -> bool {
+        let stages = &self.stages;
+        !stages.busy()
+            && stages.failure.is_none()
+            && !self.source_changed()
+            && self.block_query_ready()
+            && stages.selected().contains(&DecodeStage::Prediction)
+            && stages.browser.as_ref().is_some_and(|browser| {
+                let s = &browser.scope;
+                self.id() == s.document
+                    && !s.codec_revision.is_empty()
+                    && self.coded_offset() == Some(s.frame.coded_offset)
+                    && self.layer_decode_selection() == s.selection
+                    && self.summary().and_then(|d| d.digest.as_deref()) == Some(&s.digest)
+                    && stages
+                        .sample
+                        .is_some_and(|p| browser.at(DecodeStage::Prediction, p).is_some())
+            })
+    }
+}
+
+impl Analysis {
+    pub(super) fn explain(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.stages.busy() || doc.stages.explanation.take().is_some() || !doc.can_explain() {
+            return;
+        }
+        let Some((tile, _)) = doc.stages.prediction_tile() else {
+            return;
+        };
+        let Some(query) = tile.query() else { return };
+        let document = doc.id();
+        let request = self.send(document, Asked::Blocks(query), out, |_| {
+            Command::AnalysisStageTile {
+                tile: Box::new(tile),
+            }
+        });
+        let stages = &mut self.documents[at].stages;
+        stages.explanation = Some(Explanation::Loading);
+        stages.pending = Some(request);
+    }
+}

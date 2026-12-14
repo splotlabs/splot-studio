@@ -8,6 +8,8 @@ use std::{error::Error, fmt::Write, fs};
 
 #[path = "tiles/export.rs"]
 mod export;
+#[path = "tiles/prediction.rs"]
+mod prediction;
 
 use sha2::{Digest, Sha256};
 use splot_core::stream_reader::TemporalUnitReader;
@@ -19,7 +21,6 @@ use splot_decode::{
     DataProps, Decoder, DecoderSettings, FrameDelay, PictureFrame, PlaneId, PlaneRect, SendStatus,
     ThreadCount,
 };
-use splot_recon::DecodedFrameHashInput;
 use studio_domain::stages::{StageRegion, StageStream, StageTile, TileError};
 
 use super::{
@@ -98,8 +99,8 @@ fn decode(mut decoder: Decoder, bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>>
 
 fn append(picture: &splot_decode::Picture, output: &mut Vec<u8>) -> TestResult {
     match picture.decoded_frame().ok_or("Missing reconstruction")? {
-        PictureFrame::Eight(frame) => DecodedFrameHashInput::new(frame).write_to(output)?,
-        PictureFrame::Ten(frame) => DecodedFrameHashInput::new(frame).write_to(output)?,
+        PictureFrame::Eight(frame) => frame.write_raw(output)?,
+        PictureFrame::Ten(frame) => frame.write_raw(output)?,
     }
     Ok(())
 }
@@ -325,6 +326,7 @@ fn c09_stage_tiles_match_full_plane_observations_and_preserve_decoded_output() -
 fn command(capture: &StageRegion, index: u64) -> Command {
     Command::AnalysisStageTile {
         tile: Box::new(StageTile {
+            explain: false,
             capture: capture.clone(),
             index,
         }),
@@ -369,7 +371,11 @@ fn incomplete_duplicate_overlapping_and_stale_tiles_cannot_finish_a_region() -> 
     assert_eq!(stream.accept(7, 1, &overlap), Err(TileError::Mismatch));
     assert!(!stream.is_complete());
 
-    let first = StageTile { capture, index: 0 };
+    let first = StageTile {
+        capture,
+        index: 0,
+        explain: false,
+    };
     let mut partial = evidence.clone();
     partial.stages[0].region = Some(rect(0, 0, 32, 31));
     partial.stages[0].samples.truncate(32 * 31);
@@ -558,7 +564,12 @@ fn absent_grain_has_no_samples_and_never_completes_the_stream() -> TestResult {
     evidence.stages[0].region = capture.tile(0);
     evidence.stages[0].samples = vec![100; 1024];
     assert_eq!(
-        StageTile { capture, index: 0 }.samples(&evidence),
+        StageTile {
+            capture,
+            index: 0,
+            explain: false
+        }
+        .samples(&evidence),
         Err(TileError::Mismatch)
     );
     assert!(!stream.is_complete());

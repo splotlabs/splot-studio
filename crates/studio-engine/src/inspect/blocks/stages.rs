@@ -28,7 +28,7 @@ pub(super) const fn plane(plane: SamplePlane) -> PlaneId {
     }
 }
 
-fn wire(rect: PlaneRect) -> Result<SampleRect, Refusal> {
+pub(super) fn wire(rect: PlaneRect) -> Result<SampleRect, Refusal> {
     let r = super::wire_rect(rect)?;
     Ok(SampleRect {
         x: r.x,

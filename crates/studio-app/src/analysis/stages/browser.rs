@@ -171,6 +171,7 @@ impl Browser {
 
     fn tile(&self, key: Key) -> StageTile {
         StageTile {
+            explain: false,
             capture: StageRegion {
                 stage: key.stage,
                 ..self.scope.clone()
@@ -367,6 +368,7 @@ impl Analysis {
         });
         let stages = &mut self.documents[at].stages;
         stages.pending = Some(id);
+        stages.explanation = None;
         stages.failure = None;
         stages.zoom = 0;
         stages.pan = (0, 0);

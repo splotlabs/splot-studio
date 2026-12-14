@@ -10,13 +10,14 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use self::{coefficients::*, entropy::*, prediction::*};
+pub use self::{coefficients::*, entropy::*, operands::*, prediction::*};
 use crate::identity::DecodeLayers;
 use crate::layers::LayerDecodeSelection;
 use crate::preview::SamplePlane;
 
 mod coefficients;
 mod entropy;
+mod operands;
 mod prediction;
 
 /// Most records in one result. The result fits one control message.
@@ -40,6 +41,9 @@ pub enum BlockEvidenceKind {
     Coefficients,
     /// Exact samples for one requested plane and region.
     Stages(crate::stages::StageScope),
+    /// Prediction operation and actual reference reads for one native sample.
+    /// Only a stage tile can request these reads from the worker.
+    Prediction(crate::stages::StageScope),
     /// Entropy operations in one exact block or transform.
     Entropy {
         /// Exact owner of the operations.
@@ -120,6 +124,15 @@ impl BlockQuery {
         }
         (1..=MAX_BLOCK_RECORDS).contains(&self.max_events)
             && match self.kind {
+                BlockEvidenceKind::Prediction(scope) => {
+                    scope.is_valid()
+                        && !scope.include_grain
+                        && scope.region.width == 1
+                        && scope.region.height == 1
+                        && self.region.is_none()
+                        && self.max_events == 1
+                        && (1..=MAX_PREDICTION_BYTES).contains(&self.max_bytes)
+                }
                 BlockEvidenceKind::Stages(scope) => {
                     scope.is_valid()
                         && self.region.is_none()
@@ -291,6 +304,9 @@ pub struct BlockEvidence {
     /// Stage metadata and binary samples.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<crate::stages::StageSamples>,
+    /// Operands for the single returned prediction sample, only on complete capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prediction: Option<Box<PredictionEvidence>>,
     /// Entropy observations present only for a scoped entropy query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entropy: Option<EntropyEvidence>,
@@ -303,8 +319,16 @@ impl BlockEvidence {
         if !self.query.is_valid() || self.stages.len() > DecodeStage::ALL.len() {
             return None;
         }
-        let BlockEvidenceKind::Stages(scope) = self.query.kind else {
-            return self.stages.is_empty().then(Vec::new);
+        let scope = match self.query.kind {
+            BlockEvidenceKind::Prediction(scope) => {
+                if !self.valid_prediction(scope) {
+                    return None;
+                }
+                scope
+            }
+            _ if self.prediction.is_some() => return None,
+            BlockEvidenceKind::Stages(scope) => scope,
+            _ => return self.stages.is_empty().then(Vec::new),
         };
         if !self.records.is_empty() || (self.frame.is_none() && !self.stages.is_empty()) {
             return None;
@@ -531,6 +555,7 @@ mod tests {
             stages: Vec::new(),
             records: vec![record; MAX_BLOCK_RECORDS as usize],
             coefficients: None,
+            prediction: None,
             entropy: None,
         };
         assert!(evidence.matches(query));
@@ -623,6 +648,7 @@ mod tests {
                     },
                 },
             }],
+            prediction: None,
             entropy: None,
             coefficients: Some(Box::new(BlockCoefficients {
                 id,

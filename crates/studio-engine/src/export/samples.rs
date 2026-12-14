@@ -6,7 +6,7 @@
 use serde::Serialize;
 use splot_core::headers::metadata::MetadataPayload;
 use splot_decode::{Picture, PictureFrame};
-use splot_recon::{BitDepth, DecodedFrame, DecodedFrameHashInput, PixelFormat, ReconSample};
+use splot_recon::{BitDepth, DecodedFrame, PixelFormat, ReconSample};
 use studio_domain::compare::{RawReferenceLayout, ReferenceEndianness, ReferencePlane};
 use studio_domain::export::{ExportLayer, ExportSampleFormat};
 use studio_domain::job::{ChromaLayout, FailureCode, Rational};
@@ -52,8 +52,7 @@ impl Layout {
                 });
             }
         }
-        let frame_bytes = DecodedFrameHashInput::new(frame)
-            .byte_len()
+        let frame_bytes = splot_recon::visible_byte_len(frame.info())
             .map_err(|e| unsupported(format!("Cannot describe the native sample layout. {e}")))?;
         Ok(Self {
             width: dimension(y.width())?,
