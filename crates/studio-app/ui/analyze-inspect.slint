@@ -18,6 +18,7 @@ import {
     NumericText,
     PanelCard,
     SectionTitle,
+    Segmented,
     SegmentedStepper,
     SelectField,
     TextField,
@@ -119,9 +120,10 @@ export component ViewerPane inherits PanelCard {
                         max-width: self.min-width;
                     }
 
-                    InspectorTabs {
+                    Segmented {
+                        compact: true;
                         horizontal-stretch: 0;
-                        min-width: root.very-narrow-toolbar ? 88px : 96px;
+                        min-width: root.very-narrow-toolbar ? 92px : 104px;
                         options: ["Select", "Pan"];
                         label: "Viewer tool";
                         selected: Playback.tool;
@@ -951,11 +953,19 @@ export component NavigationDock inherits PanelCard {
                         next => { TimelineUi.pan(1); }
                     }
 
-                    NumericText {
+                    if TimelineUi.range-label != "": NumericText {
                         horizontal-stretch: 1;
-                        text: TimelineUi.range-label != "" ? TimelineUi.range-label : TimelineUi.status;
+                        text: TimelineUi.range-label;
                         color: Tokens.text-secondary;
                         font-size: Tokens.type-micro * 1rem;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+
+                    if TimelineUi.range-label == "": MicroText {
+                        horizontal-stretch: 1;
+                        text: TimelineUi.status;
+                        vertical-alignment: center;
                         wrap: no-wrap;
                         overflow: elide;
                     }

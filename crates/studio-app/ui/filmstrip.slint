@@ -4,7 +4,7 @@
 // Real decoded AV2 frame thumbnail filmstrip for the Analyze navigation dock.
 // Rust owns bounded scheduling, decoding, and caching. Nothing here decodes.
 
-import { ActionButton, Caption, MicroText, NumericText, SegmentedStepper } from "controls.slint";
+import { ActionButton, Caption, MicroText, SegmentedStepper } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -76,10 +76,10 @@ export component FilmstripBar inherits VerticalLayout {
             }
         }
 
-        NumericText {
+        Caption {
             horizontal-stretch: 1;
             text: FilmstripUi.status;
-            color: Tokens.text-secondary;
+            vertical-alignment: center;
             wrap: no-wrap;
             overflow: elide;
             accessible-live-region: polite;

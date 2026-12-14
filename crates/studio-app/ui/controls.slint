@@ -163,6 +163,7 @@ export component LinkButton inherits KeyboardFocus {
 
     min-height: root.compact ? 18px : Tokens.compact-control-height;
     horizontal-stretch: 0;
+    focus-on-tab-navigation: root.enabled;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.description;
@@ -455,10 +456,11 @@ export component Segmented inherits PressFocus {
     in property <[string]> options;
     in property <int> selected;
     in property <string> label;
+    in property <bool> compact: false;
     callback chosen(int);
 
     property <int> count: root.options.length;
-    min-height: Tokens.control-height + 4px;
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height + 4px;
     accessible-role: radio-group;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -742,10 +744,12 @@ export component InspectorTabs inherits KeyboardFocus {
 
     property <int> count: root.options.length;
     min-height: 32px;
+    focus-on-tab-navigation: root.enabled;
     accessible-role: tab-list;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
     key-pressed(event) => {
-        if root.count == 0 {
+        if !root.enabled || root.count == 0 {
             return reject;
         }
         if event.text == Key.RightArrow {
@@ -789,21 +793,24 @@ export component InspectorTabs inherits KeyboardFocus {
             min-width: label.preferred-width + Tokens.space-1;
             height: 30px;
             border-radius: Tokens.radius-small;
-            background: self.on ? Tokens.accent-subtle : touch.has-hover ? Tokens.row-hover : transparent;
+            background: self.on && root.enabled ? Tokens.accent-subtle : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
             accessible-role: tab;
             accessible-label: option;
             accessible-item-selectable: true;
             accessible-item-selected: self.on;
+            accessible-enabled: root.enabled;
             accessible-item-index: i;
             accessible-item-count: root.count;
             accessible-action-default => {
-                root.chosen(i);
+                if root.enabled {
+                    root.chosen(i);
+                }
             }
             animate background { duration: Tokens.motion-short; }
 
             label := Text {
                 text: option;
-                color: parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
+                color: !root.enabled ? Tokens.text-disabled : parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
                 font-size: Tokens.type-micro * 1rem;
                 font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
                 horizontal-alignment: center;
@@ -818,11 +825,12 @@ export component InspectorTabs inherits KeyboardFocus {
                 width: max(12px, parent.width - Tokens.space-2);
                 x: (parent.width - self.width) / 2;
                 border-radius: 1px;
-                background: Tokens.accent;
+                background: root.enabled ? Tokens.accent : Tokens.text-disabled;
             }
 
             touch := TouchArea {
-                mouse-cursor: pointer;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
                 clicked => {
                     root.focus();
                     root.chosen(i);
@@ -1039,15 +1047,6 @@ export component IconButton inherits KeyboardFocus {
         reject
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: root.grouped ? 0px : -3px;
-        y: root.grouped ? 0px : -3px;
-        width: root.grouped ? root.width : root.width + 6px;
-        height: root.grouped ? root.height : root.height + 6px;
-        radius: root.grouped ? Tokens.radius-small - 1px : Tokens.radius-medium;
-    }
-
     Rectangle {
         border-radius: root.grouped ? Tokens.radius-small - 1px : Tokens.radius-medium;
         background: root.active && root.enabled ? Tokens.accent-subtle
@@ -1083,6 +1082,16 @@ export component IconButton inherits KeyboardFocus {
             stroke-line-join: round;
             accessible-role: none;
         }
+    }
+
+    // Paint FocusRing after the button surface so inset grouped rings stay visible over active fills.
+    FocusRing {
+        shown: root.ring;
+        x: root.grouped ? 0px : -3px;
+        y: root.grouped ? 0px : -3px;
+        width: root.grouped ? root.width : root.width + 6px;
+        height: root.grouped ? root.height : root.height + 6px;
+        radius: root.grouped ? Tokens.radius-small - 1px : Tokens.radius-medium;
     }
 
     touch := TouchArea {

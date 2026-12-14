@@ -7,7 +7,7 @@
 // owns every picture, value and string. Nothing here decodes, aligns or
 // subtracts. Nothing here animates.
 
-import { ActionButton, Caption, CheckField, ControlGroup, Icons, InspectorTabs, NumericText, SectionTitle, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, CheckField, ControlGroup, Icons, NumericText, SectionTitle, Segmented, SelectField, TextField } from "controls.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Semantic } from "semantic.slint";
@@ -636,15 +636,6 @@ component SideToggleSegment inherits KeyboardFocus {
         reject
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
-        radius: Tokens.radius-small - 1px;
-    }
-
     Rectangle {
         border-radius: Tokens.radius-small - 1px;
         background: root.checked ? Tokens.accent-subtle
@@ -662,6 +653,15 @@ component SideToggleSegment inherits KeyboardFocus {
             vertical-alignment: center;
             accessible-role: none;
         }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        radius: Tokens.radius-small - 1px;
     }
 
     touch := TouchArea {
@@ -741,15 +741,18 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            InspectorTabs {
+            Segmented {
+                compact: true;
                 horizontal-stretch: 0;
-                min-width: 96px;
+                min-width: 104px;
                 options: ["Select", "Pan"];
                 label: "Viewer tool";
                 enabled: ComparePictures.shared;
                 selected: ComparePictures.tool;
                 chosen(index) => {
-                    ComparePictures.choose-tool(index);
+                    if ComparePictures.shared {
+                        ComparePictures.choose-tool(index);
+                    }
                 }
             }
 
