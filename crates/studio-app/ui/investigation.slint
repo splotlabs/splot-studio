@@ -6,7 +6,7 @@
 // The window shows the panel in a popup over the shown workspace.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, InlineNotice, Label, MultilineTextField, SectionTitle, TextField, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, DrawerSheet, InlineNotice, Label, MultilineTextField, SectionTitle, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -90,14 +90,9 @@ export global Investigation {
 }
 
 component ReportPreview inherits VerticalLayout {
-    padding: Tokens.space-4;
+    in property <length> available-height: 540px;
+    vertical-stretch: 1;
     spacing: Tokens.space-3;
-    Text {
-        text: "Report preview";
-        color: Tokens.text;
-        font-size: Tokens.type-title * 1rem;
-        font-weight: Tokens.weight-semibold;
-    }
 
     Caption {
         text: "Check file names, hashes, notes and evidence before you share this report. Studio omits media paths. Only HTML includes links for Studio.";
@@ -139,7 +134,7 @@ component ReportPreview inherits VerticalLayout {
             accessible-label: "Rendered RGB8 crop";
         }
         MultilineTextField {
-            height: min(164px, max(96px, root.height * 0.26));
+            height: min(164px, max(96px, root.available-height * 0.26));
             label: "Crop details";
             text: Investigation.crop-caption;
             read-only: true;
@@ -269,18 +264,12 @@ export component InvestigationPanel inherits Rectangle {
         }
     }
 
-    background: Tokens.raised;
-    border-color: Tokens.border-strong;
-    border-width: 1px;
-    border-radius: Tokens.radius-large;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Tokens.shadow-overlay;
-    drop-shadow-offset-y: 8px;
-    accessible-role: groupbox;
-    accessible-label: "Investigation";
+    background: transparent;
 
     // Escape from any control closes the panel. Never a Tab stop.
     panel-focus := FocusScope {
+        width: 100%;
+        height: 100%;
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
@@ -295,21 +284,31 @@ export component InvestigationPanel inherits Rectangle {
             reject
         }
 
-        if root.previewing: ReportPreview { }
-
-        VerticalLayout {
-            visible: !root.previewing;
-            padding: Tokens.space-4;
-            spacing: Tokens.space-3;
-
-            Text {
-                text: "Investigation";
-                color: Tokens.text;
-                font-size: Tokens.type-title * 1rem;
-                font-weight: Tokens.weight-semibold;
+        drawer := DrawerSheet {
+            width: 100%;
+            height: 100%;
+            title: root.previewing ? "Report preview" : "Investigation";
+            badge-text: !root.previewing && Investigation.bookmarks.length > 0
+                ? (Investigation.bookmarks.length == 1 ? "1 bookmark" : Investigation.bookmarks.length + " bookmarks")
+                : "";
+            dismissed => {
+                if root.previewing {
+                    Investigation.preview-report(false);
+                } else {
+                    root.close();
+                }
             }
 
-            viewport := ScrollView {
+            if root.previewing: ReportPreview {
+                available-height: root.height;
+            }
+
+            VerticalLayout {
+                visible: !root.previewing;
+                vertical-stretch: 1;
+                spacing: Tokens.space-3;
+
+                viewport := ScrollView {
                 scrolled => {
                     root.pin-top-on-open = false;
                 }
@@ -679,7 +678,7 @@ export component InvestigationPanel inherits Rectangle {
                                 description: "Remove bookmark " + (i + 1) + " and its note";
                                 clicked => {
                                     Investigation.remove(i);
-                                    close-button.focus();
+                                    drawer.focus-close(false);
                                 }
                             }
                         }
@@ -716,6 +715,10 @@ export component InvestigationPanel inherits Rectangle {
                     }
                 }
 
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
                 report-button := ActionButton {
                     compact: root.width < 440px;
                     text: "Report…";
@@ -726,19 +729,7 @@ export component InvestigationPanel inherits Rectangle {
                         Investigation.preview-report(true);
                     }
                 }
-
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-
-                close-button := ActionButton {
-                    compact: root.width < 440px;
-                    text: "Close";
-                    description: "Close the investigation panel";
-                    clicked => {
-                        root.close();
-                    }
-                }
+            }
             }
         }
     }

@@ -386,6 +386,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
     investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
     investigation_offline_evidence_compact_bounds(&platform, &window);
+    ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
     disabled_convert_cannot_invoke(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
@@ -2207,8 +2208,8 @@ fn jobs_panel_rescues_focus_when_focused_action_disappears(
             unreachable!("rescued focus on Jobs Close must keep keyboard FocusRing visible")
         });
     assert!(
-        close_ring.1 > 120,
-        "rescued FocusRing must be inside the Jobs popup on Close, got {close_ring:?}"
+        close_ring.1 >= 52 && close_ring.3 <= 160 && close_ring.0 >= 800,
+        "rescued FocusRing must sit inside the right-anchored Jobs drawer header below the chrome bar, got {close_ring:?}"
     );
     // Return activates Close cleanly without triggering stale Cancel or newly added Remove.
     press(window, Key::Return);
@@ -2870,4 +2871,188 @@ fn investigation_offline_evidence_compact_bounds(
     press(window, Key::Escape);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     let _ = pixels(platform, window);
+}
+
+fn press_with_ctrl(window: &AppWindow, key: &str) {
+    let ctrl: SharedString = Key::Control.into();
+    let text: SharedString = key.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+}
+
+fn ds2_shell_shortcuts_appearance_drawers_and_file_drag(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    window.set_workspace(WorkspaceView::Encode);
+    window.set_workspace_index(0);
+    window.set_can_add(true);
+    window.set_advanced_open(false);
+
+    // Ensure keyboard focus sits inside the window so window-level FocusScope receives Ctrl shortcuts.
+    press(window, Key::Tab);
+
+    // Cmd/Ctrl+1/2/3 workspace shortcuts.
+    let chosen_ws = Rc::new(RefCell::new(Vec::new()));
+    window.on_workspace_chosen({
+        let chosen_ws = chosen_ws.clone();
+        move |i| chosen_ws.borrow_mut().push(i)
+    });
+    press_with_ctrl(window, "2");
+    press_with_ctrl(window, "3");
+    press_with_ctrl(window, "1");
+    assert_eq!(
+        &*chosen_ws.borrow(),
+        &[1, 2, 0],
+        "Ctrl+1/2/3 must request Analyze (1), Compare (2), and Encode (0) workspaces"
+    );
+
+    // Cmd/Ctrl+O open shortcut.
+    let open_hits = Rc::new(Cell::new(0_usize));
+    window.on_open_requested({
+        let open_hits = open_hits.clone();
+        move || open_hits.set(open_hits.get() + 1)
+    });
+    press_with_ctrl(window, "o");
+    assert_eq!(
+        open_hits.get(),
+        1,
+        "Ctrl+O must fire open_requested when can_add is true"
+    );
+
+    // Shortcuts must be blocked while a modal confirmation sheet is open.
+    chosen_ws.borrow_mut().clear();
+    window.invoke_show_sheet();
+    press_with_ctrl(window, "2");
+    press_with_ctrl(window, "o");
+    assert!(
+        chosen_ws.borrow().is_empty() && open_hits.get() == 1,
+        "Ctrl+1/2/3 and Ctrl+O must be blocked while modal_open is true"
+    );
+    window.invoke_close_sheet();
+
+    // Cmd/Ctrl+F focuses Encode Advanced search field when advanced_open is true.
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    window.on_advanced_search({
+        let queries = queries.clone();
+        move |q| queries.borrow_mut().push(q.to_string())
+    });
+    window.set_advanced_open(true);
+    let _ = pixels(platform, window);
+    press(window, Key::Tab);
+    press_with_ctrl(window, "f");
+    press(window, "q");
+    assert!(
+        queries.borrow().iter().any(|q| q.contains('q')),
+        "Ctrl+F in Encode Advanced must focus the search field so typing edits the query"
+    );
+    window.set_advanced_open(false);
+    ds2_appearance_file_drag_and_about_scrim(platform, window, &chosen_ws);
+}
+
+fn ds2_appearance_file_drag_and_about_scrim(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    chosen_ws: &Rc<RefCell<Vec<i32>>>,
+) {
+    // Appearance mode cycling (System -> Light -> Dark -> System) updates the real
+    // workspace background surface pixels (far from the top-right appearance icon).
+    window.invoke_set_appearance(1);
+    assert_eq!(window.get_appearance_mode(), 1);
+    let light_frame = animate(platform, window);
+    let bg_idx = 240 * SIZE.0 as usize + 24;
+    assert_eq!(
+        light_frame[bg_idx],
+        Rgb8Pixel::new(0xF4, 0xF5, 0xF8),
+        "Light appearance must paint Tokens.background (#F4F5F8) on the workspace canvas"
+    );
+    window.invoke_cycle_appearance();
+    assert_eq!(window.get_appearance_mode(), 2);
+    let dark_frame = animate(platform, window);
+    assert_eq!(
+        dark_frame[bg_idx],
+        Rgb8Pixel::new(0x0D, 0x0E, 0x13),
+        "Dark appearance must paint Tokens.background (#0D0E13) on the workspace canvas"
+    );
+    window.invoke_cycle_appearance();
+    assert_eq!(window.get_appearance_mode(), 0);
+    // Returning to System on an OS-dark desktop must resolve Tokens.dark via
+    // Appearance.system_dark and follow live OS theme changes.
+    window
+        .global::<studio_app::Appearance>()
+        .set_system_dark(true);
+    let system_dark_frame = animate(platform, window);
+    assert_eq!(
+        system_dark_frame[bg_idx],
+        Rgb8Pixel::new(0x0D, 0x0E, 0x13),
+        "System appearance on an OS-dark desktop must paint dark Tokens.background (#0D0E13)"
+    );
+    window
+        .global::<studio_app::Appearance>()
+        .set_system_dark(false);
+    let system_light_frame = animate(platform, window);
+    assert_eq!(
+        system_light_frame[bg_idx],
+        Rgb8Pixel::new(0xF4, 0xF5, 0xF8),
+        "System appearance must track live OS light-mode switches (#F4F5F8)"
+    );
+    window.invoke_set_appearance(1);
+
+    // Live tokenized file-drag drop target state on empty Encode workspace.
+    let empty_idle = animate(platform, window);
+    window.set_file_drag_active(true);
+    let empty_drag = animate(platform, window);
+    assert!(
+        empty_idle != empty_drag,
+        "file_drag_active must visually highlight the Encode empty drop-target card"
+    );
+    window.set_file_drag_active(false);
+
+    // About modal uses ModalScrim, sets overlay_open to block background shortcuts,
+    // and dismisses cleanly on outside scrim click.
+    chosen_ws.borrow_mut().clear();
+    let before_about = animate(platform, window);
+    window.invoke_show_about();
+    assert!(
+        window.get_overlay_open(),
+        "About modal must set overlay_open so background shortcuts and drops are blocked"
+    );
+    press_with_ctrl(window, "2");
+    assert!(
+        chosen_ws.borrow().is_empty(),
+        "Ctrl+2 must be blocked while About modal scrim is open"
+    );
+    let about_open = animate(platform, window);
+    assert!(before_about != about_open, "About modal must render");
+    click_at(window, 16.0, 340.0);
+    assert!(
+        !window.get_overlay_open(),
+        "dismissing About via scrim click must clear overlay_open"
+    );
+    let after_scrim_click = animate(platform, window);
+    assert!(
+        after_scrim_click == before_about,
+        "clicking outside About card on ModalScrim must dismiss About cleanly"
+    );
+
+    // Replacing About with Updates must clear the stale About flag so Escape clears overlay_open.
+    window.invoke_show_about();
+    window.invoke_show_updates();
+    assert!(window.get_overlay_open());
+    press(window, Key::Escape);
+    assert!(
+        !window.get_overlay_open(),
+        "dismissing Updates after sibling replacement from About must clear overlay_open"
+    );
 }

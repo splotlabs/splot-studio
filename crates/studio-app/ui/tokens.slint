@@ -19,8 +19,15 @@ export global Motion {
     in-out property <bool> freeze: false;
 }
 
+// Tracks live OS dark appearance so switching Light -> System resolves back to
+// Dark on OS-dark desktops and reacts to runtime OS theme changes.
+export global Appearance {
+    in-out property <bool> system-dark: false;
+}
+
 export global Tokens {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark
+        || (Palette.color-scheme == ColorScheme.unknown && Appearance.system-dark);
 
     // Layered neutral surfaces (Apple Pro / Zed / Linear restraint).
     out property <color> background: dark ? #0d0e13 : #f4f5f8;

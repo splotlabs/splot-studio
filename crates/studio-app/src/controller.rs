@@ -25,6 +25,10 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use slint::winit_030::{
+    EventResult, WinitWindowAccessor,
+    winit::{event::WindowEvent as WinitWindowEvent, window::Theme as WinitTheme},
+};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use studio_domain::preview::{GrainPolicy, PictureBox, PictureSurface};
 use studio_domain::protocol::BuildIdentity;
@@ -39,7 +43,7 @@ use crate::render::{
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
-use crate::ui::{AppWindow, JobAction};
+use crate::ui::{AppWindow, Appearance, JobAction, WorkspaceView};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
 
@@ -243,6 +247,7 @@ impl Controller {
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
+        ctl.wire_file_drop(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -292,6 +297,60 @@ impl Controller {
         }
         let outcome = self.session.borrow_mut().dispatch(intent, Instant::now());
         self.handle(outcome);
+    }
+
+    fn wire_file_drop(self: &Rc<Self>, window: &AppWindow) {
+        // Seed live OS dark-mode tracking for System appearance (`ColorScheme::Unknown`)
+        // before the first paint; ignored cleanly on headless non-winit test windows.
+        let _ = window.window().with_winit_window(|win| {
+            if let Some(theme) = win.theme() {
+                window
+                    .global::<Appearance>()
+                    .set_system_dark(theme == WinitTheme::Dark);
+            }
+        });
+        let weak_ctl = Rc::downgrade(self);
+        let weak_win = window.as_weak();
+        // Headless test platforms are not backed by winit; this callback is a
+        // no-op there while live desktop windows receive native OS file drops
+        // and runtime OS light/dark theme changes.
+        window.window().on_winit_window_event(move |_win, event| {
+            let Some(w) = weak_win.upgrade() else {
+                return EventResult::Propagate;
+            };
+            if let WinitWindowEvent::ThemeChanged(theme) = event {
+                w.global::<Appearance>()
+                    .set_system_dark(*theme == WinitTheme::Dark);
+                return EventResult::Propagate;
+            }
+            let frozen = weak_ctl.upgrade().is_none_or(|ctl| ctl.updates.frozen());
+            match classify_file_drop(event, w.get_overlay_open(), frozen, w.get_workspace()) {
+                FileDropOutcome::Ignore => {}
+                FileDropOutcome::SetDragActive(active) => {
+                    w.set_file_drag_active(active);
+                }
+                FileDropOutcome::DropToAnalyze(path) => {
+                    w.set_file_drag_active(false);
+                    with(&weak_ctl, |ctl| {
+                        if ctl.updates.frozen() {
+                            return;
+                        }
+                        let outcome = ctl
+                            .session
+                            .borrow_mut()
+                            .analysis_input(crate::analysis::Input::Open(vec![path]));
+                        ctl.handle(outcome);
+                    });
+                }
+                FileDropOutcome::DropToEncode(path) => {
+                    w.set_file_drag_active(false);
+                    with(&weak_ctl, |ctl| {
+                        ctl.dispatch(Intent::FilesOpened(vec![path]));
+                    });
+                }
+            }
+            EventResult::Propagate
+        });
     }
 
     fn wire_analysis(self: &Rc<Self>, window: &AppWindow) {
@@ -910,4 +969,115 @@ fn show_engine(window: &AppWindow, status: &EngineStatus) {
         }
         .into(),
     );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FileDropOutcome {
+    Ignore,
+    SetDragActive(bool),
+    DropToEncode(PathBuf),
+    DropToAnalyze(PathBuf),
+}
+
+fn classify_file_drop(
+    event: &WinitWindowEvent,
+    overlay_open: bool,
+    frozen: bool,
+    workspace: WorkspaceView,
+) -> FileDropOutcome {
+    match event {
+        WinitWindowEvent::HoveredFile(_) => {
+            if overlay_open || frozen {
+                FileDropOutcome::SetDragActive(false)
+            } else {
+                FileDropOutcome::SetDragActive(true)
+            }
+        }
+        WinitWindowEvent::HoveredFileCancelled => FileDropOutcome::SetDragActive(false),
+        WinitWindowEvent::DroppedFile(path) => {
+            if overlay_open || frozen {
+                FileDropOutcome::SetDragActive(false)
+            } else if workspace == WorkspaceView::Analyze {
+                FileDropOutcome::DropToAnalyze(path.clone())
+            } else {
+                FileDropOutcome::DropToEncode(path.clone())
+            }
+        }
+        _ => FileDropOutcome::Ignore,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_drop_events_respect_overlays_update_freeze_and_workspace_routing() {
+        let clip = PathBuf::from("/media/sample.ivf");
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFile(clip.clone()),
+                false,
+                false,
+                WorkspaceView::Encode,
+            ),
+            FileDropOutcome::SetDragActive(true)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFileCancelled,
+                false,
+                false,
+                WorkspaceView::Encode,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip.clone()),
+                false,
+                false,
+                WorkspaceView::Encode,
+            ),
+            FileDropOutcome::DropToEncode(clip.clone())
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip.clone()),
+                false,
+                false,
+                WorkspaceView::Analyze,
+            ),
+            FileDropOutcome::DropToAnalyze(clip.clone())
+        );
+        // Active modal / About / Updates overlay must block drops and clear drag highlight.
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::HoveredFile(clip.clone()),
+                true,
+                false,
+                WorkspaceView::Encode,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip.clone()),
+                true,
+                false,
+                WorkspaceView::Analyze,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+        // Update freeze must block Analyze drops as well as Encode drops.
+        assert_eq!(
+            classify_file_drop(
+                &WinitWindowEvent::DroppedFile(clip),
+                false,
+                true,
+                WorkspaceView::Analyze,
+            ),
+            FileDropOutcome::SetDragActive(false)
+        );
+    }
 }
