@@ -25,6 +25,9 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use slint::winit_030::{
+    EventResult, WinitWindowAccessor, winit::event::WindowEvent as WinitWindowEvent,
+};
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
 use studio_domain::preview::{GrainPolicy, PictureBox, PictureSurface};
 use studio_domain::protocol::BuildIdentity;
@@ -39,7 +42,7 @@ use crate::render::{
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
-use crate::ui::{AppWindow, JobAction};
+use crate::ui::{AppWindow, JobAction, WorkspaceView};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
 
@@ -243,6 +246,7 @@ impl Controller {
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
+        ctl.wire_file_drop(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -292,6 +296,48 @@ impl Controller {
         }
         let outcome = self.session.borrow_mut().dispatch(intent, Instant::now());
         self.handle(outcome);
+    }
+
+    fn wire_file_drop(self: &Rc<Self>, window: &AppWindow) {
+        let weak_ctl = Rc::downgrade(self);
+        let weak_win = window.as_weak();
+        // Headless test platforms are not backed by winit; this callback is a
+        // no-op there while live desktop windows receive native OS file drops.
+        window.window().on_winit_window_event(move |_win, event| {
+            match event {
+                WinitWindowEvent::HoveredFile(_) => {
+                    if let Some(w) = weak_win.upgrade() {
+                        w.set_file_drag_active(true);
+                    }
+                }
+                WinitWindowEvent::HoveredFileCancelled => {
+                    if let Some(w) = weak_win.upgrade() {
+                        w.set_file_drag_active(false);
+                    }
+                }
+                WinitWindowEvent::DroppedFile(path) => {
+                    let path = path.clone();
+                    if let Some(w) = weak_win.upgrade() {
+                        w.set_file_drag_active(false);
+                        if !w.get_modal_open() {
+                            with(&weak_ctl, |ctl| {
+                                if w.get_workspace() == WorkspaceView::Analyze {
+                                    let outcome = ctl
+                                        .session
+                                        .borrow_mut()
+                                        .analysis_input(crate::analysis::Input::Open(vec![path]));
+                                    ctl.handle(outcome);
+                                } else {
+                                    ctl.dispatch(Intent::FilesOpened(vec![path]));
+                                }
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
     }
 
     fn wire_analysis(self: &Rc<Self>, window: &AppWindow) {

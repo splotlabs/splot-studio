@@ -248,6 +248,7 @@ export component AdvancedEditor inherits VerticalLayout {
     in property <int> focus-request;
     in property <int> draft-reset;
     in property <string> focus-field;
+    in property <int> search-focus-seq: 0;
     in-out property <string> query;
     in-out property <bool> modified-only;
     in-out property <bool> expert;
@@ -271,6 +272,9 @@ export component AdvancedEditor inherits VerticalLayout {
 
     changed options => {
         root.key-focus-target = "";
+    }
+    changed search-focus-seq => {
+        search-input.focus-input();
     }
 
     spacing: Tokens.space-2;
@@ -341,7 +345,7 @@ export component AdvancedEditor inherits VerticalLayout {
         color: Tokens.text-secondary;
     }
 
-    TextField {
+    search-input := TextField {
         text <=> root.query;
         placeholder: "Search settings or option keys";
         label: "Search encoder options";

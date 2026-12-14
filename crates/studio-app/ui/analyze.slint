@@ -433,14 +433,19 @@ component EvidenceList inherits PressFocus {
 }
 
 component EvidencePane inherits VerticalLayout {
+    in property <int> search-focus-seq: 0;
     callback copy(string);
     property <bool> findings: Analysis.evidence-tab == 2;
     spacing: Tokens.space-2;
 
+    changed search-focus-seq => {
+        evidence-search.focus-input();
+    }
+
     HorizontalLayout {
         spacing: Tokens.space-2;
 
-        TextField {
+        evidence-search := TextField {
             compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-query;
@@ -705,7 +710,12 @@ component StateCard inherits PanelCard {
 
 // Bitstream Navigator Card.
 component NavigatorPane inherits PanelCard {
+    in property <int> search-focus-seq: 0;
     property <bool> narrow-filters: root.width < 320px;
+
+    changed search-focus-seq => {
+        goto.focus-input();
+    }
 
     VerticalLayout {
         width: 100%;
@@ -852,6 +862,7 @@ export component AnalyzeView inherits VerticalLayout {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
+    in property <int> search-focus-seq: 0;
     in property <length> window-height: 840px;
     out property <length> min-content-width: 780px;
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
@@ -1385,6 +1396,7 @@ export component AnalyzeView inherits VerticalLayout {
                 width: clamp(Analysis.navigator-width, 220, root.nav-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
+                search-focus-seq: root.search-focus-seq;
             }
 
             if root.show-nav: VerticalSplitter {
@@ -1466,6 +1478,7 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 2: NavigatorPane {
             vertical-stretch: 1;
+            search-focus-seq: root.search-focus-seq;
         }
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-dock-tab && root.compact-pane == 3: NavigationDock {
@@ -1504,6 +1517,7 @@ export component AnalyzeView inherits VerticalLayout {
             width: clamp(Analysis.navigator-width, 220, root.bitstream-nav-max) * 1px;
             horizontal-stretch: 0;
             vertical-stretch: 1;
+            search-focus-seq: Analysis.evidence-tab == 1 ? 0 : root.search-focus-seq;
         }
 
         VerticalSplitter {
@@ -1633,6 +1647,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                     if Analysis.evidence-tab == 1: EvidencePane {
                         vertical-stretch: 1;
+                        search-focus-seq: root.search-focus-seq;
                         copy(text) => { root.copy(text); }
                     }
                 }
@@ -1651,6 +1666,7 @@ export component AnalyzeView inherits VerticalLayout {
         NavigatorPane {
             vertical-stretch: 1;
             min-height: 120px;
+            search-focus-seq: Analysis.evidence-tab == 1 ? 0 : root.search-focus-seq;
         }
 
         PanelCard {
@@ -1759,6 +1775,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                 if Analysis.evidence-tab == 1: EvidencePane {
                     vertical-stretch: 1;
+                    search-focus-seq: root.search-focus-seq;
                     copy(text) => { root.copy(text); }
                 }
             }
@@ -1843,6 +1860,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                 EvidencePane {
                     vertical-stretch: 1;
+                    search-focus-seq: root.search-focus-seq;
                     copy(text) => { root.copy(text); }
                 }
             }

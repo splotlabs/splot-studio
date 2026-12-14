@@ -9,7 +9,7 @@
 import { AboutSlint, Palette } from "std-widgets.slint";
 import { Motion, Tokens } from "tokens.slint";
 import {
-    ActionButton, Caption, CheckField, DialogCard, ModalScrim, PrimaryButton, Tone, Wordmark, WorkspaceSwitch,
+    ActionButton, Caption, CheckField, DialogCard, IconButton, Icons, ModalScrim, PrimaryButton, Tone, Wordmark, WorkspaceSwitch,
 } from "controls.slint";
 import { Playback, StageState } from "stage.slint";
 import {
@@ -62,6 +62,7 @@ component ChromeActions inherits HorizontalLayout {
     in property <string> jobs-label;
     in property <string> jobs-description;
     in property <string> experiment-description;
+    in property <int> appearance-mode: 0;
     in property <bool> actions-enabled;
     in property <int> restore-seq;
     in property <TransientInvoker> restore-target;
@@ -69,6 +70,7 @@ component ChromeActions inherits HorizontalLayout {
     callback open-investigation(bool);
     callback open-jobs(bool);
     callback open-experiment(bool);
+    callback cycle-appearance();
 
     spacing: Tokens.space-2;
 
@@ -132,6 +134,25 @@ component ChromeActions inherits HorizontalLayout {
             }
         }
     }
+
+    VerticalLayout {
+        alignment: center;
+        IconButton {
+            label: root.appearance-mode == 1 ? "Appearance: Light"
+                : root.appearance-mode == 2 ? "Appearance: Dark"
+                : "Appearance: System";
+            description: "Cycle between System, Light, and Dark appearance";
+            icon: root.appearance-mode == 1 ? Icons.sun
+                : root.appearance-mode == 2 ? Icons.moon
+                : Icons.monitor;
+            stroked: true;
+            tab-stop: false;
+            enabled: root.actions-enabled;
+            clicked => {
+                root.cycle-appearance();
+            }
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -162,6 +183,36 @@ export component AppWindow inherits Window {
     in property <string> workspace-title;
     in property <[string]> workspace-labels;
     in property <int> workspace-index;
+    in-out property <bool> file-drag-active: false;
+    in-out property <int> appearance-mode: 0;
+    property <int> advanced-search-focus-seq: 0;
+    property <int> analyze-search-focus-seq: 0;
+
+    public function set-appearance(mode: int) {
+        root.appearance-mode = mode;
+        if mode == 1 {
+            Palette.color-scheme = ColorScheme.light;
+        } else if mode == 2 {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    public function cycle-appearance() {
+        root.set-appearance(Math.mod(root.appearance-mode + 1, 3));
+    }
+
+    public function focus-search() {
+        if root.modal-open {
+            return;
+        }
+        if root.workspace == WorkspaceView.encode && root.advanced-open {
+            root.advanced-search-focus-seq += 1;
+        } else if root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open {
+            root.analyze-search-focus-seq += 1;
+        }
+    }
     in property <bool> can-analyze-result;
     in property <bool> can-compare-result;
     in property <string> jobs-label: "Jobs";
@@ -550,6 +601,13 @@ export component AppWindow inherits Window {
     property <keys> analyze-keys: @keys(Control + Shift + O);
     property <keys> investigation-keys: @keys(Control + I);
     property <keys> bookmark-keys: @keys(Control + D);
+    property <keys> find-keys: @keys(Control + F);
+    property <keys> encode-workspace-keys: @keys(Control + "1");
+    property <keys> analyze-workspace-keys: @keys(Control + "2");
+    property <keys> compare-workspace-keys: @keys(Control + "3");
+    property <bool> can-find: root.workspace == WorkspaceView.encode ? root.advanced-open
+        : root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open
+            && (Analysis.task == 3 || Analysis.task == 1 || (Analysis.task == 0 && Analysis.navigator-open && !Analysis.focus-viewer));
     property <bool> has-source: root.view-mode != ViewMode.empty;
     property <bool> show-advanced: root.advanced-open && root.workspace == WorkspaceView.encode;
     out property <bool> compact-advanced: root.show-advanced && root.width < 900px;
@@ -636,11 +694,44 @@ export component AppWindow inherits Window {
             title: "View";
             for label[i] in root.workspace-labels: MenuItem {
                 title: label;
+                shortcut: i == 0 ? root.encode-workspace-keys
+                    : i == 1 ? root.analyze-workspace-keys
+                    : root.compare-workspace-keys;
                 checkable: true;
                 checked: i == root.workspace-index;
                 enabled: !root.modal-open;
                 activated => {
                     root.workspace-chosen(i);
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Find / Filter";
+                shortcut: root.find-keys;
+                enabled: !root.modal-open && root.can-find;
+                activated => {
+                    root.focus-search();
+                }
+            }
+            Menu {
+                title: "Appearance";
+                MenuItem {
+                    title: "System";
+                    checkable: true;
+                    checked: root.appearance-mode == 0;
+                    activated => { root.set-appearance(0); }
+                }
+                MenuItem {
+                    title: "Light";
+                    checkable: true;
+                    checked: root.appearance-mode == 1;
+                    activated => { root.set-appearance(1); }
+                }
+                MenuItem {
+                    title: "Dark";
+                    checkable: true;
+                    checked: root.appearance-mode == 2;
+                    activated => { root.set-appearance(2); }
                 }
             }
             MenuSeparator { }
@@ -695,11 +786,49 @@ export component AppWindow inherits Window {
         }
     }
 
-    VerticalLayout {
+    // Global window-level desktop shortcuts (Cmd/Ctrl+O, Cmd/Ctrl+1/2/3, Cmd/Ctrl+F)
+    // complementing native MenuBar accelerators across all platforms and headless tests.
+    FocusScope {
         x: 0px;
         y: 0px;
         width: 100%;
         height: 100%;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if root.modal-open || !(event.modifiers.control || event.modifiers.meta) || event.modifiers.alt {
+                return reject;
+            }
+            if !event.modifiers.shift {
+                if event.text == "1" && root.workspace-labels.length > 0 {
+                    root.workspace-chosen(0);
+                    return accept;
+                }
+                if event.text == "2" && root.workspace-labels.length > 1 {
+                    root.workspace-chosen(1);
+                    return accept;
+                }
+                if event.text == "3" && root.workspace-labels.length > 2 {
+                    root.workspace-chosen(2);
+                    return accept;
+                }
+                if (event.text == "o" || event.text == "O") && root.can-add {
+                    root.open-requested();
+                    return accept;
+                }
+                if (event.text == "f" || event.text == "F") && root.can-find {
+                    root.focus-search();
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
 
         // Unified Apple-like top chrome bar: Workspace switcher first in Tab
         // order, followed by Investigation, Jobs, and Experiment.
@@ -755,6 +884,7 @@ export component AppWindow inherits Window {
                         jobs-label: root.jobs-label;
                         jobs-description: root.jobs-description;
                         experiment-description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                        appearance-mode: root.appearance-mode;
                         actions-enabled: !root.modal-open;
                         restore-seq: root.transient-restore-seq;
                         restore-target: root.transient-restore-target;
@@ -774,6 +904,9 @@ export component AppWindow inherits Window {
                             root.transient-invoker = TransientInvoker.experiment;
                             root.experiment-requested();
                         }
+                        cycle-appearance => {
+                            root.cycle-appearance();
+                        }
                     }
                 }
 
@@ -784,6 +917,7 @@ export component AppWindow inherits Window {
                     jobs-label: root.jobs-label;
                     jobs-description: root.jobs-description;
                     experiment-description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                    appearance-mode: root.appearance-mode;
                     actions-enabled: !root.modal-open;
                     restore-seq: root.transient-restore-seq;
                     restore-target: root.transient-restore-target;
@@ -802,6 +936,9 @@ export component AppWindow inherits Window {
                         root.transient-from-keyboard = from-keyboard;
                         root.transient-invoker = TransientInvoker.experiment;
                         root.experiment-requested();
+                    }
+                    cycle-appearance => {
+                        root.cycle-appearance();
                     }
                 }
             }
@@ -833,6 +970,7 @@ export component AppWindow inherits Window {
                 open-shortcut: root.analyze-keys.to-string();
                 timeline-active: !root.minimized;
                 modal-open: root.modal-open;
+                search-focus-seq: root.analyze-search-focus-seq;
                 copy(text) => {
                     root.copy-text(text);
                 }
@@ -960,9 +1098,11 @@ export component AppWindow inherits Window {
                 advanced-expert-enabled <=> root.advanced-expert-enabled;
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
+                advanced-search-focus-seq: root.advanced-search-focus-seq;
                 advanced-preset-candidate <=> root.advanced-preset-candidate;
                 advanced-draft-reset: root.advanced-draft-reset;
                 compact-advanced: root.compact-advanced;
+                file-drag-active: root.file-drag-active;
                 open-requested => { root.open-requested(); }
                 change-requested => { root.change-requested(); }
                 row-selected(i) => { root.row-selected(i); }
@@ -1001,6 +1141,7 @@ export component AppWindow inherits Window {
                 advanced-save-preset => { root.advanced-save-preset(); }
                 advanced-import-preset => { root.advanced-import-preset(); }
             }
+        }
         }
     }
 
@@ -1156,10 +1297,10 @@ export component AppWindow inherits Window {
 
     investigation-popup := PopupWindow {
         close-policy: close-on-click-outside;
-        width: min(480px, root.width - 2 * Tokens.space-3);
-        height: min(640px, root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
-        x: root.width - self.width - Tokens.space-3;
-        y: chrome-bar.height + Tokens.space-2;
+        width: min(480px, root.width - 2 * Tokens.space-2);
+        height: max(240px, root.height - chrome-bar.height - Tokens.space-3);
+        x: root.width - self.width - Tokens.space-2;
+        y: chrome-bar.height + 4px;
 
         InvestigationPanel {
             init => {
@@ -1235,10 +1376,10 @@ export component AppWindow inherits Window {
 
     jobs-popup := PopupWindow {
         close-policy: close-on-click-outside;
-        width: min(440px, root.width - 2 * Tokens.space-3);
-        height: min(min(540px, 260px + 108px * root.jobs.length), root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
-        x: root.width - self.width - Tokens.space-3;
-        y: chrome-bar.height + Tokens.space-2;
+        width: min(440px, root.width - 2 * Tokens.space-2);
+        height: max(240px, root.height - chrome-bar.height - Tokens.space-3);
+        x: root.width - self.width - Tokens.space-2;
+        y: chrome-bar.height + 4px;
 
         JobsPanel {
             jobs: root.jobs;
@@ -1283,108 +1424,92 @@ export component AppWindow inherits Window {
     }
 
     updates-popup := PopupWindow {
-        close-policy: close-on-click-outside;
+        close-policy: no-auto-close;
         forward-focus: close-updates;
-        width: min(460px, root.width - 2 * Tokens.space-3);
-        x: (root.width - self.width) / 2;
-        y: max(0px, (root.height - self.height) / 3);
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
 
-        updates-card := Rectangle {
-            property <bool> compact-actions: root.width < 520px;
-            background: Tokens.raised;
-            border-color: Tokens.border-strong;
-            border-width: 1px;
-            border-radius: Tokens.radius-large;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: Tokens.shadow-overlay;
-            drop-shadow-offset-y: 8px;
-            accessible-role: groupbox;
-            accessible-label: "Software Updates";
+        ModalScrim {
+            dismiss-on-scrim-click: true;
+            dismissed => {
+                updates-popup.close();
+            }
 
-            FocusScope {
-                focus-on-tab-navigation: false;
-                focus-on-click: false;
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        updates-popup.close();
-                        return accept;
-                    }
-                    reject
+            updates-card := DialogCard {
+                property <bool> compact-actions: root.width < 520px;
+                title: "Software Updates";
+                max-card-width: 460px;
+
+                Text {
+                    text: "Software Updates";
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
                 }
-
-                VerticalLayout {
-                    padding: Tokens.space-6;
-                    spacing: Tokens.space-3;
-
-                    Text {
-                        text: "Software Updates";
-                        color: Tokens.text;
-                        font-size: Tokens.type-title * 1rem;
-                        font-weight: Tokens.weight-semibold;
+                Text {
+                    text: "Installed version " + root.app-version;
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.update-status;
+                    accessible-live-region: polite;
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    wrap: word-wrap;
+                }
+                CheckField {
+                    text: "Check for and download updates automatically";
+                    checked <=> root.automatic-updates;
+                    enabled: root.update-available;
+                    toggled(checked) => {
+                        root.automatic-updates-changed(checked);
                     }
-                    Text {
-                        text: "Installed version " + root.app-version;
-                        color: Tokens.text-secondary;
-                        font-size: Tokens.type-caption * 1rem;
-                        wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: start;
+                    ActionButton {
+                        compact: updates-card.compact-actions;
+                        text: "Check for Updates";
+                        enabled: root.update-check-enabled;
+                        clicked => { root.check-updates(); }
                     }
-                    Text {
-                        text: root.update-status;
-                        accessible-live-region: polite;
-                        color: Tokens.text;
-                        font-size: Tokens.type-body * 1rem;
-                        wrap: word-wrap;
-                    }
-                    CheckField {
-                        text: "Check for and download updates automatically";
-                        checked <=> root.automatic-updates;
-                        enabled: root.update-available;
-                        toggled(checked) => {
-                            root.automatic-updates-changed(checked);
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: Tokens.space-2;
-                        alignment: start;
-                        ActionButton {
-                            compact: updates-card.compact-actions;
-                            text: "Check for Updates";
-                            enabled: root.update-check-enabled;
-                            clicked => { root.check-updates(); }
-                        }
-                        ActionButton {
-                            compact: updates-card.compact-actions;
-                            text: "Release Notes";
-                            enabled: root.update-notes-url != "" && !root.update-transition;
-                            clicked => {
-                                if !Platform.open-url(root.update-notes-url) {
-                                    root.update-notes-failed();
-                                }
+                    ActionButton {
+                        compact: updates-card.compact-actions;
+                        text: "Release Notes";
+                        enabled: root.update-notes-url != "" && !root.update-transition;
+                        clicked => {
+                            if !Platform.open-url(root.update-notes-url) {
+                                root.update-notes-failed();
                             }
                         }
                     }
-                    HorizontalLayout {
-                        spacing: Tokens.space-2;
-                        ActionButton {
-                            compact: updates-card.compact-actions;
-                            primary: root.update-restart-enabled;
-                            text: "Restart to Update";
-                            enabled: root.update-restart-enabled;
-                            clicked => { root.restart-for-update(); }
-                        }
-                        ActionButton {
-                            compact: updates-card.compact-actions;
-                            text: "Defer";
-                            enabled: root.update-defer-enabled;
-                            clicked => { root.defer-update(); }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        close-updates := ActionButton {
-                            compact: updates-card.compact-actions;
-                            text: "Close";
-                            init => { self.focus-visible(); }
-                            clicked => { updates-popup.close(); }
-                        }
+                }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    ActionButton {
+                        compact: updates-card.compact-actions;
+                        primary: root.update-restart-enabled;
+                        text: "Restart to Update";
+                        enabled: root.update-restart-enabled;
+                        clicked => { root.restart-for-update(); }
+                    }
+                    ActionButton {
+                        compact: updates-card.compact-actions;
+                        text: "Defer";
+                        enabled: root.update-defer-enabled;
+                        clicked => { root.defer-update(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    close-updates := ActionButton {
+                        compact: updates-card.compact-actions;
+                        text: "Close";
+                        init => { self.focus-visible(); }
+                        clicked => { updates-popup.close(); }
                     }
                 }
             }
@@ -1413,82 +1538,66 @@ export component AppWindow inherits Window {
     }
 
     about := PopupWindow {
-        close-policy: close-on-click-outside;
+        close-policy: no-auto-close;
         forward-focus: close-about;
-        width: min(460px, root.width - 2 * Tokens.space-3);
-        x: (root.width - self.width) / 2;
-        y: max(0px, (root.height - self.height) / 3);
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
 
-        Rectangle {
-            background: Tokens.raised;
-            border-color: Tokens.border-strong;
-            border-width: 1px;
-            border-radius: Tokens.radius-large;
-            drop-shadow-blur: 24px;
-            drop-shadow-color: Tokens.shadow-overlay;
-            drop-shadow-offset-y: 8px;
-            accessible-role: groupbox;
-            accessible-label: "About Splot Studio";
+        ModalScrim {
+            dismiss-on-scrim-click: true;
+            dismissed => {
+                about.close();
+            }
 
-            FocusScope {
-                focus-on-tab-navigation: false;
-                focus-on-click: false;
-                key-pressed(event) => {
-                    if event.text == Key.Escape {
-                        about.close();
-                        return accept;
-                    }
-                    reject
+            DialogCard {
+                title: "About Splot Studio";
+                max-card-width: 460px;
+
+                Wordmark {
+                    size: Tokens.type-display * 1rem;
+                    alignment: center;
                 }
 
-                VerticalLayout {
-                    padding: Tokens.space-6;
-                    spacing: Tokens.space-3;
+                Text {
+                    text: "Splot Studio " + root.app-version;
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    horizontal-alignment: center;
+                }
 
-                    Wordmark {
-                        size: Tokens.type-display * 1rem;
-                        alignment: center;
-                    }
+                Text {
+                    text: "Copyright © 2026 Bartosz Tomczyk. Licensed under the PolyForm Noncommercial License 1.0.0 (polyformproject.org/licenses/noncommercial/1.0.0). Source-available, not open source. Commercial use requires a separate written commercial license from Bartosz Tomczyk.";
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
 
-                    Text {
-                        text: "Splot Studio " + root.app-version;
-                        color: Tokens.text;
-                        font-size: Tokens.type-body * 1rem;
-                        font-weight: Tokens.weight-semibold;
-                        horizontal-alignment: center;
-                    }
+                Text {
+                    text: "Third-party components keep their own licenses.";
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
 
-                    Text {
-                        text: "Copyright © 2026 Bartosz Tomczyk. Licensed under the PolyForm Noncommercial License 1.0.0 (polyformproject.org/licenses/noncommercial/1.0.0). Source-available, not open source. Commercial use requires a separate written commercial license from Bartosz Tomczyk.";
-                        color: Tokens.text-secondary;
-                        font-size: Tokens.type-caption * 1rem;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
+                AboutSlint {
+                    preferred-height: self.min-height;
+                }
 
-                    Text {
-                        text: "Third-party components keep their own licenses.";
-                        color: Tokens.text-secondary;
-                        font-size: Tokens.type-caption * 1rem;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
+                HorizontalLayout {
+                    alignment: end;
 
-                    AboutSlint {
-                        preferred-height: self.min-height;
-                    }
-
-                    HorizontalLayout {
-                        alignment: end;
-
-                        close-about := ActionButton {
-                            text: "Close";
-                            init => {
-                                self.focus-visible();
-                            }
-                            clicked => {
-                                about.close();
-                            }
+                    close-about := ActionButton {
+                        text: "Close";
+                        init => {
+                            self.focus-visible();
+                        }
+                        clicked => {
+                            about.close();
                         }
                     }
                 }
