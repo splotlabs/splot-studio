@@ -204,12 +204,7 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     report
         .save(&path, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
-    check_journal(
-        viewer,
-        scratch,
-        viewer.session.investigation_snapshot().view,
-        stage,
-    );
+    check_journal(viewer, scratch, stage);
     viewer.session.investigation_opened(loaded, Instant::now());
     viewer.settle();
     viewer
@@ -276,18 +271,14 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     assert!(ui.get_provenance().contains(id));
 }
 
-fn check_journal(
-    viewer: &Viewer<'_>,
-    scratch: &ScratchDir,
-    view: studio_app::journal::JournalView,
-    stage: i32,
-) {
+fn check_journal(viewer: &Viewer<'_>, scratch: &ScratchDir, stage: i32) {
     use studio_app::journal;
-    let state = viewer.session.state();
+    let app = viewer.session.state();
+    let view = viewer.session.investigation_snapshot().view;
     let mut entry = journal::snapshot(
-        state.next_id(),
-        state.option_request().clone(),
-        state.items(),
+        app.next_id(),
+        app.option_request().clone(),
+        app.items(),
         view,
     );
     entry.view.investigation.notes = "Keep these notes on rollback.".into();
