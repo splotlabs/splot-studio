@@ -175,6 +175,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(ui.get_visual_b());
     assert!(ui.get_sample_text().contains("B − A 0"));
 
+    incomplete_tiles(&mut viewer);
     ui.invoke_choose(false, 3);
     let (route, late) = viewer.hold_tile();
     ui.invoke_choose_grain(true);
@@ -185,6 +186,42 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(!ui.get_visual_a() && ui.get_sample_text().is_empty());
     viewer.session.analysis_input(AnalysisInput::Close);
     chroma(platform, &mut viewer, &scratch);
+}
+
+fn incomplete_tiles(viewer: &mut Viewer<'_>) {
+    use studio_domain::blocks::BlockCoverage;
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_choose_mode(0);
+    ui.invoke_choose(false, 0);
+    ui.invoke_choose(true, 8);
+    ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
+    for obsolete in [true, false] {
+        let (route, delivery) = viewer.hold_tile();
+        let Delivery::Event(mut reply) = delivery else {
+            unreachable!()
+        };
+        let Event::AnalysisBlocksReady { evidence, .. } = &mut reply.body else {
+            unreachable!()
+        };
+        evidence.coverage = BlockCoverage::Truncated;
+        evidence.stages.clear();
+        if obsolete {
+            ui.invoke_choose(false, 2);
+            viewer.flush();
+        }
+        viewer
+            .session
+            .deliver(route, Delivery::Event(reply), Instant::now());
+        assert!(viewer.session.analysis().waiting());
+    }
+    viewer.settle();
+    assert!(ui.get_label_a().contains("Truncated") && !ui.get_visual_a());
+    assert!(ui.get_visual_b());
+    assert!(ui.get_sample_text().contains("A Unavailable"));
+    ui.invoke_choose(false, 0);
+    viewer.settle();
+    assert!(ui.get_visual_a() && ui.get_visual_b());
+    viewer.sample(65, 41, 68, 58);
 }
 
 fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {

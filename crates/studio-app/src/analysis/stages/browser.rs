@@ -29,7 +29,7 @@ struct Key {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     key: Key,
-    samples: Result<StageSamples, StageStatus>,
+    samples: Result<StageSamples, TileError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +209,9 @@ impl Browser {
                 samples.samples.shrink_to_fit();
                 Ok(samples)
             }
-            Err(TileError::Unavailable(status)) => Err(status),
+            // Record a hole once. Other visible tiles and the other
+            // operand can still supply exact values.
+            Err(error @ (TileError::Unavailable(_) | TileError::Incomplete(_))) => Err(error),
             Err(error) => return Err(error),
         };
         if !selected.contains(&key.stage) || !self.visible().any(|i| i == key.index) {
@@ -254,7 +256,7 @@ impl Browser {
             total += 1;
             if let Some(entry) = self.entry(Key { stage, index }) {
                 match &entry.samples {
-                    Err(status) => return format!("Tile {index} · {status:?} · No samples"),
+                    Err(error) => return format!("Tile {index} · {error}"),
                     Ok(samples) => {
                         ready += 1;
                         skipped += usize::from(samples.status == StageStatus::Skipped);
