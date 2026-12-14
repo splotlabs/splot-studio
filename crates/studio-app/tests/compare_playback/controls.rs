@@ -183,23 +183,64 @@ impl Rig {
         );
     }
 
-    fn next_pair(&mut self, row: u64, check_delay: bool) -> bool {
-        self.on_pair(row, check_delay, || {})
+    // Progress is coalesced. A fast worker can send the finished pair
+    // before the writer sees Buffering. Hold the real delivery and advance
+    // the session's paired clock with only A ready. The engine's C05 test
+    // separately gates the B decoder until its writer observes the status.
+    fn delay_b(&mut self, route: Route, generation: u64, row: u64) {
+        use studio_domain::compare::{
+            ASSUMED_PLAYBACK_RATE, PairContent, PairPlaybackPolicy, PairScheduler, SchedulerStep,
+        };
+        use studio_domain::protocol::Envelope;
+
+        let Status::Ready(session) = self.session.compare().status() else {
+            unreachable!("expected a verified pair")
+        };
+        let policy = PairPlaybackPolicy::for_content(PairContent::Sides);
+        let schedule = session
+            .playback_schedule(ASSUMED_PLAYBACK_RATE, policy)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let mut clock = PairScheduler::new(generation, schedule, row, Duration::ZERO);
+        let fetches = clock.next_fetches();
+        let [a, b] = fetches.as_slice() else {
+            unreachable!("expected both outputs")
+        };
+        assert_eq!((a.side, b.side), (Side::A, Side::B));
+        let now = clock.due_for(row) + Duration::from_millis(1);
+        let SchedulerStep::Buffering {
+            row: waiting,
+            waiting_for,
+        } = clock.on_side_ready(generation, a.side, a.ordinal, now)
+        else {
+            unreachable!("B is still pending past its deadline")
+        };
+        assert_eq!((waiting, waiting_for), (row, WaitingSide::SideB));
+        let status = Event::ComparePlaybackStatus {
+            generation,
+            row: waiting,
+            state: PairPlaybackState::Buffering { waiting_for },
+            displayed: clock.displayed(),
+            dropped: clock.dropped(),
+        };
+        self.session.deliver(
+            route,
+            Delivery::Event(Envelope::new(generation, status)),
+            Instant::now(),
+        );
+    }
+
+    fn next_pair(&mut self, row: u64, check_delay: bool) {
+        self.on_pair(row, check_delay, || {});
     }
 
     // Consume one event at a time. Never let a later row or EOF satisfy a
     // mode change, or a paused still request supply the seek target.
-    pub(super) fn on_pair(
-        &mut self,
-        row: u64,
-        check_delay: bool,
-        before_draw: impl FnOnce(),
-    ) -> bool {
+    pub(super) fn on_pair(&mut self, row: u64, check_delay: bool, before_draw: impl FnOnce()) {
         self.inputs();
         let generation = self.session.compare_pictures().requests();
         let previous = pictures::view(self.session.compare_pictures()).presented;
         let deadline = Instant::now() + PLAY_TIMEOUT;
-        let mut waiting = false;
+        let mut delayed = false;
         loop {
             let (route, delivery, _ack) = self
                 .rx
@@ -208,6 +249,16 @@ impl Rig {
             let on_b = matches!(&delivery, Delivery::Event(event) if matches!(event.body,
                 Event::ComparePlaybackStatus { generation: g, row: r, state: PairPlaybackState::Buffering {waiting_for: WaitingSide::SideB}, .. }
                 if g == generation && r == row));
+            if check_delay && !delayed && matches!(delivery, Delivery::Pairs(_)) {
+                self.delay_b(route, generation, row);
+                self.render_all();
+                self.check_buffering_ui();
+                assert_eq!(
+                    pictures::view(self.session.compare_pictures()).presented,
+                    previous
+                );
+                delayed = true;
+            }
             self.session.deliver(route, delivery, Instant::now());
             let view = pictures::view(self.session.compare_pictures());
             assert!(
@@ -223,16 +274,13 @@ impl Rig {
                 self.render_all();
                 assert!(self.area().get_playing());
                 assert_eq!(self.area().get_state(), StageState::Picture);
-                return waiting;
+                assert!(!check_delay || delayed);
+                return;
             }
-            if on_b && check_delay && !waiting {
-                // Starting at this row puts its deadline at zero. A has
-                // finished, but B must decode up to this output. Keep the
-                // real response pending until Slint paints the wait state.
+            if on_b && check_delay {
                 self.render_all();
                 self.check_buffering_ui();
                 assert_eq!(view.presented, previous);
-                waiting = true;
             }
         }
     }
@@ -240,7 +288,7 @@ impl Rig {
     pub(super) fn check_live_transport(&mut self) {
         self.inspect_pairs.store(true, Ordering::Relaxed);
         self.click(&self.button("Play"));
-        let cold_start = self.next_pair(0, true);
+        self.next_pair(0, true);
         assert!(self.area().get_single());
         self.button("Pause");
         self.picture_inputs.borrow_mut().extend([
@@ -256,11 +304,7 @@ impl Rig {
         self.picture_inputs
             .borrow_mut()
             .extend([self.mode_input("Side by Side"), PictureInput::Seek(7)]);
-        let replay = self.next_pair(7, true);
-        assert!(
-            cold_start || replay,
-            "no live side B buffering from the worker"
-        );
+        self.next_pair(7, true);
         assert_eq!(self.area().get_arrangement(), CompareArrangement::Two);
         assert!(self.area().get_first_label().ends_with("output 7"));
         assert!(self.area().get_second_label().ends_with("output 7"));
