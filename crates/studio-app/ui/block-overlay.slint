@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox } from "std-widgets.slint";
 import { BlockMotionPane, BlockMotionView, MotionDrawing } from "block-motion.slint";
 import { CoefficientsPane, CoefficientView } from "coefficients.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { ActionButton, Caption, SelectField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
@@ -62,34 +61,37 @@ export global BlockOverlay {
     callback stop();
 }
 
-export component BlockOverlayMenu inherits ComboBox {
+export component BlockOverlayMenu inherits SelectField {
+    compact: true;
     min-width: 108px;
     preferred-width: 136px;
     max-width: 136px;
     model: ["Overlay Off", "Partitions", "Transforms", "Quantizer", "Segment", "Tool Use"];
     current-index <=> BlockOverlay.mode;
-    accessible-label: "Decoder overlay";
+    label: "Decoder overlay";
     selected => { BlockOverlay.choose(self.current-index); }
 }
 
 export component BlockOverlayToolbar inherits HorizontalLayout {
     spacing: Tokens.space-2;
 
-    ComboBox {
+    SelectField {
+        compact: true;
         min-width: 112px;
         preferred-width: 130px;
         max-width: 130px;
         model: ["Picture plane", "Y luma", "U chroma", "V chroma"];
         current-index <=> BlockOverlay.plane;
-        accessible-label: "Overlay plane";
+        label: "Overlay plane";
         selected => { BlockOverlay.choose-plane(self.current-index); }
     }
 
-    if BlockOverlay.mode == 5: ComboBox {
+    if BlockOverlay.mode == 5: SelectField {
+        compact: true;
         width: 170px;
         model: ["Intra Block Copy", "Palette", "Data-driven Intra", "Chroma From Luma"];
         current-index <=> BlockOverlay.tool;
-        accessible-label: "Observed prediction tool";
+        label: "Observed prediction tool";
         selected => { BlockOverlay.choose-tool(self.current-index); }
     }
 

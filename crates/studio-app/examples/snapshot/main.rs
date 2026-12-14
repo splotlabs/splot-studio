@@ -1142,6 +1142,7 @@ fn render_headless_case(
 
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
+    window.global::<studio_app::Motion>().set_freeze(true);
     let adapter = runtime.prepare_window(&window, width, height)?;
     let now = Instant::now();
     for arg in rest {
@@ -1253,6 +1254,7 @@ fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
             kind: "text".into(),
             text: if long { "0".into() } else { "120".into() },
             choices: slint::ModelRc::default(),
+            choice_index: -1,
             help: "Integer between 1 and 9999.".into(),
         },
     ])));
@@ -1431,6 +1433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
+    window.global::<studio_app::Motion>().set_freeze(true);
     apply_viewport(&window, compact || name == "analyze-compact", narrow);
     let now = Instant::now();
     for arg in rest {

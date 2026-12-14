@@ -29,8 +29,8 @@
         "light",
         "gallery"
       ],
-      "sha256": "e6867b4654c34396afbb5b5286d57deea1547a92be145647705fb94fd4471763",
-      "bytes": 147405
+      "sha256": "dff04a36601c2c6a3e2eec045477d2b06e8c6d930fb67283efe006deb3cfaa71",
+      "bytes": 151909
     },
     {
       "id": "gallery-dark",
@@ -44,8 +44,8 @@
         "dark",
         "gallery"
       ],
-      "sha256": "64273480b5bd4f8695de492f8def178599652559f2ab591dbac1eb7d9b4517c5",
-      "bytes": 147842
+      "sha256": "fd9ffeaaa3b8ad2c9e6466187206d84fdd7388249bd5609466e6f6cf5116fefd",
+      "bytes": 152210
     },
     {
       "id": "unsupported-light",
@@ -119,8 +119,8 @@
         "light",
         "analyze-blocks-8bit"
       ],
-      "sha256": "baea09fdd4591df4bf9951fe7b0266f401358ba6f61e2025c929c03b7dfdd619",
-      "bytes": 108705
+      "sha256": "2b6243324c6b882606a13274955f2867b0bcfb3ff40569072864ce4fc2875ab5",
+      "bytes": 108214
     },
     {
       "id": "analyze-blocks-8bit-dark",
@@ -134,8 +134,8 @@
         "dark",
         "analyze-blocks-8bit"
       ],
-      "sha256": "f48ec4a293e829605b8ea22b739cda9063a234491898653351a68cfb7b6d7383",
-      "bytes": 109098
+      "sha256": "dc59bcbb3b1a9dbe98083cbb9549d709f0c06525e438cbc161d510ae218eb518",
+      "bytes": 108382
     }
   ]
 }

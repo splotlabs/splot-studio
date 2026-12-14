@@ -4,9 +4,9 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, TextField } from "controls.slint";
+import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, SelectField, TextField } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
 import { LayerPanel } from "layers.slint";
@@ -86,14 +86,14 @@ export component ViewerPane inherits PanelCard {
                     vertical-stretch: 0;
                     spacing: Tokens.space-1;
 
-                    ComboBox {
-                        height: Tokens.compact-control-height;
+                    SelectField {
+                        compact: true;
                         min-width: root.very-narrow-toolbar ? 76px : 92px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                         model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
                         current-index <=> Playback.surface;
-                        accessible-label: "Picture surface";
+                        label: "Picture surface";
                         selected => { Playback.choose-surface(self.current-index); }
                     }
 
@@ -122,14 +122,15 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-step(-1); }
                     }
 
-                    if !root.very-narrow-toolbar: ComboBox {
+                    if !root.very-narrow-toolbar: SelectField {
+                        compact: true;
                         min-width: 72px;
                         preferred-width: 72px;
                         max-width: 72px;
                         model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
                         current-index <=> Playback.zoom;
-                        accessible-label: "Picture zoom";
-                        accessible-description: "Fit uses interpolation. 1:1 and higher use nearest-neighbor scaling.";
+                        label: "Picture zoom";
+                        description: "Fit uses interpolation. 1:1 and higher use nearest-neighbor scaling.";
                         selected => { Playback.choose-zoom(self.current-index); }
                     }
 
@@ -202,14 +203,14 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-step(-1); }
                     }
 
-                    if root.very-narrow-toolbar: ComboBox {
-                        height: Tokens.compact-control-height;
+                    if root.very-narrow-toolbar: SelectField {
+                        compact: true;
                         min-width: 64px;
                         preferred-width: 64px;
                         max-width: 64px;
                         model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
                         current-index <=> Playback.zoom;
-                        accessible-label: "Picture zoom";
+                        label: "Picture zoom";
                         selected => { Playback.choose-zoom(self.current-index); }
                     }
 
@@ -868,13 +869,14 @@ export component NavigationDock inherits PanelCard {
                     vertical-stretch: 0;
                     spacing: Tokens.space-1;
 
-                    ComboBox {
+                    SelectField {
+                        compact: true;
                         min-width: 112px;
                         preferred-width: 112px;
                         max-width: 112px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
-                        accessible-label: "Timeline order";
+                        label: "Timeline order";
                         selected => { TimelineUi.reorder(self.current-index); }
                     }
 

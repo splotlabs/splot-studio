@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, Label, PanelCard } from "controls.slint";
+import { ActionButton, Caption, CheckField, Label, MultilineTextField, PanelCard, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum SemanticAction {
@@ -62,10 +61,11 @@ export component SemanticPanel inherits PanelCard {
                 text: "AV2 evidence";
                 vertical-alignment: center;
             }
-            scope := ComboBox {
+            scope := SelectField {
+                compact: true;
                 width: min(184px, header-row.width);
                 current-index <=> Semantic.scope-index;
-                accessible-label: "Evidence to compare";
+                label: "Evidence to compare";
                 model: ["Sequence header", "Coded header", "Showing header", "Blocks", "Transforms"];
                 enabled: !root.running;
             }
@@ -126,12 +126,11 @@ export component SemanticPanel inherits PanelCard {
                     clicked => { Semantic.request(SemanticAction.next); }
                 }
             }
-            TextEdit {
+            MultilineTextField {
                 height: 142px;
                 read-only: true;
-                wrap: word-wrap;
                 text: Semantic.view.detail;
-                accessible-label: "Observed values and coverage for A and B";
+                label: "Observed values and coverage for A and B";
             }
             FlexboxLayout {
                 spacing-horizontal: Tokens.space-2;

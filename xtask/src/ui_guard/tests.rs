@@ -1099,3 +1099,20 @@ fn early_returns_local_arrays_and_chained_locals_in_typography_are_checked() {
         "40 chained tokenized locals must pass in linear time, got: {chained_violations:#?}"
     );
 }
+
+#[test]
+fn raw_combobox_spinbox_and_textedit_are_blocked() {
+    for widget in ["ComboBox", "SpinBox", "TextEdit"] {
+        let src = format!(
+            "import {{ {widget} }} from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {{ {widget} {{}} }}\n"
+        );
+        let violations =
+            check_sources(&[(format!("crates/studio-app/ui/bad-{widget}.slint"), src)]);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("raw-std-widget-import") && v.contains(widget)),
+            "raw std-widgets::{widget} must be rejected by ui_guard, got: {violations:#?}"
+        );
+    }
+}

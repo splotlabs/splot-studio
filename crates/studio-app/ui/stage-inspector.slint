@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, TextField } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, SelectField, TextField } from "controls.slint";
 import { DecodeExport } from "export-setup.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
@@ -126,11 +126,12 @@ component StageSetup inherits VerticalLayout {
     spacing: Tokens.space-1 + 2px;
     HorizontalLayout {
         spacing: Tokens.space-2;
-        ComboBox {
+        SelectField {
+            compact: true;
             width: 106px;
             model: ["Y luma", "U chroma", "V chroma"];
             current-index <=> StageInspector.plane;
-            accessible-label: "Capture plane";
+            label: "Capture plane";
             selected => { StageInspector.choose-plane(self.current-index); }
             enabled: !StageInspector.busy;
         }
@@ -238,8 +239,10 @@ export component StageControls inherits ScrollView {
     body := VerticalLayout {
         width: root.visible-width;
         height: self.preferred-height;
-        padding: Tokens.space-1;
+        padding-top: Tokens.space-1;
+        padding-left: Tokens.space-1;
         padding-right: Tokens.space-3;
+        padding-bottom: Tokens.space-4;
         spacing: Tokens.space-1 + 2px;
 
         Caption {
@@ -279,20 +282,22 @@ export component StageControls inherits ScrollView {
             if StageInspector.browsing: StagePictures { }
             HorizontalLayout {
                 spacing: Tokens.space-1;
-                ComboBox {
+                SelectField {
+                    compact: true;
                     min-width: 96px;
                     preferred-width: 138px;
                     model: StageInspector.choices;
                     current-index <=> StageInspector.stage-a;
-                    accessible-label: "Stage A";
+                    label: "Stage A";
                     selected => { StageInspector.choose(false, self.current-index); }
                 }
-                ComboBox {
+                SelectField {
+                    compact: true;
                     min-width: 96px;
                     preferred-width: 138px;
                     model: StageInspector.choices;
                     current-index <=> StageInspector.stage-b;
-                    accessible-label: "Stage B";
+                    label: "Stage B";
                     selected => { StageInspector.choose(true, self.current-index); }
                 }
             }
@@ -320,31 +325,34 @@ export component StageControls inherits ScrollView {
             }
             HorizontalLayout {
                 spacing: Tokens.space-1;
-                ComboBox {
+                SelectField {
+                    compact: true;
                     min-width: 96px;
                     preferred-width: 122px;
                     model: ["A and B", "Signed B − A", "Absolute |B − A|"];
                     current-index <=> StageInspector.mode;
-                    accessible-label: "Comparison mode";
+                    label: "Comparison mode";
                     selected => { StageInspector.choose-mode(self.current-index); }
                 }
-                ComboBox {
-                    min-width: 54px;
-                    preferred-width: 66px;
+                SelectField {
+                    compact: true;
+                    min-width: 58px;
+                    preferred-width: 68px;
                     max-width: 80px;
                     model: StageInspector.browsing ? ["1×", "2×", "4×", "8×"] : ["Fit", "2×", "4×", "8×"];
                     current-index <=> StageInspector.zoom;
-                    accessible-label: "Linked zoom";
+                    label: "Linked zoom";
                     selected => { StageInspector.choose-zoom(self.current-index); }
                 }
-                ComboBox {
+                SelectField {
+                    compact: true;
                     min-width: 82px;
                     preferred-width: 86px;
                     max-width: 96px;
                     model: ["Gain 1×", "Gain 4×", "Gain 16×"];
                     current-index <=> StageInspector.gain;
-                    accessible-label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
-                    accessible-description: "Display gain changes the image only.";
+                    label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
+                    description: "Display gain changes the image only.";
                     selected => { StageInspector.choose-gain(self.current-index); }
                 }
             }
