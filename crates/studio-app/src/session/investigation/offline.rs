@@ -160,7 +160,7 @@ impl Session {
                 if let Some(op) = &locator.operation {
                     if !op.compatible(self.codec_revision()) {
                         return Err(
-                            "The operation requires the same Studio build, protocol and codec.",
+                            "The operation requires the same Studio version, build marker, protocol and codec.",
                         );
                     }
                     let replay = op.replay();

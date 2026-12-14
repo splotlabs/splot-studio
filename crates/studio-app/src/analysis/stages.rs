@@ -416,6 +416,21 @@ impl Analysis {
     }
 
     fn stop_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
+        if let Some(id) = self.documents[at].locating
+            && matches!(
+                self.pending.get(&id),
+                Some((
+                    _,
+                    Asked::Locate {
+                        purpose: super::Purpose::Operation,
+                        ..
+                    }
+                ))
+            )
+        {
+            self.documents[at].locating = None;
+            self.stop_request(id);
+        }
         let doc = &mut self.documents[at];
         doc.stages.replay = None;
         if let Some(blocks) = doc.stages.pending

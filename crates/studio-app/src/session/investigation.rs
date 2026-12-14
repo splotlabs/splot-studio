@@ -168,7 +168,7 @@ impl Session {
                 return self.show_in_analyze(at, now, |analysis| analysis.go_to_operation(replay));
             }
             let outcome = self.show_place(at, offset, None, now);
-            self.investigation.say("Studio selected the coded byte. The saved operation requires the same build, protocol and codec.",true);
+            self.investigation.say("Studio selected the coded byte. The saved operation requires the same Studio version, build marker, protocol and codec.",true);
             return outcome;
         }
         match block {

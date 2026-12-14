@@ -169,6 +169,21 @@ impl Stages {
 }
 
 impl Analysis {
+    pub(crate) fn explain_unavailable(&mut self) {
+        if let Some(at) = self.open_index() {
+            let doc = &mut self.documents[at];
+            doc.notice = Some(
+                if doc.digest().is_none() {
+                    "Finish reading the source before you explain a sample."
+                } else {
+                    "Pause the picture and read a sample with a known coded frame."
+                }
+                .into(),
+            );
+            self.dirty = true;
+        }
+    }
+
     pub(crate) fn go_to_operation(&mut self, replay: Replay) -> Vec<Effect> {
         let mut out = Vec::new();
         let Some(at) = self.open_index() else {

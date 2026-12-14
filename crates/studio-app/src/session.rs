@@ -965,8 +965,10 @@ impl Session {
                 saved: None,
             });
             self.send_inspect(effects);
-            outcome.analysis = self.analysis.take_dirty();
+        } else {
+            self.analysis.explain_unavailable();
         }
+        outcome.analysis = self.analysis.take_dirty();
         outcome
     }
 

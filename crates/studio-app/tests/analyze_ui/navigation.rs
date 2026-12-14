@@ -183,7 +183,7 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
         .unwrap_or_else(|e| unreachable!("{e}"));
     let bytes = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(bytes.contains(id));
-    investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    let loaded = investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
     let mut older: serde_json::Value =
         serde_json::from_str(&bytes).unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(older["version"], 14);
@@ -196,11 +196,15 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(report.text().contains(id) && report.text().contains(original.as_str()));
     assert!(report.text().contains("Partial chain"));
+    assert!(report.text().contains("Offline report schema 2."));
+    if studio_app::BUILD_COMMIT.is_none() {
+        assert!(report.text().contains("build identity unverified"));
+    }
     let path = scratch.0.join(format!("op-{stage}.html"));
     report
         .save(&path, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
-    ui.invoke_explain();
+    viewer.session.investigation_opened(loaded, Instant::now());
     viewer.settle();
     viewer
         .session
@@ -208,6 +212,24 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     viewer.settle();
     assert!(ui.get_explanation().is_empty());
     let index = viewer.session.investigation().record().bookmarks.len() - 1;
+    if stage == 0 {
+        viewer
+            .session
+            .investigation_input(Input::Go(index), Instant::now());
+        let (route, late) = viewer.hold(|event| matches!(event, Event::AnalysisLocated { .. }));
+        viewer
+            .session
+            .analysis_input(AnalysisInput::EvidenceView(0));
+        viewer.session.deliver(route, late, Instant::now());
+        viewer.settle();
+        let doc = viewer
+            .session
+            .analysis()
+            .shown()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(doc.place().map(|p| p.offset), Some(0));
+        assert!(ui.get_explanation().is_empty());
+    }
     viewer
         .session
         .investigation_input(Input::Go(index), Instant::now());
@@ -219,6 +241,10 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
         ui.get_status(),
         viewer.session.investigation().status()
     );
+    assert!(ui.get_provenance().contains(id));
+    if stage == 1 {
+        assert_eq!(ui.get_selected_row(), 1);
+    }
     ui.invoke_explain();
     viewer.settle();
     let opened = investigation::read_open(&path).unwrap_or_else(|e| unreachable!("{e}"));

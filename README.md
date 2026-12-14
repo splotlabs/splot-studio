@@ -67,7 +67,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 3. Choose a recorded read or another stage at the same coordinate. Select **Follow**. An input link checks the observed value against the parent operation. A reference read ends at the recorded list, slot and coordinates.
 4. Use **Back** and **Forward** to visit up to 16 previous steps. Select **Back to Samples** to change the two stages. Studio shows B − A only for compatible samples.
 
-**Investigation** can bookmark the operation or export the displayed values and arithmetic. A transform report includes the selected coefficient row. The HTML report can reopen the operation. Relink the source and select **Operation**. Studio checks the source, build, protocol and codec before it requests a fresh observation. The report retains the original text if a check fails.
+**Investigation** can bookmark the operation or export the displayed values and arithmetic. A transform report includes the selected coefficient row. The HTML report can reopen the operation. Relink the source and select **Operation**. Studio checks the source, version, build marker, protocol and codec before it requests a fresh observation. If neither development build records a commit, Studio cannot verify build identity. The report retains the original text if a check fails.
 
 A complete operation can be part of a partial chain. A first difference does not identify its cause.
 

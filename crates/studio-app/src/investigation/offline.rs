@@ -22,6 +22,14 @@ use crate::publish::{Saved, new_file};
 mod crop;
 
 const SCHEMA: u32 = 2;
+
+fn report_schema(locator: Option<&Locator>) -> u32 {
+    if locator.is_some_and(|l| l.operation.is_some()) {
+        SCHEMA
+    } else {
+        1
+    }
+}
 const HEADER: &str = r#"<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
@@ -195,11 +203,6 @@ impl Report {
         if record.notes.chars().count() > MAX_NOTES || notes.chars().count() > MAX_NOTES {
             return Err(FileError::Limit("too many note characters"));
         }
-        let _ = writeln!(
-            text,
-            "\nOffline report schema {SCHEMA}. Studio build {}.",
-            crate::BUILD_COMMIT.unwrap_or("unknown")
-        );
         if locator.is_none()
             && let Some(doc) = analysis.shown()
         {
@@ -259,6 +262,12 @@ impl Report {
                 });
             }
         }
+        let _ = writeln!(
+            text,
+            "\nOffline report schema {}. Studio build {}.",
+            report_schema(locator.as_ref()),
+            crate::BUILD_COMMIT.unwrap_or("unrecorded")
+        );
         if let Some(locator) = &locator {
             locator.check()?;
         }
@@ -368,7 +377,7 @@ impl Report {
     }
     fn footer(&self, checksum: String) -> Result<String, FileError> {
         let footer = Footer {
-            schema: SCHEMA,
+            schema: report_schema(self.locator.as_ref()),
             notes: self.notes.clone(),
             locator: self.locator.clone(),
             checksum,
@@ -605,9 +614,10 @@ mod tests {
                 .for_source(Some(&changed), Some(&"a".repeat(40)))
                 .is_err()
         );
-        let older = parse(html.replace("\"schema\":2", "\"schema\":1").as_bytes())?;
+        let older = parse(html.as_bytes())?;
+        assert_eq!(older.schema, 1);
         assert_eq!(older.source(), report.locator.as_ref().map(|l| &l.source));
-        let newer = parse(html.replace("\"schema\":2", "\"schema\":3").as_bytes())?;
+        let newer = parse(html.replace("\"schema\":1", "\"schema\":3").as_bytes())?;
         assert_eq!(newer.notes, report.notes);
         assert!(newer.source().is_none());
         assert!(newer.for_source(None, None).is_err());

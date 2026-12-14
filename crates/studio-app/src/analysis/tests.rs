@@ -1268,6 +1268,26 @@ fn a_failed_position_lookup_keeps_a_pending_byte_selection() {
     assert_eq!(selected(&analysis).map(|s| s.0), Some(5));
 }
 
+#[test]
+fn sample_explanation_requires_the_complete_digest() {
+    let (mut analysis, _) = opened(200);
+    let Phase::Open(summary) = &mut analysis.documents[0].phase else {
+        unreachable!()
+    };
+    summary.digest = Some(Box::new(studio_domain::analysis::SourceDigest {
+        bytes: summary.fingerprint.len - 1,
+        sha256: "a".repeat(64),
+    }));
+    analysis.take_dirty();
+    analysis.explain_unavailable();
+    assert!(analysis.take_dirty());
+    assert_eq!(
+        analysis.notice_line(),
+        Some("Finish reading the source before you explain a sample.")
+    );
+    assert!(!analysis.waiting());
+}
+
 /// A request's problem stays until the next input for that document; what
 /// stays true of the file stays.
 #[test]

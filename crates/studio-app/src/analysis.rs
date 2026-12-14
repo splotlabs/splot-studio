@@ -1734,6 +1734,9 @@ impl Analysis {
                 let operation = (purpose == Purpose::Operation)
                     .then(|| doc.stages.replay.take())
                     .flatten();
+                if purpose == Purpose::Operation && operation.is_none() {
+                    return;
+                }
                 // Preserve view settings on restoration.
                 let kept = (purpose == Purpose::Restore)
                     .then(|| doc.restore.take())

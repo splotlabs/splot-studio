@@ -151,7 +151,7 @@ fn details(
     let _ = write!(
         view.provenance,
         "\nStudio build {} · grain {}\nSplot capture · operation complete\nPartial chain · other stages require separate captures.",
-        crate::BUILD_COMMIT.unwrap_or("local"),
+        crate::BUILD_COMMIT.unwrap_or("unrecorded · build identity unverified"),
         if scope.include_grain { "on" } else { "off" }
     );
     if let Some(output) = doc.coded_timeline().and_then(|s| s.output_ordinal) {
