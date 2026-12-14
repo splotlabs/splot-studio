@@ -599,7 +599,13 @@ impl Analysis {
                     }
                     _ => selection.showing_offset.unwrap_or(selection.coded_offset),
                 };
-                timeline.next_selection = Some((*selection, offset, from_preview));
+                if matches!(target, TimelineTarget::CodedOffset { .. })
+                    && self.confirm_operation_frame(at, *selection)
+                {
+                    return;
+                }
+                let doc = &mut self.documents[at];
+                doc.timeline.next_selection = Some((*selection, offset, from_preview));
                 self.locate(at, LocateTarget::Offset { offset }, Purpose::Timeline, out);
             }
             (Request::Cancel, Event::CancelRequested) => {}
@@ -612,6 +618,26 @@ impl Analysis {
                 self.retry_timeline_after_failure(at, Asked::Timeline(request), out);
             }
         }
+    }
+
+    // A late initial scan can confirm the OBU we already selected.
+    // A second byte locate would interrupt the operation's tile reads.
+    fn confirm_operation_frame(&mut self, at: usize, selection: TimelineSelection) -> bool {
+        let doc = &mut self.documents[at];
+        if doc.timeline.selection.is_some()
+            || doc.timeline.statistics.jump.is_some()
+            || doc.locating.is_some()
+            || doc.selected_coded_offset() != Some(selection.coded_offset)
+            || (doc.stages.replay.is_none() && doc.stages.explanation.is_none())
+        {
+            return false;
+        }
+        doc.timeline.selection = Some(selection);
+        if let Some(place) = doc.history.get_mut(doc.at) {
+            place.timeline = doc.timeline.history();
+        }
+        self.timeline_picture = Some((doc.id, selection.output_ordinal));
+        true
     }
 
     fn finish_timeline_scan(

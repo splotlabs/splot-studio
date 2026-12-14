@@ -2395,6 +2395,96 @@ fn leaving_stages_resumes_timeline_sync_at_the_preserved_selection() {
 }
 
 #[test]
+fn back_during_operation_syncs_the_restored_frame() {
+    use studio_domain::timeline::{TimelineSelection, TimelineTarget};
+    let (mut analysis, engine) = opened(6);
+    for row in [0, 1] {
+        let clicked = analysis.input(Input::RowClicked(row));
+        engine.settle(&mut analysis, clicked);
+    }
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.input(Input::EvidenceView(stages::TAB));
+    let mut effects = Vec::new();
+    analysis.locate(
+        0,
+        LocateTarget::Offset { offset: 20 },
+        Purpose::Operation,
+        &mut effects,
+    );
+    let late = effects[0].request_id;
+    analysis.event(scan, timeline_finished());
+    let restored = analysis.input(Input::Back);
+    let sync = restored
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisTimelineLocate { .. }))
+        .unwrap_or_else(|| unreachable!());
+    assert!(matches!(
+        sync.command,
+        Command::AnalysisTimelineLocate {
+            target: TimelineTarget::CodedOffset { offset: 1 },
+            ..
+        }
+    ));
+    analysis.event(
+        late,
+        Event::AnalysisLocated {
+            document: 1,
+            row: Some(2),
+            found: Box::new(engine.rows[2].clone()),
+        },
+    );
+    let reply = timeline_reply(
+        scan,
+        TimelineSelection {
+            coded_ordinal: 0,
+            coded_offset: 1,
+            output_ordinal: None,
+            showing_offset: None,
+            time: None,
+        },
+    );
+    let link = analysis.event(sync.request_id, reply);
+    engine.settle(&mut analysis, link);
+    assert_eq!(doc(&analysis).selected_coded_offset(), Some(1));
+    assert_eq!(
+        doc(&analysis).coded_timeline().map(|t| t.coded_offset),
+        Some(1)
+    );
+}
+
+#[test]
+fn initial_timeline_confirmation_keeps_the_sample_capture() {
+    use studio_domain::timeline::TimelineSelection;
+    let (mut analysis, engine) = opened(6);
+    let clicked = analysis.input(Input::RowClicked(0));
+    engine.settle(&mut analysis, clicked);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.input(Input::EvidenceView(stages::TAB));
+    analysis.documents[0].stages.explanation = Some(stages::Explanation::Loading);
+    let effects = analysis.event(scan, timeline_finished());
+    let request = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisTimelineLocate { .. }))
+        .unwrap_or_else(|| unreachable!());
+    let selection = TimelineSelection {
+        coded_ordinal: 0,
+        coded_offset: 1,
+        output_ordinal: Some(0),
+        showing_offset: Some(1),
+        time: None,
+    };
+    let link = analysis.event(request.request_id, timeline_reply(scan, selection));
+    assert_eq!(commands(&link), [] as [&Command; 0]);
+    assert_eq!(doc(&analysis).coded_timeline(), Some(&selection));
+    assert_eq!(
+        doc(&analysis).stages.explanation,
+        Some(stages::Explanation::Loading)
+    );
+}
+
+#[test]
 fn pending_goto_defers_auto_init_selection_sync_until_located() {
     use studio_domain::timeline::TimelineTarget;
 

@@ -157,12 +157,9 @@ impl Session {
                 ))
             }
             Visit::Element => {
-                if let Some(op) = &locator.operation {
-                    if !op.compatible(self.codec_revision()) {
-                        return Err(
-                            "The operation requires the same Studio version, build marker, protocol and codec.",
-                        );
-                    }
+                if let Some(op) = &locator.operation
+                    && op.compatible(self.codec_revision())
+                {
                     let replay = op.replay();
                     return Ok(self.show_in_analyze(at, now, |a| a.go_to_operation(replay)));
                 }

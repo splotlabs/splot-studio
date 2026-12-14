@@ -663,7 +663,7 @@ impl Analysis {
         let mut out = Vec::new();
         self.dirty = true;
         if self.workbench_input(&input, &mut out) {
-            self.ensure_layers(&mut out);
+            self.finish_input(&mut out);
             return out;
         }
         match input {
@@ -749,8 +749,17 @@ impl Analysis {
                 }
             }
         }
-        self.ensure_layers(&mut out);
+        self.finish_input(&mut out);
         out
+    }
+
+    fn finish_input(&mut self, out: &mut Vec<Effect>) {
+        // A cancelled locate can be part of a history change. Synchronize
+        // only after the input has installed the destination.
+        if let Some(at) = self.open_index() {
+            self.maybe_sync_deferred_selection(at, out);
+        }
+        self.ensure_layers(out);
     }
 
     fn reopen(&mut self, out: &mut Vec<Effect>) {
