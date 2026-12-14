@@ -1224,6 +1224,43 @@ fn motion_token_guards_reject_unlinked_freeze_motion_bindings() {
                 }
             "#,
         ),
+    ];
+
+    for (file, src) in bad_cases {
+        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        assert!(
+            violations.iter().any(|v| v.contains(file)
+                && v.contains("motion-token")
+                && v.contains("Recommended fix:")),
+            "fixture {file} should fail motion-token with file + fix, got: {violations:#?}"
+        );
+    }
+
+    let inherited_violations = check_sources(&[(
+        "crates/studio-app/ui/bad-motion-inherited-bar-override.slint".to_owned(),
+        r#"
+            import { Bar } from "controls.slint";
+            export component BadInheritedBar inherits Bar {
+                known: false;
+                freeze-motion: false;
+            }
+        "#
+        .to_owned(),
+    )]);
+    assert!(
+        inherited_violations.iter().any(|v| {
+            v.contains("bad-motion-inherited-bar-override.slint")
+                && v.contains("[motion-token]")
+                && v.contains("`freeze-motion` property must default to")
+                && v.contains("Recommended fix:")
+        }),
+        "inherited Bar freeze-motion override must fail root diagnostic, got: {inherited_violations:#?}"
+    );
+}
+
+#[test]
+fn motion_token_guards_reject_broken_sync_handlers_with_root_and_child_diagnostics() {
+    let sync_bad_cases = [
         (
             "crates/studio-app/ui/bad-motion-sync-missing-init.slint",
             r#"
@@ -1265,24 +1302,37 @@ fn motion_token_guards_reject_unlinked_freeze_motion_bindings() {
             "#,
         ),
         (
-            "crates/studio-app/ui/bad-motion-inherited-bar-override.slint",
+            "crates/studio-app/ui/bad-motion-sync-overwritten.slint",
             r#"
+                import { Motion } from "tokens.slint";
                 import { Bar } from "controls.slint";
-                export component BadInheritedBar inherits Bar {
-                    known: false;
-                    freeze-motion: false;
+                export component Bad inherits Window {
+                    in property <bool> freeze-motion: false;
+                    changed freeze-motion => { Motion.freeze = root.freeze-motion; Motion.freeze = true; }
+                    init => { Motion.freeze = root.freeze-motion; }
+                    Bar { known: false; freeze-motion: root.freeze-motion; }
                 }
             "#,
         ),
     ];
 
-    for (file, src) in bad_cases {
+    for (file, src) in sync_bad_cases {
         let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        let has_root_diag = violations.iter().any(|v| {
+            v.contains(file)
+                && v.contains("[motion-token]")
+                && v.contains("`freeze-motion` property must default to")
+                && v.contains("Recommended fix:")
+        });
+        let has_child_diag = violations.iter().any(|v| {
+            v.contains(file)
+                && v.contains("[motion-token]")
+                && v.contains("`freeze-motion:` binding must preserve")
+                && v.contains("Recommended fix:")
+        });
         assert!(
-            violations.iter().any(|v| v.contains(file)
-                && v.contains("motion-token")
-                && v.contains("Recommended fix:")),
-            "fixture {file} should fail motion-token with file + fix, got: {violations:#?}"
+            has_root_diag && has_child_diag,
+            "sync fixture {file} must emit BOTH root and child forwarding diagnostics, got: {violations:#?}"
         );
     }
 }
@@ -1514,6 +1564,35 @@ fn drawer_sheet_requires_enabled_unconditional_dismiss_click() {
         .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
     let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
 
+    let disabled_subclass_drawer = |close_btn_block: &str| {
+        replace_component_in_source(
+            &real_controls,
+            "DrawerSheet",
+            &format!(
+                r#"component DisabledIconButton inherits IconButton {{ enabled: false; label: "Close"; }}
+export component DrawerSheet inherits Rectangle {{
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge-text;
+    in property <string> close-label: "Close";
+    in property <bool> focus-close-on-init: false;
+    callback dismissed();
+    callback close-focused();
+    public function focus-close(from-keyboard: bool) {{ }}
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    VerticalLayout {{
+        HorizontalLayout {{
+            {good_title}
+            {close_btn_block}
+        }}
+        @children
+    }}
+}}"#
+            ),
+        )
+    };
+
     let mutations = [
         (
             "missing close clicked dismissed",
@@ -1542,16 +1621,41 @@ fn drawer_sheet_requires_enabled_unconditional_dismiss_click() {
                 "",
             ),
         ),
+        (
+            "dynamically disabled close button",
+            drawer_sheet_fixture(
+                &real_controls,
+                good_title,
+                "close-btn := IconButton { enabled: root.focus-close-on-init; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+                "",
+            ),
+        ),
+        (
+            "inherited disabled close button subclass",
+            disabled_subclass_drawer(
+                "close-btn := DisabledIconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+            ),
+        ),
     ];
 
     for (desc, mutated) in mutations {
+        let violations = check_sources(&[(CONTROLS_FILE.to_owned(), mutated)]);
         assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), mutated)])
+            violations
                 .iter()
                 .any(|v| v.contains("`DrawerSheet` header must render an unhidden `Text`")),
-            "DrawerSheet mutation ({desc}) must fail"
+            "DrawerSheet mutation ({desc}) must fail, got: {violations:#?}"
         );
     }
+
+    let overridden_enabled_ok = disabled_subclass_drawer(
+        "close-btn := DisabledIconButton { enabled: true; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+    );
+    let ok_violations = check_sources(&[(CONTROLS_FILE.to_owned(), overridden_enabled_ok)]);
+    assert!(
+        ok_violations.is_empty(),
+        "DisabledIconButton overridden with enabled: true must pass, got: {ok_violations:#?}"
+    );
 }
 
 #[test]

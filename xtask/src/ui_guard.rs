@@ -1203,16 +1203,98 @@ fn expr_is_exact_root_prop(expr: &Expression, comp_root: &ElementRc, prop_name: 
     }
 }
 
+fn expr_writes_global_motion_freeze(expr: &Expression) -> bool {
+    let mut writes = false;
+    expr.visit_recursive(&mut |sub| {
+        if let Expression::SelfAssignment { lhs, .. } = sub
+            && expr_is_global_motion_freeze(lhs)
+        {
+            writes = true;
+        }
+    });
+    writes
+}
+
+/// Evaluates whether every exit path through `expr` leaves `Motion.freeze`
+/// equal to `root.freeze-motion`. Returns `(fallthrough_synced, all_returns_synced)`.
+fn eval_motion_sync_expr(
+    expr: &Expression,
+    comp_root: &ElementRc,
+    in_synced: bool,
+) -> (Option<bool>, bool) {
+    match expr {
+        Expression::SelfAssignment { lhs, rhs, op, .. } if expr_is_global_motion_freeze(lhs) => {
+            if *op == '=' && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion") {
+                (Some(true), true)
+            } else if *op == '=' && expr_is_global_motion_freeze(rhs) {
+                (Some(in_synced), true)
+            } else {
+                (Some(false), true)
+            }
+        }
+        Expression::SelfAssignment { rhs, .. } => {
+            if expr_writes_global_motion_freeze(rhs) {
+                (Some(false), false)
+            } else {
+                (Some(in_synced), true)
+            }
+        }
+        Expression::ReturnStatement(Some(sub)) => {
+            let (sub_out, sub_ret) = eval_motion_sync_expr(sub, comp_root, in_synced);
+            (None, sub_ret && sub_out.unwrap_or(true))
+        }
+        Expression::ReturnStatement(None) => (None, in_synced),
+        Expression::Cast { from, .. } => eval_motion_sync_expr(from, comp_root, in_synced),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let (c_out, c_ret) = eval_motion_sync_expr(condition, comp_root, in_synced);
+            if !c_ret {
+                return (None, false);
+            }
+            let Some(mid) = c_out else {
+                return (None, true);
+            };
+            match eval_const_bool(condition) {
+                Some(true) => eval_motion_sync_expr(true_expr, comp_root, mid),
+                Some(false) => eval_motion_sync_expr(false_expr, comp_root, mid),
+                None => {
+                    let (t_out, t_ret) = eval_motion_sync_expr(true_expr, comp_root, mid);
+                    let (f_out, f_ret) = eval_motion_sync_expr(false_expr, comp_root, mid);
+                    let merged_out = match (t_out, f_out) {
+                        (Some(a), Some(b)) => Some(a && b),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    (merged_out, t_ret && f_ret)
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            let mut cur = in_synced;
+            for stmt in stmts {
+                let (s_out, s_ret) = eval_motion_sync_expr(stmt, comp_root, cur);
+                if !s_ret {
+                    return (None, false);
+                }
+                match s_out {
+                    Some(next) => cur = next,
+                    None => return (None, true),
+                }
+            }
+            (Some(cur), true)
+        }
+        _ if expr_writes_global_motion_freeze(expr) => (Some(false), false),
+        _ => (Some(in_synced), true),
+    }
+}
+
 fn expr_unconditionally_syncs_motion_freeze(expr: &Expression, comp_root: &ElementRc) -> bool {
-    expr_satisfies_on_all_paths(expr, &|sub| {
-        matches!(
-            sub,
-            Expression::SelfAssignment {
-                lhs, rhs, op: '=', ..
-            } if expr_is_global_motion_freeze(lhs)
-                && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion")
-        )
-    })
+    let (out_synced, returns_synced) = eval_motion_sync_expr(expr, comp_root, false);
+    returns_synced && out_synced.unwrap_or(true)
 }
 
 fn root_syncs_freeze_motion_to_global(comp_root: &ElementRc) -> bool {
@@ -2440,6 +2522,25 @@ fn expr_invokes_root_callback(expr: &Expression, comp_root: &ElementRc, callback
     })
 }
 
+fn resolve_nearest_source_binding(elem: &ElementRc, prop: &str) -> Option<Expression> {
+    if let Some(bind) = elem.borrow().binding(prop)
+        && is_source_binding(&bind)
+    {
+        return Some(bind.expression.clone());
+    }
+    let mut base = elem.borrow().base_type.clone();
+    while let ElementType::Component(base_comp) = base {
+        let root_borrow = base_comp.root_element.borrow();
+        if let Some(bind) = root_borrow.binding(prop)
+            && is_source_binding(&bind)
+        {
+            return Some(bind.expression.clone());
+        }
+        base = root_borrow.base_type.clone();
+    }
+    None
+}
+
 fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
     let Some(comp) = find_exported_component(doc, "DrawerSheet") else {
         violations.push(format!(
@@ -2466,9 +2567,8 @@ fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<
             has_title_text = true;
         }
         if element_inherits_component(el, "IconButton") {
-            let is_statically_disabled = b.binding("enabled").is_some_and(|bind| {
-                is_source_binding(&bind) && eval_const_bool(&bind.expression) == Some(false)
-            });
+            let is_always_enabled = resolve_nearest_source_binding(el, "enabled")
+                .is_none_or(|expr| eval_const_bool(&expr) == Some(true));
             let has_close_icon = b.binding("icon").is_some_and(|bind| {
                 is_source_binding(&bind) && expr_is_global_prop(&bind.expression, "Icons", "close")
             });
@@ -2482,7 +2582,7 @@ fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<
                 is_source_binding(&bind)
                     && expr_invokes_root_callback(&bind.expression, &comp.root_element, "dismissed")
             });
-            if !is_statically_disabled
+            if is_always_enabled
                 && has_close_icon
                 && has_label
                 && has_description
