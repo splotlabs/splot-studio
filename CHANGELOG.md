@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(ui)* track the validation checkbox outside the scroll viewport ([#451](https://github.com/splotlabs/splot-studio/pull/451))
 - *(compare)* verify side B buffering with controlled deadlines ([#438](https://github.com/splotlabs/splot-studio/pull/438))
 - Repair post-freeze compact layout overflow, button descriptions, and pointer focus-ring parity ([#432](https://github.com/splotlabs/splot-studio/pull/432)) ([#433](https://github.com/splotlabs/splot-studio/pull/433))
 - Repair Compare from choosing A/B through alignment, inspection and report export ([#379](https://github.com/splotlabs/splot-studio/pull/379)) ([#431](https://github.com/splotlabs/splot-studio/pull/431))
