@@ -4,8 +4,12 @@
 //! Stage replay and local numerical inspection.
 
 mod browser;
+mod navigation;
 mod operation;
+mod replay;
 pub(crate) use operation::Explanation;
+pub(crate) use replay::Replay;
+pub use replay::SavedOperation;
 
 use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::preview::{SamplePlane, SampleRect};
@@ -26,6 +30,12 @@ pub enum StageInput {
     Browse([String; 4]),
     /// Inspect the selected sample or return to the stage images.
     Explain,
+    /// Start from the verified native preview selection.
+    ExplainSample,
+    /// Follow a captured read or request a related stage.
+    Follow(i32),
+    /// Visit the next or previous operation.
+    Step(bool),
     /// Choose a row of the captured inverse transform.
     DctRow(i32),
     /// Use the selected block's visible origin in luma coordinates.
@@ -57,6 +67,8 @@ pub(crate) struct Stages {
     pub(super) pending: Option<u64>,
     pub(crate) stopping: bool,
     pub(crate) browser: Option<Box<browser::Browser>>,
+    pub(crate) trail: navigation::Trail,
+    pub(in crate::analysis) replay: Option<Replay>,
     pub(crate) explanation: Option<Explanation>,
     pub(crate) evidence: Option<Box<BlockEvidence>>,
     pub(crate) input_error: Option<&'static str>,
@@ -79,6 +91,8 @@ impl Default for Stages {
             stopping: false,
             browser: None,
             explanation: None,
+            trail: navigation::Trail::default(),
+            replay: None,
             evidence: None,
             input_error: None,
             failure: None,
@@ -123,6 +137,7 @@ impl Stages {
     fn stopped(&mut self) {
         self.pending = None;
         self.stopping = false;
+        self.replay = None;
         self.failure = Some(if let Some(browser) = &mut self.browser {
             browser.cancel();
             "Stage inspection stopped. Select Change Region to start again.".into()
@@ -133,6 +148,7 @@ impl Stages {
 
     pub(super) fn fail(&mut self, id: u64, code: Option<AnalysisFailure>, message: &str) {
         if self.pending == Some(id) {
+            self.replay = None;
             if matches!(self.explanation, Some(Explanation::Loading)) {
                 self.pending = None;
                 self.stopping = false;
@@ -271,7 +287,14 @@ impl Analysis {
                 self.capture_stages(at, plane, &x, &y, grain, out);
             }
             StageInput::Browse(bounds) => self.browse(at, &bounds, out),
-            StageInput::Explain => self.explain(at, out),
+            StageInput::Explain => {
+                if !self.documents[at].stages.busy() {
+                    self.documents[at].stages.trail = navigation::Trail::default();
+                    self.documents[at].stages.replay = None;
+                    self.explain(at, out);
+                }
+            }
+            StageInput::Follow(_) | StageInput::Step(_) => self.navigate_operation(at, &input, out),
             StageInput::DctRow(index) => {
                 if let Some(Explanation::Ready(evidence, row)) =
                     &mut self.documents[at].stages.explanation
@@ -303,6 +326,10 @@ impl Analysis {
                 let previous = (stages.sample, stages.selections);
                 stages.navigate(input);
                 let changed = (stages.sample, stages.selections) != previous;
+                if changed {
+                    stages.trail = navigation::Trail::default();
+                    stages.replay = None;
+                }
                 if changed && stages.explanation.take() == Some(Explanation::Loading) {
                     self.retire_stage_request(at, out);
                 }
@@ -390,6 +417,7 @@ impl Analysis {
 
     fn stop_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
+        doc.stages.replay = None;
         if let Some(blocks) = doc.stages.pending
             && !doc.stages.stopping
         {

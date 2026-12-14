@@ -64,7 +64,7 @@ pub(crate) mod block_overlay;
 pub(crate) mod blocks;
 mod bookmark;
 pub(crate) mod stages;
-pub use stages::StageInput;
+pub use stages::{SavedOperation, StageInput};
 mod bytes;
 mod coefficients;
 mod document;
@@ -366,6 +366,7 @@ enum Purpose {
     Timeline,
     /// Apply the query's block and picture only with its matching OBU.
     InspectHit,
+    Operation,
     /// Learn the selection's row under the filter.
     Position,
 }
@@ -1717,7 +1718,10 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let current = generation == doc.filter_generation;
         match purpose {
-            Purpose::Select { .. } | Purpose::Restore | Purpose::InspectHit => {
+            Purpose::Select { .. }
+            | Purpose::Restore
+            | Purpose::InspectHit
+            | Purpose::Operation => {
                 if doc.locating != Some(request_id) {
                     return;
                 }
@@ -1727,8 +1731,10 @@ impl Analysis {
                 } else {
                     Position::Unknown
                 };
-                // The restored element is no choice of the user's: what
-                // was kept of the restored view stays.
+                let operation = (purpose == Purpose::Operation)
+                    .then(|| doc.stages.replay.take())
+                    .flatten();
+                // Preserve view settings on restoration.
                 let kept = (purpose == Purpose::Restore)
                     .then(|| doc.restore.take())
                     .flatten();
@@ -1741,6 +1747,9 @@ impl Analysis {
                     Purpose::Select { from_list: true } | Purpose::Restore
                 );
                 self.select(at, found, position, from_list, out);
+                if let Some(operation) = operation {
+                    self.start_operation(at, operation, out);
+                }
                 if purpose == Purpose::InspectHit {
                     let doc = &mut self.documents[at];
                     doc.history[doc.at].statistics =
@@ -2166,6 +2175,7 @@ impl Analysis {
         );
         if let Purpose::Select { .. }
         | Purpose::InspectHit
+        | Purpose::Operation
         | Purpose::Restore
         | Purpose::Evidence { .. }
         | Purpose::Timeline = purpose

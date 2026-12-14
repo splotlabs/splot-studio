@@ -21,7 +21,7 @@ use crate::publish::{Saved, new_file};
 
 mod crop;
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const HEADER: &str = r#"<!doctype html>
 <html lang="en"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
@@ -44,6 +44,8 @@ pub struct Locator {
     pub finding: Option<(usize, String)>,
     /// Location of a completed native read.
     pub(crate) sample: Option<SampleLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) operation: Option<Box<crate::analysis::SavedOperation>>,
 }
 
 /// Coordinates for a fresh read of a visible plane.
@@ -64,6 +66,9 @@ impl Locator {
     fn check(&self) -> Result<(), FileError> {
         if !file::valid_digest(&self.source)
             || !task_result::valid_revision(&self.codec)
+            || self.operation.as_ref().is_some_and(|op| {
+                op.codec != self.codec || self.offset.is_none_or(|o| !op.valid(o))
+            })
             || self
                 .offset
                 .is_some_and(|offset| offset >= self.source.bytes)
@@ -112,7 +117,7 @@ impl Opened {
         source: Option<&SourceDigest>,
         codec: Option<&str>,
     ) -> Result<&Locator, &'static str> {
-        if self.schema != SCHEMA {
+        if !(1..=SCHEMA).contains(&self.schema) {
             return Err("Studio cannot use this report schema. Only the notes are available.");
         }
         let locator = self
@@ -229,7 +234,15 @@ impl Report {
             } else {
                 text.push_str("Entropy: no current capture.\n");
             }
-            let offset = doc.place().map(|place| place.offset);
+            if let Some(operation) = crate::render::stages::report_selection(doc) {
+                let _ = writeln!(text, "{operation}");
+            }
+            let operation = doc.saved_operation();
+            let offset = operation
+                .as_ref()
+                .map(|op| op.frame.coded_offset)
+                .or_else(|| doc.place().map(|place| place.offset));
+            let codec = operation.as_ref().map(|op| op.codec.as_str()).or(codec);
             if let Some(byte) = offset {
                 let _ = writeln!(text, "Selected element at file byte {byte}.");
             }
@@ -242,6 +255,7 @@ impl Report {
                     offset,
                     finding,
                     sample,
+                    operation,
                 });
             }
         }
@@ -400,8 +414,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Opened, FileError> {
     if notes.chars().count() > MAX_NOTES {
         return Err(FileError::Limit("too many note characters"));
     }
-    let locator = if schema == SCHEMA {
+    let locator = if (1..=SCHEMA).contains(&schema) {
         let footer: Footer = serde_json::from_str(json)?;
+        if schema < 2
+            && footer
+                .locator
+                .as_ref()
+                .is_some_and(|l| l.operation.is_some())
+        {
+            return Err(invalid());
+        }
         if checksum(body, &notes, footer.locator.as_ref())? != footer.checksum {
             return Err(invalid());
         }
@@ -566,6 +588,7 @@ mod tests {
                 offset: Some(1),
                 finding: None,
                 sample: None,
+                operation: None,
             }),
         };
         report.save(&path, None)?;
@@ -582,7 +605,9 @@ mod tests {
                 .for_source(Some(&changed), Some(&"a".repeat(40)))
                 .is_err()
         );
-        let newer = parse(html.replace("\"schema\":1", "\"schema\":2").as_bytes())?;
+        let older = parse(html.replace("\"schema\":2", "\"schema\":1").as_bytes())?;
+        assert_eq!(older.source(), report.locator.as_ref().map(|l| &l.source));
+        let newer = parse(html.replace("\"schema\":2", "\"schema\":3").as_bytes())?;
         assert_eq!(newer.notes, report.notes);
         assert!(newer.source().is_none());
         assert!(newer.for_source(None, None).is_err());

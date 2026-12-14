@@ -145,6 +145,7 @@ impl Session {
             offset,
             output,
             block,
+            operation,
             ..
         } = &mark.target
         else {
@@ -161,6 +162,15 @@ impl Session {
         };
         let (offset, output, block) = (*offset, *output, block.clone());
         let current = self.codec_revision().map(str::to_owned);
+        if let Some(op) = operation {
+            if op.compatible(current.as_deref()) {
+                let replay = op.replay();
+                return self.show_in_analyze(at, now, |analysis| analysis.go_to_operation(replay));
+            }
+            let outcome = self.show_place(at, offset, None, now);
+            self.investigation.say("Studio selected the coded byte. The saved operation requires the same build, protocol and codec.",true);
+            return outcome;
+        }
         match block {
             Some(block) if current.as_deref() == Some(&block.codec_revision) => {
                 self.show_in_analyze(at, now, |analysis| analysis.go_to_block(&block))
@@ -202,10 +212,17 @@ impl Session {
                     clean(&name.to_string_lossy(), MAX_LABEL, false)
                 });
                 // A block identity is kept only with the decoder revision that gave it.
+                let operation = self
+                    .analysis
+                    .shown()
+                    .and_then(analysis::Document::saved_operation);
                 let block = self
                     .codec_revision()
+                    .filter(|_| operation.is_none())
                     .and_then(|revision| self.analysis.saved_block(revision));
-                let mut element = row_title(&place.row);
+                let mut element = operation
+                    .as_ref()
+                    .map_or_else(|| row_title(&place.row), |op| op.label());
                 if let Some(block) = &block {
                     element = format!("{element} \u{b7} {}", block.describe());
                 }
@@ -214,7 +231,10 @@ impl Session {
                     target: Target::Stream {
                         name,
                         digest: place.digest,
-                        offset: place.offset,
+                        offset: operation
+                            .as_ref()
+                            .map_or(place.offset, |op| op.frame.coded_offset),
+                        operation,
                         element: clean(&element, MAX_LABEL, false),
                         output: place.output,
                         block,
@@ -369,6 +389,7 @@ impl Session {
                     offset: Some(offset),
                     finding: None,
                     sample: None,
+                    operation: None,
                 });
             }
         }

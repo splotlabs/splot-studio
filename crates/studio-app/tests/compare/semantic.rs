@@ -179,6 +179,30 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Res
         });
         let opened = rig.session.analysis().shown().ok_or("Missing document")?;
         assert_eq!(opened.digest(), Some(&expected));
+        rig.session
+            .preview_input(studio_app::preview::Input::Resized {
+                stage: studio_domain::preview::PictureBox::clamped(256, 128),
+                thumb: studio_domain::preview::PictureBox::clamped(64, 36),
+            });
+        rig.settle("semantic sample", ANSWER_TIMEOUT, |s| {
+            !s.preview().view().viewer.sample_copy.is_empty()
+        });
+        rig.session
+            .analysis_input(studio_app::analysis::Input::Stage(
+                studio_app::analysis::StageInput::ExplainSample,
+            ));
+        rig.settle("semantic sample operations", ANSWER_TIMEOUT, |s| {
+            !s.analysis().waiting()
+        });
+        let report = rig.session.offline_report()?;
+        let coded = if side == Side::A { byte } else { 60 };
+        assert!(
+            report
+                .text()
+                .contains(&format!("reconstruction/{coded}/Y/0/32/")),
+            "{}",
+            report.text()
+        );
         back(rig, pos);
         let _ = rig
             .session

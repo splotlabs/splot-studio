@@ -1692,6 +1692,7 @@ mod tests {
                             element: "OBU 3 \u{b7} OBU_FRAME".into(),
                             output: Some(1),
                             block: None,
+                            operation: None,
                         },
                     }],
                 },

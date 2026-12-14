@@ -28,7 +28,7 @@ import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar 
 import { LayerPanel } from "layers.slint";
 import { ReferencePane } from "references.slint";
 import { BlockPane } from "blocks.slint";
-import { StageControls } from "stage-inspector.slint";
+import { StageControls, StageInspector } from "stage-inspector.slint";
 import { EntropyPane } from "entropy.slint";
 import { DecodeExport, ExportPurpose } from "export-setup.slint";
 import { EncoderDecisions } from "decisions.slint";
@@ -582,6 +582,12 @@ export component InspectInspectorPane inherits VerticalLayout {
                     if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
                         spacing: 2px;
 
+                        if Playback.can-sample && Playback.sample-copy != "": ActionButton {
+                            compact: true;
+                            text: "Explain This Sample";
+                            description: "Inspect the coded frame at this native coordinate.";
+                            clicked => { StageInspector.explain-sample(); }
+                        }
                         if Playback.sample-text != "": Caption {
                             text: Playback.sample-text;
                             wrap: word-wrap;

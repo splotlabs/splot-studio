@@ -82,6 +82,9 @@ pub enum Target {
         /// The selected decoder block, when there was one. Format 5 and later.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         block: Option<SavedBlock>,
+        /// A sample operation to capture again. Format 14 and later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation: Option<Box<crate::analysis::SavedOperation>>,
     },
     /// A place in the decision trace of an encode. Format 4 and later.
     Decision {
@@ -202,6 +205,18 @@ impl Record {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.bookmarks.is_empty()
+    }
+
+    pub(crate) fn has_operation(&self) -> bool {
+        self.bookmarks.iter().any(|m| {
+            matches!(
+                m.target,
+                Target::Stream {
+                    operation: Some(_),
+                    ..
+                }
+            )
+        })
     }
 
     pub(crate) fn has_mismatch_bookmark(&self) -> bool {

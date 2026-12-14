@@ -217,6 +217,7 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
         opened.is_some_and(|r| r.for_source(r.source(), session.codec_revision()).is_ok()),
     );
     global.set_has_report_finding(target.is_ok_and(|(_, l)| l.finding.is_some()));
+    global.set_report_operation(target.is_ok_and(|(_, l)| l.operation.is_some()));
     global.set_has_report_element(target.is_ok_and(|(_, l)| l.offset.is_some()));
     global.set_has_report_sample(target.is_ok_and(|(_, l)| l.sample.is_some()));
 }

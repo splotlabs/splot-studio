@@ -848,6 +848,49 @@ fn changed_in_analyze(
 fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     let view = rig.session.compare_pictures().saved_view();
     analyze_owning_block(rig, inputs, vector);
+    let request = Rc::new(Cell::new(false));
+    rig.window
+        .global::<studio_app::StageInspector>()
+        .on_explain_sample({
+            let request = request.clone();
+            move || request.set(true)
+        });
+    activate(rig, "Explain This Sample");
+    assert!(request.take());
+    rig.session
+        .analysis_input(studio_app::analysis::Input::Stage(
+            studio_app::analysis::StageInput::ExplainSample,
+        ));
+    rig.settle("reconstruction of first mismatch", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
+    let stage = rig.window.global::<studio_app::StageInspector>();
+    let report = ok(rig.session.offline_report());
+    if vector.depth == 8 {
+        assert!(stage.get_status().contains("Coded byte 380"));
+        assert!(
+            stage
+                .get_explanation()
+                .contains("did not capture all inputs")
+        );
+        assert!(
+            report
+                .text()
+                .contains("Incomplete capture. No operation link.")
+        );
+    } else {
+        assert!(stage.get_explanation().contains("288 + 9 = 297"));
+        assert!(report.text().contains("reconstruction/924/Y/17/9/add"));
+    }
+    assert!(stage.get_comparison().starts_with("Selected Y (17, 9)"));
+    assert!(
+        stage
+            .get_comparison()
+            .contains(&format!("Reference reconstruction · {}", vector.a + 1)),
+        "{}",
+        stage.get_comparison()
+    );
+    assert!(report.text().contains(&format!("{}-bit", vector.depth)));
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     assert_eq!(rig.session.compare_pictures().saved_view(), view);
