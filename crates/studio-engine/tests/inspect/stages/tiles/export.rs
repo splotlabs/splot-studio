@@ -45,6 +45,16 @@ fn run(
         let command = match reply.body {
             Event::ExportPrepared { files } => {
                 assert_eq!(files.len(), 1);
+                assert_eq!(
+                    files[0].kind,
+                    studio_domain::export::ExportArtifactKind::Stage
+                );
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    let partial = files[0].partial.to_path_buf()?;
+                    assert_eq!(partial.metadata()?.permissions().mode() & 0o077, 0);
+                }
                 Command::ExportProceed
             }
             Event::ExportPublishReady { frames: 1 } => before_publish()?,
@@ -73,6 +83,11 @@ pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, V
         return Err(format!("{outcome:?}").into());
     };
     let bytes = fs::read(&path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(path.metadata()?.permissions().mode() & 0o077, 0);
+    }
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].bytes, bytes.len() as u64);
     let offset = bytes

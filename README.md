@@ -72,6 +72,8 @@ The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stag
 
 Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
 
+On Unix, Studio creates the temporary and published stage file with owner-only permissions. Each stage job requires queue journal version 26. Earlier versions of Studio leave the entire newer journal untouched. Before you switch back, finish or cancel all stage jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
+
 ## Compare. Sample for sample.
 
 Pair a converted file with its verified source (**Compare with Source**), or open any two AV2 streams side by side at a chosen operating point. Studio verifies sample-domain compatibility, frame alignment and recorded setting differences without hidden scaling, cropping, bit-depth changes or color conversion.

@@ -120,7 +120,7 @@ impl ExportFormat {
     /// The files required by this format.
     pub fn destinations(&self) -> impl Iterator<Item = (ExportArtifactKind, &WirePath)> {
         let (first, second) = match self {
-            Self::Stage { path, .. } => ((ExportArtifactKind::Samples, path), None),
+            Self::Stage { path, .. } => ((ExportArtifactKind::Stage, path), None),
             Self::Y4m { path } => ((ExportArtifactKind::Video, path), None),
             Self::Raw { samples, layout } => (
                 (ExportArtifactKind::Layout, layout),
@@ -278,6 +278,8 @@ impl ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportArtifactKind {
+    /// One native stage region with its layout.
+    Stage,
     /// YUV4MPEG2 video.
     Video,
     /// Packed decoded samples.
