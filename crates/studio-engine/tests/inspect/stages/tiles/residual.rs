@@ -8,7 +8,7 @@ use studio_domain::blocks::{BlockEvidence, DctEvidence, SampleOperation};
 use studio_domain::protocol::{Envelope, ProtocolError, read_event, write_message};
 
 const MONO: &[u8] = include_bytes!("../../fixtures/syn-2frame-intra-only-mono-16x16-q255.ivf");
-const DCT: &[u8] =
+pub(super) const DCT: &[u8] =
     include_bytes!("../../../preview/fixtures/syn-4frame-dct-adst-tools-off-200x104.ivf");
 const MRL: &[u8] =
     include_bytes!("../../../preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf");

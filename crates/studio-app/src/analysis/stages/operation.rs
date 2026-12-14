@@ -22,9 +22,7 @@ impl Stages {
         let browser = self.browser.as_ref()?;
         let (x, y) = self.sample?;
         self.selected().into_iter().find(|&stage| {
-            (stage == DecodeStage::Prediction
-                || (stage == DecodeStage::Residual
-                    && browser.scope.plane == studio_domain::preview::SamplePlane::Y))
+            studio_domain::blocks::operation_budget(stage, browser.scope.plane) != 0
                 && browser
                     .at(stage, (x, y))
                     .and_then(|s| s.sample(x, y))
@@ -77,9 +75,13 @@ impl Stages {
         self.explanation = Some(match result {
             Ok(()) => Explanation::Ready(evidence, 0),
             Err(error) => Explanation::Failed(match error {
-                TileError::Incomplete(BlockCoverage::Unavailable) if tile.capture.stage.is_residual() =>
-                    "Residual operands unavailable. Select skipped luma or a primary luma DCT up to 32 × 32 without a quantization matrix or secondary transform.".into(),
-                TileError::Incomplete(BlockCoverage::Unavailable) => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.".into(),
+                TileError::Incomplete(BlockCoverage::Unavailable) => match tile.capture.stage {
+                    DecodeStage::Prediction => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.",
+                    DecodeStage::Residual => "Residual operands unavailable. Select skipped luma or a primary luma DCT up to 32 × 32 without a quantization matrix or secondary transform.",
+                    DecodeStage::Reconstruction => "The decoder did not capture all inputs for luma reconstruction.",
+                    DecodeStage::Ccso => "The decoder did not capture a complete CCSO decision for this sample.",
+                    _ => "Studio cannot explain this stage.",
+                }.into(),
                 TileError::Incomplete(BlockCoverage::Truncated) => "The operation exceeded the capture budget.".into(),
                 TileError::Incomplete(BlockCoverage::Cancelled) => "Sample inspection stopped.".into(),
                 _ => format!("Sample operation unavailable. {error}"),

@@ -33,6 +33,8 @@ pub(in crate::inspect) fn walk(
         limit: key.digest.bytes,
         partial: false,
         replayed_through: 0,
+        chroma_sequence: None,
+        subsampling: None,
         presentation: None,
         capture_presentation: false,
     };

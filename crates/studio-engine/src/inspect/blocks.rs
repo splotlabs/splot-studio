@@ -50,12 +50,17 @@ pub(crate) fn replay_tile(
         )
     };
     let query = tile.query().ok_or_else(invalid)?;
-    let mut evidence = replay(
+    let sequence = (tile.explain
+        && tile.capture.stage == DecodeStage::Ccso
+        && tile.capture.plane != SamplePlane::Y)
+        .then_some(tile.capture.frame.sequence_offset);
+    let mut evidence = replay_frame(
         input,
         tile.capture.digest.bytes,
         partial,
         query,
         cancellation,
+        sequence,
     )?;
     evidence
         .stages
@@ -73,6 +78,17 @@ pub(super) fn replay(
     query: BlockQuery,
     cancellation: Cancellation,
 ) -> Result<BlockEvidence, Refusal> {
+    replay_frame(input, limit, partial, query, cancellation, None)
+}
+
+fn replay_frame(
+    input: impl Read,
+    limit: u64,
+    partial: bool,
+    query: BlockQuery,
+    cancellation: Cancellation,
+    chroma_sequence: Option<u64>,
+) -> Result<BlockEvidence, Refusal> {
     let selection =
         operating_point_selection(query.selection).map_err(|error| decode_failed(&error))?;
     let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
@@ -87,6 +103,8 @@ pub(super) fn replay(
         .map_err(|error| decode_failed(&error))?;
     let mut progress = ReplayProgress {
         target: query.coded_offset,
+        chroma_sequence,
+        subsampling: None,
         limit,
         partial,
         replayed_through: 0,
@@ -159,6 +177,8 @@ fn capture_request(
             match stage {
                 DecodeStage::Prediction => request.with_prediction_sample(plane, x, y),
                 DecodeStage::Residual => request.with_residual_sample(plane, x, y),
+                DecodeStage::Reconstruction => request.with_reconstruction_sample(plane, x, y),
+                DecodeStage::Ccso => request.with_ccso_sample(plane, x, y),
                 _ => return Err(unsupported("Select a supported stage.")),
             }
             .map_err(|error| unsupported(error.to_string()))?
@@ -247,6 +267,13 @@ fn assemble(
                 requested,
                 report.prediction,
                 report.residual,
+                report.calculation,
+                &stages,
+                if stage_scope.is_some_and(|s| s.plane == SamplePlane::Y) {
+                    Some([false, false])
+                } else {
+                    progress.subsampling
+                },
             )?));
         } else {
             stages.clear();
@@ -283,6 +310,8 @@ fn assemble(
 
 struct ReplayProgress {
     target: u64,
+    chroma_sequence: Option<u64>,
+    subsampling: Option<[bool; 2]>,
     limit: u64,
     partial: bool,
     replayed_through: u64,
@@ -339,6 +368,14 @@ fn feed(
             return Err(unsupported(
                 "The index does not verify the last raw temporal unit in this prefix.",
             ));
+        }
+        if let Some(offset) = progress.chroma_sequence
+            && (base..end).contains(&offset)
+        {
+            progress.subsampling = stages::subsampling(&unit, offset, &cancelled);
+            if cancelled() {
+                break;
+            }
         }
         if decoder
             .send_data(unit.bytes, DataProps::default().with_user_data(base))
@@ -644,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_residual_cannot_retain_an_operation() -> Result<(), String> {
+    fn interrupted_capture_cannot_retain_an_operation() -> Result<(), String> {
         let scope = StageScope {
             plane: SamplePlane::Y,
             include_grain: false,
@@ -655,11 +692,17 @@ mod tests {
                 height: 1,
             },
         };
-        let evidence = interrupt(
-            BlockEvidenceKind::Explain(scope, DecodeStage::Residual),
-            8612,
-        )?;
-        assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        for stage in [
+            DecodeStage::Residual,
+            DecodeStage::Reconstruction,
+            DecodeStage::Ccso,
+        ] {
+            let evidence = interrupt(
+                BlockEvidenceKind::Explain(scope, stage),
+                studio_domain::blocks::operation_budget(stage, scope.plane),
+            )?;
+            assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        }
         Ok(())
     }
 
@@ -711,7 +754,12 @@ mod tests {
     fn exhausted_operation_budget_discards_the_stage_and_operands() -> Result<(), Refusal> {
         use studio_domain::preview::SampleRect;
 
+        let ten = &include_bytes!(
+            "../../tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
+        )[..];
         for (bytes, coded_offset, x, y, stage, limit) in [
+            (ten, 7835, 65, 56, DecodeStage::Reconstruction, 36),
+            (ten, 7835, 127, 50, DecodeStage::Ccso, 36),
             (
                 &include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf")[..],
                 101,
@@ -753,7 +801,7 @@ mod tests {
                 max_bytes: limit + 1,
             };
             assert!(!query.is_valid());
-            query.max_bytes = 100;
+            query.max_bytes = 100.min(limit / 2);
             assert!(query.is_valid());
             let evidence = replay(
                 bytes,

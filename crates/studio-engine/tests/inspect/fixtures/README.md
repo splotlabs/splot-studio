@@ -508,3 +508,57 @@ All three DCT shapes use a first shift of 7. The dequantizer denominator is 1.
   and −624 in column 0. Scaling gives 441 and −441. The row results are
   221 and −220. Round2(221 × 64 − 220 × 50, 10) gives 3.
   The DC case at (65, 34) uses only −220 × 64. The result is −14.
+
+## c10-filter-derivation
+
+The project licence above covers these synthetic IVF files. The
+[Splot v0.7.0 manifest](https://github.com/splotlabs/splot/blob/v0.7.0/tests/conformance/manifest.toml)
+gives the AVM encoder inputs and parameters. The
+[oracle](https://github.com/splotlabs/splot/blob/v0.7.0/tests/conformance/decoder-oracle.toml)
+pins the input and raw output hashes for AVM revision
+`457cd58681a747465661baccb1f32095bc5b7774`. The DCT and padded I422 streams
+use the hashes in c10-transform-derivation. The GDF and film grain streams
+use the hashes in the stage fixtures above.
+
+| Additional IVF stem | Layout | Input SHA-256 |
+| --- | --- | --- |
+| `syn-bru-444-256x128-q220` | 8-bit I444 | `66a78d2841c9e1e1d1af24f89c350bfc74c87e6e28cf704fda2a36e21e0893ba` |
+| `syn-bru-multitile-256x128-q220` | 8-bit I420 | `cb175cf114226aac8011d28159bbca0e2f2ecc24898530416fc39eb36bb3c7d6` |
+| `syn-d45-mono-intra-64x64-10bit-q128` | 10-bit monochrome | `23e7f12ca671b3d7e491e67ab6e4bcb73622c54656619b45382c81edbaaaea17` |
+| `syn-bru-inactive-frame-128x64-q220` | 8-bit I420 | `48bb63a41d08b97eb96771f7ac5f166264c4ab2fe8927fed944c0d956f27e1cc` |
+
+AVM checks the final pictures. The intermediate values use the
+[upstream observations](https://github.com/splotlabs/splot/blob/v0.7.0/crates/splot-decode/tests/block_evidence/filtering.rs)
+and integer checks from AV2 §§7.14.3 and 7.19.1. Each offset identifies
+a coded OBU in the IVF file. Coordinates start at zero.
+
+| Stream and byte | Y coordinates in order | Prediction + residual before clipping | Results |
+| --- | --- | --- | --- |
+| DCT 11269 | (95,22), (113,51), (103,7) | 48 − 49, 44 − 44, 100 − 99 | 0, 0, 1 |
+| Multitile 2763 and I444 3099 | (17,31), (27,31), (29,24) | 232 + 22, 233 + 22, 224 + 32 | 254, 255, 255 |
+| I422 10422, 10422, 7835 | (63,50), (106,22), (65,56) | 439 − 440, 682 − 682, 659 − 658 | 0, 0, 1 |
+| D45 59 | (30,0), (62,2), (28,0) | 511 + 511, 511 + 512, 511 + 513 | 1022, 1023, 1023 |
+
+At I422 byte 7835, Y (133,2) has a skipped residual. The full prediction plane gives 157.
+For CCSO, subtract the deblocked Y center from each tap. Below the negative
+threshold, the class is 0. In three-class mode, above the positive threshold,
+the class is 2. All other differences give 1. The index is
+`(first × classes + second) × bands + band`.
+
+- I422 byte 7835, Y (127,50) reads 935, 827 and 939. At threshold 48,
+  classes 0 and 1 with band 935 >> 9 = 1 give index 3. The sample after
+  CDEF gives 916 − 21 = 895 before restoration.
+- At U (0,0), the extended tap repeats 215. The other tap gives 179.
+  Threshold 48 and two classes give 1 and 1. Band 215 >> 7 = 1 gives
+  index 25. The output is 333 − 3 = 330.
+- I422 byte 73, U (16,16) reads Y (32,16) and vertical neighbors.
+  Values 749, 731 and 779 give classes 1 and 1, band 5 and index 37.
+  The applied offset is zero. The result stays 709.
+- GDF byte 74, U (0,0) uses 104, 106 and 104 with threshold 40.
+  Classes 1 and 1 with one band give index 4. The result stays 117.
+  Plane Y is off at (0,0) with value 104. The V unit at (128,0) is off
+  with value 130 on an active plane.
+- Film grain byte 193, U (17,0) gives 961 at both the disabled CCSO
+  boundary and the reference. Presentation grain gives 940.
+- Inactive frame fixture byte 770, Y (100,0) lacks the required reads.
+  No calculation is available. Interrupted capture also returns no operation.

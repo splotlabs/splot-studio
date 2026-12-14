@@ -10,13 +10,16 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use self::{coefficients::*, entropy::*, operands::*, prediction::*, residual::*};
+pub use self::{
+    coefficients::*, entropy::*, filtering::*, operands::*, prediction::*, residual::*,
+};
 use crate::identity::DecodeLayers;
 use crate::layers::LayerDecodeSelection;
 use crate::preview::SamplePlane;
 
 mod coefficients;
 mod entropy;
+mod filtering;
 mod operands;
 mod prediction;
 mod residual;
@@ -390,12 +393,12 @@ impl BlockEvidence {
                     }))
                     && coefficients.is_valid()
             })
-            && self.valid_result()
             && self.stage_lengths().is_some_and(|lengths| {
                 self.stages.iter().zip(lengths).all(|(stage, length)| {
                     stage.samples.len() == length && stage.values_are_valid()
                 })
             })
+            && self.valid_result()
             && match query.kind {
                 BlockEvidenceKind::Entropy { scope, start } => {
                     self.records.is_empty()
