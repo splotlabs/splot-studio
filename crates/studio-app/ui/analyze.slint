@@ -710,12 +710,7 @@ component StateCard inherits PanelCard {
 
 // Bitstream Navigator Card.
 component NavigatorPane inherits PanelCard {
-    in property <int> search-focus-seq: 0;
     property <bool> narrow-filters: root.width < 320px;
-
-    changed search-focus-seq => {
-        goto.focus-input();
-    }
 
     VerticalLayout {
         width: 100%;
@@ -1396,7 +1391,6 @@ export component AnalyzeView inherits VerticalLayout {
                 width: clamp(Analysis.navigator-width, 220, root.nav-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
-                search-focus-seq: root.search-focus-seq;
             }
 
             if root.show-nav: VerticalSplitter {
@@ -1478,7 +1472,6 @@ export component AnalyzeView inherits VerticalLayout {
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-pane == 2: NavigatorPane {
             vertical-stretch: 1;
-            search-focus-seq: root.search-focus-seq;
         }
 
         if root.compact-inspect && !Analysis.focus-viewer && root.compact-dock-tab && root.compact-pane == 3: NavigationDock {
@@ -1517,7 +1510,6 @@ export component AnalyzeView inherits VerticalLayout {
             width: clamp(Analysis.navigator-width, 220, root.bitstream-nav-max) * 1px;
             horizontal-stretch: 0;
             vertical-stretch: 1;
-            search-focus-seq: Analysis.evidence-tab == 1 ? 0 : root.search-focus-seq;
         }
 
         VerticalSplitter {
@@ -1666,7 +1658,6 @@ export component AnalyzeView inherits VerticalLayout {
         NavigatorPane {
             vertical-stretch: 1;
             min-height: 120px;
-            search-focus-seq: Analysis.evidence-tab == 1 ? 0 : root.search-focus-seq;
         }
 
         PanelCard {

@@ -544,8 +544,6 @@ component SourcePane inherits VerticalLayout {
         border-color: root.file-drag-active ? Tokens.accent
             : zone.has-hover && root.can-add ? Tokens.accent.transparentize(0.45)
             : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
-        animate border-color { duration: Tokens.motion-short; }
 
         zone := TouchArea {
             enabled: root.can-add;
@@ -570,7 +568,6 @@ component SourcePane inherits VerticalLayout {
                     background: root.file-drag-active ? Tokens.accent : Tokens.accent-subtle;
                     border-width: 1px;
                     border-color: root.file-drag-active ? Tokens.accent : Tokens.accent.transparentize(0.75);
-                    animate background { duration: Tokens.motion-short; }
 
                     Path {
                         width: 24px;
@@ -1769,6 +1766,11 @@ export component EncodeView inherits Rectangle {
                         row-selected(i) => { root.row-selected(i); }
                         row-action(i) => { root.row-action(i); }
                         remove-requested(i) => { root.remove-requested(i); }
+                    }
+
+                    if !root.can-encode && root.encode-status != "" && (root.encode-status-tone == Tone.error || root.encode-status-tone == Tone.warning): InlineNotice {
+                        text: root.encode-status;
+                        tone: root.encode-status-tone;
                     }
 
                     // Compact default preset summary strip + direct jump to Advanced options.

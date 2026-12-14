@@ -94,13 +94,14 @@ pub use render::{
     render_trace,
 };
 pub use ui::{
-    AdvancedOptionRow, Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks,
-    ByteRegion, CheckRow, CoefficientView, CompareArrangement, ComparePictures, CompareState,
-    Comparison, DecisionTraces, DecodeExport, EntropyTableRow, EntropyView, EvidenceRow,
-    ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem,
-    FilmstripUi, HitRow, JobAction, JobRow, JobView, Motion, NavStep, Notice, NoticeWindow,
-    Palette, Playback, Property, QueueRow, ReferenceLinkRow, References, RowState, SourceView,
-    StageInspector, StageState, StatisticsUi, TimelineUi, Tone, ViewMode, WorkspaceView,
+    AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BlockMotionView,
+    BlockOverlay, Blocks, ByteRegion, CheckRow, CoefficientView, CompareArrangement,
+    ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyTableRow,
+    EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow,
+    FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, JobAction, JobRow, JobView, Motion,
+    NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow, ReferenceLinkRow,
+    References, RowState, SourceView, StageInspector, StageState, StatisticsUi, TimelineUi, Tone,
+    ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, FirstDifference,

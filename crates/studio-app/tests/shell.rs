@@ -2208,8 +2208,8 @@ fn jobs_panel_rescues_focus_when_focused_action_disappears(
             unreachable!("rescued focus on Jobs Close must keep keyboard FocusRing visible")
         });
     assert!(
-        close_ring.1 >= 52 && close_ring.0 >= 800,
-        "rescued FocusRing must be inside the Jobs drawer header on Close, got {close_ring:?}"
+        close_ring.1 >= 52 && close_ring.3 <= 160 && close_ring.0 >= 800,
+        "rescued FocusRing must sit inside the right-anchored Jobs drawer header below the chrome bar, got {close_ring:?}"
     );
     // Return activates Close cleanly without triggering stale Cancel or newly added Remove.
     press(window, Key::Return);
@@ -2958,38 +2958,88 @@ fn ds2_shell_shortcuts_appearance_drawers_and_file_drag(
         "Ctrl+F in Encode Advanced must focus the search field so typing edits the query"
     );
     window.set_advanced_open(false);
+    ds2_appearance_file_drag_and_about_scrim(platform, window, &chosen_ws);
+}
 
-    // Appearance mode cycling (System -> Light -> Dark -> System) updates palette visibly.
+fn ds2_appearance_file_drag_and_about_scrim(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    chosen_ws: &Rc<RefCell<Vec<i32>>>,
+) {
+    // Appearance mode cycling (System -> Light -> Dark -> System) updates the real
+    // workspace background surface pixels (far from the top-right appearance icon).
     window.invoke_set_appearance(1);
     assert_eq!(window.get_appearance_mode(), 1);
     let light_frame = animate(platform, window);
+    let bg_idx = 240 * SIZE.0 as usize + 24;
+    assert_eq!(
+        light_frame[bg_idx],
+        Rgb8Pixel::new(0xF4, 0xF5, 0xF8),
+        "Light appearance must paint Tokens.background (#F4F5F8) on the workspace canvas"
+    );
     window.invoke_cycle_appearance();
     assert_eq!(window.get_appearance_mode(), 2);
     let dark_frame = animate(platform, window);
-    assert_ne!(
-        light_frame, dark_frame,
-        "switching appearance from Light to Dark must update rendered colors"
+    assert_eq!(
+        dark_frame[bg_idx],
+        Rgb8Pixel::new(0x0D, 0x0E, 0x13),
+        "Dark appearance must paint Tokens.background (#0D0E13) on the workspace canvas"
     );
     window.invoke_cycle_appearance();
     assert_eq!(window.get_appearance_mode(), 0);
+    // Returning to System on an OS-dark desktop must resolve Tokens.dark via
+    // Appearance.system_dark and follow live OS theme changes.
+    window
+        .global::<studio_app::Appearance>()
+        .set_system_dark(true);
+    let system_dark_frame = animate(platform, window);
+    assert_eq!(
+        system_dark_frame[bg_idx],
+        Rgb8Pixel::new(0x0D, 0x0E, 0x13),
+        "System appearance on an OS-dark desktop must paint dark Tokens.background (#0D0E13)"
+    );
+    window
+        .global::<studio_app::Appearance>()
+        .set_system_dark(false);
+    let system_light_frame = animate(platform, window);
+    assert_eq!(
+        system_light_frame[bg_idx],
+        Rgb8Pixel::new(0xF4, 0xF5, 0xF8),
+        "System appearance must track live OS light-mode switches (#F4F5F8)"
+    );
     window.invoke_set_appearance(1);
 
     // Live tokenized file-drag drop target state on empty Encode workspace.
     let empty_idle = animate(platform, window);
     window.set_file_drag_active(true);
     let empty_drag = animate(platform, window);
-    assert_ne!(
-        empty_idle, empty_drag,
+    assert!(
+        empty_idle != empty_drag,
         "file_drag_active must visually highlight the Encode empty drop-target card"
     );
     window.set_file_drag_active(false);
 
-    // About modal uses ModalScrim and dismisses cleanly on outside scrim click.
+    // About modal uses ModalScrim, sets overlay_open to block background shortcuts,
+    // and dismisses cleanly on outside scrim click.
+    chosen_ws.borrow_mut().clear();
     let before_about = animate(platform, window);
     window.invoke_show_about();
+    assert!(
+        window.get_overlay_open(),
+        "About modal must set overlay_open so background shortcuts and drops are blocked"
+    );
+    press_with_ctrl(window, "2");
+    assert!(
+        chosen_ws.borrow().is_empty(),
+        "Ctrl+2 must be blocked while About modal scrim is open"
+    );
     let about_open = animate(platform, window);
     assert!(before_about != about_open, "About modal must render");
     click_at(window, 16.0, 340.0);
+    assert!(
+        !window.get_overlay_open(),
+        "dismissing About via scrim click must clear overlay_open"
+    );
     let after_scrim_click = animate(platform, window);
     assert!(
         after_scrim_click == before_about,

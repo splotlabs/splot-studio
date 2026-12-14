@@ -7,7 +7,7 @@
 // answers by setting properties back.
 
 import { AboutSlint, Palette } from "std-widgets.slint";
-import { Motion, Tokens } from "tokens.slint";
+import { Appearance, Motion, Tokens } from "tokens.slint";
 import {
     ActionButton, Caption, CheckField, DialogCard, IconButton, Icons, ModalScrim, PrimaryButton, Tone, Wordmark, WorkspaceSwitch,
 } from "controls.slint";
@@ -31,7 +31,7 @@ export { BookmarkRow, Investigation } from "investigation.slint";
 export { Experiment, TrialRow } from "experiment.slint";
 export { DecisionRow, EncoderDecisions } from "decisions.slint";
 export { AdvancedOptionRow, FieldRow }
-export { Motion, Palette, Playback, StageState }
+export { Appearance, Motion, Palette, Playback, StageState }
 export { StatisticsUi } from "statistics.slint";
 export { TimelineBar, TimelineUi } from "timeline.slint";
 export { FilmstripCellState, FilmstripItem, FilmstripUi } from "filmstrip.slint";
@@ -204,7 +204,7 @@ export component AppWindow inherits Window {
     }
 
     public function focus-search() {
-        if root.modal-open {
+        if root.overlay-open || !root.can-find {
             return;
         }
         if root.workspace == WorkspaceView.encode && root.advanced-open {
@@ -458,12 +458,14 @@ export component AppWindow inherits Window {
 
     public function show-about() {
         if !root.modal-open {
+            root.about-open = true;
             about.show();
         }
     }
 
     public function show-updates() {
         if !root.modal-open {
+            root.updates-open = true;
             updates-popup.show();
         }
     }
@@ -540,11 +542,16 @@ export component AppWindow inherits Window {
     property <int> sheet-restore-seq: 0;
     property <bool> sheet-restore-ring: false;
 
+    out property <bool> about-open: false;
+    out property <bool> updates-open: false;
     out property <bool> modal-open: root.sheet-open
         || root.validation-open
         || root.export-open
         || root.experiment-open
         || root.decisions-open;
+    // Includes scrim-backed informational overlays (About, Updates) so shortcuts
+    // and OS file drops never mutate the hidden workspace behind an active scrim.
+    out property <bool> overlay-open: root.modal-open || root.about-open || root.updates-open;
 
     public function show-export-setup() {
         root.export-open = true;
@@ -607,7 +614,7 @@ export component AppWindow inherits Window {
     property <keys> compare-workspace-keys: @keys(Control + "3");
     property <bool> can-find: root.workspace == WorkspaceView.encode ? root.advanced-open
         : root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open
-            && (Analysis.task == 3 || Analysis.task == 1 || (Analysis.task == 0 && Analysis.navigator-open && !Analysis.focus-viewer));
+            && (Analysis.task == 3 || (Analysis.task == 1 && Analysis.evidence-tab == 1));
     property <bool> has-source: root.view-mode != ViewMode.empty;
     property <bool> show-advanced: root.advanced-open && root.workspace == WorkspaceView.encode;
     out property <bool> compact-advanced: root.show-advanced && root.width < 900px;
@@ -635,7 +642,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Open to Convert…";
                 shortcut: root.open-keys;
-                enabled: root.can-add && !root.modal-open;
+                enabled: root.can-add && !root.overlay-open;
                 activated => {
                     root.open-requested();
                 }
@@ -643,21 +650,21 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Open to Analyze…";
                 shortcut: root.analyze-keys;
-                enabled: !root.modal-open;
+                enabled: !root.overlay-open;
                 activated => {
                     root.analyze-open-requested();
                 }
             }
             MenuItem {
                 title: "Validate Files…";
-                enabled: !root.modal-open && !root.validation-active;
+                enabled: !root.overlay-open && !root.validation-active;
                 activated => { root.validate-files-requested(); }
             }
             MenuSeparator { }
             MenuItem {
                 title: "Investigation…";
                 shortcut: root.investigation-keys;
-                enabled: !root.modal-open;
+                enabled: !root.overlay-open;
                 activated => {
                     root.show-investigation();
                 }
@@ -665,7 +672,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Experiment…";
                 shortcut: root.experiment-keys;
-                enabled: !root.modal-open;
+                enabled: !root.overlay-open;
                 activated => {
                     root.transient-invoker = TransientInvoker.none;
                     root.experiment-requested();
@@ -674,7 +681,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Add Bookmark";
                 shortcut: root.bookmark-keys;
-                enabled: Investigation.can-bookmark && !root.modal-open;
+                enabled: Investigation.can-bookmark && !root.overlay-open;
                 activated => {
                     Investigation.add-bookmark();
                 }
@@ -699,7 +706,7 @@ export component AppWindow inherits Window {
                     : root.compare-workspace-keys;
                 checkable: true;
                 checked: i == root.workspace-index;
-                enabled: !root.modal-open;
+                enabled: !root.overlay-open;
                 activated => {
                     root.workspace-chosen(i);
                 }
@@ -708,7 +715,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Find / Filter";
                 shortcut: root.find-keys;
-                enabled: !root.modal-open && root.can-find;
+                enabled: !root.overlay-open && root.can-find;
                 activated => {
                     root.focus-search();
                 }
@@ -741,7 +748,7 @@ export component AppWindow inherits Window {
                 checked: root.workspace == WorkspaceView.analyze ? Analysis.focus-viewer
                     : root.workspace == WorkspaceView.compare ? ComparePictures.focus-viewer
                     : false;
-                enabled: !root.modal-open && (
+                enabled: !root.overlay-open && (
                     (root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open)
                     || (root.workspace == WorkspaceView.compare && Comparison.state == CompareState.ready
                         && ComparePictures.available && ComparePictures.focus-viewer-available)
@@ -761,7 +768,7 @@ export component AppWindow inherits Window {
             MenuItem {
                 title: "Reset Layout";
                 enabled: root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open
-                    && !root.modal-open;
+                    && !root.overlay-open;
                 activated => {
                     Analysis.reset-layout();
                 }
@@ -796,7 +803,7 @@ export component AppWindow inherits Window {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
-            if root.modal-open || !(event.modifiers.control || event.modifiers.meta) || event.modifiers.alt {
+            if root.overlay-open || !(event.modifiers.control || event.modifiers.meta) || event.modifiers.alt {
                 return reject;
             }
             if !event.modifiers.shift {
@@ -1434,6 +1441,7 @@ export component AppWindow inherits Window {
         ModalScrim {
             dismiss-on-scrim-click: true;
             dismissed => {
+                root.updates-open = false;
                 updates-popup.close();
             }
 
@@ -1509,7 +1517,10 @@ export component AppWindow inherits Window {
                         compact: updates-card.compact-actions;
                         text: "Close";
                         init => { self.focus-visible(); }
-                        clicked => { updates-popup.close(); }
+                        clicked => {
+                            root.updates-open = false;
+                            updates-popup.close();
+                        }
                     }
                 }
             }
@@ -1548,6 +1559,7 @@ export component AppWindow inherits Window {
         ModalScrim {
             dismiss-on-scrim-click: true;
             dismissed => {
+                root.about-open = false;
                 about.close();
             }
 
@@ -1597,6 +1609,7 @@ export component AppWindow inherits Window {
                             self.focus-visible();
                         }
                         clicked => {
+                            root.about-open = false;
                             about.close();
                         }
                     }
