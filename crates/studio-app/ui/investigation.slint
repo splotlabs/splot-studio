@@ -6,7 +6,7 @@
 // The window shows the panel in a popup over the shown workspace.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, DrawerSheet, InlineNotice, Label, MultilineTextField, SectionTitle, TextField, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, DrawerSheet, InlineNotice, Label, MultilineTextField, NumericText, SectionTitle, SegmentedStepper, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -434,25 +434,21 @@ export component InvestigationPanel inherits Rectangle {
                                 spacing: Tokens.space-2;
                                 alignment: start;
 
-                                if Investigation.result-previous || Investigation.result-next: ActionButton {
-                                    compact: true;
-                                    text: "Previous";
-                                    accessible-label: "Previous result record";
-                                    enabled: Investigation.result-previous;
-                                    clicked => { Investigation.step-result(false); }
+                                if Investigation.result-previous || Investigation.result-next: SegmentedStepper {
+                                    label: "Result record navigation";
+                                    prev-label: "Previous result record";
+                                    next-label: "Next result record";
+                                    prev-description: "Show the previous result record.";
+                                    next-description: "Show the next result record.";
+                                    prev-enabled: Investigation.result-previous;
+                                    next-enabled: Investigation.result-next;
+                                    prev => { Investigation.step-result(false); }
+                                    next => { Investigation.step-result(true); }
                                 }
 
-                                if Investigation.result-previous || Investigation.result-next: ActionButton {
-                                    compact: true;
-                                    text: "Next";
-                                    accessible-label: "Next result record";
-                                    enabled: Investigation.result-next;
-                                    clicked => { Investigation.step-result(true); }
-                                }
-
-                                Caption {
+                                NumericText {
                                     text: Investigation.result-position;
-                                    vertical-alignment: center;
+                                    color: Tokens.text-secondary;
                                     accessible-role: none;
                                 }
                             }

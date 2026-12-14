@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, Icons, NumericText, SegmentedStepper, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -112,10 +112,10 @@ component SymbolTable inherits PressFocus {
             padding-left: Tokens.space-2;
             padding-right: Tokens.space-1;
             spacing: Tokens.space-2;
-            Cell { width: 48px; text: row.ordinal; }
+            Cell { width: 48px; text: row.ordinal; font-family: Tokens.font-mono; }
             Cell { horizontal-stretch: 1; text: row.operation; color: Tokens.text; }
-            Cell { width: 54px; text: row.value; }
-            Cell { width: 70px; text: row.cost; }
+            Cell { width: 54px; text: row.value; font-family: Tokens.font-mono; }
+            Cell { width: 70px; text: row.cost; font-family: Tokens.font-mono; }
         }
 
         hit := TouchArea {
@@ -233,25 +233,22 @@ export component EntropyPane inherits ScrollView {
 
         if EntropyView.count > EntropyView.page-size: HorizontalLayout {
             spacing: Tokens.space-2;
-            ActionButton {
-                compact: true;
-                enabled: EntropyView.first > 0;
-                text: "Prev Page";
-                description: "Show the previous page of captured entropy symbols.";
-                clicked => { EntropyView.move(-EntropyView.page-size); }
+            SegmentedStepper {
+                label: "Entropy symbol pages";
+                prev-label: "Prev Page";
+                next-label: "Next Page";
+                prev-description: "Show the previous page of captured entropy symbols.";
+                next-description: "Show the next page of captured entropy symbols.";
+                prev-enabled: EntropyView.first > 0;
+                next-enabled: EntropyView.first + EntropyView.page-size < EntropyView.count;
+                prev => { EntropyView.move(-EntropyView.page-size); }
+                next => { EntropyView.move(EntropyView.page-size); }
             }
-            Caption {
+            NumericText {
                 horizontal-stretch: 1;
-                horizontal-alignment: center;
+                horizontal-alignment: right;
+                color: Tokens.text-secondary;
                 text: (EntropyView.first + 1) + "–" + (EntropyView.first + EntropyView.rows.length) + " of " + EntropyView.count;
-                vertical-alignment: center;
-            }
-            ActionButton {
-                compact: true;
-                enabled: EntropyView.first + EntropyView.page-size < EntropyView.count;
-                text: "Next Page";
-                description: "Show the next page of captured entropy symbols.";
-                clicked => { EntropyView.move(EntropyView.page-size); }
             }
         }
 
@@ -285,12 +282,16 @@ export component EntropyPane inherits ScrollView {
             }
             if EntropyView.copied-symbol != "": ActionButton {
                 compact: true;
+                icon: Icons.copy;
+                icon-stroked: true;
                 text: "Copy Symbol";
                 description: "Copy the selected entropy symbol and its estimated cost.";
                 clicked => { root.copy(EntropyView.copied-symbol); }
             }
             ActionButton {
                 compact: true;
+                icon: Icons.copy;
+                icon-stroked: true;
                 text: "Copy Capture";
                 description: "Copy all captured symbols with scope and coverage.";
                 clicked => { root.copy(EntropyView.copied-capture); }

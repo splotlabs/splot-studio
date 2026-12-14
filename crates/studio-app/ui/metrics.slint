@@ -6,7 +6,7 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ActionButton, Caption, SectionTitle, SelectField } from "controls.slint";
+import { ActionButton, Caption, Icons, NumericText, SectionTitle, SegmentedStepper, SelectField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -90,7 +90,9 @@ export global QualityMetrics {
 
 component Cell inherits Caption {
     in property <bool> strong;
+    in property <bool> numeric: false;
     color: root.strong ? Tokens.text : Tokens.text-secondary;
+    font-family: root.numeric ? Tokens.font-mono : "";
     font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
     horizontal-alignment: right;
     wrap: no-wrap;
@@ -110,6 +112,7 @@ component AggregateCells inherits HorizontalLayout {
         horizontal-alignment: i == 0 ? left : right;
         text: cell;
         strong: root.header || i != 1;
+        numeric: !root.header && i > 0;
     }
 }
 
@@ -129,6 +132,7 @@ component FrameCells inherits HorizontalLayout {
             (QualityMetrics.result-metric != "" ? 0.15 : i == 6 ? 0.18 : 0.12);
         text: cell;
         strong: root.header || i == 5;
+        numeric: !root.header;
     }
 }
 
@@ -247,6 +251,8 @@ export component MetricsSection inherits VerticalLayout {
 
         if QualityMetrics.can-export: ActionButton {
             compact: true;
+            icon: Icons.export;
+            icon-stroked: true;
             text: "Export JSON…";
             description: "Save the policy, the coverage and the value of each measured pair as a JSON report. The report holds file names, not folders.";
             clicked => {
@@ -256,6 +262,8 @@ export component MetricsSection inherits VerticalLayout {
 
         if QualityMetrics.can-export: ActionButton {
             compact: true;
+            icon: Icons.export;
+            icon-stroked: true;
             text: "Export CSV…";
             description: "Save the policy, the coverage and the value of each measured pair as a CSV report. The report holds file names, not folders.";
             clicked => {
@@ -452,9 +460,9 @@ export component MetricsSection inherits VerticalLayout {
         spacing-horizontal: Tokens.space-2;
         spacing-vertical: Tokens.space-1;
 
-        Caption {
+        NumericText {
             text: QualityMetrics.page;
-            vertical-alignment: center;
+            color: Tokens.text-secondary;
             wrap: no-wrap;
             overflow: elide;
         }
@@ -470,24 +478,16 @@ export component MetricsSection inherits VerticalLayout {
             }
         }
 
-        if QualityMetrics.earlier || QualityMetrics.later: ActionButton {
-            compact: true;
-            text: "Earlier Rows";
-            description: "Show the pairs before this page";
-            enabled: QualityMetrics.earlier;
-            clicked => {
-                QualityMetrics.step(2);
-            }
-        }
-
-        if QualityMetrics.earlier || QualityMetrics.later: ActionButton {
-            compact: true;
-            text: "Later Rows";
-            description: "Show the pairs after this page";
-            enabled: QualityMetrics.later;
-            clicked => {
-                QualityMetrics.step(3);
-            }
+        if QualityMetrics.earlier || QualityMetrics.later: SegmentedStepper {
+            label: "Measured pair pages";
+            prev-label: "Earlier Rows";
+            next-label: "Later Rows";
+            prev-description: "Show the pairs before this page";
+            next-description: "Show the pairs after this page";
+            prev-enabled: QualityMetrics.earlier;
+            next-enabled: QualityMetrics.later;
+            prev => { QualityMetrics.step(2); }
+            next => { QualityMetrics.step(3); }
         }
     }
 

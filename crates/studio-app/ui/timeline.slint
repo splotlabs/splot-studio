@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, MicroText, PanelCard, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, SegmentedStepper, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -265,29 +265,44 @@ export component TimelinePane inherits VerticalLayout {
                         label: "Timeline order";
                         selected => { TimelineUi.reorder(self.current-index); }
                     }
-                    ActionButton {
-                        compact: true;
-                        text: "Prev Range";
-                        enabled: TimelineUi.can-pan-back;
-                        clicked => { TimelineUi.pan(-1); }
+                    SegmentedStepper {
+                        label: "Timeline range";
+                        prev-label: "Prev Range";
+                        next-label: "Next Range";
+                        prev-description: "Show the previous timeline range.";
+                        next-description: "Show the next timeline range.";
+                        prev-enabled: TimelineUi.can-pan-back;
+                        next-enabled: TimelineUi.can-pan-forward;
+                        prev => { TimelineUi.pan(-1); }
+                        next => { TimelineUi.pan(1); }
                     }
-                    ActionButton {
+                    ControlGroup {
                         compact: true;
-                        text: "Next Range";
-                        enabled: TimelineUi.can-pan-forward;
-                        clicked => { TimelineUi.pan(1); }
-                    }
-                    ActionButton {
-                        compact: true;
-                        text: "Zoom In";
-                        enabled: TimelineUi.can-zoom-in;
-                        clicked => { TimelineUi.zoom(1); }
-                    }
-                    ActionButton {
-                        compact: true;
-                        text: "Zoom Out";
-                        enabled: TimelineUi.can-zoom-out;
-                        clicked => { TimelineUi.zoom(-1); }
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            icon: Icons.minus;
+                            label: "Zoom Out";
+                            description: "Zoom out of the timeline range.";
+                            enabled: TimelineUi.can-zoom-out;
+                            clicked => { TimelineUi.zoom(-1); }
+                        }
+                        Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            icon: Icons.plus;
+                            label: "Zoom In";
+                            description: "Zoom into the timeline range.";
+                            enabled: TimelineUi.can-zoom-in;
+                            clicked => { TimelineUi.zoom(1); }
+                        }
                     }
                     ActionButton {
                         compact: true;
@@ -343,33 +358,44 @@ export component TimelinePane inherits VerticalLayout {
                             label: "Timeline order";
                             selected => { TimelineUi.reorder(self.current-index); }
                         }
-                        ActionButton {
-                            compact: true;
-                            text: root.ultra-compact ? "Prev" : "Prev Range";
-                            description: "Show the previous timeline range.";
-                            enabled: TimelineUi.can-pan-back;
-                            clicked => { TimelineUi.pan(-1); }
+                        SegmentedStepper {
+                            label: "Timeline range";
+                            prev-label: "Prev Range";
+                            next-label: "Next Range";
+                            prev-description: "Show the previous timeline range.";
+                            next-description: "Show the next timeline range.";
+                            prev-enabled: TimelineUi.can-pan-back;
+                            next-enabled: TimelineUi.can-pan-forward;
+                            prev => { TimelineUi.pan(-1); }
+                            next => { TimelineUi.pan(1); }
                         }
-                        ActionButton {
+                        ControlGroup {
                             compact: true;
-                            text: root.ultra-compact ? "Next" : "Next Range";
-                            description: "Show the next timeline range.";
-                            enabled: TimelineUi.can-pan-forward;
-                            clicked => { TimelineUi.pan(1); }
-                        }
-                        ActionButton {
-                            compact: true;
-                            text: root.ultra-compact ? "+" : "Zoom In";
-                            description: "Zoom into the timeline range.";
-                            enabled: TimelineUi.can-zoom-in;
-                            clicked => { TimelineUi.zoom(1); }
-                        }
-                        ActionButton {
-                            compact: true;
-                            text: root.ultra-compact ? "−" : "Zoom Out";
-                            description: "Zoom out of the timeline range.";
-                            enabled: TimelineUi.can-zoom-out;
-                            clicked => { TimelineUi.zoom(-1); }
+                            IconButton {
+                                compact: true;
+                                grouped: true;
+                                stroked: true;
+                                icon: Icons.minus;
+                                label: "Zoom Out";
+                                description: "Zoom out of the timeline range.";
+                                enabled: TimelineUi.can-zoom-out;
+                                clicked => { TimelineUi.zoom(-1); }
+                            }
+                            Rectangle {
+                                width: 1px;
+                                background: Tokens.border;
+                                accessible-role: none;
+                            }
+                            IconButton {
+                                compact: true;
+                                grouped: true;
+                                stroked: true;
+                                icon: Icons.plus;
+                                label: "Zoom In";
+                                description: "Zoom into the timeline range.";
+                                enabled: TimelineUi.can-zoom-in;
+                                clicked => { TimelineUi.zoom(1); }
+                            }
                         }
                         ActionButton {
                             compact: true;

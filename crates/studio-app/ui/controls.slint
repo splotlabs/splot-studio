@@ -163,6 +163,7 @@ export component LinkButton inherits KeyboardFocus {
 
     min-height: root.compact ? 18px : Tokens.compact-control-height;
     horizontal-stretch: 0;
+    focus-on-tab-navigation: root.enabled;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.description;
@@ -227,6 +228,7 @@ export component ActionButton inherits KeyboardFocus {
     in property <bool> busy: false;
     // Optional 16x16 SVG path.
     in property <string> icon;
+    in property <bool> icon-stroked: false;
     callback clicked();
 
     property <bool> interactive: root.enabled && !root.busy;
@@ -322,7 +324,7 @@ export component ActionButton inherits KeyboardFocus {
             }
         }
 
-        if !root.busy && root.icon != "": Path {
+        if !root.busy && root.icon != "" && !root.icon-stroked: Path {
             width: 14px;
             height: 14px;
             y: (parent.height - self.height) / 2;
@@ -334,6 +336,25 @@ export component ActionButton inherits KeyboardFocus {
                 : root.primary ? Tokens.on-accent
                 : root.active ? Tokens.accent
                 : Tokens.text;
+            accessible-role: none;
+        }
+
+        if !root.busy && root.icon != "" && root.icon-stroked: Path {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icon;
+            fill: transparent;
+            stroke: !root.enabled ? Tokens.text-disabled
+                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.primary ? Tokens.on-accent
+                : root.active ? Tokens.accent
+                : Tokens.text;
+            stroke-width: 1.5px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
             accessible-role: none;
         }
 
@@ -435,10 +456,11 @@ export component Segmented inherits PressFocus {
     in property <[string]> options;
     in property <int> selected;
     in property <string> label;
+    in property <bool> compact: false;
     callback chosen(int);
 
     property <int> count: root.options.length;
-    min-height: Tokens.control-height + 4px;
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height + 4px;
     accessible-role: radio-group;
     accessible-label: root.label;
     accessible-enabled: root.enabled;
@@ -722,10 +744,12 @@ export component InspectorTabs inherits KeyboardFocus {
 
     property <int> count: root.options.length;
     min-height: 32px;
+    focus-on-tab-navigation: root.enabled;
     accessible-role: tab-list;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
     key-pressed(event) => {
-        if root.count == 0 {
+        if !root.enabled || root.count == 0 {
             return reject;
         }
         if event.text == Key.RightArrow {
@@ -769,21 +793,24 @@ export component InspectorTabs inherits KeyboardFocus {
             min-width: label.preferred-width + Tokens.space-1;
             height: 30px;
             border-radius: Tokens.radius-small;
-            background: self.on ? Tokens.accent-subtle : touch.has-hover ? Tokens.row-hover : transparent;
+            background: self.on && root.enabled ? Tokens.accent-subtle : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
             accessible-role: tab;
             accessible-label: option;
             accessible-item-selectable: true;
             accessible-item-selected: self.on;
+            accessible-enabled: root.enabled;
             accessible-item-index: i;
             accessible-item-count: root.count;
             accessible-action-default => {
-                root.chosen(i);
+                if root.enabled {
+                    root.chosen(i);
+                }
             }
             animate background { duration: Tokens.motion-short; }
 
             label := Text {
                 text: option;
-                color: parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
+                color: !root.enabled ? Tokens.text-disabled : parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
                 font-size: Tokens.type-micro * 1rem;
                 font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
                 horizontal-alignment: center;
@@ -798,11 +825,12 @@ export component InspectorTabs inherits KeyboardFocus {
                 width: max(12px, parent.width - Tokens.space-2);
                 x: (parent.width - self.width) / 2;
                 border-radius: 1px;
-                background: Tokens.accent;
+                background: root.enabled ? Tokens.accent : Tokens.text-disabled;
             }
 
             touch := TouchArea {
-                mouse-cursor: pointer;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
                 clicked => {
                     root.focus();
                     root.chosen(i);
@@ -990,12 +1018,16 @@ export component IconButton inherits KeyboardFocus {
     in property <string> icon;
     in property <bool> stroked: false;
     in property <bool> active: false;
+    in property <bool> compact: false;
+    in property <bool> grouped: false;
     in property <bool> tab-stop: true;
     callback clicked();
 
-    width: 30px;
-    height: 30px;
-    focus-on-tab-navigation: root.tab-stop;
+    width: root.compact ? Tokens.compact-control-height : 30px;
+    height: root.grouped
+        ? (root.compact ? Tokens.compact-control-height - 2px : Tokens.control-height - 2px)
+        : (root.compact ? Tokens.compact-control-height : 30px);
+    focus-on-tab-navigation: root.tab-stop && root.enabled;
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: root.description;
@@ -1015,26 +1047,19 @@ export component IconButton inherits KeyboardFocus {
         reject
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-medium;
-    }
-
     Rectangle {
-        border-radius: Tokens.radius-medium;
+        border-radius: root.grouped ? Tokens.radius-small - 1px : Tokens.radius-medium;
         background: root.active && root.enabled ? Tokens.accent-subtle
             : touch.pressed && root.enabled ? Tokens.control-pressed
-            : touch.has-hover && root.enabled ? Tokens.row-hover
+            : touch.has-hover && root.enabled ? (root.grouped ? Tokens.control-hover : Tokens.row-hover)
             : transparent;
         animate background { duration: Tokens.motion-short; }
 
         if !root.stroked: Path {
-            width: 16px;
-            height: 16px;
+            width: root.compact ? 14px : 16px;
+            height: root.compact ? 14px : 16px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             viewbox-width: 16;
             viewbox-height: 16;
             commands: root.icon;
@@ -1043,8 +1068,10 @@ export component IconButton inherits KeyboardFocus {
         }
 
         if root.stroked: Path {
-            width: 16px;
-            height: 16px;
+            width: root.compact ? 14px : 16px;
+            height: root.compact ? 14px : 16px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             viewbox-width: 16;
             viewbox-height: 16;
             commands: root.icon;
@@ -1055,6 +1082,16 @@ export component IconButton inherits KeyboardFocus {
             stroke-line-join: round;
             accessible-role: none;
         }
+    }
+
+    // Paint FocusRing after the button surface so inset grouped rings stay visible over active fills.
+    FocusRing {
+        shown: root.ring;
+        x: root.grouped ? 0px : -3px;
+        y: root.grouped ? 0px : -3px;
+        width: root.grouped ? root.width : root.width + 6px;
+        height: root.grouped ? root.height : root.height + 6px;
+        radius: root.grouped ? Tokens.radius-small - 1px : Tokens.radius-medium;
     }
 
     touch := TouchArea {
@@ -1621,6 +1658,7 @@ export component SelectField inherits KeyboardFocus {
     in property <string> label;
     in property <string> description;
     in property <bool> compact: false;
+    in property <bool> borderless: false;
     callback selected(string);
 
     property <bool> popup-open: false;
@@ -1657,7 +1695,7 @@ export component SelectField inherits KeyboardFocus {
         root.close-popup(!from-pointer);
     }
 
-    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    min-height: root.borderless ? 0px : (root.compact ? Tokens.compact-control-height : Tokens.control-height);
     min-width: 72px;
     horizontal-stretch: 0;
     accessible-role: combobox;
@@ -1739,12 +1777,13 @@ export component SelectField inherits KeyboardFocus {
     Rectangle {
         width: 100%;
         height: 100%;
-        border-radius: Tokens.radius-small + 1px;
-        background: !root.enabled ? Tokens.track
+        border-radius: root.borderless ? Tokens.radius-small - 1px : Tokens.radius-small + 1px;
+        background: !root.enabled ? (root.borderless ? transparent : Tokens.track)
             : touch.pressed ? Tokens.control-pressed
             : touch.has-hover || root.popup-open ? Tokens.control-hover
+            : root.borderless ? transparent
             : Tokens.control-bg;
-        border-width: 1px;
+        border-width: root.borderless ? 0px : 1px;
         border-color: !root.enabled ? Tokens.border-subtle
             : root.popup-open || touch.has-hover ? Tokens.border-strong
             : Tokens.border;
@@ -2450,9 +2489,9 @@ export component ControlGroup inherits Rectangle {
     background: Tokens.control-bg;
     border-width: 1px;
     border-color: Tokens.border;
-    clip: true;
 
     HorizontalLayout {
+        padding: 1px;
         spacing: 0px;
         @children
     }
@@ -2469,8 +2508,18 @@ export component SegmentedStepper inherits Rectangle {
     in property <bool> prev-enabled: true;
     in property <bool> next-enabled: true;
     in property <bool> compact: true;
+    in property <bool> tab-stop: true;
+    out property <bool> prev-ring: prev-btn.ring;
     callback prev();
     callback next();
+
+    public function focus-prev(from-keyboard: bool) {
+        if from-keyboard {
+            prev-btn.focus-visible();
+        } else {
+            prev-btn.focus();
+        }
+    }
 
     height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
     width: root.compact ? 60px : 68px;
@@ -2483,10 +2532,12 @@ export component SegmentedStepper inherits Rectangle {
     accessible-label: root.label;
 
     HorizontalLayout {
+        padding: 1px;
         spacing: 0px;
 
         prev-btn := KeyboardFocus {
             horizontal-stretch: 1;
+            focus-on-tab-navigation: root.tab-stop && root.prev-enabled;
             enabled: root.prev-enabled;
             accessible-role: button;
             accessible-label: root.prev-label;
@@ -2503,15 +2554,6 @@ export component SegmentedStepper inherits Rectangle {
                     return accept;
                 }
                 reject
-            }
-
-            FocusRing {
-                shown: prev-btn.ring;
-                x: -2px;
-                y: -2px;
-                width: prev-btn.width + 4px;
-                height: prev-btn.height + 4px;
-                radius: Tokens.radius-small;
             }
 
             Rectangle {
@@ -2559,6 +2601,7 @@ export component SegmentedStepper inherits Rectangle {
 
         next-btn := KeyboardFocus {
             horizontal-stretch: 1;
+            focus-on-tab-navigation: root.tab-stop && root.next-enabled;
             enabled: root.next-enabled;
             accessible-role: button;
             accessible-label: root.next-label;
@@ -2575,15 +2618,6 @@ export component SegmentedStepper inherits Rectangle {
                     return accept;
                 }
                 reject
-            }
-
-            FocusRing {
-                shown: next-btn.ring;
-                x: -2px;
-                y: -2px;
-                width: next-btn.width + 4px;
-                height: next-btn.height + 4px;
-                radius: Tokens.radius-small;
             }
 
             Rectangle {
@@ -2622,6 +2656,25 @@ export component SegmentedStepper inherits Rectangle {
                 }
             }
         }
+    }
+
+    // Paint focus rings after the layout so the 1px center divider never clips them.
+    FocusRing {
+        shown: prev-btn.ring;
+        x: prev-btn.x - 2px;
+        y: prev-btn.y - 2px;
+        width: prev-btn.width + 4px;
+        height: prev-btn.height + 4px;
+        radius: Tokens.radius-small;
+    }
+
+    FocusRing {
+        shown: next-btn.ring;
+        x: next-btn.x - 2px;
+        y: next-btn.y - 2px;
+        width: next-btn.width + 4px;
+        height: next-btn.height + 4px;
+        radius: Tokens.radius-small;
     }
 }
 
