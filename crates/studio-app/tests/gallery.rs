@@ -510,6 +510,10 @@ fn verify_motion_freeze_determinism(platform: &MinimalSoftwareWindow, window: &G
 
     window.invoke_open_dialog();
     let dialog_pass1 = render(platform, window, 1180, 1080);
+    assert_ne!(
+        dialog_pass1, base_pass1,
+        "GalleryWindow DialogCard must visibly render when opened under Motion.freeze=true"
+    );
     window.invoke_close_dialog();
     window.invoke_open_dialog();
     let dialog_pass2 = render(platform, window, 1180, 1080);
