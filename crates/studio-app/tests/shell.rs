@@ -22,7 +22,9 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{
     Clipboard, EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
 };
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::private_unstable_api::re_exports::{
+    AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+};
 use slint::{
     ComponentHandle, EventLoopError, LogicalPosition, Model, PhysicalSize, PlatformError,
     Rgb8Pixel, SharedString, VecModel,
@@ -33,7 +35,7 @@ use studio_app::recovery::{Disk, Kind};
 use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, WorkspaceView};
+use studio_app::{AppWindow, Opening, TooltipState, WorkspaceView};
 use studio_domain::job::{
     ChromaLayout, FailureCode, Omissions, Progress, Rational, SourceColor, SourceFacts,
     SourceFingerprint, SourceReader, Stage,
@@ -41,15 +43,65 @@ use studio_domain::job::{
 use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
 use studio_domain::settings::OutputKind;
 
+#[derive(Clone)]
+struct HeadlessClock {
+    start: Instant,
+    offset: Rc<Cell<Duration>>,
+    frozen: Rc<Cell<Option<Duration>>>,
+}
+
+impl HeadlessClock {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            offset: Rc::new(Cell::new(Duration::ZERO)),
+            frozen: Rc::new(Cell::new(None)),
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.frozen
+            .get()
+            .unwrap_or_else(|| self.start.elapsed() + self.offset.get())
+    }
+
+    fn freeze(&self) {
+        self.frozen.set(Some(self.now()));
+    }
+
+    fn advance(&self, delta: Duration) {
+        if let Some(t) = self.frozen.get() {
+            self.frozen.set(Some(t + delta));
+        } else {
+            self.offset.set(self.offset.get() + delta);
+        }
+    }
+
+    fn unfreeze(&self) {
+        if let Some(t) = self.frozen.take() {
+            let elapsed = self.start.elapsed();
+            let cur = self.offset.get();
+            if t > elapsed + cur {
+                self.offset.set(t.saturating_sub(elapsed));
+            }
+        }
+    }
+}
+
 struct Headless(
     Rc<MinimalSoftwareWindow>,
     Arc<AtomicUsize>,
     Rc<RefCell<String>>,
+    HeadlessClock,
 );
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        self.3.now()
     }
 
     fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
@@ -293,10 +345,12 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let exit_requests = Arc::new(AtomicUsize::new(0));
     let clipboard = Rc::new(RefCell::new(String::new()));
+    let clock = HeadlessClock::new();
     slint::platform::set_platform(Box::new(Headless(
         platform.clone(),
         Arc::clone(&exit_requests),
         Rc::clone(&clipboard),
+        clock.clone(),
     )))
     .unwrap_or_else(|e| unreachable!("{e}"));
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
@@ -392,9 +446,12 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     disabled_convert_cannot_invoke(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
+    analyze_file_drag_drop_target_feedback(&platform, &window);
+    delayed_non_focus_stealing_toolbar_tooltips(&platform, &window, &clock);
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
+    reduce_motion_mode_persists_and_controls_motion_freeze(&platform);
     notice_window_accepts_escape_return_and_space();
     closing_studio_requests_event_loop_exit(&exit_requests);
 }
@@ -3184,4 +3241,764 @@ fn ds2_motion_freeze_determinism(platform: &MinimalSoftwareWindow, window: &AppW
     window.set_view_mode(prev_mode);
 
     motion.set_freeze(was_frozen);
+}
+
+fn find_item_rect(
+    window: &AppWindow,
+    label: &str,
+    in_popups: bool,
+    role_filter: Option<AccessibleRole>,
+) -> Option<(f32, f32, f32, f32)> {
+    fn visit(
+        item: &ItemRc,
+        label: &str,
+        role_filter: Option<AccessibleRole>,
+    ) -> Option<(f32, f32, f32, f32)> {
+        if !item.is_visible() {
+            return None;
+        }
+        let label_matches = item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label);
+        let role_matches = role_filter.is_none_or(|role| item.accessible_role() == role);
+        if label_matches && role_matches {
+            let rect = item.geometry();
+            let start = item.map_to_native_window(rect.origin);
+            let end = item.map_to_native_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                return Some((start.x, start.y, end.x, end.y));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, label, role_filter) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    if in_popups {
+        for popup in inner.active_popups().iter() {
+            let root = ItemRc::new_root(popup.component.clone());
+            if let Some(rect) = visit(&root, label, role_filter) {
+                return Some(rect);
+            }
+        }
+        None
+    } else {
+        let root = ItemRc::new_root(inner.component());
+        visit(&root, label, role_filter)
+    }
+}
+
+fn analyze_file_drag_drop_target_feedback(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.set_workspace(WorkspaceView::Analyze);
+    let analysis = window.global::<studio_app::Analysis>();
+    analysis.set_state(studio_app::AnalysisState::Empty);
+    window.set_file_drag_active(false);
+
+    // 1. Empty AnalyzeView state: drop highlight renders ONLY when file_drag_active && !modal_open.
+    let empty_idle = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        find_item_rect(window, "Release to analyze AV2 stream", false, None).is_none(),
+        "AnalyzeView empty drop prompt must be hidden when file_drag_active=false"
+    );
+
+    window.set_file_drag_active(true);
+    let empty_drag = pixels_sized(platform, window, 1320, 840);
+    assert_ne!(empty_idle, empty_drag);
+    assert!(
+        find_item_rect(window, "Release to analyze AV2 stream", false, None).is_some(),
+        "AnalyzeView empty StateCard must display drop prompt when file_drag_active=true"
+    );
+
+    // Modal open suppresses AnalyzeView empty drop highlight.
+    window.invoke_show_sheet();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        find_item_rect(window, "Release to analyze AV2 stream", false, None).is_none(),
+        "modal_open must suppress AnalyzeView empty drop highlight"
+    );
+    window.invoke_close_sheet();
+    window.set_file_drag_active(false);
+    assert_eq!(
+        pixels_sized(platform, window, 1320, 840),
+        empty_idle,
+        "clearing file_drag_active must restore empty AnalyzeView pixels identically"
+    );
+
+    // 2. Open AnalyzeView state: full-pane drop overlay renders ONLY when file_drag_active && !modal_open.
+    analysis.set_state(studio_app::AnalysisState::Open);
+    analysis.set_task(0);
+    let open_idle = pixels_sized(platform, window, 1320, 840);
+    assert!(find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_none());
+
+    window.set_file_drag_active(true);
+    let open_drag = pixels_sized(platform, window, 1320, 840);
+    assert_ne!(open_idle, open_drag);
+    assert!(
+        find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_some(),
+        "open AnalyzeView must render drop overlay when file_drag_active=true"
+    );
+    assert!(
+        find_item_rect(
+            window,
+            "Drop an .ivf or .obu file to open it in Analyze.",
+            false,
+            None,
+        )
+        .is_some()
+    );
+
+    window.invoke_show_sheet();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_none(),
+        "modal_open must suppress open AnalyzeView drop overlay"
+    );
+    window.invoke_close_sheet();
+    window.set_file_drag_active(false);
+    assert_eq!(
+        pixels_sized(platform, window, 1320, 840),
+        open_idle,
+        "clearing file_drag_active must restore open AnalyzeView pixels identically"
+    );
+
+    overlay_open_clears_file_drag_active(platform, window);
+
+    analysis.set_state(studio_app::AnalysisState::Empty);
+    window.set_workspace(WorkspaceView::Encode);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn overlay_open_clears_file_drag_active(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.set_file_drag_active(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_some());
+    window.invoke_show_about();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !window.get_file_drag_active(),
+        "opening About (overlay_open = true) must clear file_drag_active"
+    );
+    assert!(find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_none());
+    press(window, Key::Escape);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(!window.get_file_drag_active());
+    assert!(find_item_rect(window, "Drop to analyze AV2 stream", false, None).is_none());
+
+    window.set_workspace(WorkspaceView::Compare);
+    window.set_file_drag_active(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        find_item_rect(
+            window,
+            "Release to load into Side A or stage reference",
+            false,
+            None,
+        )
+        .is_some()
+    );
+    window.invoke_show_about();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !window.get_file_drag_active(),
+        "overlay_open = true in CompareView must clear file_drag_active"
+    );
+    assert!(
+        find_item_rect(
+            window,
+            "Release to load into Side A or stage reference",
+            false,
+            None,
+        )
+        .is_none()
+    );
+    press(window, Key::Escape);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(!window.get_file_drag_active());
+}
+
+fn hover_rect_center(window: &AppWindow, rect: (f32, f32, f32, f32)) {
+    let position =
+        LogicalPosition::new(f32::midpoint(rect.0, rect.2), f32::midpoint(rect.1, rect.3));
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+}
+
+fn diff_bounds(
+    a: &[Rgb8Pixel],
+    b: &[Rgb8Pixel],
+    width: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0_usize;
+    let mut max_y = 0_usize;
+    let mut any = false;
+    for (at, (pa, pb)) in a.iter().zip(b.iter()).enumerate() {
+        if pa != pb {
+            let x = at % width;
+            let y = at / width;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            any = true;
+        }
+    }
+    any.then_some((min_x, min_y, max_x, max_y))
+}
+
+#[allow(clippy::too_many_lines)]
+fn delayed_non_focus_stealing_toolbar_tooltips(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    clock: &HeadlessClock,
+) {
+    let ts = window.global::<TooltipState>();
+    let motion = window.global::<studio_app::Motion>();
+    let prev_freeze = motion.get_freeze();
+    motion.set_freeze(false);
+    window.invoke_set_appearance(1);
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    window.set_workspace(WorkspaceView::Analyze);
+
+    let analysis = window.global::<studio_app::Analysis>();
+    analysis.set_state(studio_app::AnalysisState::Open);
+    analysis.set_task(0);
+    analysis.set_documents(Rc::new(VecModel::from(vec![SharedString::from("clip.ivf")])).into());
+    analysis.set_document_index(0);
+    analysis.set_navigator_open(true);
+    analysis.set_inspector_open(true);
+    analysis.set_dock_open(true);
+    window
+        .global::<studio_app::FilmstripUi>()
+        .set_available(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    let _ = pixels_sized(platform, window, 1320, 840);
+
+    // Focus the WorkspaceSwitch via Tab and keep a workspace callback to prove tooltips
+    // never steal keyboard focus or insert a Tab stop.
+    window.set_workspace_index(1);
+    let chosen_ws = Rc::new(Cell::new(-1_i32));
+    window.on_workspace_chosen({
+        let chosen_ws = chosen_ws.clone();
+        move |idx| chosen_ws.set(idx)
+    });
+    let mut focused_switch = false;
+    for _ in 0..96 {
+        press(window, Key::Tab);
+        chosen_ws.set(-1);
+        press(window, Key::LeftArrow);
+        if chosen_ws.get() >= 0 {
+            focused_switch = true;
+            break;
+        }
+    }
+    assert!(
+        focused_switch,
+        "could not focus WorkspaceSwitch for tooltip non-focus-stealing check"
+    );
+
+    clock.freeze();
+    let tick = |ms: u64| {
+        clock.advance(Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    };
+    let move_away = || {
+        window.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(12.0, 820.0),
+        });
+    };
+
+    // 1. All 5 opt-in toolbar buttons: <500ms does not show, >=500ms shows matching label,
+    // and never steals keyboard focus.
+    for label in [
+        "Appearance: Light",
+        "Navigator",
+        "Inspector",
+        "Dock",
+        "Reset Layout",
+    ] {
+        move_away();
+        ts.invoke_clear("".into());
+        let rect = find_item_rect(window, label, false, Some(AccessibleRole::Button))
+            .unwrap_or_else(|| unreachable!("expected visible toolbar IconButton {label:?}"));
+        hover_rect_center(window, rect);
+        assert!(
+            ts.get_pending(),
+            "{label}: hover must mark TooltipState.pending"
+        );
+        assert!(!ts.get_visible(), "{label}: tooltip must not show at 0ms");
+
+        tick(400);
+        assert!(
+            !ts.get_visible(),
+            "{label}: tooltip must stay hidden before 500ms (400ms elapsed)"
+        );
+
+        tick(150);
+        assert!(
+            ts.get_visible(),
+            "{label}: tooltip must reveal at >=500ms (550ms elapsed)"
+        );
+        assert_eq!(ts.get_label().as_str(), label);
+
+        // Keyboard focus must remain on WorkspaceSwitch while tooltip is visible.
+        chosen_ws.set(-1);
+        press(window, Key::LeftArrow);
+        assert_eq!(
+            chosen_ws.get(),
+            0,
+            "{label}: visible tooltip must NOT steal keyboard focus from WorkspaceSwitch"
+        );
+    }
+
+    // 1b. Mutating Appearance mode while Appearance is hovered must still clear TooltipState
+    // cleanly on hover-exit via its stable tooltip-id ("appearance").
+    move_away();
+    ts.invoke_clear("".into());
+    let app_rect = find_item_rect(
+        window,
+        "Appearance: Light",
+        false,
+        Some(AccessibleRole::Button),
+    )
+    .unwrap_or_else(|| unreachable!("Appearance button"));
+    hover_rect_center(window, app_rect);
+    tick(550);
+    assert!(ts.get_visible() && ts.get_label().as_str() == "Appearance: Light");
+    window.invoke_set_appearance(2);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    move_away();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "hover-exit after Appearance label mutation must clear tooltip via stable tooltip-id"
+    );
+    window.invoke_set_appearance(1);
+    let _ = pixels_sized(platform, window, 1320, 840);
+
+    // 2. Adjacent ControlGroup transition (Navigator -> Inspector):
+    // a) Moving from a visible Navigator tooltip (>=500ms) directly to Inspector hides the bubble
+    // immediately (!TooltipState.visible and zero visible bubble pixels) until Inspector's 500ms expires.
+    move_away();
+    ts.invoke_clear("".into());
+    tick(250);
+    let toolbar_idle = pixels_sized(platform, window, 1320, 840);
+    let nav_rect = find_item_rect(window, "Navigator", false, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("Navigator button"));
+    let insp_rect = find_item_rect(window, "Inspector", false, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("Inspector button"));
+    let toolbar_bottom = nav_rect.3.max(insp_rect.3) + 2.0;
+    let has_bubble_pixels_below_toolbar = |frame: &[Rgb8Pixel]| -> bool {
+        toolbar_idle
+            .as_chunks::<1320>()
+            .0
+            .iter()
+            .zip(frame.as_chunks::<1320>().0.iter())
+            .enumerate()
+            .any(|(y, (a, b))| {
+                u16::try_from(y).is_ok_and(|py| f32::from(py) > toolbar_bottom) && a != b
+            })
+    };
+
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible() && ts.get_label().as_str() == "Navigator");
+    tick(250);
+    let nav_bubble_frame = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        has_bubble_pixels_below_toolbar(&nav_bubble_frame),
+        "Navigator tooltip bubble must paint below toolbar once revealed"
+    );
+
+    hover_rect_center(window, insp_rect);
+    tick(0);
+    assert!(
+        ts.get_pending() && !ts.get_visible() && ts.get_label().as_str() == "Inspector",
+        "moving Navigator -> Inspector must hide visible tooltip immediately while Inspector pends"
+    );
+    let immediately_after_move = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !has_bubble_pixels_below_toolbar(&immediately_after_move),
+        "TooltipOverlay bubble must show zero pixels immediately after moving to Inspector"
+    );
+    tick(250);
+    let mid_delay_frame = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible() && !has_bubble_pixels_below_toolbar(&mid_delay_frame),
+        "Inspector tooltip must remain hidden with zero bubble pixels before 500ms (250ms elapsed)"
+    );
+    tick(300);
+    assert!(
+        ts.get_visible() && ts.get_label().as_str() == "Inspector",
+        "Inspector tooltip must reveal after >=500ms on Inspector"
+    );
+
+    // b) Moving during pending delay (<500ms) restarts the 500ms timer from 0ms.
+    move_away();
+    ts.invoke_clear("".into());
+    hover_rect_center(window, nav_rect);
+    tick(350);
+    assert!(!ts.get_visible());
+    hover_rect_center(window, insp_rect);
+    assert!(
+        ts.get_pending() && !ts.get_visible(),
+        "adjacent Inspector hover must stay pending after Navigator hover-exit"
+    );
+    assert_eq!(ts.get_label().as_str(), "Inspector");
+    tick(250);
+    assert!(
+        !ts.get_visible(),
+        "moving Navigator -> Inspector must restart the 500ms timer (250ms on Inspector, 600ms total)"
+    );
+    tick(300);
+    assert!(
+        ts.get_visible() && ts.get_label().as_str() == "Inspector",
+        "Inspector tooltip must reveal after 550ms on Inspector"
+    );
+
+    // 3. Motion.freeze == true suppresses both active and new tooltips.
+    motion.set_freeze(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible(),
+        "enabling Motion.freeze must clear currently visible tooltip"
+    );
+    move_away();
+    hover_rect_center(window, nav_rect);
+    tick(600);
+    assert!(
+        !ts.get_visible(),
+        "Motion.freeze == true must suppress tooltips even after >=500ms hover"
+    );
+    motion.set_freeze(false);
+    move_away();
+    ts.invoke_clear("".into());
+
+    // 4. Clicking, opening an overlay, and switching workspace each clear the tooltip.
+    let dock_rect = find_item_rect(window, "Dock", false, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("Dock button"));
+    hover_rect_center(window, dock_rect);
+    tick(550);
+    assert!(ts.get_visible());
+    let dock_center = LogicalPosition::new(
+        f32::midpoint(dock_rect.0, dock_rect.2),
+        f32::midpoint(dock_rect.1, dock_rect.3),
+    );
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: dock_center,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: dock_center,
+            button: PointerEventButton::Left,
+        });
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "pressing/clicking toolbar IconButton must clear its tooltip"
+    );
+
+    move_away();
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible());
+    window.invoke_show_about();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "opening an overlay (overlay-open = true) must clear tooltip"
+    );
+    press(window, Key::Escape);
+    assert!(!window.get_overlay_open());
+
+    // Opening a modal (validation-active / modal-open = true) while a tooltip is visible
+    // must clear and suppress TooltipState.
+    move_away();
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible());
+    window.set_validation_active(true);
+    window.invoke_show_validation_setup();
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        window.get_modal_open(),
+        "show_validation_setup must set modal_open=true"
+    );
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "opening modal (modal-open = true) must clear visible tooltip"
+    );
+    ts.invoke_request(
+        "ModalSuppressed".into(),
+        "Navigator".into(),
+        "".into(),
+        nav_rect.0,
+        nav_rect.1,
+        nav_rect.2 - nav_rect.0,
+        nav_rect.3 - nav_rect.1,
+    );
+    tick(600);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible(),
+        "modal-open = true must keep TooltipState suppressed after >=500ms"
+    );
+    ts.invoke_clear("".into());
+    window.invoke_close_validation_setup();
+    window.set_validation_active(false);
+    slint::platform::update_timers_and_animations();
+    assert!(!window.get_modal_open());
+
+    move_away();
+    hover_rect_center(window, nav_rect);
+    tick(550);
+    assert!(ts.get_visible());
+    window.set_workspace(WorkspaceView::Encode);
+    slint::platform::update_timers_and_animations();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    assert!(
+        !ts.get_visible() && !ts.get_pending(),
+        "switching workspace must clear tooltip"
+    );
+
+    // 5. PopupWindow close IconButtons (DrawerSheet, ExperimentPanel, DecisionsPanel) have
+    // show-tooltip: false and must NOT trigger TooltipState on >=500ms hover.
+    window.invoke_show_jobs();
+    let _ = pixels_sized(platform, window, 1320, 840);
+    let jobs_close = find_item_rect(window, "Close", true, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("Jobs DrawerSheet Close IconButton"));
+    assert!(
+        jobs_close.0 > 872.0,
+        "find_item_rect must return native window coordinates for DrawerSheet Close, got {jobs_close:?}"
+    );
+    hover_rect_center(window, jobs_close);
+    tick(600);
+    assert!(
+        !ts.get_pending() && !ts.get_visible(),
+        "DrawerSheet close IconButton must have show-tooltip: false"
+    );
+    press(window, Key::Escape);
+
+    let exp = window.global::<studio_app::Experiment>();
+    exp.set_shown(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    let exp_close = find_item_rect(window, "Close", true, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("ExperimentPanel Close IconButton"));
+    hover_rect_center(window, exp_close);
+    tick(600);
+    assert!(
+        !ts.get_pending() && !ts.get_visible(),
+        "ExperimentPanel close IconButton must have show-tooltip: false"
+    );
+    exp.set_shown(false);
+
+    let dec = window.global::<studio_app::EncoderDecisions>();
+    dec.set_shown(true);
+    let _ = pixels_sized(platform, window, 1320, 840);
+    let dec_close = find_item_rect(window, "Close", true, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("DecisionsPanel Close IconButton"));
+    hover_rect_center(window, dec_close);
+    tick(600);
+    assert!(
+        !ts.get_pending() && !ts.get_visible(),
+        "DecisionsPanel close IconButton must have show-tooltip: false"
+    );
+    dec.set_shown(false);
+    let _ = pixels_sized(platform, window, 1320, 840);
+
+    // 6. TooltipState.request with non-empty shortcut renders the shortcut keycap pill in
+    // TooltipOverlay and clamps/flips cleanly near viewport edges.
+    move_away();
+    ts.invoke_clear("".into());
+    window.set_workspace(WorkspaceView::Analyze);
+    tick(250);
+    let idle = pixels_sized(platform, window, 1320, 840);
+
+    ts.invoke_request(
+        "ShortcutTest".into(),
+        "Navigator".into(),
+        "".into(),
+        900.0,
+        48.0,
+        28.0,
+        26.0,
+    );
+    tick(0);
+    tick(550);
+    assert!(ts.get_visible());
+    tick(250);
+    let without_shortcut = pixels_sized(platform, window, 1320, 840);
+    let without_box = diff_bounds(&idle, &without_shortcut, 1320)
+        .unwrap_or_else(|| unreachable!("TooltipOverlay without shortcut must paint pixels"));
+
+    ts.invoke_request(
+        "ShortcutTest".into(),
+        "Navigator".into(),
+        "Ctrl+1".into(),
+        900.0,
+        48.0,
+        28.0,
+        26.0,
+    );
+    tick(0);
+    assert!(ts.get_pending() && !ts.get_visible());
+    tick(550);
+    assert!(ts.get_visible());
+    assert_eq!(ts.get_shortcut().as_str(), "Ctrl+1");
+    tick(250);
+    let with_shortcut = pixels_sized(platform, window, 1320, 840);
+    assert_ne!(
+        with_shortcut, without_shortcut,
+        "TooltipOverlay with non-empty shortcut must render the shortcut keycap hint"
+    );
+    let with_box = diff_bounds(&idle, &with_shortcut, 1320)
+        .unwrap_or_else(|| unreachable!("TooltipOverlay with shortcut must paint pixels"));
+    assert!(
+        (with_box.2 - with_box.0) > (without_box.2 - without_box.0),
+        "shortcut keycap must widen TooltipOverlay bubble (without={without_box:?}, with={with_box:?})"
+    );
+
+    // Near bottom-right corner, TooltipOverlay clamps horizontally and flips above anchor.
+    ts.invoke_request(
+        "EdgeTest".into(),
+        "Reset Layout".into(),
+        "Ctrl+R".into(),
+        1292.0,
+        812.0,
+        24.0,
+        24.0,
+    );
+    tick(0);
+    tick(550);
+    tick(250);
+    let edge_frame = pixels_sized(platform, window, 1320, 840);
+    let edge_box = diff_bounds(&idle, &edge_frame, 1320)
+        .unwrap_or_else(|| unreachable!("edge-flipped TooltipOverlay must paint pixels"));
+    assert!(
+        edge_box.2 < 1320 && edge_box.1 < 790 && edge_box.3 < 840,
+        "TooltipOverlay near bottom-right must clamp inside width and flip above anchor, got {edge_box:?}"
+    );
+
+    ts.invoke_clear("".into());
+    tick(250);
+    clock.unfreeze();
+    motion.set_freeze(prev_freeze);
+    analysis.set_state(studio_app::AnalysisState::Empty);
+    window
+        .global::<studio_app::FilmstripUi>()
+        .set_available(false);
+    window.set_workspace(WorkspaceView::Encode);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+struct TempDataDir(PathBuf);
+
+impl TempDataDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("studio-shell-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("{e}"));
+        Self(dir)
+    }
+}
+
+impl Drop for TempDataDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_headless_studio(data_dir: &Path) -> studio_app::Studio {
+    let Opening::Owner(prepared) = studio_app::prepare(Ok(data_dir.to_path_buf())) else {
+        unreachable!("temp data directory locked unexpectedly");
+    };
+    studio_app::build_with_engine(*prepared, Vec::new(), Err("no engine in shell test".into()))
+        .unwrap_or_else(|e| unreachable!("build_with_engine failed: {e}"))
+}
+
+fn reduce_motion_mode_persists_and_controls_motion_freeze(platform: &MinimalSoftwareWindow) {
+    let dir = TempDataDir::new("reduce-motion");
+
+    // 1. Default mode is System (0); switching to On (1) forces Motion.freeze = true and persists.
+    {
+        let studio = open_headless_studio(&dir.0);
+        let win = studio.window();
+        assert_eq!(win.get_reduce_motion_mode(), 0);
+        win.invoke_set_reduce_motion_mode(1);
+        assert_eq!(win.get_reduce_motion_mode(), 1);
+        assert!(
+            win.global::<studio_app::Motion>().get_freeze(),
+            "reduce-motion-mode=1 (On) must force Motion.freeze=true"
+        );
+    }
+
+    // 2. Reload restores On (1) and Motion.freeze = true; switching to Off (2) sets Motion.freeze = false.
+    {
+        let studio = open_headless_studio(&dir.0);
+        let win = studio.window();
+        assert_eq!(
+            win.get_reduce_motion_mode(),
+            1,
+            "Session persistence must restore reduce-motion-mode=1 (On) across reload"
+        );
+        assert!(
+            win.global::<studio_app::Motion>().get_freeze(),
+            "restored reduce-motion-mode=1 must apply Motion.freeze=true"
+        );
+        win.invoke_set_reduce_motion_mode(2);
+        assert_eq!(win.get_reduce_motion_mode(), 2);
+        assert!(
+            !win.global::<studio_app::Motion>().get_freeze(),
+            "reduce-motion-mode=2 (Off) must set Motion.freeze=false"
+        );
+    }
+
+    // 3. Reload restores Off (2) and Motion.freeze = false; switching back to System (0) persists.
+    {
+        let studio = open_headless_studio(&dir.0);
+        let win = studio.window();
+        assert_eq!(
+            win.get_reduce_motion_mode(),
+            2,
+            "Session persistence must restore reduce-motion-mode=2 (Off) across reload"
+        );
+        assert!(!win.global::<studio_app::Motion>().get_freeze());
+        win.invoke_set_reduce_motion_mode(0);
+        assert_eq!(win.get_reduce_motion_mode(), 0);
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            win.global::<studio_app::Motion>().get_freeze(),
+            studio_app::motion::detect_os_reduce_motion()
+        );
+    }
+
+    // 4. Reload restores System (0).
+    {
+        let studio = open_headless_studio(&dir.0);
+        assert_eq!(
+            studio.window().get_reduce_motion_mode(),
+            0,
+            "Session persistence must restore reduce-motion-mode=0 (System) across reload"
+        );
+    }
+
+    platform.set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }

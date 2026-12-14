@@ -25,8 +25,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::{
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+};
 use studio_app::analysis::{Input, Phase, ReadEnd};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{State, Work};
@@ -427,6 +430,188 @@ fn validation_setup_keyboard(rig: &Rig) {
     rig.pixels();
     rig.press(" ");
     assert!(!rig.window.get_validation_open());
+
+    validation_setup_compact_scrollable_dialog(rig);
+}
+
+fn find_popup_item_bounds(
+    window: &AppWindow,
+    label_substring: &str,
+) -> Option<(f32, f32, f32, f32)> {
+    fn visit(item: &ItemRc, target: &str) -> Option<(f32, f32, f32, f32)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| label.contains(target))
+        {
+            let rect = item.geometry();
+            let start = item.map_to_native_window(rect.origin);
+            let end = item.map_to_native_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                return Some((start.x, start.y, end.x, end.y));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, target) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    for popup in inner.active_popups().iter() {
+        let root = ItemRc::new_root(popup.component.clone());
+        if let Some(bounds) = visit(&root, label_substring) {
+            return Some(bounds);
+        }
+    }
+    None
+}
+
+fn click_bounds_center(window: &AppWindow, bounds: (f32, f32, f32, f32)) {
+    let center = LogicalPosition::new(
+        f32::midpoint(bounds.0, bounds.2),
+        f32::midpoint(bounds.1, bounds.3),
+    );
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position: center });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+}
+
+fn wire_validation_setup_callbacks(window: &AppWindow) -> (Rc<RefCell<usize>>, Rc<RefCell<usize>>) {
+    let choose_hits = Rc::new(RefCell::new(0_usize));
+    let cancel_hits = Rc::new(RefCell::new(0_usize));
+    window.on_validation_cancel({
+        let weak = window.as_weak();
+        let hits = cancel_hits.clone();
+        move || {
+            *hits.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_validation_setup();
+            }
+        }
+    });
+    window.on_validation_choose_files({
+        let weak = window.as_weak();
+        let hits = choose_hits.clone();
+        move || {
+            *hits.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_validation_setup();
+            }
+        }
+    });
+    (choose_hits, cancel_hits)
+}
+
+fn validation_setup_compact_scrollable_dialog(rig: &Rig) {
+    let window = &rig.window;
+    let (choose_hits, cancel_hits) = wire_validation_setup_callbacks(window);
+
+    window.window().set_size(PhysicalSize::new(460, 540));
+    let long_context = format!("{}context.obu", "/very/long/validation/context/".repeat(16));
+    let long_notice = format!("Validation notice: {}", "detail ".repeat(40));
+    window.set_validation_context(long_context.into());
+    window.set_validation_notice(long_notice.into());
+    window.invoke_show_validation_setup();
+    assert!(window.get_validation_open());
+
+    let render_compact = || {
+        window.window().request_redraw();
+        let mut buf = vec![Rgb8Pixel::default(); 460 * 540];
+        rig.platform.draw_if_needed(|renderer| {
+            renderer.render(&mut buf, 460);
+        });
+    };
+    render_compact();
+    render_compact();
+
+    let card = find_popup_item_bounds(window, "Validate Files")
+        .unwrap_or_else(|| unreachable!("ValidationSetup DialogCard must be visible at 460x540"));
+    assert!(
+        card.0 >= 0.0 && card.2 <= 460.0 && card.1 >= 0.0 && card.3 <= 540.0,
+        "ValidationSetup DialogCard must fit inside 460x540 viewport, got {card:?}"
+    );
+
+    let cancel_bounds = find_popup_item_bounds(window, "Cancel")
+        .unwrap_or_else(|| unreachable!("Cancel footer button must be visible at 460x540"));
+    let choose_bounds = find_popup_item_bounds(window, "Choose Files…")
+        .unwrap_or_else(|| unreachable!("Choose Files… footer button must be visible at 460x540"));
+    for (name, b) in [("Cancel", cancel_bounds), ("Choose Files…", choose_bounds)] {
+        assert!(
+            b.0 >= 0.0 && b.2 <= 460.0 && b.1 >= 0.0 && b.3 <= 540.0,
+            "ValidationSetup footer {name} clipped outside 460x540: {b:?}"
+        );
+    }
+
+    let check_before = find_popup_item_bounds(window, "Treat warnings as failure")
+        .unwrap_or_else(|| unreachable!("CheckField inside ScrollContainer"));
+    let scroll_pos = LogicalPosition::new(
+        f32::midpoint(card.0, card.2),
+        f32::midpoint(check_before.3, cancel_bounds.1),
+    );
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: scroll_pos,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: scroll_pos,
+            delta_x: 0.0,
+            delta_y: -300.0,
+        });
+    render_compact();
+    let check_after = find_popup_item_bounds(window, "Treat warnings as failure")
+        .unwrap_or_else(|| unreachable!("CheckField after scrolling"));
+    assert!(
+        check_after.1 < check_before.1,
+        "ValidationSetup ScrollContainer must scroll content at 460x540 (before={check_before:?}, after={check_after:?})"
+    );
+    let cancel_after = find_popup_item_bounds(window, "Cancel")
+        .unwrap_or_else(|| unreachable!("Cancel after scroll"));
+    assert!(
+        (cancel_after.1 - cancel_bounds.1).abs() < 1.0,
+        "ValidationSetup footer must stay pinned outside ScrollContainer while scrolling"
+    );
+
+    click_bounds_center(window, choose_bounds);
+    assert_eq!(*choose_hits.borrow(), 1);
+    assert!(!window.get_validation_open());
+
+    // Re-open, verify Tab+Return reaches Choose Files…, and Escape dismisses.
+    window.invoke_show_validation_setup();
+    render_compact();
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
+    assert_eq!(
+        *choose_hits.borrow(),
+        2,
+        "Tab+Return in ValidationSetup must activate Choose Files…"
+    );
+    assert!(!window.get_validation_open());
+
+    window.invoke_show_validation_setup();
+    render_compact();
+    let before_cancel = *cancel_hits.borrow();
+    rig.press(Key::Escape);
+    assert_eq!(*cancel_hits.borrow(), before_cancel + 1);
+    assert!(!window.get_validation_open());
+
+    window.set_validation_context(SharedString::default());
+    window.set_validation_notice(SharedString::default());
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    rig.pixels();
 }
 
 fn batch_reports_in_jobs_and_analyze(rig: &mut Rig) {

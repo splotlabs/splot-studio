@@ -86,6 +86,16 @@ pub struct View {
     pub progress: String,
     /// The notice is a problem, not the result of a check.
     pub notice_problem: bool,
+    /// Separate drag-and-drop guidance or refusal notice.
+    pub drop_notice: String,
+    /// Whether `drop_notice` is a problem rather than informational guidance.
+    pub drop_notice_problem: bool,
+    /// Whether dropping a file into Compare is blocked by an active pass.
+    pub drop_busy: bool,
+    /// Whether the next dropped AV2 stream targets Side A (otherwise Side B).
+    pub drop_targets_side_a: bool,
+    /// Monotonic counter incremented when a new reference draft is opened or replaced.
+    pub reference_draft_seq: i32,
     /// Side A.
     pub a: SideText,
     /// Side B.
@@ -926,11 +936,60 @@ fn pending_b(compare: &Compare) -> Option<String> {
     ))
 }
 
+fn populate_ready(
+    view: &mut View,
+    session: &ComparisonSession,
+    running: Option<crate::compare::Running<'_>>,
+) {
+    view.state = State::Ready;
+    (view.a, view.b) = sides(&session.setup, Some(session));
+    // A choice now would not apply to the read that is under way.
+    if let Some(running) = running {
+        view.message = running.text();
+        let reason = if running.kind == OperationKind::Check {
+            "Studio checks the files again. Choose an operating point when the check is done."
+        } else {
+            "Choose an operating point when the read is done."
+        };
+        for side in [&mut view.a, &mut view.b] {
+            if side.can_choose_point {
+                side.can_choose_point = false;
+                reason.clone_into(&mut side.point_reason);
+            }
+        }
+    }
+    (view.verdict, view.verdict_problem, view.verdict_details) = verdict(session);
+    let bases = bases(&session.setup);
+    view.basis_index = bases
+        .iter()
+        .position(|(basis, _)| *basis == session.setup.basis)
+        .unwrap_or(0);
+    view.basis_labels = bases.into_iter().map(|(_, label)| label).collect();
+    if let AlignmentBasis::AssumedOffset { offset } = session.setup.basis {
+        view.offset = Some(offset);
+    }
+    view.offset_limit = session.outputs(Side::A).max(session.outputs(Side::B));
+    (view.alignment, view.alignment_problem, view.segments) = alignment(session);
+    view.grain = session.setup.grain == GrainPolicy::Apply;
+    view.grain_summary = match (&session.setup.a, view.grain) {
+        (Reference::External(_), true) => "Side B film grain: apply when signaled",
+        (Reference::External(_), false) => "Side B film grain: skip",
+        (_, true) => "Film grain: applied",
+        (_, false) => "Film grain: not applied",
+    };
+    (view.settings_status, view.settings) = settings(session);
+    view.summary = summary(view);
+}
+
 /// The text of the whole workspace.
 #[must_use]
 pub fn view(compare: &Compare) -> View {
     let running = compare.running();
     let pending = pending_b(compare);
+    let (drop_notice, drop_notice_problem) = compare.drop_notice().map_or_else(
+        || (String::new(), false),
+        |(text, problem)| (text.to_owned(), problem),
+    );
     let mut view = View {
         state: State::Empty,
         message: String::new(),
@@ -940,6 +999,11 @@ pub fn view(compare: &Compare) -> View {
             .collect::<Vec<_>>()
             .join(" "),
         notice_problem: compare.outcome().is_some() || compare.notice_is_problem(),
+        drop_notice,
+        drop_notice_problem,
+        drop_busy: compare.drop_busy(),
+        drop_targets_side_a: compare.drop_targets_side_a(),
+        reference_draft_seq: compare.reference_draft_seq(),
         progress: compare.progress().map_or_default(progress),
         a: SideText::default(),
         b: SideText::default(),
@@ -989,46 +1053,7 @@ pub fn view(compare: &Compare) -> View {
             (view.a, view.b) = sides(setup, None);
             view.message = running.map_or_else(String::new, |running| running.text());
         }
-        Status::Ready(session) => {
-            view.state = State::Ready;
-            (view.a, view.b) = sides(&session.setup, Some(session));
-            // A choice now would not apply to the read that is under way.
-            if let Some(running) = running {
-                view.message = running.text();
-                let reason = if running.kind == OperationKind::Check {
-                    "Studio checks the files again. Choose an operating point when the check is done."
-                } else {
-                    "Choose an operating point when the read is done."
-                };
-                for side in [&mut view.a, &mut view.b] {
-                    if side.can_choose_point {
-                        side.can_choose_point = false;
-                        reason.clone_into(&mut side.point_reason);
-                    }
-                }
-            }
-            (view.verdict, view.verdict_problem, view.verdict_details) = verdict(session);
-            let bases = bases(&session.setup);
-            view.basis_index = bases
-                .iter()
-                .position(|(basis, _)| *basis == session.setup.basis)
-                .unwrap_or(0);
-            view.basis_labels = bases.into_iter().map(|(_, label)| label).collect();
-            if let AlignmentBasis::AssumedOffset { offset } = session.setup.basis {
-                view.offset = Some(offset);
-            }
-            view.offset_limit = session.outputs(Side::A).max(session.outputs(Side::B));
-            (view.alignment, view.alignment_problem, view.segments) = alignment(session);
-            view.grain = session.setup.grain == GrainPolicy::Apply;
-            view.grain_summary = match (&session.setup.a, view.grain) {
-                (Reference::External(_), true) => "Side B film grain: apply when signaled",
-                (Reference::External(_), false) => "Side B film grain: skip",
-                (_, true) => "Film grain: applied",
-                (_, false) => "Film grain: not applied",
-            };
-            (view.settings_status, view.settings) = settings(session);
-            view.summary = summary(&view);
-        }
+        Status::Ready(session) => populate_ready(&mut view, session, running),
     }
     view
 }

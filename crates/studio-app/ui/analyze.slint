@@ -29,6 +29,7 @@ import {
     SelectField,
     TextField,
     Tone,
+    TooltipState,
 } from "controls.slint";
 import { IconButton, Playback, StageState } from "stage.slint";
 import {
@@ -640,14 +641,16 @@ component StateCard inherits PanelCard {
     in property <string> heading;
     in property <string> text;
     in property <bool> problem;
+    in property <bool> drop-highlighted: false;
     in property <string> action;
     in property <string> action-description;
     in property <string> second;
     callback act();
     callback second-act();
 
-    background: Tokens.raised;
-    border-color: root.problem ? Tokens.error.transparentize(0.5) : Tokens.border;
+    background: root.drop-highlighted ? Tokens.accent-subtle : Tokens.raised;
+    border-width: root.drop-highlighted ? 2px : 1px;
+    border-color: root.drop-highlighted ? Tokens.accent : root.problem ? Tokens.error.transparentize(0.5) : Tokens.border;
     accessible-role: region;
     accessible-label: root.heading;
 
@@ -657,8 +660,8 @@ component StateCard inherits PanelCard {
         padding: Tokens.space-6;
 
         Text {
-            text: root.heading;
-            color: Tokens.text;
+            text: root.drop-highlighted ? "Release to analyze AV2 stream" : root.heading;
+            color: root.drop-highlighted ? Tokens.accent : Tokens.text;
             font-size: Tokens.type-title * 1rem;
             font-weight: Tokens.weight-semibold;
             horizontal-alignment: center;
@@ -836,13 +839,28 @@ component NavigatorPane inherits PanelCard {
 }
 
 // The whole workspace.
-export component AnalyzeView inherits VerticalLayout {
+export component AnalyzeView inherits Rectangle {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
+    in property <bool> overlay-open: false;
+    in property <bool> file-drag-active: false;
     in property <int> search-focus-seq: 0;
     in property <length> window-height: 840px;
     out property <length> min-content-width: 780px;
+    property <bool> drop-active: root.file-drag-active && !root.modal-open && !root.overlay-open;
+    property <int> doc-count: Analysis.documents.length;
+    property <int> analyze-task: Analysis.task;
+    property <AnalysisState> analyze-state: Analysis.state;
+    property <bool> focus-viewer-active: Analysis.focus-viewer;
+    property <bool> reset-layout-shown: root.width >= 960px;
+    changed doc-count => { TooltipState.clear(""); }
+    changed analyze-task => { TooltipState.clear(""); }
+    changed analyze-state => { TooltipState.clear(""); }
+    changed focus-viewer-active => { TooltipState.clear(""); }
+    changed compact-header => { TooltipState.clear(""); }
+    changed compact-inspect => { TooltipState.clear(""); }
+    changed reset-layout-shown => { TooltipState.clear(""); }
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
     property <length> measured-stage-width: 640px;
     property <length> measured-stage-height: 400px;
@@ -970,11 +988,7 @@ export component AnalyzeView inherits VerticalLayout {
         }
     }
 
-    spacing: root.short-viewport ? 4px : Tokens.space-1 + 2px;
-    padding-left: Tokens.space-3;
-    padding-right: Tokens.space-3;
-    padding-top: root.short-viewport ? 4px : Tokens.space-1 + 2px;
-    padding-bottom: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+    background: transparent;
     accessible-role: main;
     accessible-label: "Analyze";
 
@@ -989,6 +1003,16 @@ export component AnalyzeView inherits VerticalLayout {
             mismatch-back.focus();
         }
     }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        padding-top: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+        padding-bottom: root.short-viewport ? 4px : Tokens.space-1 + 2px;
+
     HorizontalLayout {
         alignment: start;
         spacing: Tokens.space-3;
@@ -1021,6 +1045,7 @@ export component AnalyzeView inherits VerticalLayout {
             StateCard {
                 max-width: 540px;
                 horizontal-stretch: 1;
+                drop-highlighted: root.drop-active;
                 heading: "Open an AV2 stream to analyze it";
                 text: Analysis.message != "" ? Analysis.message
                     : "Inspect AV2 pictures, frame timeline, OBU structure, syntax fields, conformance findings, block partitions, transforms, and entropy coding.";
@@ -1129,6 +1154,7 @@ export component AnalyzeView inherits VerticalLayout {
                             compact: true;
                             grouped: true;
                             stroked: true;
+                            show-tooltip: true;
                             active: Analysis.navigator-open;
                             icon: Icons.sidebar-left;
                             label: "Navigator";
@@ -1146,6 +1172,7 @@ export component AnalyzeView inherits VerticalLayout {
                             compact: true;
                             grouped: true;
                             stroked: true;
+                            show-tooltip: true;
                             active: Analysis.inspector-open;
                             icon: Icons.sidebar-right;
                             label: "Inspector";
@@ -1163,6 +1190,7 @@ export component AnalyzeView inherits VerticalLayout {
                             compact: true;
                             grouped: true;
                             stroked: true;
+                            show-tooltip: true;
                             active: Analysis.dock-open;
                             icon: Icons.panel-bottom;
                             label: "Dock";
@@ -1175,6 +1203,7 @@ export component AnalyzeView inherits VerticalLayout {
                         compact: true;
                         stroked: true;
                         tab-stop: false;
+                        show-tooltip: true;
                         icon: Icons.layout-reset;
                         label: "Reset Layout";
                         description: "Restore default Analyze pane visibility and sizes.";
@@ -1239,6 +1268,7 @@ export component AnalyzeView inherits VerticalLayout {
                 if Analysis.task == 0 && (FilmstripUi.available || TimelineUi.available): IconButton {
                     compact: true;
                     stroked: true;
+                    show-tooltip: true;
                     active: Analysis.dock-open;
                     icon: Icons.panel-bottom;
                     label: "Dock";
@@ -1301,6 +1331,7 @@ export component AnalyzeView inherits VerticalLayout {
             StateCard {
                 max-width: 520px;
                 horizontal-stretch: 1;
+                drop-highlighted: root.drop-active;
                 heading: "Reading the stream…";
                 text: Analysis.message;
                 action: Analysis.can-cancel-read ? "Cancel" : "";
@@ -1322,6 +1353,7 @@ export component AnalyzeView inherits VerticalLayout {
             StateCard {
                 max-width: 520px;
                 horizontal-stretch: 1;
+                drop-highlighted: root.drop-active;
                 heading: "This stream cannot be shown";
                 text: Analysis.message;
                 problem: true;
@@ -1348,6 +1380,7 @@ export component AnalyzeView inherits VerticalLayout {
             StateCard {
                 max-width: 520px;
                 horizontal-stretch: 1;
+                drop-highlighted: root.drop-active;
                 heading: Analysis.heading;
                 text: Analysis.message;
                 action: Analysis.action;
@@ -1855,6 +1888,79 @@ export component AnalyzeView inherits VerticalLayout {
 
         ByteWindowCard {
             shown: Analysis.bytes-shown;
+        }
+    }
+    }
+
+    if Analysis.state == AnalysisState.open && root.drop-active: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Tokens.scrim;
+
+        Rectangle {
+            width: min(460px, max(240px, parent.width - 2 * Tokens.space-6));
+            height: drop-card.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Tokens.raised;
+            border-width: 2px;
+            border-color: Tokens.accent;
+            border-radius: Tokens.radius-large;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: Tokens.shadow-overlay;
+            drop-shadow-offset-y: 8px;
+
+            drop-card := VerticalLayout {
+                padding: Tokens.space-6;
+                spacing: Tokens.space-2;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: Tokens.radius-large;
+                        background: Tokens.accent-subtle;
+                        border-width: 1px;
+                        border-color: Tokens.accent;
+
+                        Path {
+                            width: 24px;
+                            height: 24px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 16;
+                            viewbox-height: 16;
+                            commands: Icons.upload;
+                            fill: transparent;
+                            stroke: Tokens.accent;
+                            stroke-width: 1.5px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Drop to analyze AV2 stream";
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+
+                Caption {
+                    text: "Drop an .ivf or .obu file to open it in Analyze.";
+                    horizontal-alignment: center;
+                }
+            }
         }
     }
 }
