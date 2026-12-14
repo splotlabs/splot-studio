@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(ui)* keep text fields in the tab order at scroll boundaries ([#444](https://github.com/splotlabs/splot-studio/pull/444))
 - *(compare)* prevent winit FlexboxLayout text-wrap recursion ([#435](https://github.com/splotlabs/splot-studio/pull/435))
 - *(compare)* preserve the seek target for a slow playback writer ([#430](https://github.com/splotlabs/splot-studio/pull/430))
 - *(ui)* avoid unused mut on DirBuilder for Windows clippy ([#373](https://github.com/splotlabs/splot-studio/pull/373)) ([#425](https://github.com/splotlabs/splot-studio/pull/425))

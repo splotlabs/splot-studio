@@ -384,6 +384,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&window);
     modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
     jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
+    bookmark_notes_at_the_scroll_boundary(&window);
     investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
@@ -2228,6 +2229,44 @@ fn jobs_panel_rescues_focus_when_focused_action_disappears(
         "Return on rescued Jobs Close button must dismiss the Jobs popup"
     );
     studio_app::render_jobs(window, &[]);
+}
+
+fn bookmark_notes_at_the_scroll_boundary(window: &AppWindow) {
+    let inv = window.global::<studio_app::Investigation>();
+    let original = inv.get_bookmarks();
+    let can_add = inv.get_can_bookmark();
+    let edited = Rc::new(Cell::new(None));
+    inv.on_edit_note({
+        let edited = edited.clone();
+        move |index, _| edited.set(Some(index))
+    });
+    inv.set_can_bookmark(true);
+    let mark = studio_app::BookmarkRow {
+        title: "a.ivf · Output 2".into(),
+        state: "Verified. A stream with this content is open.".into(),
+        workspace: "Analyze".into(),
+        usable: true,
+        ..Default::default()
+    };
+    inv.set_bookmarks(Rc::new(VecModel::from(vec![mark; 3])).into());
+    // At 680 px on macOS, the third input starts at the lower scroll edge.
+    // Tab through the controls before the smooth scroll finishes.
+    for height in [679, 680, 681] {
+        window.window().set_size(PhysicalSize::new(960, height));
+        window.invoke_show_investigation();
+        press(window, Key::Tab); // Add Bookmark
+        for index in 0..3 {
+            press(window, Key::Tab);
+            press(window, "x");
+            assert_eq!(edited.take(), Some(index), "window height {height}");
+            press(window, Key::Tab); // Go to
+            press(window, Key::Tab); // Remove
+        }
+        press(window, Key::Escape);
+    }
+    inv.set_bookmarks(original);
+    inv.set_can_bookmark(can_add);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }
 
 fn assert_investigation_starts_at_top_and_edits_notes(
