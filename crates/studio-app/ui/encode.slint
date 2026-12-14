@@ -8,7 +8,7 @@
 // stay fully usable without clipping.
 
 import { ScrollView } from "std-widgets.slint";
-import { Tokens } from "tokens.slint";
+import { Motion, Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
     ActionButton, Bar, Caption, FactRow, FormRow, Icons, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
@@ -178,7 +178,7 @@ component FileRow inherits Rectangle {
     callback act();
 
     background: root.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
-    animate background { duration: Tokens.motion-short; }
+    animate background { duration: Tokens.motion-short; easing: ease-out; }
     accessible-role: list-item;
     accessible-label: root.file.accessible;
     accessible-item-selectable: true;
@@ -298,10 +298,10 @@ component FileRow inherits Rectangle {
             width: parent.width * max(0, min(1, root.file.progress));
             height: parent.height;
             background: Tokens.accent;
-            animate width { duration: Tokens.motion-medium; }
+            animate width { duration: Tokens.motion-medium; easing: ease-in-out; }
         }
 
-        if !root.file.progress-known: Rectangle {
+        if !root.file.progress-known && !Motion.freeze: Rectangle {
             property <bool> started;
             width: parent.width * 0.3;
             height: parent.height;
@@ -316,6 +316,13 @@ component FileRow inherits Rectangle {
                 iteration-count: -1;
                 direction: alternate;
             }
+        }
+
+        if !root.file.progress-known && Motion.freeze: Rectangle {
+            width: parent.width * 0.3;
+            height: parent.height;
+            x: parent.width * 0.35;
+            background: Tokens.accent;
         }
     }
 

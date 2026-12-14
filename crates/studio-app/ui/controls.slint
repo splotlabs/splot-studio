@@ -283,8 +283,8 @@ export component ActionButton inherits KeyboardFocus {
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
-        animate border-color { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
+        animate border-color { duration: Tokens.motion-short; easing: ease-out; }
     }
 
     if root.destructive: Rectangle {
@@ -427,7 +427,7 @@ export component PrimaryButton inherits KeyboardFocus {
             : Tokens.accent;
         border-width: root.enabled ? 0px : 1px;
         border-color: Tokens.border;
-        animate background { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
 
         label := Text {
             text: root.text;
@@ -530,7 +530,7 @@ export component Segmented inherits PressFocus {
                         root.chosen(i);
                     }
                 }
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 if self.on: Rectangle {
                     y: parent.height - 5px;
@@ -571,6 +571,7 @@ export component Segmented inherits PressFocus {
 export component Bar inherits Rectangle {
     in property <bool> known;
     in property <float> fraction;
+    in property <string> label: "Conversion progress";
     in property <string> value-text;
     // Test/snapshot helper: holds the indeterminate segment at a fixed position.
     in property <bool> freeze-motion: Motion.freeze;
@@ -582,7 +583,7 @@ export component Bar inherits Rectangle {
     border-color: Tokens.border;
     clip: true;
     accessible-role: progress-indicator;
-    accessible-label: "Conversion progress";
+    accessible-label: root.label;
     accessible-value: root.known ? round(root.fraction * 100) / 100 : "";
     accessible-description: root.value-text;
     accessible-value-minimum: 0;
@@ -594,7 +595,7 @@ export component Bar inherits Rectangle {
         height: parent.height;
         border-radius: 3px;
         background: Tokens.accent;
-        animate width { duration: root.freeze-motion ? 0ms : Tokens.motion-medium; }
+        animate width { duration: root.freeze-motion ? 0ms : Tokens.motion-medium; easing: ease-in-out; }
     }
 
     if !root.known && !root.freeze-motion: Rectangle {
@@ -701,7 +702,7 @@ export component WorkspaceSwitch inherits KeyboardFocus {
                 accessible-action-default => {
                     root.chosen(i);
                 }
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 if self.on: Rectangle {
                     y: parent.height - 4px;
@@ -806,7 +807,7 @@ export component InspectorTabs inherits KeyboardFocus {
                     root.chosen(i);
                 }
             }
-            animate background { duration: Tokens.motion-short; }
+            animate background { duration: Tokens.motion-short; easing: ease-out; }
 
             label := Text {
                 text: option;
@@ -976,6 +977,11 @@ export component DialogCard inherits Rectangle {
     in property <string> description;
     in property <length> max-card-width: 420px;
 
+    property <bool> entered: Motion.freeze;
+    init => {
+        self.entered = true;
+    }
+
     width: 100%;
     height: 100%;
     background: transparent;
@@ -984,7 +990,8 @@ export component DialogCard inherits Rectangle {
         width: min(root.max-card-width, max(240px, parent.width - 2 * Tokens.space-6));
         height: body.preferred-height;
         x: (parent.width - self.width) / 2;
-        y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
+        y: max(Tokens.space-3, (parent.height - self.height) / 2.5) + (root.entered ? 0px : 6px);
+        opacity: root.entered ? 1.0 : 0.88;
         background: Tokens.raised;
         border-color: Tokens.border-strong;
         border-width: 1px;
@@ -995,6 +1002,8 @@ export component DialogCard inherits Rectangle {
         accessible-role: groupbox;
         accessible-label: root.title;
         accessible-description: root.description;
+        animate y { duration: Tokens.motion-medium; easing: ease-out; }
+        animate opacity { duration: Tokens.motion-medium; easing: ease-out; }
 
         // Absorb clicks on the card surface so clicking inside the dialog does
         // not trigger ModalScrim's outside-click dismissal.
@@ -1053,7 +1062,7 @@ export component IconButton inherits KeyboardFocus {
             : touch.pressed && root.enabled ? Tokens.control-pressed
             : touch.has-hover && root.enabled ? (root.grouped ? Tokens.control-hover : Tokens.row-hover)
             : transparent;
-        animate background { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
 
         if !root.stroked: Path {
             width: root.compact ? 14px : 16px;
@@ -1152,7 +1161,7 @@ export component ToggleChip inherits KeyboardFocus {
             : transparent;
         border-width: 1px;
         border-color: root.checked && root.enabled ? Tokens.accent : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
 
         chip-text := Text {
             text: root.text;
@@ -1787,8 +1796,8 @@ export component SelectField inherits KeyboardFocus {
         border-color: !root.enabled ? Tokens.border-subtle
             : root.popup-open || touch.has-hover ? Tokens.border-strong
             : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
-        animate border-color { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
+        animate border-color { duration: Tokens.motion-short; easing: ease-out; }
 
         HorizontalLayout {
             padding-left: root.compact ? Tokens.space-2 : Tokens.space-3;
@@ -2207,7 +2216,7 @@ export component NumberStepper inherits Rectangle {
                     : dec-touch.pressed ? Tokens.control-pressed
                     : dec-touch.has-hover ? Tokens.control-hover
                     : Tokens.control-bg;
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 Path {
                     width: 14px;
@@ -2247,7 +2256,7 @@ export component NumberStepper inherits Rectangle {
                     : inc-touch.pressed ? Tokens.control-pressed
                     : inc-touch.has-hover ? Tokens.control-hover
                     : Tokens.control-bg;
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 Path {
                     width: 14px;
@@ -2564,7 +2573,7 @@ export component SegmentedStepper inherits Rectangle {
                     : prev-touch.pressed ? Tokens.control-pressed
                     : prev-touch.has-hover ? Tokens.control-hover
                     : transparent;
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 Path {
                     width: 14px;
@@ -2628,7 +2637,7 @@ export component SegmentedStepper inherits Rectangle {
                     : next-touch.pressed ? Tokens.control-pressed
                     : next-touch.has-hover ? Tokens.control-hover
                     : transparent;
-                animate background { duration: Tokens.motion-short; }
+                animate background { duration: Tokens.motion-short; easing: ease-out; }
 
                 Path {
                     width: 14px;
@@ -2689,6 +2698,11 @@ export component DrawerSheet inherits Rectangle {
     callback dismissed();
     callback close-focused();
 
+    property <bool> entered: Motion.freeze;
+    init => {
+        self.entered = true;
+    }
+
     public function focus-close(from-keyboard: bool) {
         if from-keyboard {
             close-btn.focus-visible();
@@ -2697,19 +2711,29 @@ export component DrawerSheet inherits Rectangle {
         }
     }
 
-    background: Tokens.raised;
-    border-width: 1px;
-    border-color: Tokens.border-strong;
-    border-radius: Tokens.radius-large;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Tokens.shadow-overlay;
-    drop-shadow-offset-y: 8px;
+    background: transparent;
     accessible-role: groupbox;
     accessible-label: root.title;
 
-    VerticalLayout {
-        padding: Tokens.space-4;
-        spacing: Tokens.space-3;
+    Rectangle {
+        x: root.entered ? 0px : 8px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        opacity: root.entered ? 1.0 : 0.88;
+        background: Tokens.raised;
+        border-width: 1px;
+        border-color: Tokens.border-strong;
+        border-radius: Tokens.radius-large;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Tokens.shadow-overlay;
+        drop-shadow-offset-y: 8px;
+        animate x { duration: Tokens.motion-medium; easing: ease-out; }
+        animate opacity { duration: Tokens.motion-medium; easing: ease-out; }
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-3;
 
         HorizontalLayout {
             spacing: Tokens.space-2;
@@ -2772,5 +2796,6 @@ export component DrawerSheet inherits Rectangle {
         }
 
         @children
+        }
     }
 }

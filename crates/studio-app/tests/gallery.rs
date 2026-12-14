@@ -499,6 +499,27 @@ fn verify_dialog_containment(platform: &MinimalSoftwareWindow, window: &GalleryW
     assert!(!window.get_dialog_open());
 }
 
+fn verify_motion_freeze_determinism(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
+    window.set_freeze_motion(true);
+    let base_pass1 = render(platform, window, 1180, 1080);
+    let base_pass2 = render(platform, window, 1180, 1080);
+    assert_eq!(
+        base_pass1, base_pass2,
+        "GalleryWindow with Motion.freeze=true must render byte-identically across passes"
+    );
+
+    window.invoke_open_dialog();
+    let dialog_pass1 = render(platform, window, 1180, 1080);
+    window.invoke_close_dialog();
+    window.invoke_open_dialog();
+    let dialog_pass2 = render(platform, window, 1180, 1080);
+    assert_eq!(
+        dialog_pass1, dialog_pass2,
+        "GalleryWindow DialogCard with Motion.freeze=true must settle identically on frame 0"
+    );
+    window.invoke_close_dialog();
+}
+
 #[test]
 fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -517,4 +538,5 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     verify_readonly_disabled_and_check_fields(&window);
     verify_ds2_controls(&platform, &window);
     verify_dialog_containment(&platform, &window);
+    verify_motion_freeze_determinism(&platform, &window);
 }

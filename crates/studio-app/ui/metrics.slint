@@ -6,7 +6,7 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ActionButton, Caption, Icons, NumericText, SectionTitle, SegmentedStepper, SelectField } from "controls.slint";
+import { ActionButton, Bar, Caption, Icons, NumericText, SectionTitle, SegmentedStepper, SelectField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -197,22 +197,11 @@ export component MetricsSection inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
-    if QualityMetrics.running: Rectangle {
-        height: 4px;
-        border-radius: 2px;
-        background: Tokens.track;
-        accessible-role: progress-indicator;
-        accessible-label: "Measurement progress";
-        accessible-value-minimum: 0;
-        accessible-value-maximum: 100;
-        accessible-value: round(QualityMetrics.progress * 100);
-
-        Rectangle {
-            x: 0;
-            width: parent.width * clamp(QualityMetrics.progress, 0, 1);
-            border-radius: 2px;
-            background: Tokens.accent;
-        }
+    if QualityMetrics.running: Bar {
+        known: true;
+        fraction: clamp(QualityMetrics.progress, 0, 1);
+        label: "Measurement progress";
+        value-text: round(QualityMetrics.progress * 100) + "%";
     }
 
     if QualityMetrics.notice != "": Text {

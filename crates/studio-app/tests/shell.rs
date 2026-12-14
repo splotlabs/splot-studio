@@ -3094,4 +3094,73 @@ fn ds2_appearance_file_drag_and_about_scrim(
         !window.get_overlay_open(),
         "dismissing Updates after sibling replacement from About must clear overlay_open"
     );
+
+    ds2_motion_freeze_determinism(platform, window);
+}
+
+fn ds2_motion_freeze_determinism(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let motion = window.global::<studio_app::Motion>();
+    let was_frozen = motion.get_freeze();
+    motion.set_freeze(true);
+
+    // About DialogCard renders immediately at final resting state (frame 0 == post-animate,
+    // and two independent opens produce byte-identical frames).
+    window.invoke_show_about();
+    let about_t0 = pixels(platform, window);
+    let about_settled = animate(platform, window);
+    assert_eq!(
+        about_t0, about_settled,
+        "DialogCard with Motion.freeze=true must settle on frame 0 with zero entrance drift"
+    );
+    press(window, Key::Escape);
+
+    window.invoke_show_about();
+    let about_pass2 = pixels(platform, window);
+    assert_eq!(
+        about_t0, about_pass2,
+        "DialogCard with Motion.freeze=true must be 100% byte-identical across passes"
+    );
+    press(window, Key::Escape);
+
+    // Jobs DrawerSheet renders immediately at final resting state and stays byte-identical.
+    window.invoke_show_jobs();
+    let jobs_t0 = pixels(platform, window);
+    let jobs_settled = animate(platform, window);
+    assert_eq!(
+        jobs_t0, jobs_settled,
+        "DrawerSheet with Motion.freeze=true must settle on frame 0 with zero slide/opacity drift"
+    );
+    press(window, Key::Escape);
+
+    window.invoke_show_jobs();
+    let jobs_pass2 = pixels(platform, window);
+    assert_eq!(
+        jobs_t0, jobs_pass2,
+        "DrawerSheet with Motion.freeze=true must be 100% byte-identical across passes"
+    );
+    press(window, Key::Escape);
+
+    // Converting FileRow indeterminate progress bar stays completely frozen when Motion.freeze=true.
+    let prev_rows = window.get_rows();
+    window.set_rows(
+        Rc::new(VecModel::from(vec![studio_app::QueueRow {
+            name: "motion-check.mp4".into(),
+            line: "1080p · 12 MB".into(),
+            state: studio_app::RowState::Converting,
+            state_text: "Converting…".into(),
+            progress_known: false,
+            progress: 0.0,
+            ..studio_app::QueueRow::default()
+        }]))
+        .into(),
+    );
+    let bar_t0 = pixels(platform, window);
+    let bar_after = animate(platform, window);
+    assert_eq!(
+        bar_t0, bar_after,
+        "indeterminate FileRow progress bar must remain byte-identical under Motion.freeze=true"
+    );
+    window.set_rows(prev_rows);
+
+    motion.set_freeze(was_frozen);
 }
