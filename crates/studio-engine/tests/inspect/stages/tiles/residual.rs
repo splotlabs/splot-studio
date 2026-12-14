@@ -240,7 +240,7 @@ fn unsupported_transform_and_chroma_have_no_luma_derivation() -> TestResult {
 #[test]
 fn invalid_operation_cannot_complete_a_reply() -> TestResult {
     let original = residual(MRL, 62, (65, 58), 3)?;
-    for case in 0..12 {
+    for case in 0..15 {
         let mut reply = original.clone();
         let Some(SampleOperation::Dct(d)) = reply.operation.as_deref_mut() else {
             return Err("Missing DCT".into());
@@ -257,6 +257,9 @@ fn invalid_operation_cannot_complete_a_reply() -> TestResult {
             8 => reply.query.max_bytes = 32,
             9 => reply.coverage = BlockCoverage::Cancelled,
             10 => reply.operation = None,
+            11 => d.eob = 3,
+            12 => reply.stages[0].bit_depth = 25,
+            13 => reply.stages[0].bit_depth = u8::MAX,
             _ => {
                 reply.query.kind = BlockEvidenceKind::Stages(match original.query.kind {
                     BlockEvidenceKind::Explain(scope, _) => scope,

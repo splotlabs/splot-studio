@@ -43,7 +43,10 @@ impl DctEvidence {
         }
         let count = w * h;
         let q = self.quantization;
-        let bound = 1 << (depth + 7);
+        let bound = match depth {
+            8 | 10 => 1 << (depth + 7),
+            _ => return false,
+        };
         let eob = usize::from(self.eob);
         let weight = |v: i32| (-128..=128).contains(&v);
         4 + count * 8 + w * 4 + h * 8 <= budget
@@ -68,6 +71,7 @@ impl DctEvidence {
             && (1..=count).contains(&eob)
             && valid_scan(&self.scan, count)
             && self.scan[0] == 0
+            && self.coefficients[usize::from(self.scan[eob - 1])][0] != 0
             && self.scan[eob..]
                 .iter()
                 .all(|&i| self.coefficients[usize::from(i)] == [0, 0])

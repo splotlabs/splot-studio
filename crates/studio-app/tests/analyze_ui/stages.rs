@@ -767,9 +767,12 @@ fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
     assert_eq!(first.label.as_str(), "1 · (0, 1)");
     assert_eq!(first.value.as_str(), "-1 → -624 · 64");
     scroll_details(platform, viewer.window, "Residual details");
-    ui.invoke_explain();
+    ui.invoke_sample("66".into(), "58".into());
     viewer.settle();
     assert!(ui.get_dct_rows().row_count() == 0 && ui.get_arithmetic().is_empty());
+    assert!(ui.get_explanation().is_empty() && ui.get_provenance().is_empty());
+    ui.invoke_sample("65".into(), "58".into());
+    viewer.settle();
     ui.invoke_explain();
     let (route, late) = viewer.hold_tile();
     ui.invoke_choose(false, 0);

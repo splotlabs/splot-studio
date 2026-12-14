@@ -90,7 +90,8 @@ pub enum SampleOperation {
 pub(crate) const fn operation_budget(stage: DecodeStage, plane: SamplePlane) -> u32 {
     match (stage, plane) {
         (DecodeStage::Prediction, _) => MAX_PREDICTION_BYTES,
-        // A 32 × 32 grid of signed pairs, 32 weights, 32 row pairs and nine stages.
+        // Splot borrows a static scan. It charges the 32 × 32 grid of signed
+        // pairs, 32 weights, 32 row pairs and nine stage samples.
         (DecodeStage::Residual, SamplePlane::Y) => 8192 + 128 + 256 + 36,
         _ => 0,
     }
