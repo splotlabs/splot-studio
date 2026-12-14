@@ -19,7 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, ItemRc, WindowInner, ensure_item_tree_instantiated,
+};
 use slint::{
     ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
     VecModel,
@@ -961,13 +963,24 @@ fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &
     let _ = pixels(platform, window);
 }
 
-fn walk_all_geometries(platform: &MinimalSoftwareWindow, window: &AppWindow) -> usize {
-    fn visit(item: &ItemRc, count: &mut usize) {
+fn walk_all_geometries(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    required_labels: &[&str],
+) {
+    fn visit(item: &ItemRc, labels: &mut Vec<String>) {
+        if item.is_root() {
+            let _ = ensure_item_tree_instantiated(item.item_tree());
+        }
         let _ = item.geometry();
-        *count += 1;
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            labels.push(label.to_string());
+        }
         let mut child = item.first_child();
         while let Some(node) = child {
-            visit(&node, count);
+            visit(&node, labels);
             child = node.next_sibling();
         }
     }
@@ -977,14 +990,20 @@ fn walk_all_geometries(platform: &MinimalSoftwareWindow, window: &AppWindow) -> 
         renderer.render(&mut buf, 1);
     });
     let inner = WindowInner::from_pub(window.window());
-    let mut count = 0_usize;
+    let mut labels = Vec::new();
     let root = ItemRc::new_root(inner.component());
-    visit(&root, &mut count);
+    visit(&root, &mut labels);
     for popup in inner.active_popups().iter() {
         let popup_root = ItemRc::new_root(popup.component.clone());
-        visit(&popup_root, &mut count);
+        visit(&popup_root, &mut labels);
     }
-    count
+    for expected in required_labels {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "expected target subtree label {expected:?} during 0x0 geometry walk (found {} labels)",
+            labels.len()
+        );
+    }
 }
 
 fn check_zero_size_initial_layout_no_recursion(
@@ -1005,7 +1024,14 @@ fn check_zero_size_initial_layout_no_recursion(
     window.set_workspace(WorkspaceView::Compare);
     cmp.set_state(CompareState::Empty);
     cmp.set_reference_setup(true);
-    assert!(walk_all_geometries(platform, window) > 10);
+    walk_all_geometries(
+        platform,
+        window,
+        &[
+            "Reference file format",
+            "Reference producer treatment of signaled film grain",
+        ],
+    );
 
     cmp.set_reference_setup(false);
     cmp.set_state(CompareState::Ready);
@@ -1015,7 +1041,7 @@ fn check_zero_size_initial_layout_no_recursion(
     pictures.set_available(true);
     pictures.set_single(true);
     pictures.set_difference(false);
-    semantic.set_scope_index(2);
+    semantic.set_scope_index(3);
     semantic.set_view(SemanticView {
         streams: true,
         available: true,
@@ -1024,14 +1050,24 @@ fn check_zero_size_initial_layout_no_recursion(
     });
     metrics.set_page("Rows 1 to 1 of 1".into());
     metrics.set_frames(Rc::new(VecModel::from(vec![MetricFrame::default()])).into());
-    assert!(walk_all_geometries(platform, window) > 10);
+    walk_all_geometries(
+        platform,
+        window,
+        &[
+            "Alignment: 4 aligned pairs by output order",
+            "Show side A",
+            "Sample only",
+            "Metric for the next measurement",
+            "Measured pairs. Rows 1 to 1 of 1. The arrow keys, Page Up, Page Down, Home and End select a pair.",
+        ],
+    );
 
     pictures.set_single(false);
     pictures.set_difference(true);
-    assert!(walk_all_geometries(platform, window) > 10);
+    walk_all_geometries(platform, window, &["Signed"]);
 
     window.set_workspace(WorkspaceView::Analyze);
-    assert!(walk_all_geometries(platform, window) > 10);
+    walk_all_geometries(platform, window, &["Analyze"]);
 
     // Restore clean defaults before subsequent tests.
     metrics.set_frames(Rc::new(VecModel::<MetricFrame>::default()).into());
