@@ -20,7 +20,7 @@ pub(super) fn operands(
     native: splot_decode::block_evidence::PredictionEvidence,
 ) -> Result<studio_domain::blocks::PredictionEvidence, Refusal> {
     use splot_decode::block_evidence::PredictionOperation as Native;
-    use studio_domain::blocks::{PredictionEvidence, PredictionOperand, PredictionOperation};
+    use studio_domain::blocks::{PredictionEvidence, PredictionOperation, SampleOperand};
 
     let operation = match native.operation {
         Native::DcLeft { shift } => PredictionOperation::DcLeft { shift },
@@ -58,7 +58,7 @@ pub(super) fn operands(
         .operands
         .into_iter()
         .map(|o| {
-            Ok(PredictionOperand {
+            Ok(SampleOperand {
                 x: coordinate(o.x)?,
                 y: coordinate(o.y)?,
                 value: o.value,

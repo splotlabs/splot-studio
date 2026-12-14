@@ -123,6 +123,8 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
 fn clear_evidence(view: &StageInspector<'_>) {
     view.set_can_explain(false);
     view.set_explanation("".into());
+    view.set_arithmetic("".into());
+    view.set_dct_rows(model(Vec::new()));
     view.set_operands(model(Vec::new()));
     view.set_provenance("".into());
     view.set_browsing(false);

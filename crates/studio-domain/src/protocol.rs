@@ -25,7 +25,7 @@ use thiserror::Error;
 use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
 };
-use crate::blocks::{BlockEvidence, BlockQuery};
+use crate::blocks::{BlockEvidence, BlockQuery, CcsoBranch, ResidualInput, SampleOperation};
 use crate::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, VmafCapability, VmafRuntimeIdentity,
 };
@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 56;
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1524,23 +1524,83 @@ pub fn write_inspect_event(
         if !evidence.matches(evidence.query) {
             return Err(ProtocolError::InvalidStageSamples);
         }
-        let samples: Vec<_> = evidence
+        let mut samples: Vec<_> = evidence
             .stages
             .iter()
             .flat_map(crate::stages::StageSamples::native_bytes)
-            .chain(
-                evidence
-                    .prediction()
-                    .into_iter()
-                    .flat_map(|p| p.operands.iter().flat_map(|o| o.value.to_le_bytes())),
-            )
             .collect();
+        if let Some(operation) = evidence.operation.as_deref() {
+            append_inputs(&mut samples, operation);
+        }
         write_header(writer, envelope)?;
         writer.write_all(&samples)?;
         writer.flush()?;
         return Ok(());
     }
     write_message(writer, envelope)
+}
+
+fn append_inputs(bytes: &mut Vec<u8>, operation: &SampleOperation) {
+    match operation {
+        SampleOperation::Prediction(p) => {
+            bytes.extend(p.operands.iter().flat_map(|o| o.value.to_le_bytes()));
+        }
+        SampleOperation::Reconstruction {
+            prediction,
+            residual,
+        } => {
+            bytes.extend(prediction.to_le_bytes());
+            if let ResidualInput::Applied { value } = residual {
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+        SampleOperation::Ccso { input, branch } => {
+            bytes.extend(input.to_le_bytes());
+            if let CcsoBranch::Applied(t) = branch {
+                bytes.extend(t.luma.iter().flat_map(|o| o.value.to_le_bytes()));
+            }
+        }
+        SampleOperation::Dct(_) | SampleOperation::SkippedResidual { .. } => {}
+    }
+}
+
+fn read_inputs(
+    reader: &mut impl Read,
+    operation: &mut SampleOperation,
+) -> Result<(), ProtocolError> {
+    let mut sample = || -> Result<u16, ProtocolError> {
+        let mut bytes = [0; 2];
+        read_payload(reader, &mut bytes)?;
+        Ok(u16::from_le_bytes(bytes))
+    };
+    match operation {
+        SampleOperation::Prediction(p) => {
+            for operand in &mut p.operands {
+                operand.value = sample()?;
+            }
+        }
+        SampleOperation::Reconstruction {
+            prediction,
+            residual,
+        } => {
+            *prediction = sample()?;
+            if let ResidualInput::Applied { value } = residual {
+                let mut bytes = [0; 4];
+                read_payload(reader, &mut bytes)?;
+                *value = i32::from_le_bytes(bytes);
+            }
+        }
+        SampleOperation::Ccso { input, branch } => {
+            *input = sample()?;
+            if let CcsoBranch::Applied(t) = branch {
+                for operand in &mut t.luma {
+                    operand.value = sample()?;
+                }
+            }
+        }
+        SampleOperation::Dct(_) | SampleOperation::SkippedResidual { .. } => {}
+    }
+    Ok(())
 }
 
 /// Reads one frame's body. `Ok(None)` is a clean end of stream between frames.
@@ -1701,14 +1761,8 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
                 return Err(ProtocolError::InvalidStageSamples);
             }
         }
-        if let Some(crate::blocks::SampleOperation::Prediction(prediction)) =
-            evidence.operation.as_deref_mut()
-        {
-            for operand in &mut prediction.operands {
-                let mut bytes = [0; 2];
-                read_payload(reader, &mut bytes)?;
-                operand.value = u16::from_le_bytes(bytes);
-            }
+        if let Some(operation) = evidence.operation.as_deref_mut() {
+            read_inputs(reader, operation)?;
         }
         if evidence.operation.is_some() && !evidence.matches(evidence.query) {
             return Err(ProtocolError::InvalidStageSamples);

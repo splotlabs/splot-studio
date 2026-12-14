@@ -14,19 +14,25 @@ pub(super) fn operation(
     requested: DecodeStage,
     prediction: Option<splot_decode::block_evidence::PredictionEvidence>,
     residual: Option<splot_decode::block_evidence::ResidualEvidence>,
+    calculation: Option<splot_decode::block_evidence::SampleCalculation>,
+    stages: &[StageSamples],
+    subsampling: Option<[bool; 2]>,
 ) -> Result<studio_domain::blocks::SampleOperation, Refusal> {
     use splot_decode::block_evidence::ResidualEvidence;
     use studio_domain::blocks::{DctEvidence, SampleOperation};
-    match (requested, prediction, residual) {
-        (DecodeStage::Prediction, Some(p), None) => {
+    if let (None, None, Some(c), [stage]) = (&prediction, &residual, calculation, stages) {
+        return calculation_input(requested, c, &stage.samples, subsampling);
+    }
+    match (requested, prediction, residual, calculation) {
+        (DecodeStage::Prediction, Some(p), None, None) => {
             Ok(SampleOperation::Prediction(super::prediction::operands(p)?))
         }
-        (DecodeStage::Residual, None, Some(ResidualEvidence::Skipped(block))) => {
+        (DecodeStage::Residual, None, Some(ResidualEvidence::Skipped(block)), None) => {
             Ok(SampleOperation::SkippedResidual {
                 block: wire(block)?,
             })
         }
-        (DecodeStage::Residual, None, Some(ResidualEvidence::Dct(d))) => {
+        (DecodeStage::Residual, None, Some(ResidualEvidence::Dct(d)), None) => {
             Ok(SampleOperation::Dct(DctEvidence {
                 block: wire(d.block)?,
                 quantization: super::quantization(d.quantization)?,
@@ -53,6 +59,103 @@ pub(super) fn operation(
             "The decoder did not supply the requested operation.",
         )),
     }
+}
+
+fn calculation_input(
+    requested: DecodeStage,
+    calculation: splot_decode::block_evidence::SampleCalculation,
+    samples: &[i32],
+    subsampling: Option<[bool; 2]>,
+) -> Result<studio_domain::blocks::SampleOperation, Refusal> {
+    use splot_decode::block_evidence::{CcsoEvidence, SampleCalculation};
+    use studio_domain::blocks::{
+        CcsoBranch, CcsoLookup, ResidualInput, SampleOperand, SampleOperation,
+    };
+
+    let invalid = || unsupported("The calculation does not match the selected sample.");
+    match (requested, calculation) {
+        (
+            DecodeStage::Reconstruction,
+            SampleCalculation::Reconstruction {
+                prediction,
+                residual,
+                result,
+            },
+        ) if samples == [result] => Ok(SampleOperation::Reconstruction {
+            prediction: u16::try_from(prediction).map_err(|_| invalid())?,
+            residual: residual.map_or(ResidualInput::Skipped, |value| ResidualInput::Applied {
+                value,
+            }),
+        }),
+        (
+            DecodeStage::Ccso,
+            SampleCalculation::Ccso {
+                input,
+                operation,
+                result,
+            },
+        ) if samples == [result] => {
+            let input = u16::try_from(input).map_err(|_| invalid())?;
+            let branch = match operation {
+                CcsoEvidence::PlaneDisabled => CcsoBranch::PlaneDisabled,
+                CcsoEvidence::UnitDisabled => CcsoBranch::UnitDisabled,
+                CcsoEvidence::Applied(t) if t.input == input => {
+                    let [a, b] = t
+                        .taps
+                        .ok_or_else(|| unsupported("Studio cannot explain band-only CCSO."))?;
+                    let read = |s: splot_recon::CcsoLuma| -> Result<_, Refusal> {
+                        Ok(SampleOperand {
+                            x: u32::try_from(s.x).map_err(|_| invalid())?,
+                            y: u32::try_from(s.y).map_err(|_| invalid())?,
+                            value: s.value,
+                        })
+                    };
+                    CcsoBranch::Applied(CcsoLookup {
+                        subsampling: subsampling
+                            .ok_or_else(|| unsupported("The CCSO sample layout is unavailable."))?,
+                        luma: [read(t.center)?, read(a)?, read(b)?],
+                        band_shift: t.band_shift,
+                        bands: u8::try_from(t.bands).map_err(|_| invalid())?,
+                        intervals: u8::try_from(t.intervals).map_err(|_| invalid())?,
+                        quant_step: t.quant_step,
+                        index: t.index,
+                        offset: t.offset,
+                    })
+                }
+                _ => return Err(invalid()),
+            };
+            Ok(SampleOperation::Ccso { input, branch })
+        }
+        _ => Err(invalid()),
+    }
+}
+
+// The tile names the sequence header from the original probe. Tile validation
+// also checks this offset against the replayed frame's decoder provenance.
+pub(super) fn subsampling(
+    unit: &splot_core::stream_reader::TemporalUnit<'_>,
+    offset: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<[bool; 2]> {
+    use splot_core::annexb::AnnexBObuCursor;
+    use splot_core::obu::{ParsedObu, PayloadStatus};
+    let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
+    while !cancelled() {
+        let obu = cursor.next_obu().ok()??;
+        if obu.offset.get() < offset {
+            continue;
+        }
+        if obu.offset.get() != offset {
+            return None;
+        }
+        let PayloadStatus::Parsed(ParsedObu::SequenceHeader(header)) = obu.payload_status().ok()?
+        else {
+            return None;
+        };
+        let layout = header.general.chroma_format_idc;
+        return (!layout.is_monochrome()).then(|| layout.subsampling().into());
+    }
+    None
 }
 
 pub(super) fn region(r: SampleRect) -> Result<PlaneRect, Refusal> {

@@ -8,6 +8,8 @@ use std::{error::Error, fmt::Write, fs};
 
 #[path = "tiles/export.rs"]
 mod export;
+#[path = "tiles/filtering.rs"]
+mod filtering;
 #[path = "tiles/prediction.rs"]
 mod prediction;
 #[path = "tiles/residual.rs"]

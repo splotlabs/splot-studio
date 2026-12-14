@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BlockCoverage, BlockEvidence, BlockVector, DctEvidence};
+use super::{BlockCoverage, BlockEvidence, BlockVector, CcsoBranch, DctEvidence, ResidualInput};
 use crate::preview::{SamplePlane, SampleRect};
 use crate::stages::{DecodeStage, StageScope, StageStatus};
 
@@ -15,12 +15,12 @@ pub const MAX_PREDICTION_BYTES: u32 = 2048;
 /// A native plane coordinate after edge extension. The value follows the stage in binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PredictionOperand {
-    /// Column in the reference plane.
+pub struct SampleOperand {
+    /// Column in the source plane.
     pub x: u32,
-    /// Row in the reference plane.
+    /// Row in the source plane.
     pub y: u32,
-    /// Unscaled reconstructed value.
+    /// Unscaled native value.
     #[serde(skip)]
     pub value: u16,
 }
@@ -69,7 +69,7 @@ pub struct PredictionEvidence {
     /// Exact operation and precision.
     pub operation: PredictionOperation,
     /// All reference reads, including repeated border values.
-    pub operands: Vec<PredictionOperand>,
+    pub operands: Vec<SampleOperand>,
 }
 
 /// A complete operation on one stage sample. The result travels in the binary stage payload.
@@ -85,14 +85,36 @@ pub enum SampleOperation {
     },
     /// Primary inverse DCT on luma.
     Dct(DctEvidence),
+    /// Luma addition before loop filters.
+    Reconstruction {
+        /// Sample before residual addition.
+        #[serde(skip)]
+        prediction: u16,
+        /// Actual residual path.
+        residual: ResidualInput,
+    },
+    /// Cross-component sample offset before restoration.
+    Ccso {
+        /// Destination sample after CDEF.
+        #[serde(skip)]
+        input: u16,
+        /// Local branch, independent of the stripe status.
+        branch: CcsoBranch,
+    },
 }
 
-pub(crate) const fn operation_budget(stage: DecodeStage, plane: SamplePlane) -> u32 {
+// A calculation stores the nine stage samples inline with one fixed operation.
+const CALCULATION_BYTES: u32 = 9 * 4;
+
+/// Maximum decoder sample storage in bytes. Zero means the operation is unsupported.
+#[must_use]
+pub const fn operation_budget(stage: DecodeStage, plane: SamplePlane) -> u32 {
     match (stage, plane) {
         (DecodeStage::Prediction, _) => MAX_PREDICTION_BYTES,
         // Splot borrows a static scan. It charges the 32 × 32 grid of signed
         // pairs, 32 weights, 32 row pairs and nine stage samples.
-        (DecodeStage::Residual, SamplePlane::Y) => 8192 + 128 + 256 + 36,
+        (DecodeStage::Residual, SamplePlane::Y) => 8192 + 128 + 256 + CALCULATION_BYTES,
+        (DecodeStage::Reconstruction, SamplePlane::Y) | (DecodeStage::Ccso, _) => CALCULATION_BYTES,
         _ => 0,
     }
 }
@@ -124,6 +146,21 @@ impl BlockEvidence {
             ),
             SampleOperation::SkippedResidual { .. } => ("residual", "skipped"),
             SampleOperation::Dct(_) => ("residual", "dct-dct"),
+            SampleOperation::Reconstruction { residual, .. } => (
+                "reconstruction",
+                match residual {
+                    ResidualInput::Skipped => "prediction-only",
+                    ResidualInput::Applied { .. } => "add",
+                },
+            ),
+            SampleOperation::Ccso { branch, .. } => (
+                "ccso",
+                match branch {
+                    CcsoBranch::PlaneDisabled => "plane-disabled",
+                    CcsoBranch::UnitDisabled => "unit-disabled",
+                    CcsoBranch::Applied(_) => "edge",
+                },
+            ),
         };
         Some(format!(
             "{stage}/{}/{:?}/{}/{}/{branch}",
@@ -139,6 +176,9 @@ impl BlockEvidence {
             Some(SampleOperation::Dct(_)) => {
                 matches!(self.stages.as_slice(), [s] if matches!(s.bit_depth, 8 | 10)
                 && matches!(s.samples.as_slice(), [v] if (-(1 << s.bit_depth)..(1 << s.bit_depth)).contains(v)))
+            }
+            Some(op @ (SampleOperation::Reconstruction { .. } | SampleOperation::Ccso { .. })) => {
+                matches!(self.stages.as_slice(), [s] if op.valid_calculation(s))
             }
             _ => true,
         }
@@ -163,6 +203,15 @@ impl BlockEvidence {
         }
         let budget = self.query.max_bytes as usize;
         match (operation, requested, stage.status) {
+            (
+                SampleOperation::Reconstruction { .. },
+                DecodeStage::Reconstruction,
+                StageStatus::Applied,
+            ) => self.query.max_bytes == CALCULATION_BYTES,
+            (SampleOperation::Ccso { branch, .. }, DecodeStage::Ccso, status) => {
+                self.query.max_bytes == CALCULATION_BYTES
+                    && branch.valid_layout(scope, stage.bit_depth, status)
+            }
             (
                 SampleOperation::SkippedResidual { block },
                 DecodeStage::Residual,
@@ -318,7 +367,7 @@ mod tests {
                 shifts: [3, 11],
             },
             operands: [266, 267, 268, 269, 270, 271, 271, 271]
-                .map(|x| PredictionOperand {
+                .map(|x| SampleOperand {
                     x,
                     y: 71,
                     value: 100,
