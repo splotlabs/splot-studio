@@ -102,7 +102,7 @@ component Splitter inherits KeyboardFocus {
         background: root.dragging || root.has-focus ? Tokens.accent
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border-subtle;
-        animate background { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
         accessible-role: none;
     }
 

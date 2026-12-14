@@ -914,8 +914,9 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::Return),
         [PictureInput::Show(Side::A)]
     );
-    // Focus Viewer toggle chip, 1:1 chip, zoom-in (+), Zoom combo (Fit and −
-    // are disabled at Fit), Pan chip, Select chip, Surface combo, Mode combo.
+    // Focus Viewer toggle chip, 1:1 chip, zoom-in (+), Zoom combo (− is
+    // disabled at Fit), Viewer tool Segmented (single Tab stop: Right selects
+    // Pan, Left returns to Select), Surface combo, Mode combo.
     assert_eq!(rig.back_to_pictures(Key::UpArrow), []);
     assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::Zoom(1)]);
     assert_eq!(
@@ -927,13 +928,13 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         [PictureInput::Zoom(1)]
     );
     assert_eq!(
-        rig.back_to_pictures(Key::Return),
+        rig.back_to_pictures(Key::RightArrow),
         [PictureInput::Tool(ViewerTool::Pan)]
     );
-    assert_eq!(
-        rig.back_to_pictures(Key::Return),
-        [PictureInput::Tool(ViewerTool::Select)]
-    );
+    rig.area().set_tool(1);
+    rig.press(Key::LeftArrow);
+    assert_eq!(rig.sent(), [PictureInput::Tool(ViewerTool::Select)]);
+    rig.area().set_tool(0);
     assert_eq!(
         rig.back_to_pictures(Key::DownArrow),
         [PictureInput::Surface(1)]
