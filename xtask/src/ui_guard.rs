@@ -623,10 +623,143 @@ fn merge_const_bool_outcome(a: ConstBoolOutcome, b: ConstBoolOutcome) -> ConstBo
     }
 }
 
-fn eval_const_bool_paths(expr: &Expression) -> ConstBoolPaths {
+#[derive(Clone, Copy)]
+enum FreezeAssume<'a> {
+    RuntimeConst,
+    AssumeFrozen(Option<(&'a ElementRc, bool)>),
+}
+
+fn eval_bool_binary_paths(
+    lhs: &Expression,
+    rhs: &Expression,
+    op: char,
+    ctx: FreezeAssume<'_>,
+) -> ConstBoolPaths {
+    let l = eval_bool_paths_with(lhs, ctx);
+    if l.fallthrough == ConstBoolOutcome::Unreachable {
+        return l;
+    }
+    if op == '&' && l.fallthrough == ConstBoolOutcome::Known(false) {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(false),
+            returns: l.returns,
+        };
+    }
+    if op == '|' && l.fallthrough == ConstBoolOutcome::Known(true) {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(true),
+            returns: l.returns,
+        };
+    }
+    let r = eval_bool_paths_with(rhs, ctx);
+    let returns = merge_const_bool_outcome(l.returns, r.returns);
+    let fallthrough = match (l.fallthrough, r.fallthrough) {
+        (ConstBoolOutcome::Unreachable, _) | (_, ConstBoolOutcome::Unreachable) => {
+            ConstBoolOutcome::Unreachable
+        }
+        (a, b) if op == '&' => match (a, b) {
+            (ConstBoolOutcome::Known(false), _) | (_, ConstBoolOutcome::Known(false)) => {
+                ConstBoolOutcome::Known(false)
+            }
+            (ConstBoolOutcome::Known(true), ConstBoolOutcome::Known(true)) => {
+                ConstBoolOutcome::Known(true)
+            }
+            _ => ConstBoolOutcome::Unknown,
+        },
+        (a, b) if op == '|' => match (a, b) {
+            (ConstBoolOutcome::Known(true), _) | (_, ConstBoolOutcome::Known(true)) => {
+                ConstBoolOutcome::Known(true)
+            }
+            (ConstBoolOutcome::Known(false), ConstBoolOutcome::Known(false)) => {
+                ConstBoolOutcome::Known(false)
+            }
+            _ => ConstBoolOutcome::Unknown,
+        },
+        (ConstBoolOutcome::Known(a), ConstBoolOutcome::Known(b)) if op == '=' => {
+            ConstBoolOutcome::Known(a == b)
+        }
+        (ConstBoolOutcome::Known(a), ConstBoolOutcome::Known(b)) if op == '!' => {
+            ConstBoolOutcome::Known(a != b)
+        }
+        _ => ConstBoolOutcome::Unknown,
+    };
+    ConstBoolPaths {
+        fallthrough,
+        returns,
+    }
+}
+
+fn eval_bool_codeblock_paths(stmts: &[Expression], ctx: FreezeAssume<'_>) -> ConstBoolPaths {
+    if stmts.is_empty() {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Unknown,
+            returns: ConstBoolOutcome::Unreachable,
+        };
+    }
+    let mut returns = ConstBoolOutcome::Unreachable;
+    for (idx, stmt) in stmts.iter().enumerate() {
+        let s = eval_bool_paths_with(stmt, ctx);
+        returns = merge_const_bool_outcome(returns, s.returns);
+        if s.fallthrough == ConstBoolOutcome::Unreachable {
+            return ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unreachable,
+                returns,
+            };
+        }
+        if idx + 1 == stmts.len() {
+            return ConstBoolPaths {
+                fallthrough: s.fallthrough,
+                returns,
+            };
+        }
+    }
+    ConstBoolPaths {
+        fallthrough: ConstBoolOutcome::Unknown,
+        returns,
+    }
+}
+
+fn eval_bool_paths_with(expr: &Expression, ctx: FreezeAssume<'_>) -> ConstBoolPaths {
     match expr {
+        Expression::BoolLiteral(b) => ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(*b),
+            returns: ConstBoolOutcome::Unreachable,
+        },
+        Expression::PropertyReference(nr) => {
+            let known = match ctx {
+                FreezeAssume::RuntimeConst => false,
+                FreezeAssume::AssumeFrozen(None) => is_global_motion_freeze_prop(nr),
+                FreezeAssume::AssumeFrozen(Some((comp_root, allow_syncing_root))) => {
+                    is_motion_freeze_prop(nr, comp_root, allow_syncing_root)
+                }
+            };
+            ConstBoolPaths {
+                fallthrough: if known {
+                    ConstBoolOutcome::Known(true)
+                } else {
+                    ConstBoolOutcome::Unknown
+                },
+                returns: ConstBoolOutcome::Unreachable,
+            }
+        }
+        Expression::UnaryOp { sub, op: '!' } => {
+            let s = eval_bool_paths_with(sub, ctx);
+            ConstBoolPaths {
+                fallthrough: match s.fallthrough {
+                    ConstBoolOutcome::Known(b) => ConstBoolOutcome::Known(!b),
+                    other => other,
+                },
+                returns: s.returns,
+            }
+        }
+        Expression::BinaryExpression {
+            lhs,
+            rhs,
+            op: op @ ('&' | '|' | '=' | '!'),
+            ..
+        } => eval_bool_binary_paths(lhs, rhs, *op, ctx),
         Expression::ReturnStatement(Some(sub)) => {
-            let s = eval_const_bool_paths(sub);
+            let s = eval_bool_paths_with(sub, ctx);
             ConstBoolPaths {
                 fallthrough: ConstBoolOutcome::Unreachable,
                 returns: merge_const_bool_outcome(s.fallthrough, s.returns),
@@ -636,23 +769,23 @@ fn eval_const_bool_paths(expr: &Expression) -> ConstBoolPaths {
             fallthrough: ConstBoolOutcome::Unreachable,
             returns: ConstBoolOutcome::Unknown,
         },
-        Expression::Cast { from, .. } => eval_const_bool_paths(from),
+        Expression::Cast { from, .. } => eval_bool_paths_with(from, ctx),
         Expression::Condition {
             condition,
             true_expr,
             false_expr,
             ..
         } => {
-            let c = eval_const_bool_paths(condition);
+            let c = eval_bool_paths_with(condition, ctx);
             if c.fallthrough == ConstBoolOutcome::Unreachable {
                 return c;
             }
-            let branch = match eval_const_bool(condition) {
-                Some(true) => eval_const_bool_paths(true_expr),
-                Some(false) => eval_const_bool_paths(false_expr),
-                None => {
-                    let t = eval_const_bool_paths(true_expr);
-                    let f = eval_const_bool_paths(false_expr);
+            let branch = match c.fallthrough {
+                ConstBoolOutcome::Known(true) => eval_bool_paths_with(true_expr, ctx),
+                ConstBoolOutcome::Known(false) => eval_bool_paths_with(false_expr, ctx),
+                ConstBoolOutcome::Unknown | ConstBoolOutcome::Unreachable => {
+                    let t = eval_bool_paths_with(true_expr, ctx);
+                    let f = eval_bool_paths_with(false_expr, ctx);
                     ConstBoolPaths {
                         fallthrough: merge_const_bool_outcome(t.fallthrough, f.fallthrough),
                         returns: merge_const_bool_outcome(t.returns, f.returns),
@@ -664,78 +797,31 @@ fn eval_const_bool_paths(expr: &Expression) -> ConstBoolPaths {
                 returns: merge_const_bool_outcome(c.returns, branch.returns),
             }
         }
-        Expression::CodeBlock(stmts) => {
-            if stmts.is_empty() {
-                return ConstBoolPaths {
-                    fallthrough: ConstBoolOutcome::Unknown,
-                    returns: ConstBoolOutcome::Unreachable,
-                };
-            }
+        Expression::CodeBlock(stmts) => eval_bool_codeblock_paths(stmts, ctx),
+        _ => {
             let mut returns = ConstBoolOutcome::Unreachable;
-            for (idx, stmt) in stmts.iter().enumerate() {
-                let s = eval_const_bool_paths(stmt);
+            expr.visit(|sub: &Expression| {
+                let s = eval_bool_paths_with(sub, ctx);
                 returns = merge_const_bool_outcome(returns, s.returns);
-                if s.fallthrough == ConstBoolOutcome::Unreachable {
-                    return ConstBoolPaths {
-                        fallthrough: ConstBoolOutcome::Unreachable,
-                        returns,
-                    };
-                }
-                if idx + 1 == stmts.len() {
-                    return ConstBoolPaths {
-                        fallthrough: s.fallthrough,
-                        returns,
-                    };
-                }
-            }
+            });
             ConstBoolPaths {
                 fallthrough: ConstBoolOutcome::Unknown,
                 returns,
             }
         }
-        _ => {
-            let mut returns = ConstBoolOutcome::Unreachable;
-            expr.visit(|sub: &Expression| {
-                let s = eval_const_bool_paths(sub);
-                returns = merge_const_bool_outcome(returns, s.returns);
-            });
-            ConstBoolPaths {
-                fallthrough: eval_const_bool_direct(expr)
-                    .map_or(ConstBoolOutcome::Unknown, ConstBoolOutcome::Known),
-                returns,
-            }
-        }
     }
 }
 
-fn eval_const_bool_direct(expr: &Expression) -> Option<bool> {
-    match expr {
-        Expression::BoolLiteral(b) => Some(*b),
-        Expression::UnaryOp { sub, op: '!' } => eval_const_bool(sub).map(|b| !b),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '&', ..
-        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (Some(true), Some(true)) => Some(true),
-            _ => None,
-        },
-        Expression::BinaryExpression {
-            lhs, rhs, op: '|', ..
-        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
-            (Some(true), _) | (_, Some(true)) => Some(true),
-            (Some(false), Some(false)) => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn eval_const_bool(expr: &Expression) -> Option<bool> {
-    let paths = eval_const_bool_paths(expr);
+fn eval_bool_with(expr: &Expression, ctx: FreezeAssume<'_>) -> Option<bool> {
+    let paths = eval_bool_paths_with(expr, ctx);
     match merge_const_bool_outcome(paths.fallthrough, paths.returns) {
         ConstBoolOutcome::Known(b) => Some(b),
         ConstBoolOutcome::Unreachable | ConstBoolOutcome::Unknown => None,
     }
+}
+
+fn eval_const_bool(expr: &Expression) -> Option<bool> {
+    eval_bool_with(expr, FreezeAssume::RuntimeConst)
 }
 
 fn eval_const_number(expr: &Expression) -> Option<(f64, Unit)> {
@@ -1248,32 +1334,8 @@ fn expr_is_global_motion_freeze(expr: &Expression) -> bool {
 }
 
 fn expr_preserves_motion_freeze(expr: &Expression) -> bool {
-    match expr {
-        Expression::PropertyReference(nr) => is_global_motion_freeze_prop(nr),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '=', ..
-        } => {
-            (expr_is_global_motion_freeze(lhs) && eval_const_bool(rhs) == Some(true))
-                || (expr_is_global_motion_freeze(rhs) && eval_const_bool(lhs) == Some(true))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '!', ..
-        } => {
-            (expr_is_global_motion_freeze(lhs) && eval_const_bool(rhs) == Some(false))
-                || (expr_is_global_motion_freeze(rhs) && eval_const_bool(lhs) == Some(false))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '|', ..
-        } => expr_preserves_motion_freeze(lhs) || expr_preserves_motion_freeze(rhs),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '&', ..
-        } => expr_preserves_motion_freeze(lhs) && expr_preserves_motion_freeze(rhs),
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_preserves_motion_freeze(from)
-        }
-        Expression::CodeBlock(stmts) => stmts.last().is_some_and(expr_preserves_motion_freeze),
-        _ => false,
-    }
+    eval_bool_with(expr, FreezeAssume::AssumeFrozen(None)) == Some(true)
+        && eval_const_bool(expr) != Some(true)
 }
 
 fn root_preserves_motion_freeze(comp_root: &ElementRc) -> bool {
@@ -1446,60 +1508,11 @@ fn is_motion_freeze_prop(
                 || (allow_syncing_root && root_syncs_freeze_motion_to_global(comp_root))))
 }
 
-fn expr_is_motion_freeze_flag(
-    expr: &Expression,
-    comp_root: &ElementRc,
-    allow_syncing_root: bool,
-) -> bool {
-    match expr {
-        Expression::PropertyReference(nr) => {
-            is_motion_freeze_prop(nr, comp_root, allow_syncing_root)
-        }
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_is_motion_freeze_flag(from, comp_root, allow_syncing_root)
-        }
-        Expression::CodeBlock(stmts) => stmts
-            .last()
-            .is_some_and(|e| expr_is_motion_freeze_flag(e, comp_root, allow_syncing_root)),
-        _ => false,
-    }
-}
-
 /// True when `expr == true` implies motion is NOT frozen (e.g. `!Motion.freeze`
 /// or `!root.known && !root.freeze-motion`).
 fn expr_guards_motion_freeze(expr: &Expression, comp_root: &ElementRc) -> bool {
-    match expr {
-        Expression::UnaryOp { sub, op: '!' } => expr_is_motion_freeze_flag(sub, comp_root, false),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '=', ..
-        } => {
-            (expr_is_motion_freeze_flag(lhs, comp_root, false)
-                && eval_const_bool(rhs) == Some(false))
-                || (expr_is_motion_freeze_flag(rhs, comp_root, false)
-                    && eval_const_bool(lhs) == Some(false))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '!', ..
-        } => {
-            (expr_is_motion_freeze_flag(lhs, comp_root, false)
-                && eval_const_bool(rhs) == Some(true))
-                || (expr_is_motion_freeze_flag(rhs, comp_root, false)
-                    && eval_const_bool(lhs) == Some(true))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '&', ..
-        } => expr_guards_motion_freeze(lhs, comp_root) || expr_guards_motion_freeze(rhs, comp_root),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '|', ..
-        } => expr_guards_motion_freeze(lhs, comp_root) && expr_guards_motion_freeze(rhs, comp_root),
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_guards_motion_freeze(from, comp_root)
-        }
-        Expression::CodeBlock(stmts) => stmts
-            .last()
-            .is_some_and(|e| expr_guards_motion_freeze(e, comp_root)),
-        _ => false,
-    }
+    eval_bool_with(expr, FreezeAssume::AssumeFrozen(Some((comp_root, false)))) == Some(false)
+        && eval_const_bool(expr) != Some(false)
 }
 
 /// True when `expr == true` when `Motion.freeze` / `root.freeze-motion` is true
@@ -1509,46 +1522,11 @@ fn expr_enables_when_motion_frozen_with(
     comp_root: &ElementRc,
     allow_syncing_root: bool,
 ) -> bool {
-    match expr {
-        Expression::PropertyReference(nr) => {
-            is_motion_freeze_prop(nr, comp_root, allow_syncing_root)
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '=', ..
-        } => {
-            (expr_is_motion_freeze_flag(lhs, comp_root, allow_syncing_root)
-                && eval_const_bool(rhs) == Some(true))
-                || (expr_is_motion_freeze_flag(rhs, comp_root, allow_syncing_root)
-                    && eval_const_bool(lhs) == Some(true))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '!', ..
-        } => {
-            (expr_is_motion_freeze_flag(lhs, comp_root, allow_syncing_root)
-                && eval_const_bool(rhs) == Some(false))
-                || (expr_is_motion_freeze_flag(rhs, comp_root, allow_syncing_root)
-                    && eval_const_bool(lhs) == Some(false))
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '|', ..
-        } => {
-            expr_enables_when_motion_frozen_with(lhs, comp_root, allow_syncing_root)
-                || expr_enables_when_motion_frozen_with(rhs, comp_root, allow_syncing_root)
-        }
-        Expression::BinaryExpression {
-            lhs, rhs, op: '&', ..
-        } => {
-            expr_enables_when_motion_frozen_with(lhs, comp_root, allow_syncing_root)
-                && expr_enables_when_motion_frozen_with(rhs, comp_root, allow_syncing_root)
-        }
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            expr_enables_when_motion_frozen_with(from, comp_root, allow_syncing_root)
-        }
-        Expression::CodeBlock(stmts) => stmts.last().is_some_and(|e| {
-            expr_enables_when_motion_frozen_with(e, comp_root, allow_syncing_root)
-        }),
-        _ => false,
-    }
+    eval_bool_with(
+        expr,
+        FreezeAssume::AssumeFrozen(Some((comp_root, allow_syncing_root))),
+    ) == Some(true)
+        && eval_const_bool(expr) != Some(true)
 }
 
 fn expr_enables_when_motion_frozen(expr: &Expression, comp_root: &ElementRc) -> bool {

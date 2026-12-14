@@ -1351,6 +1351,110 @@ fn motion_token_guards_reject_broken_sync_handlers_with_root_and_child_diagnosti
 }
 
 #[test]
+fn motion_token_guards_check_all_exits_in_freeze_blocks() {
+    let bad_cases = [
+        (
+            "crates/studio-app/ui/bad-motion-early-return-root-freeze.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    in property <bool> freeze-motion: { if root.active { return false; } Motion.freeze };
+                    opacity: root.active ? 1.0 : 0.5;
+                    animate opacity { duration: root.freeze-motion ? 0ms : 120ms; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-early-return-child-freeze.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                import { Bar } from "controls.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    Bar {
+                        known: false;
+                        freeze-motion: { if root.active { return false; } Motion.freeze };
+                    }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-early-return-if-guard.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    if root.active ? true : !Motion.freeze: Rectangle {
+                        x: 0px;
+                        animate x { duration: 1100ms; }
+                    }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-early-return-anim-cond.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    opacity: root.active ? 1.0 : 0.5;
+                    animate opacity {
+                        duration: (root.active ? false : Motion.freeze) ? 0ms : 120ms;
+                    }
+                }
+            "#,
+        ),
+    ];
+
+    for (file, src) in bad_cases {
+        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        assert!(
+            violations.iter().any(|v| v.contains(file)
+                && v.contains("[motion-token]")
+                && v.contains("Recommended fix:")),
+            "early-return freeze bypass {file} must fail motion-token, got: {violations:#?}"
+        );
+    }
+
+    let good_multi_exit = r#"
+        import { Motion } from "tokens.slint";
+        import { Bar } from "controls.slint";
+        export component GoodMultiExit inherits Rectangle {
+            in property <bool> active: false;
+            in property <bool> extra: false;
+            in property <bool> freeze-motion: {
+                if root.active { return Motion.freeze; }
+                Motion.freeze || root.extra
+            };
+            Bar {
+                known: false;
+                freeze-motion: {
+                    if root.active { return Motion.freeze; }
+                    Motion.freeze || root.extra
+                };
+            }
+            if (root.active ? false : !Motion.freeze): Rectangle {
+                x: 0px;
+                animate x { duration: 1100ms; }
+            }
+            opacity: root.active ? 1.0 : 0.5;
+            animate opacity {
+                duration: { if root.active { return 0ms; } Motion.freeze ? 0ms : 120ms };
+            }
+        }
+    "#;
+    let good_violations = check_sources(&[(
+        "crates/studio-app/ui/good-motion-multi-exit.slint".to_owned(),
+        good_multi_exit.to_owned(),
+    )]);
+    assert!(
+        good_violations.is_empty(),
+        "valid multi-exit freeze blocks must pass, got: {good_violations:#?}"
+    );
+}
+
+#[test]
 fn motion_token_guards_allow_tokens_and_freeze_wrappers() {
     let good_cases = [
         (
