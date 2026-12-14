@@ -6,7 +6,23 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, SelectField, TextField } from "controls.slint";
+import {
+    ActionButton,
+    Caption,
+    ControlGroup,
+    IconButton,
+    Icons,
+    InspectorTabs,
+    LinkButton,
+    MicroText,
+    NumericText,
+    PanelCard,
+    SectionTitle,
+    Segmented,
+    SegmentedStepper,
+    SelectField,
+    TextField,
+} from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
 import { LayerPanel } from "layers.slint";
@@ -77,7 +93,7 @@ export component ViewerPane inherits PanelCard {
                 }
 
                 // Viewer toolbar ordered by inspection importance:
-                // Surface -> Overlay -> Select/Pan -> zoom -> Fit -> Focus -> secondary actions.
+                // Surface -> Overlay -> Select/Pan -> zoom cluster -> 1:1 -> Focus -> secondary actions.
                 VerticalLayout {
                     vertical-stretch: 0;
                     spacing: Tokens.space-1;
@@ -104,52 +120,67 @@ export component ViewerPane inherits PanelCard {
                         max-width: self.min-width;
                     }
 
-                    InspectorTabs {
+                    Segmented {
+                        compact: true;
                         horizontal-stretch: 0;
-                        min-width: root.very-narrow-toolbar ? 88px : 96px;
+                        min-width: root.very-narrow-toolbar ? 92px : 104px;
                         options: ["Select", "Pan"];
                         label: "Viewer tool";
                         selected: Playback.tool;
                         chosen(index) => { Playback.choose-tool(index); }
                     }
 
-                    if !root.very-narrow-toolbar: ActionButton {
+                    if !root.very-narrow-toolbar: ControlGroup {
                         compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "−";
-                        description: "Zoom out one step.";
-                        enabled: Playback.can-zoom-out;
-                        clicked => { Playback.zoom-step(-1); }
-                    }
 
-                    if !root.very-narrow-toolbar: SelectField {
-                        compact: true;
-                        min-width: 72px;
-                        preferred-width: 72px;
-                        max-width: 72px;
-                        model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
-                        current-index <=> Playback.zoom;
-                        label: "Picture zoom";
-                        description: "Fit uses interpolation. 1:1 and higher use nearest-neighbor scaling.";
-                        selected => { Playback.choose-zoom(self.current-index); }
-                    }
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            tab-stop: false;
+                            icon: Icons.minus;
+                            label: "−";
+                            description: "Zoom out one step.";
+                            enabled: Playback.can-zoom-out;
+                            clicked => { Playback.zoom-step(-1); }
+                        }
 
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "+";
-                        description: "Zoom in one step.";
-                        enabled: Playback.can-zoom-in;
-                        clicked => { Playback.zoom-step(1); }
-                    }
+                        Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
 
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        active: Playback.zoom == 0;
-                        text: "Fit";
-                        description: "Fit the full picture inside the viewer.";
-                        clicked => { Playback.choose-zoom(0); }
+                        SelectField {
+                            compact: true;
+                            borderless: true;
+                            min-width: 68px;
+                            preferred-width: 68px;
+                            max-width: 68px;
+                            model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
+                            current-index <=> Playback.zoom;
+                            label: "Picture zoom";
+                            description: "Fit uses interpolation. 1:1 and higher use nearest-neighbor scaling.";
+                            selected => { Playback.choose-zoom(self.current-index); }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
+
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            tab-stop: false;
+                            icon: Icons.plus;
+                            label: "+";
+                            description: "Zoom in one step.";
+                            enabled: Playback.can-zoom-in;
+                            clicked => { Playback.zoom-step(1); }
+                        }
                     }
 
                     if root.single-row-toolbar: ActionButton {
@@ -182,54 +213,70 @@ export component ViewerPane inherits PanelCard {
                     focus-btn := ActionButton {
                         compact: true;
                         active: Analysis.focus-viewer;
+                        icon: Icons.focus-frame;
+                        icon-stroked: true;
                         text: Analysis.focus-viewer ? "Exit Focus" : "Focus";
                         description: "Maximize the picture viewer. Press Escape to exit.";
                         clicked => { Analysis.set-focus-viewer(!Analysis.focus-viewer); }
                     }
                 }
 
-                // Second compact row when narrow so zero controls clip and Fit/Focus stay reachable.
+                // Second compact row when narrow so zero controls clip and Zoom/Focus stay reachable.
                 if !root.single-row-toolbar: HorizontalLayout {
                     vertical-stretch: 0;
                     alignment: start;
                     spacing: Tokens.space-1;
 
-                    if root.very-narrow-toolbar: ActionButton {
+                    if root.very-narrow-toolbar: ControlGroup {
                         compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "−";
-                        description: "Zoom out one step.";
-                        enabled: Playback.can-zoom-out;
-                        clicked => { Playback.zoom-step(-1); }
-                    }
 
-                    if root.very-narrow-toolbar: SelectField {
-                        compact: true;
-                        min-width: 64px;
-                        preferred-width: 64px;
-                        max-width: 64px;
-                        model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
-                        current-index <=> Playback.zoom;
-                        label: "Picture zoom";
-                        selected => { Playback.choose-zoom(self.current-index); }
-                    }
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            tab-stop: false;
+                            icon: Icons.minus;
+                            label: "−";
+                            description: "Zoom out one step.";
+                            enabled: Playback.can-zoom-out;
+                            clicked => { Playback.zoom-step(-1); }
+                        }
 
-                    if root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "+";
-                        description: "Zoom in one step.";
-                        enabled: Playback.can-zoom-in;
-                        clicked => { Playback.zoom-step(1); }
-                    }
+                        Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
 
-                    if root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        active: Playback.zoom == 0;
-                        text: "Fit";
-                        description: "Fit the full picture inside the viewer.";
-                        clicked => { Playback.choose-zoom(0); }
+                        SelectField {
+                            compact: true;
+                            borderless: true;
+                            min-width: 62px;
+                            preferred-width: 62px;
+                            max-width: 62px;
+                            model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
+                            current-index <=> Playback.zoom;
+                            label: "Picture zoom";
+                            selected => { Playback.choose-zoom(self.current-index); }
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
+
+                        IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            tab-stop: false;
+                            icon: Icons.plus;
+                            label: "+";
+                            description: "Zoom in one step.";
+                            enabled: Playback.can-zoom-in;
+                            clicked => { Playback.zoom-step(1); }
+                        }
                     }
 
                     ActionButton {
@@ -492,48 +539,38 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
-                    // Linked bitstream jumps for the active output picture.
+                    // Linked bitstream jumps for the active output picture (quiet links, distinct from exports).
                     if Playback.output-unit != "": VerticalLayout {
                         spacing: Tokens.space-1;
+
+                        SectionTitle {
+                            text: "BITSTREAM LINKS";
+                        }
 
                         if Playback.output-layers != "": MicroText {
                             text: Playback.output-layers;
                             wrap: word-wrap;
                         }
 
-                        HorizontalLayout {
-                            spacing: Tokens.space-1;
+                        FlexboxLayout {
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            spacing-horizontal: Tokens.space-2;
+                            spacing-vertical: Tokens.space-1;
 
                             for link[index] in [
                                 { label: "Temporal Unit", value: Playback.output-unit },
-                                { label: "Coded Frame", value: Playback.output-coded }
-                            ]: ActionButton {
+                                { label: "Coded Frame", value: Playback.output-coded },
+                                { label: "Showing Frame", value: Playback.output-showing },
+                                { label: "Sequence Header", value: Playback.output-sequence }
+                            ]: LinkButton {
                                 compact: true;
                                 visible: link.value != "";
+                                enabled: link.value != "";
                                 text: link.label;
                                 description: "Show " + link.label + " at " + link.value;
                                 clicked => {
                                     Playback.show-bytes(index);
-                                    if Analysis.bytes-shown {
-                                        root.focus-bytes();
-                                    }
-                                }
-                            }
-                        }
-
-                        if Playback.output-showing != "" || Playback.output-sequence != "": HorizontalLayout {
-                            spacing: Tokens.space-1;
-
-                            for link[index] in [
-                                { label: "Showing Frame", value: Playback.output-showing },
-                                { label: "Sequence Header", value: Playback.output-sequence }
-                            ]: ActionButton {
-                                compact: true;
-                                visible: link.value != "";
-                                text: link.label;
-                                description: "Show " + link.label + " at " + link.value;
-                                clicked => {
-                                    Playback.show-bytes(index + 2);
                                     if Analysis.bytes-shown {
                                         root.focus-bytes();
                                     }
@@ -642,75 +679,98 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
-                    HorizontalLayout {
+                    Rectangle {
+                        height: 1px;
+                        background: Tokens.border-subtle;
+                        accessible-role: none;
+                    }
+
+                    VerticalLayout {
                         spacing: Tokens.space-1;
 
-                        ActionButton {
-                            property <int> restore-seq: DecodeExport.restore-seq;
-                            changed restore-seq => {
-                                if DecodeExport.invoker-kind == 1 {
-                                    DecodeExport.invoker-kind = 0;
-                                    if DecodeExport.invoker-ring {
-                                        self.focus-visible();
-                                    } else {
-                                        self.focus();
-                                    }
-                                }
-                            }
-                            compact: true;
-                            text: "Export Video…";
-                            description: "Export native decoded samples from the open streams.";
-                            enabled: DecodeExport.can-start;
-                            clicked => {
-                                DecodeExport.invoker-kind = 1;
-                                DecodeExport.invoker-ring = self.ring;
-                                DecodeExport.open(ExportPurpose.video);
-                            }
+                        SectionTitle {
+                            text: "EXPORT";
                         }
 
-                        ActionButton {
-                            property <int> restore-seq: DecodeExport.restore-seq;
-                            changed restore-seq => {
-                                if DecodeExport.invoker-kind == 2 {
-                                    DecodeExport.invoker-kind = 0;
-                                    if DecodeExport.invoker-ring {
-                                        self.focus-visible();
-                                    } else {
-                                        self.focus();
-                                    }
-                                }
-                            }
-                            compact: true;
-                            text: "Frame…";
-                            description: "Export the displayed output picture. Pause playback to select a picture.";
-                            enabled: DecodeExport.can-frame;
-                            clicked => {
-                                DecodeExport.invoker-kind = 2;
-                                DecodeExport.invoker-ring = self.ring;
-                                DecodeExport.open(ExportPurpose.frame);
-                            }
-                        }
+                        FlexboxLayout {
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            spacing-horizontal: Tokens.space-1;
+                            spacing-vertical: Tokens.space-1;
 
-                        ActionButton {
-                            property <int> restore-seq: DecodeExport.restore-seq;
-                            changed restore-seq => {
-                                if DecodeExport.invoker-kind == 3 {
-                                    DecodeExport.invoker-kind = 0;
-                                    if DecodeExport.invoker-ring {
-                                        self.focus-visible();
-                                    } else {
-                                        self.focus();
+                            ActionButton {
+                                property <int> restore-seq: DecodeExport.restore-seq;
+                                changed restore-seq => {
+                                    if DecodeExport.invoker-kind == 1 {
+                                        DecodeExport.invoker-kind = 0;
+                                        if DecodeExport.invoker-ring {
+                                            self.focus-visible();
+                                        } else {
+                                            self.focus();
+                                        }
                                     }
                                 }
+                                compact: true;
+                                icon: Icons.export;
+                                icon-stroked: true;
+                                text: "Export Video…";
+                                description: "Export native decoded samples from the open streams.";
+                                enabled: DecodeExport.can-start;
+                                clicked => {
+                                    DecodeExport.invoker-kind = 1;
+                                    DecodeExport.invoker-ring = self.ring;
+                                    DecodeExport.open(ExportPurpose.video);
+                                }
                             }
-                            compact: true;
-                            text: "Hashes…";
-                            description: "Export a SHA-256 report for decoded samples.";
-                            enabled: DecodeExport.can-start;
-                            clicked => {
-                                DecodeExport.invoker-kind = 3;
-                                DecodeExport.invoker-ring = self.ring;
-                                DecodeExport.open(ExportPurpose.hashes);
+
+                            ActionButton {
+                                property <int> restore-seq: DecodeExport.restore-seq;
+                                changed restore-seq => {
+                                    if DecodeExport.invoker-kind == 2 {
+                                        DecodeExport.invoker-kind = 0;
+                                        if DecodeExport.invoker-ring {
+                                            self.focus-visible();
+                                        } else {
+                                            self.focus();
+                                        }
+                                    }
+                                }
+                                compact: true;
+                                icon: Icons.export;
+                                icon-stroked: true;
+                                text: "Frame…";
+                                description: "Export the displayed output picture. Pause playback to select a picture.";
+                                enabled: DecodeExport.can-frame;
+                                clicked => {
+                                    DecodeExport.invoker-kind = 2;
+                                    DecodeExport.invoker-ring = self.ring;
+                                    DecodeExport.open(ExportPurpose.frame);
+                                }
+                            }
+
+                            ActionButton {
+                                property <int> restore-seq: DecodeExport.restore-seq;
+                                changed restore-seq => {
+                                    if DecodeExport.invoker-kind == 3 {
+                                        DecodeExport.invoker-kind = 0;
+                                        if DecodeExport.invoker-ring {
+                                            self.focus-visible();
+                                        } else {
+                                            self.focus();
+                                        }
+                                    }
+                                }
+                                compact: true;
+                                icon: Icons.export;
+                                icon-stroked: true;
+                                text: "Hashes…";
+                                description: "Export a SHA-256 report for decoded samples.";
+                                enabled: DecodeExport.can-start;
+                                clicked => {
+                                    DecodeExport.invoker-kind = 3;
+                                    DecodeExport.invoker-ring = self.ring;
+                                    DecodeExport.open(ExportPurpose.hashes);
+                                }
                             }
                         }
                     }
@@ -751,11 +811,11 @@ export component InspectInspectorPane inherits VerticalLayout {
                 background: Tokens.border-subtle;
             }
 
-            // Persistent cross-tab inspector footer: Bytes drawer, Show in Bitstream, Decisions.
+            // Persistent cross-tab inspector footer: Bytes toggle + quiet structural navigation links.
             HorizontalLayout {
                 vertical-stretch: 0;
                 alignment: start;
-                spacing: Tokens.space-1;
+                spacing: Tokens.space-2;
 
                 ActionButton {
                     compact: true;
@@ -765,14 +825,14 @@ export component InspectInspectorPane inherits VerticalLayout {
                     clicked => { Analysis.set-inspect-bytes-open(!Analysis.bytes-shown); }
                 }
 
-                ActionButton {
+                LinkButton {
                     compact: true;
                     text: "Show in Bitstream";
                     description: "Open full OBU navigator, syntax, and hex bytes for the active frame.";
                     clicked => { Analysis.choose-task(1); }
                 }
 
-                if EncoderDecisions.can-open-in-analyze: ActionButton {
+                if EncoderDecisions.can-open-in-analyze: LinkButton {
                     property <int> restore-seq: EncoderDecisions.restore-seq;
                     changed restore-seq => {
                         if EncoderDecisions.invoker-kind == 1 {
@@ -842,7 +902,7 @@ export component NavigationDock inherits PanelCard {
 
             Rectangle { horizontal-stretch: 1; }
 
-            if TimelineUi.built: ActionButton {
+            if TimelineUi.built: LinkButton {
                 compact: true;
                 text: "Full Statistics";
                 description: "Open the full frame-size graph and table.";
@@ -880,33 +940,37 @@ export component NavigationDock inherits PanelCard {
                         selected => { TimelineUi.reorder(self.current-index); }
                     }
 
-                    ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "‹";
-                        description: "Pan timeline range earlier.";
-                        enabled: TimelineUi.can-pan-back;
-                        clicked => { TimelineUi.pan(-1); }
+                    SegmentedStepper {
+                        tab-stop: false;
+                        label: "Timeline range";
+                        prev-label: "Previous range";
+                        next-label: "Next range";
+                        prev-description: "Pan timeline range earlier.";
+                        next-description: "Pan timeline range later.";
+                        prev-enabled: TimelineUi.can-pan-back;
+                        next-enabled: TimelineUi.can-pan-forward;
+                        prev => { TimelineUi.pan(-1); }
+                        next => { TimelineUi.pan(1); }
                     }
 
-                    ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "›";
-                        description: "Pan timeline range later.";
-                        enabled: TimelineUi.can-pan-forward;
-                        clicked => { TimelineUi.pan(1); }
-                    }
-
-                    MicroText {
+                    if TimelineUi.range-label != "": NumericText {
                         horizontal-stretch: 1;
-                        text: TimelineUi.range-label != "" ? TimelineUi.range-label : TimelineUi.status;
+                        text: TimelineUi.range-label;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-micro * 1rem;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+
+                    if TimelineUi.range-label == "": MicroText {
+                        horizontal-stretch: 1;
+                        text: TimelineUi.status;
                         vertical-alignment: center;
                         wrap: no-wrap;
                         overflow: elide;
                     }
 
-                    if root.split-mode: ActionButton {
+                    if root.split-mode: LinkButton {
                         compact: true;
                         focus-on-tab-navigation: false;
                         text: "Stats";

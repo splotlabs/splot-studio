@@ -3,7 +3,7 @@
 
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, PanelCard, SelectField } from "controls.slint";
+import { ActionButton, Caption, Icons, Label, LinkButton, PanelCard, SegmentedStepper, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct HitRow {
@@ -100,22 +100,21 @@ export component StatisticsPane inherits PanelCard {
             spacing-horizontal: Tokens.space-2;
             spacing-vertical: Tokens.space-1;
 
-            ActionButton {
-                compact: true;
-                text: "Previous Range";
-                description: "Read the previous range of coded frames.";
-                enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
-                clicked => { StatisticsUi.read(StatisticsUi.previous, StatisticsUi.tool, StatisticsUi.budget); }
+            SegmentedStepper {
+                label: "Coded frame range";
+                prev-label: "Previous Range";
+                next-label: "Next Range";
+                prev-description: "Read the previous range of coded frames.";
+                next-description: "Read the next range of coded frames.";
+                prev-enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
+                next-enabled: !StatisticsUi.busy && StatisticsUi.next != "";
+                prev => { StatisticsUi.read(StatisticsUi.previous, StatisticsUi.tool, StatisticsUi.budget); }
+                next => { StatisticsUi.read(StatisticsUi.next, StatisticsUi.tool, StatisticsUi.budget); }
             }
             ActionButton {
                 compact: true;
-                text: "Next Range";
-                description: "Read the next range of coded frames.";
-                enabled: !StatisticsUi.busy && StatisticsUi.next != "";
-                clicked => { StatisticsUi.read(StatisticsUi.next, StatisticsUi.tool, StatisticsUi.budget); }
-            }
-            ActionButton {
-                compact: true;
+                icon: Icons.export;
+                icon-stroked: true;
                 text: "Save JSON…";
                 enabled: !StatisticsUi.exporting && StatisticsUi.report != "";
                 description: "Save this range, its coverage and the current page of matches.";
@@ -130,22 +129,19 @@ export component StatisticsPane inherits PanelCard {
         if StatisticsUi.retained > 0: FlexboxLayout {
             alignment: start;
             cross-axis-alignment: center;
-            spacing-horizontal: Tokens.space-1;
+            spacing-horizontal: Tokens.space-2;
             spacing-vertical: Tokens.space-1;
 
-            ActionButton {
-                compact: true;
-                text: "Previous";
-                description: "Select the previous matching block.";
-                enabled: !StatisticsUi.busy && StatisticsUi.selected > 0;
-                clicked => { StatisticsUi.select-hit(StatisticsUi.selected - 1); }
-            }
-            ActionButton {
-                compact: true;
-                text: "Next";
-                description: "Select the next matching block.";
-                enabled: !StatisticsUi.busy && StatisticsUi.selected + 1 < StatisticsUi.retained;
-                clicked => { StatisticsUi.select-hit(StatisticsUi.selected + 1); }
+            SegmentedStepper {
+                label: "Matching block navigation";
+                prev-label: "Previous";
+                next-label: "Next";
+                prev-description: "Select the previous matching block.";
+                next-description: "Select the next matching block.";
+                prev-enabled: !StatisticsUi.busy && StatisticsUi.selected > 0;
+                next-enabled: !StatisticsUi.busy && StatisticsUi.selected + 1 < StatisticsUi.retained;
+                prev => { StatisticsUi.select-hit(StatisticsUi.selected - 1); }
+                next => { StatisticsUi.select-hit(StatisticsUi.selected + 1); }
             }
             ActionButton {
                 compact: true;
@@ -158,14 +154,14 @@ export component StatisticsPane inherits PanelCard {
                     else { StatisticsUi.timeline(); }
                 }
             }
-            ActionButton {
+            LinkButton {
                 compact: true;
                 text: "Block";
                 enabled: StatisticsUi.picture;
                 description: "Show this block on its first output picture.";
                 clicked => { StatisticsUi.inspect(); }
             }
-            ActionButton {
+            LinkButton {
                 compact: true;
                 text: "Symbols";
                 enabled: StatisticsUi.picture;

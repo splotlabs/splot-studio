@@ -79,10 +79,7 @@ fn press(window: &AppWindow, key: impl Into<SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
-fn click(window: &AppWindow, x: usize, y: usize) {
-    let x = f32::from(u16::try_from(x).unwrap_or_else(|e| unreachable!("{e}")));
-    let y = f32::from(u16::try_from(y).unwrap_or_else(|e| unreachable!("{e}")));
-    let position = LogicalPosition::new(x, y);
+fn click_logical(window: &AppWindow, position: LogicalPosition) {
     window
         .window()
         .dispatch_event(WindowEvent::PointerMoved { position });
@@ -96,6 +93,12 @@ fn click(window: &AppWindow, x: usize, y: usize) {
             position,
             button: PointerEventButton::Left,
         });
+}
+
+fn click(window: &AppWindow, x: usize, y: usize) {
+    let x = f32::from(u16::try_from(x).unwrap_or_else(|e| unreachable!("{e}")));
+    let y = f32::from(u16::try_from(y).unwrap_or_else(|e| unreachable!("{e}")));
+    click_logical(window, LogicalPosition::new(x, y));
 }
 
 fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
@@ -182,6 +185,30 @@ fn collect_visible_accessible_labels(window: &AppWindow) -> Vec<String> {
     let mut out = Vec::new();
     visit(&root, &mut out);
     out
+}
+
+fn find_visible_accessible_item(window: &AppWindow, target: &str) -> Option<ItemRc> {
+    fn visit(item: &ItemRc, target: &str) -> Option<ItemRc> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| label.as_str() == target)
+        {
+            return Some(item.clone());
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, target) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    visit(&root, target)
 }
 
 fn check_ds01_009_above_the_fold_pair_and_incompatibility(
@@ -1084,6 +1111,110 @@ fn check_zero_size_initial_layout_no_recursion(
     window.set_workspace(WorkspaceView::Encode);
 }
 
+fn check_ds2_compare_toolbar_ergonomics(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.set_workspace(WorkspaceView::Compare);
+    let cmp = window.global::<Comparison>();
+    let pictures = window.global::<ComparePictures>();
+    cmp.set_state(CompareState::Ready);
+    pictures.set_available(true);
+    pictures.set_single(true);
+    pictures.set_difference(false);
+    pictures.set_shared(false);
+    pictures.set_tool(0);
+    pictures.set_zoom_labels(
+        Rc::new(VecModel::from(vec![
+            SharedString::from("Fit"),
+            SharedString::from("1:1"),
+            SharedString::from("2×"),
+        ]))
+        .into(),
+    );
+    pictures.set_zoom_index(0);
+
+    let tool_choices = Rc::new(RefCell::new(Vec::<i32>::new()));
+    pictures.on_choose_tool({
+        let tool_choices = tool_choices.clone();
+        move |idx| tool_choices.borrow_mut().push(idx)
+    });
+
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    render_once(platform, window);
+
+    // No redundant "Fit" button beside the "Zoom" selector.
+    let labels = collect_visible_accessible_labels(window);
+    assert!(
+        !labels.iter().any(|l| l == "Fit"),
+        "Compare toolbar must not render a duplicate Fit button beside the Zoom selector"
+    );
+    for expected in [
+        "Viewer tool",
+        "Select",
+        "Pan",
+        "−",
+        "Zoom",
+        "+",
+        "Actual pixels (1:1)",
+        "Focus Viewer",
+        "Show side A",
+        "Show side B",
+    ] {
+        assert!(
+            labels.iter().any(|l| l == expected),
+            "Compare toolbar must expose {expected:?}"
+        );
+    }
+
+    // Disabled Viewer tool segmented radio must ignore clicks when shared == false.
+    let pan = find_visible_accessible_item(window, "Pan")
+        .unwrap_or_else(|| unreachable!("Pan radio option"));
+    let bounds = pan.geometry();
+    let origin = pan.map_to_window(bounds.origin);
+    let position = LogicalPosition::new(
+        origin.x + bounds.size.width / 2.0,
+        origin.y + bounds.size.height / 2.0,
+    );
+    click_logical(window, position);
+    assert!(
+        tool_choices.borrow().is_empty(),
+        "disabled Viewer tool must not emit choose_tool when shared == false"
+    );
+
+    // Enabled Viewer tool emits choose_tool(1) on click when shared == true.
+    pictures.set_shared(true);
+    render_once(platform, window);
+    click_logical(window, position);
+    assert_eq!(*tool_choices.borrow(), vec![1]);
+
+    // Compact 460x540 keeps Zoom, 1:1, Focus Viewer, and Show side A/B within bounds.
+    window.window().set_size(PhysicalSize::new(460, 540));
+    render_once(platform, window);
+    for label in [
+        "Zoom",
+        "Actual pixels (1:1)",
+        "Focus Viewer",
+        "Show side A",
+        "Show side B",
+    ] {
+        let item = find_visible_accessible_item(window, label)
+            .unwrap_or_else(|| unreachable!("compact Compare toolbar missing {label:?}"));
+        let g = item.geometry();
+        let pos = item.map_to_window(g.origin);
+        assert!(
+            pos.x >= 0.0 && pos.x + g.size.width <= 460.0,
+            "compact Compare control {label:?} clipped horizontally: x={}..{}",
+            pos.x,
+            pos.x + g.size.width
+        );
+    }
+
+    pictures.on_choose_tool(|_| {});
+    pictures.set_shared(false);
+    pictures.set_single(false);
+    pictures.set_available(false);
+    cmp.set_state(CompareState::Empty);
+    window.set_workspace(WorkspaceView::Encode);
+}
+
 #[test]
 fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1103,5 +1234,6 @@ fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     check_ds01_016_metrics_table_paging_shows_focus_ring(&platform, &window);
     check_partial_metrics_and_compact_paging(&platform, &window);
     check_ds11_compact_semantic_panel(&platform, &window);
+    check_ds2_compare_toolbar_ergonomics(&platform, &window);
     check_real_engine_compare_journey(&platform, &window);
 }

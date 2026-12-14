@@ -4,7 +4,7 @@
 // The picture area and its transport controls. Values come from Rust; every
 // callback is an intent. Nothing here decodes or asks for pictures.
 
-import { Caption, IconButton, ToggleChip } from "controls.slint";
+import { Caption, IconButton, NumericText, ToggleChip } from "controls.slint";
 import { BlockDrawing, BlockOverlay } from "block-overlay.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
@@ -664,13 +664,11 @@ export component PlaybackPanel inherits VerticalLayout {
             horizontal-stretch: 1;
         }
 
-        Text {
+        NumericText {
             horizontal-stretch: 0;
             min-width: self.preferred-width;
-            text: Playback.frame-text + (Playback.time-text != "" ? "  ·  " + Playback.time-text : "");
+            text: Playback.frame-text + (Playback.time-text != "" ? " · " + Playback.time-text : "");
             color: Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
-            vertical-alignment: center;
             accessible-role: none;
         }
 

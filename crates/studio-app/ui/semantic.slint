@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, CheckField, Label, MultilineTextField, PanelCard, SelectField } from "controls.slint";
+import { ActionButton, Caption, CheckField, Label, MultilineTextField, PanelCard, SegmentedStepper, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum SemanticAction {
@@ -113,17 +113,16 @@ export component SemanticPanel inherits PanelCard {
                     accessible-role: text;
                     accessible-live-region: polite;
                 }
-                ActionButton {
-                    text: "Previous";
-                    description: "Select the previous field or region.";
-                    enabled: Semantic.view.previous;
-                    clicked => { Semantic.request(SemanticAction.previous); }
-                }
-                ActionButton {
-                    text: "Next";
-                    description: "Select the next field or region.";
-                    enabled: Semantic.view.next;
-                    clicked => { Semantic.request(SemanticAction.next); }
+                SegmentedStepper {
+                    label: "Semantic evidence navigation";
+                    prev-label: "Previous";
+                    next-label: "Next";
+                    prev-description: "Select the previous field or region.";
+                    next-description: "Select the next field or region.";
+                    prev-enabled: Semantic.view.previous;
+                    next-enabled: Semantic.view.next;
+                    prev => { Semantic.request(SemanticAction.previous); }
+                    next => { Semantic.request(SemanticAction.next); }
                 }
             }
             MultilineTextField {

@@ -45,6 +45,7 @@ component SampleValue inherits VerticalLayout {
 
     Label {
         text: root.value;
+        font-family: Tokens.font-mono;
         font-size: Tokens.type-title * 1rem;
         accessible-role: none;
     }
@@ -107,6 +108,7 @@ export component FirstDifferencePanel inherits PanelCard {
                     spacing: Tokens.space-2;
                     Label {
                         text: FirstDifference.details.location;
+                        font-family: Tokens.font-mono;
                         accessible-role: none;
                     }
                     Caption {

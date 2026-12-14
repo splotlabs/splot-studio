@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { ActionButton, Caption, NumericText, SegmentedStepper } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -127,25 +127,22 @@ export component LayerPanel inherits VerticalLayout {
 
     if Layers.page != "": HorizontalLayout {
         spacing: Tokens.space-2;
-        if Layers.has-previous || Layers.has-next: ActionButton {
-            compact: true;
-            text: "Previous";
-            description: "Show the previous layer records";
-            enabled: Layers.has-previous;
-            clicked => { Layers.move-page(-1); }
+        if Layers.has-previous || Layers.has-next: SegmentedStepper {
+            label: "Layer record pages";
+            prev-label: "Previous";
+            next-label: "Next";
+            prev-description: "Show the previous layer records";
+            next-description: "Show the next layer records";
+            prev-enabled: Layers.has-previous;
+            next-enabled: Layers.has-next;
+            prev => { Layers.move-page(-1); }
+            next => { Layers.move-page(1); }
         }
-        Caption {
+        NumericText {
             horizontal-stretch: 1;
-            horizontal-alignment: center;
+            horizontal-alignment: Layers.has-previous || Layers.has-next ? right : left;
+            color: Tokens.text-secondary;
             text: Layers.page;
-            vertical-alignment: center;
-        }
-        if Layers.has-previous || Layers.has-next: ActionButton {
-            compact: true;
-            text: "Next";
-            description: "Show the next layer records";
-            enabled: Layers.has-next;
-            clicked => { Layers.move-page(1); }
         }
     }
 }

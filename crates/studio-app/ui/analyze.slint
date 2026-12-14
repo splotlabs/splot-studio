@@ -18,10 +18,14 @@ import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
     ActionButton,
     Caption,
+    ControlGroup,
+    Icons,
     InlineNotice,
     InspectorTabs,
+    NumericText,
     PanelCard,
     PrimaryButton,
+    SegmentedStepper,
     SelectField,
     TextField,
     Tone,
@@ -549,61 +553,48 @@ component EvidencePane inherits VerticalLayout {
     if Analysis.evidence-page-label != "" || Analysis.evidence-can-prev || Analysis.evidence-can-next: HorizontalLayout {
         spacing: Tokens.space-2;
 
-        ActionButton {
-            compact: true;
-            text: "Prev Page";
-            description: "Previous page of items";
-            enabled: Analysis.evidence-can-prev;
-            clicked => {
-                Analysis.evidence-page(-1);
-            }
+        SegmentedStepper {
+            label: "Evidence pages";
+            prev-label: "Prev Page";
+            next-label: "Next Page";
+            prev-description: "Previous page of items";
+            next-description: "Next page of items";
+            prev-enabled: Analysis.evidence-can-prev;
+            next-enabled: Analysis.evidence-can-next;
+            prev => { Analysis.evidence-page(-1); }
+            next => { Analysis.evidence-page(1); }
         }
 
-        Caption {
+        NumericText {
             text: Analysis.evidence-page-label;
+            color: Tokens.text-secondary;
             horizontal-stretch: 1;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Next Page";
-            description: "Next page of items";
-            enabled: Analysis.evidence-can-next;
-            clicked => {
-                Analysis.evidence-page(1);
-            }
+            horizontal-alignment: right;
+            overflow: elide;
         }
     }
 
     if root.findings || Analysis.evidence-copy != "": HorizontalLayout {
         spacing: Tokens.space-2;
 
-        if root.findings: ActionButton {
-            compact: true;
-            text: "Prev Finding";
-            description: "Jump to the previous finding";
-            enabled: Analysis.finding-can-prev;
-            clicked => {
-                Analysis.finding-step(-1);
-            }
-        }
-
-        if root.findings: ActionButton {
-            compact: true;
-            text: "Next Finding";
-            description: "Jump to the next finding";
-            enabled: Analysis.finding-can-next;
-            clicked => {
-                Analysis.finding-step(1);
-            }
+        if root.findings: SegmentedStepper {
+            label: "Finding navigation";
+            prev-label: "Prev Finding";
+            next-label: "Next Finding";
+            prev-description: "Jump to the previous finding";
+            next-description: "Jump to the next finding";
+            prev-enabled: Analysis.finding-can-prev;
+            next-enabled: Analysis.finding-can-next;
+            prev => { Analysis.finding-step(-1); }
+            next => { Analysis.finding-step(1); }
         }
 
         Rectangle { horizontal-stretch: 1; }
 
         if Analysis.evidence-copy != "": ActionButton {
             compact: true;
+            icon: Icons.copy;
+            icon-stroked: true;
             text: "Copy Evidence";
             description: "Copy the selected syntax observation or finding.";
             clicked => {
@@ -718,29 +709,21 @@ component NavigatorPane inherits PanelCard {
         padding: Tokens.space-2;
         spacing: Tokens.space-2;
 
-        // Navigator filter toolbar row 1: history & filters.
+        // Navigator filter toolbar row 1: history (outside Inspect) & filters.
         HorizontalLayout {
             vertical-stretch: 0;
             spacing: Tokens.space-1;
 
-            history-back := IconButton {
-                label: "Back";
-                description: "The previous selection";
-                enabled: Analysis.can-back;
-                icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                clicked => {
-                    Analysis.back();
-                }
-            }
-
-            IconButton {
-                label: "Forward";
-                description: "The next selection";
-                enabled: Analysis.can-forward;
-                icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                clicked => {
-                    Analysis.forward();
-                }
+            if Analysis.task != 0: SegmentedStepper {
+                label: "Selection history";
+                prev-label: "Back";
+                next-label: "Forward";
+                prev-description: "The previous selection";
+                next-description: "The next selection";
+                prev-enabled: Analysis.can-back;
+                next-enabled: Analysis.can-forward;
+                prev => { Analysis.back(); }
+                next => { Analysis.forward(); }
             }
 
             SelectField {
@@ -1116,65 +1099,84 @@ export component AnalyzeView inherits VerticalLayout {
                 }
 
                 if Analysis.state == AnalysisState.open && Analysis.task == 0 && !root.compact-header: HorizontalLayout {
-                    spacing: Tokens.space-1;
+                    spacing: Tokens.space-1 + 2px;
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        if root.focus-back-ring {
-                            header-back.focus-visible();
-                        } else {
-                            header-back.focus();
-                        }
+                        header-history.focus-prev(root.focus-back-ring);
                     }
 
-                    header-back := IconButton {
-                        label: "Back";
-                        description: "The previous selection";
-                        enabled: Analysis.can-back;
-                        icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                        clicked => {
-                            root.trigger-history-back(self.ring);
+                    header-history := SegmentedStepper {
+                        label: "Selection history";
+                        prev-label: "Back";
+                        next-label: "Forward";
+                        prev-description: "The previous selection";
+                        next-description: "The next selection";
+                        prev-enabled: Analysis.can-back;
+                        next-enabled: Analysis.can-forward;
+                        prev => {
+                            root.trigger-history-back(self.prev-ring);
                         }
-                    }
-
-                    IconButton {
-                        label: "Forward";
-                        description: "The next selection";
-                        enabled: Analysis.can-forward;
-                        icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                        clicked => {
+                        next => {
                             root.clear-follow-origin();
                             Analysis.forward();
                         }
                     }
 
-                    if !root.compact-inspect: ActionButton {
+                    if !root.compact-inspect || FilmstripUi.available || TimelineUi.available: ControlGroup {
                         compact: true;
-                        active: Analysis.navigator-open;
-                        text: "Nav";
-                        description: "Show or hide the bitstream navigator pane.";
-                        clicked => { Analysis.set-navigator-open(!Analysis.navigator-open); }
+
+                        if !root.compact-inspect: IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            active: Analysis.navigator-open;
+                            icon: Icons.sidebar-left;
+                            label: "Navigator";
+                            description: "Show or hide the bitstream navigator pane.";
+                            clicked => { Analysis.set-navigator-open(!Analysis.navigator-open); }
+                        }
+
+                        if !root.compact-inspect: Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
+
+                        if !root.compact-inspect: IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            active: Analysis.inspector-open;
+                            icon: Icons.sidebar-right;
+                            label: "Inspector";
+                            description: "Show or hide the contextual inspector pane.";
+                            clicked => { Analysis.set-inspector-open(!Analysis.inspector-open); }
+                        }
+
+                        if !root.compact-inspect && (FilmstripUi.available || TimelineUi.available): Rectangle {
+                            width: 1px;
+                            background: Tokens.border;
+                            accessible-role: none;
+                        }
+
+                        if FilmstripUi.available || TimelineUi.available: IconButton {
+                            compact: true;
+                            grouped: true;
+                            stroked: true;
+                            active: Analysis.dock-open;
+                            icon: Icons.panel-bottom;
+                            label: "Dock";
+                            description: "Show or hide the bottom filmstrip and timeline dock.";
+                            clicked => { Analysis.set-dock-open(!Analysis.dock-open); }
+                        }
                     }
 
-                    if !root.compact-inspect: ActionButton {
+                    if root.width >= 960px: IconButton {
                         compact: true;
-                        active: Analysis.inspector-open;
-                        text: "Inspector";
-                        description: "Show or hide the contextual inspector pane.";
-                        clicked => { Analysis.set-inspector-open(!Analysis.inspector-open); }
-                    }
-
-                    if FilmstripUi.available || TimelineUi.available: ActionButton {
-                        compact: true;
-                        active: Analysis.dock-open;
-                        text: "Dock";
-                        description: "Show or hide the bottom filmstrip and timeline dock.";
-                        clicked => { Analysis.set-dock-open(!Analysis.dock-open); }
-                    }
-
-                    if root.width >= 960px: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        text: "Reset";
+                        stroked: true;
+                        tab-stop: false;
+                        icon: Icons.layout-reset;
+                        label: "Reset Layout";
                         description: "Restore default Analyze pane visibility and sizes.";
                         clicked => { Analysis.reset-layout(); }
                     }
@@ -1213,39 +1215,33 @@ export component AnalyzeView inherits VerticalLayout {
                     }
                 }
 
-                if Analysis.task == 0: IconButton {
+                if Analysis.task == 0: SegmentedStepper {
                     property <int> back-focus: root.focus-back-seq;
                     changed back-focus => {
-                        if root.focus-back-ring {
-                            self.focus-visible();
-                        } else {
-                            self.focus();
-                        }
+                        self.focus-prev(root.focus-back-ring);
                     }
-                    label: "Back";
-                    description: "The previous selection";
-                    enabled: Analysis.can-back;
-                    icon: "M 10.5 2.5 L 4.5 8 L 10.5 13.5 L 11.8 12.2 L 7.2 8 L 11.8 3.8 Z";
-                    clicked => {
-                        root.trigger-history-back(self.ring);
+                    label: "Selection history";
+                    prev-label: "Back";
+                    next-label: "Forward";
+                    prev-description: "The previous selection";
+                    next-description: "The next selection";
+                    prev-enabled: Analysis.can-back;
+                    next-enabled: Analysis.can-forward;
+                    prev => {
+                        root.trigger-history-back(self.prev-ring);
                     }
-                }
-
-                if Analysis.task == 0: IconButton {
-                    label: "Forward";
-                    description: "The next selection";
-                    enabled: Analysis.can-forward;
-                    icon: "M 5.5 2.5 L 11.5 8 L 5.5 13.5 L 4.2 12.2 L 8.8 8 L 4.2 3.8 Z";
-                    clicked => {
+                    next => {
                         root.clear-follow-origin();
                         Analysis.forward();
                     }
                 }
 
-                if Analysis.task == 0 && (FilmstripUi.available || TimelineUi.available): ActionButton {
+                if Analysis.task == 0 && (FilmstripUi.available || TimelineUi.available): IconButton {
                     compact: true;
+                    stroked: true;
                     active: Analysis.dock-open;
-                    text: "Dock";
+                    icon: Icons.panel-bottom;
+                    label: "Dock";
                     description: "Show or hide the bottom filmstrip and timeline dock.";
                     clicked => { Analysis.set-dock-open(!Analysis.dock-open); }
                 }

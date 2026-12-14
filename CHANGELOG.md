@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(ui)* de-clutter Analyze and Compare pro toolbars with joined controls and tabular numerals ([#443](https://github.com/splotlabs/splot-studio/pull/443))
 - *(ui)* redesign Encode first-run hero, anchored drawers, and desktop shortcuts ([#442](https://github.com/splotlabs/splot-studio/pull/442))
 - *(ui)* ship Design System v2 primitives and replace raw std-widgets ([#440](https://github.com/splotlabs/splot-studio/pull/440))
 - *(analyze)* export exact stage regions through Jobs ([#439](https://github.com/splotlabs/splot-studio/pull/439))

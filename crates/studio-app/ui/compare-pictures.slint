@@ -7,8 +7,8 @@
 // owns every picture, value and string. Nothing here decodes, aligns or
 // subtracts. Nothing here animates.
 
-import { ActionButton, Caption, CheckField, SectionTitle, SelectField, TextField } from "controls.slint";
-import { FocusRing, PressFocus } from "focus.slint";
+import { ActionButton, Caption, CheckField, ControlGroup, Icons, NumericText, SectionTitle, Segmented, SelectField, TextField } from "controls.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Semantic } from "semantic.slint";
 import { Tokens } from "tokens.slint";
@@ -607,6 +607,73 @@ component HoldChip inherits Rectangle {
     }
 }
 
+component SideToggleSegment inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled();
+
+    width: 32px;
+    height: 100%;
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.toggled();
+        }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.toggled();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-small - 1px;
+        background: root.checked ? Tokens.accent-subtle
+            : touch.pressed ? Tokens.control-pressed
+            : touch.has-hover ? Tokens.control-hover
+            : transparent;
+        animate background { duration: Tokens.motion-short; }
+
+        Text {
+            text: root.text;
+            color: root.checked ? Tokens.accent : Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            font-weight: root.checked ? Tokens.weight-bold : Tokens.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        radius: Tokens.radius-small - 1px;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.pointer-used();
+            root.toggled();
+        }
+    }
+}
+
 export component ComparePicturesPanel inherits FocusScope {
     in property <bool> modal-open;
     // The window copies `text` to the clipboard.
@@ -674,70 +741,76 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            ToggleChip {
-                text: "Select";
-                label: "Select sample tool";
-                description: "Click a sample on the picture. Middle-drag pans when zoomed.";
-                checked: ComparePictures.tool == 0;
+            Segmented {
+                compact: true;
+                horizontal-stretch: 0;
+                min-width: 104px;
+                options: ["Select", "Pan"];
+                label: "Viewer tool";
                 enabled: ComparePictures.shared;
-                toggled => {
-                    ComparePictures.choose-tool(0);
+                selected: ComparePictures.tool;
+                chosen(index) => {
+                    if ComparePictures.shared {
+                        ComparePictures.choose-tool(index);
+                    }
                 }
             }
 
-            ToggleChip {
-                text: "Pan";
-                label: "Pan view tool";
-                description: "Drag to pan the zoomed picture without changing the selected sample.";
-                checked: ComparePictures.tool == 1;
-                enabled: ComparePictures.shared;
-                toggled => {
-                    ComparePictures.choose-tool(1);
-                }
-            }
-
-            ActionButton {
+            ControlGroup {
                 compact: true;
-                text: "−";
-                description: "Zoom out";
-                enabled: ComparePictures.can-zoom-out;
-                clicked => {
-                    ComparePictures.zoom-step(-1);
-                }
-            }
 
-            SelectField {
-                compact: true;
-                min-width: 78px;
-                preferred-width: 78px;
-                max-width: 78px;
-                model: ComparePictures.zoom-labels;
-                current-index <=> ComparePictures.zoom-index;
-                enabled: ComparePictures.shared;
-                label: "Zoom";
-                description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
-                selected => {
-                    ComparePictures.choose-zoom(self.current-index);
+                IconButton {
+                    compact: true;
+                    grouped: true;
+                    stroked: true;
+                    icon: Icons.minus;
+                    label: "−";
+                    description: "Zoom out";
+                    enabled: ComparePictures.can-zoom-out;
+                    clicked => {
+                        ComparePictures.zoom-step(-1);
+                    }
                 }
-            }
 
-            ActionButton {
-                compact: true;
-                text: "+";
-                description: "Zoom in";
-                enabled: ComparePictures.can-zoom-in;
-                clicked => {
-                    ComparePictures.zoom-step(1);
+                Rectangle {
+                    width: 1px;
+                    background: Tokens.border;
+                    accessible-role: none;
                 }
-            }
 
-            ActionButton {
-                compact: true;
-                text: "Fit";
-                description: "Fit the picture to the viewer";
-                enabled: ComparePictures.shared && ComparePictures.zoom-index != 0;
-                clicked => {
-                    ComparePictures.choose-zoom(0);
+                SelectField {
+                    compact: true;
+                    borderless: true;
+                    min-width: 74px;
+                    preferred-width: 74px;
+                    max-width: 74px;
+                    model: ComparePictures.zoom-labels;
+                    current-index <=> ComparePictures.zoom-index;
+                    enabled: ComparePictures.shared;
+                    label: "Zoom";
+                    description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
+                    selected => {
+                        ComparePictures.choose-zoom(self.current-index);
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: Tokens.border;
+                    accessible-role: none;
+                }
+
+                IconButton {
+                    compact: true;
+                    grouped: true;
+                    stroked: true;
+                    icon: Icons.plus;
+                    label: "+";
+                    description: "Zoom in";
+                    enabled: ComparePictures.can-zoom-in;
+                    clicked => {
+                        ComparePictures.zoom-step(1);
+                    }
                 }
             }
 
@@ -767,23 +840,33 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            if !root.compact-toolbar && ComparePictures.single: ToggleChip {
-                text: "A";
-                label: "Show side A";
-                description: "Space on the picture changes the side";
-                checked: !ComparePictures.showing-b;
-                toggled => {
-                    ComparePictures.show-side(0);
-                }
-            }
+            if !root.compact-toolbar && ComparePictures.single: ControlGroup {
+                compact: true;
 
-            if !root.compact-toolbar && ComparePictures.single: ToggleChip {
-                text: "B";
-                label: "Show side B";
-                description: "Space on the picture changes the side";
-                checked: ComparePictures.showing-b;
-                toggled => {
-                    ComparePictures.show-side(1);
+                SideToggleSegment {
+                    text: "A";
+                    label: "Show side A";
+                    description: "Space on the picture changes the side";
+                    checked: !ComparePictures.showing-b;
+                    toggled => {
+                        ComparePictures.show-side(0);
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: Tokens.border;
+                    accessible-role: none;
+                }
+
+                SideToggleSegment {
+                    text: "B";
+                    label: "Show side B";
+                    description: "Space on the picture changes the side";
+                    checked: ComparePictures.showing-b;
+                    toggled => {
+                        ComparePictures.show-side(1);
+                    }
                 }
             }
 
@@ -826,23 +909,33 @@ export component ComparePicturesPanel inherits FocusScope {
             spacing-horizontal: Tokens.space-2;
             spacing-vertical: Tokens.space-1;
 
-            if ComparePictures.single: ToggleChip {
-                text: "A";
-                label: "Show side A";
-                description: "Space on the picture changes the side";
-                checked: !ComparePictures.showing-b;
-                toggled => {
-                    ComparePictures.show-side(0);
-                }
-            }
+            if ComparePictures.single: ControlGroup {
+                compact: true;
 
-            if ComparePictures.single: ToggleChip {
-                text: "B";
-                label: "Show side B";
-                description: "Space on the picture changes the side";
-                checked: ComparePictures.showing-b;
-                toggled => {
-                    ComparePictures.show-side(1);
+                SideToggleSegment {
+                    text: "A";
+                    label: "Show side A";
+                    description: "Space on the picture changes the side";
+                    checked: !ComparePictures.showing-b;
+                    toggled => {
+                        ComparePictures.show-side(0);
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    background: Tokens.border;
+                    accessible-role: none;
+                }
+
+                SideToggleSegment {
+                    text: "B";
+                    label: "Show side B";
+                    description: "Space on the picture changes the side";
+                    checked: ComparePictures.showing-b;
+                    toggled => {
+                        ComparePictures.show-side(1);
+                    }
                 }
             }
 
@@ -959,13 +1052,11 @@ export component ComparePicturesPanel inherits FocusScope {
             horizontal-stretch: 1;
         }
 
-        Text {
+        NumericText {
             horizontal-stretch: 0;
             min-width: self.preferred-width;
             text: ComparePictures.row-text;
             color: Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
-            vertical-alignment: center;
             accessible-role: none;
         }
     }
@@ -1050,6 +1141,8 @@ export component ComparePicturesPanel inherits FocusScope {
 
             if ComparePictures.sample-copy != "": ActionButton {
                 compact: true;
+                icon: Icons.copy;
+                icon-stroked: true;
                 text: "Copy Values";
                 description: "Copy the coordinate and the exact values as text";
                 clicked => {
