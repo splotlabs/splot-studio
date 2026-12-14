@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, InlineNotice, Label, ModalScrim, TextField, Tone } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, Label, ModalScrim, SelectField, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum ExportPurpose { video, frame, hashes }
@@ -157,20 +157,22 @@ export component ExportSetup inherits Rectangle {
                                     toggled(checked) => { DecodeExport.source-changed(i, checked); }
                                 }
 
-                                ComboBox {
+                                SelectField {
+                                    compact: true;
                                     width: 112px;
                                     model: ["Bit depth", "8-bit", "10-bit"];
                                     current-index: source.depth;
-                                    accessible-label: "Decoded bit depth of " + source.name;
+                                    label: "Decoded bit depth of " + source.name;
                                     enabled: source.selected && !DecodeExport.busy;
                                     selected => { DecodeExport.depth-changed(i, self.current-index); }
                                 }
 
-                                ComboBox {
+                                SelectField {
+                                    compact: true;
                                     width: 130px;
                                     model: ["Chroma layout", "Monochrome", "4:2:0", "4:2:2", "4:4:4"];
                                     current-index: source.chroma;
-                                    accessible-label: "Decoded chroma layout of " + source.name;
+                                    label: "Decoded chroma layout of " + source.name;
                                     enabled: source.selected && !DecodeExport.busy;
                                     selected => { DecodeExport.chroma-changed(i, self.current-index); }
                                 }
@@ -193,20 +195,22 @@ export component ExportSetup inherits Rectangle {
                                     spacing: Tokens.space-2;
                                     alignment: start;
 
-                                    ComboBox {
+                                    SelectField {
+                                        compact: true;
                                         width: 112px;
                                         model: ["Bit depth", "8-bit", "10-bit"];
                                         current-index: source.depth;
-                                        accessible-label: "Decoded bit depth of " + source.name;
+                                        label: "Decoded bit depth of " + source.name;
                                         enabled: source.selected && !DecodeExport.busy;
                                         selected => { DecodeExport.depth-changed(i, self.current-index); }
                                     }
 
-                                    ComboBox {
+                                    SelectField {
+                                        compact: true;
                                         width: 130px;
                                         model: ["Chroma layout", "Monochrome", "4:2:0", "4:2:2", "4:4:4"];
                                         current-index: source.chroma;
-                                        accessible-label: "Decoded chroma layout of " + source.name;
+                                        label: "Decoded chroma layout of " + source.name;
                                         enabled: source.selected && !DecodeExport.busy;
                                         selected => { DecodeExport.chroma-changed(i, self.current-index); }
                                     }
@@ -218,19 +222,21 @@ export component ExportSetup inherits Rectangle {
                     HorizontalLayout {
                         spacing: Tokens.space-2;
 
-                        if !root.hashes: ComboBox {
+                        if !root.hashes: SelectField {
+                            compact: true;
                             width: 168px;
                             model: ["Y4M", "Raw planes + layout"];
                             current-index <=> root.format-index;
-                            accessible-label: "Export format";
+                            label: "Export format";
                             enabled: !DecodeExport.busy;
                         }
 
-                        if !root.frame: ComboBox {
+                        if !root.frame: SelectField {
+                            compact: true;
                             width: 164px;
                             model: ["Whole stream", "Output range"];
                             current-index <=> root.range-index;
-                            accessible-label: "Output selection";
+                            label: "Output selection";
                             enabled: !DecodeExport.busy;
                         }
 

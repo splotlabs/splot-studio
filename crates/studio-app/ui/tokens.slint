@@ -13,6 +13,12 @@
 
 import { Palette } from "std-widgets.slint";
 
+// Global deterministic motion freeze (enabled in headless snapshots and when
+// honoring reduced-motion overrides).
+export global Motion {
+    in-out property <bool> freeze: false;
+}
+
 export global Tokens {
     out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
 
@@ -91,6 +97,7 @@ export global Tokens {
     out property <int> weight-regular: 400;
     out property <int> weight-semibold: 600;
     out property <int> weight-bold: 700;
+    out property <string> font-mono: "monospace";
 
     // Corner radii.
     out property <length> radius-small: 5px;
@@ -106,7 +113,8 @@ export global Tokens {
     out property <length> row-height: 28px;
     out property <length> dense-row-height: 24px;
 
-    // Motion. Slint skips `animate` when the platform asks for reduced motion.
-    out property <duration> motion-short: 120ms;
-    out property <duration> motion-medium: 200ms;
+    // Motion. Slint skips `animate` when the platform asks for reduced motion;
+    // `Motion.freeze` forces 0ms deterministically for headless snapshots.
+    out property <duration> motion-short: Motion.freeze ? 0ms : 120ms;
+    out property <duration> motion-medium: Motion.freeze ? 0ms : 160ms;
 }

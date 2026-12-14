@@ -7,12 +7,12 @@
 // scrollable column below 910px so narrow windows and split-screen layouts
 // stay fully usable without clipping.
 
-import { ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
-    ActionButton, Bar, Caption, FactRow, FormRow, InlineNotice, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
-    SectionTitle, Segmented, StatusBadge, StatusDot, Tone, Tones, Wordmark
+    ActionButton, Bar, Caption, FactRow, FormRow, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
+    PanelCard, PrimaryButton, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone, Tones, Wordmark
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
@@ -1212,11 +1212,12 @@ component InspectorPane inherits VerticalLayout {
         VerticalLayout {
             spacing: Tokens.space-1;
             Label { text: "Output format"; }
-            ComboBox {
+            SelectField {
+                horizontal-stretch: 1;
                 model: root.output-labels;
                 current-index <=> root.output-index;
                 enabled: !root.locked && root.advanced-open;
-                accessible-label: "Output format";
+                label: "Output format";
                 selected => { root.output-selected(self.current-index); }
             }
             Caption { text: "Video only; audio and subtitles are not written."; }
@@ -1229,13 +1230,14 @@ component InspectorPane inherits VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: Tokens.space-1;
                 Label { text: "Rate factor"; }
-                SpinBox {
+                NumberStepper {
+                    horizontal-stretch: 1;
                     minimum: root.crf-min;
                     maximum: root.crf-max;
                     value <=> root.crf;
                     enabled: !root.locked && root.advanced-open;
-                    accessible-label: "Rate factor";
-                    accessible-description: root.crf-min + " to " + root.crf-max + ". Higher means fewer bits.";
+                    label: "Rate factor";
+                    description: root.crf-min + " to " + root.crf-max + ". Higher means fewer bits.";
                     edited(value) => { root.crf-edited(value); }
                 }
                 Caption {
@@ -1247,13 +1249,14 @@ component InspectorPane inherits VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: Tokens.space-1;
                 Label { text: "Speed preset"; }
-                SpinBox {
+                NumberStepper {
+                    horizontal-stretch: 1;
                     minimum: root.preset-min;
                     maximum: root.preset-max;
                     value <=> root.advanced-preset-candidate;
                     enabled: !root.locked && root.advanced-open;
-                    accessible-label: "Preview a speed preset";
-                    accessible-description: root.preset-min + " to " + root.preset-max + ". Higher is faster.";
+                    label: "Preview a speed preset";
+                    description: root.preset-min + " to " + root.preset-max + ". Higher is faster.";
                     edited(value) => { root.advanced-preview-preset(value); }
                 }
                 Caption {
@@ -1419,12 +1422,13 @@ component InspectorPane inherits VerticalLayout {
         if root.has-track-picker: VerticalLayout {
             spacing: Tokens.space-1;
             Label { text: "Video track"; }
-            ComboBox {
+            SelectField {
+                horizontal-stretch: 1;
                 model: root.track-labels;
                 current-index <=> root.track-index;
                 enabled: root.destination-editable && root.advanced-open && root.source-view != SourceView.probing;
-                accessible-label: "Video track";
-                accessible-description: "The one video track that is converted";
+                label: "Video track";
+                description: "The one video track that is converted";
                 selected => { root.track-selected(self.current-index); }
             }
             if root.track-note != "": Caption { text: root.track-note; }

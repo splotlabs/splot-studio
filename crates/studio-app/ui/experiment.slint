@@ -6,8 +6,8 @@
 // trial. Rust owns every value, every string and the path of the plot.
 // This view computes no number.
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, LinkButton, TextField } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, LinkButton, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -191,6 +191,7 @@ export component ExperimentPanel inherits Rectangle {
                     padding-left: Tokens.space-1;
                     padding-top: Tokens.space-1;
                     padding-right: Tokens.space-4;
+                    padding-bottom: Tokens.space-4;
 
                     Label {
                         text: Experiment.source;
@@ -252,10 +253,12 @@ export component ExperimentPanel inherits Rectangle {
                             text: "Quality measure for next trials";
                             vertical-alignment: center;
                         }
-                        ComboBox {
+                        SelectField {
+                            compact: true;
+                            min-width: 156px;
                             model: Experiment.metric-choices;
                             current-index <=> Experiment.metric-choice;
-                            accessible-label: "Quality measure for the next trials";
+                            label: "Quality measure for the next trials";
                             selected => {
                                 Experiment.choose-metric(self.current-index);
                             }
@@ -416,9 +419,12 @@ export component ExperimentPanel inherits Rectangle {
 
                         rows := VerticalLayout {
                             for row[i] in Experiment.rows: VerticalLayout {
-                                if !row.ranked && (i == 0 || Experiment.rows[i - 1].ranked): Caption {
-                                    text: "Not ranked";
-                                    font-weight: Tokens.weight-semibold;
+                                if !row.ranked && (i == 0 || Experiment.rows[i - 1].ranked): VerticalLayout {
+                                    padding-top: Tokens.space-1;
+                                    Caption {
+                                        text: "Not ranked";
+                                        font-weight: Tokens.weight-semibold;
+                                    }
                                 }
 
                                 Rectangle {
@@ -452,7 +458,10 @@ export component ExperimentPanel inherits Rectangle {
 
                                         if row.rank != "": HorizontalLayout {
                                             padding-left: Tokens.space-2;
+                                            padding-right: Tokens.space-2;
+                                            padding-bottom: 2px;
                                             Caption {
+                                                horizontal-stretch: 1;
                                                 text: row.rank;
                                                 color: Tokens.warning;
                                             }

@@ -6,8 +6,8 @@
 // settings differ. The pictures of the pair are in compare-pictures.slint.
 // Rust owns every value and string. This view computes no number.
 
-import { ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, InlineNotice, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField, InlineNotice, Label, MultilineTextField, NumberStepper, PanelCard, SectionTitle, SelectField, StatusBadge, Tone } from "controls.slint";
 import { Semantic, SemanticPanel } from "semantic.slint";
 import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
@@ -213,13 +213,14 @@ component SideCard inherits PanelCard {
                 accessible-role: none;
             }
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 horizontal-stretch: 1;
                 model: root.side.points;
                 current-index <=> root.point;
                 enabled: root.side.can-choose-point && !root.busy;
-                accessible-label: "Operating point of " + root.title;
-                accessible-description: root.side.point-reason != "" ? root.side.point-reason : "Studio reads the stream of " + root.title + " again with the selected decoder operating point.";
+                label: "Operating point of " + root.title;
+                description: root.side.point-reason != "" ? root.side.point-reason : "Studio reads the stream of " + root.title + " again with the selected decoder operating point.";
                 selected => {
                     root.choose-point(self.current-index);
                 }
@@ -384,10 +385,11 @@ component ReferenceSetup inherits Section {
                 wrap: no-wrap;
             }
 
-            ComboBox {
+            SelectField {
+                horizontal-stretch: 1;
                 model: ["Choose format", "Y4M", "Raw planes"];
                 current-index <=> root.format-index;
-                accessible-label: "Reference file format";
+                label: "Reference file format";
                 enabled: root.editable;
                 init => { self.focus(); }
             }
@@ -403,10 +405,11 @@ component ReferenceSetup inherits Section {
                 wrap: no-wrap;
             }
 
-            ComboBox {
+            SelectField {
+                horizontal-stretch: 1;
                 model: ["Choose film grain variant", "Before film grain", "With film grain"];
                 current-index <=> root.grain-index;
-                accessible-label: "Reference producer treatment of signaled film grain";
+                label: "Reference producer treatment of signaled film grain";
                 enabled: root.editable;
             }
         }
@@ -425,12 +428,12 @@ component ReferenceSetup inherits Section {
             wrap: word-wrap;
         }
 
-        TextEdit {
+        MultilineTextField {
             height: 128px;
             text <=> root.layout;
-            placeholder-text: "Raw layout JSON";
-            wrap: word-wrap;
-            accessible-label: "Raw layout JSON";
+            placeholder: "Raw layout JSON";
+            label: "Raw layout JSON";
+            monospace: true;
             enabled: root.editable;
         }
     }
@@ -774,23 +777,25 @@ export component CompareView inherits ScrollView {
                 spacing-horizontal: Tokens.space-3;
                 spacing-vertical: Tokens.space-2;
 
-                ComboBox {
+                SelectField {
+                    compact: true;
                     width: min(260px, align-row.width);
                     model: Comparison.basis-labels;
                     current-index <=> Comparison.basis-index;
-                    accessible-label: "Alignment basis";
+                    label: "Alignment basis";
                     enabled: !root.busy;
                     selected => {
                         Comparison.choose-basis(self.current-index);
                     }
                 }
 
-                if Comparison.offset-shown: SpinBox {
+                if Comparison.offset-shown: NumberStepper {
+                    compact: true;
                     width: 140px;
                     minimum: -Comparison.offset-limit;
                     maximum: Comparison.offset-limit;
                     value <=> Comparison.offset;
-                    accessible-label: "Index offset from side A to side B";
+                    label: "Index offset from side A to side B";
                     enabled: !root.busy;
                     edited(value) => {
                         Comparison.edit-offset(value);

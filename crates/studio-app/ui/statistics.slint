@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, PanelCard } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, PanelCard, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct HitRow {
@@ -59,20 +59,22 @@ export component StatisticsPane inherits PanelCard {
             spacing-horizontal: Tokens.space-2;
             spacing-vertical: Tokens.space-1;
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 model: StatisticsUi.tools;
-                accessible-label: "Match coding tool";
+                label: "Match coding tool";
                 current-index <=> StatisticsUi.tool;
                 selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
                 enabled: !StatisticsUi.busy;
                 max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
-            ComboBox {
+            SelectField {
+                compact: true;
                 model: ["No cost replay", "1 cost page", "Up to 256 pages"];
                 current-index <=> StatisticsUi.budget;
                 selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
-                accessible-label: "Entropy replay limit";
+                label: "Entropy replay limit";
                 enabled: !StatisticsUi.busy;
                 max-width: controls-row.width;
                 horizontal-stretch: 1;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import {
-    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, SectionTitle, TextField, Tone
+    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, SectionTitle, SelectField, TextField, Tone
 } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
@@ -187,17 +187,18 @@ component SettingField inherits VerticalLayout {
         }
     }
 
-    if root.item.kind == "choice": ComboBox {
+    if root.item.kind == "choice": SelectField {
         enabled: root.editable;
         min-height: Tokens.control-height;
+        horizontal-stretch: 1;
         property <int> focus-trigger: root.focus-request;
         changed focus-trigger => {
             if self.focus-trigger > 0 && self.enabled { self.focus(); }
         }
         model: root.item.choices;
         current-value <=> root.choice-text;
-        accessible-label: root.item.label;
-        accessible-description: root.item.help;
+        label: root.item.label;
+        description: root.item.help;
         selected(value) => { root.committed(value); }
     }
 

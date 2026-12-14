@@ -559,7 +559,10 @@ export component DecisionsPanel inherits Rectangle {
                     lists-wide := DecisionListsPane {
                         width: parent.visible-width;
                         height: self.preferred-height;
+                        padding-top: 4px;
+                        padding-left: 4px;
                         padding-right: Tokens.space-4;
+                        padding-bottom: Tokens.space-4;
                         compact: false;
                         focus-seq: root.focus-codings-seq;
                         active-target <=> root.active-target;
@@ -579,7 +582,10 @@ export component DecisionsPanel inherits Rectangle {
                     details := DecisionDetailsPane {
                         width: parent.visible-width;
                         height: self.preferred-height;
+                        padding-top: 4px;
+                        padding-left: 4px;
                         padding-right: Tokens.space-4;
+                        padding-bottom: Tokens.space-4;
                         compact: false;
                     }
                 }
@@ -596,7 +602,10 @@ export component DecisionsPanel inherits Rectangle {
                     width: parent.visible-width;
                     height: self.preferred-height;
                     spacing: Tokens.space-3;
+                    padding-top: 4px;
+                    padding-left: 4px;
                     padding-right: Tokens.space-4;
+                    padding-bottom: Tokens.space-4;
 
                     DecisionListsPane {
                         compact: true;

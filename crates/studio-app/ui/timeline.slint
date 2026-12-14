@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, MicroText, PanelCard, TextField } from "controls.slint";
+import { ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, MicroText, PanelCard, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -248,13 +248,14 @@ export component TimelinePane inherits VerticalLayout {
 
                 if !root.compact-toolbar: HorizontalLayout {
                     spacing: Tokens.space-1;
-                    ComboBox {
+                    SelectField {
+                        compact: true;
                         min-width: 108px;
                         preferred-width: 128px;
                         max-width: 136px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
-                        accessible-label: "Timeline order";
+                        label: "Timeline order";
                         selected => { TimelineUi.reorder(self.current-index); }
                     }
                     ActionButton {
@@ -292,14 +293,15 @@ export component TimelinePane inherits VerticalLayout {
 
                     Rectangle { horizontal-stretch: 1; }
 
-                    kind := ComboBox {
+                    kind := SelectField {
+                        compact: true;
                         min-width: 108px;
                         preferred-width: 126px;
                         max-width: 136px;
                         model: TimelineUi.can-go-to-time
                             ? ["Coded index", "Output index", "Time"]
                             : ["Coded index", "Output index"];
-                        accessible-label: "Go to timeline target";
+                        label: "Go to timeline target";
                     }
                     target := TextField {
                         compact: true;
@@ -323,13 +325,14 @@ export component TimelinePane inherits VerticalLayout {
 
                     HorizontalLayout {
                         spacing: Tokens.space-1;
-                        ComboBox {
+                        SelectField {
+                            compact: true;
                             min-width: 96px;
                             preferred-width: 118px;
                             max-width: 132px;
                             model: ["Coded order", "Output order"];
                             current-index: TimelineUi.order;
-                            accessible-label: "Timeline order";
+                            label: "Timeline order";
                             selected => { TimelineUi.reorder(self.current-index); }
                         }
                         ActionButton {
@@ -373,14 +376,15 @@ export component TimelinePane inherits VerticalLayout {
 
                     HorizontalLayout {
                         spacing: Tokens.space-1;
-                        compact-kind := ComboBox {
+                        compact-kind := SelectField {
+                            compact: true;
                             min-width: 104px;
                             preferred-width: 124px;
                             max-width: 136px;
                             model: TimelineUi.can-go-to-time
                                 ? ["Coded index", "Output index", "Time"]
                                 : ["Coded index", "Output index"];
-                            accessible-label: "Go to timeline target";
+                            label: "Go to timeline target";
                         }
                         compact-target := TextField {
                             compact: true;

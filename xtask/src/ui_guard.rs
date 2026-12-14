@@ -21,9 +21,9 @@
 //!    `controls.slint` and `Scrubber` in `stage.slint` keep explicit root
 //!    roles/labels/states/live-regions/non-color indicators, and every
 //!    `IconButton` instantiation supplies a non-empty `label:`.
-//! 5. `raw-std-widget-import`: `Button`, `LineEdit`, and `CheckBox` from
-//!    `"std-widgets.slint"` are blocked in all new/migrated files and locked to
-//!    the shrinking pre-migration repair ledger (`#376`–`#379`).
+//! 5. `raw-std-widget-import`: `Button`, `LineEdit`, `CheckBox`, `ComboBox`,
+//!    `SpinBox`, and `TextEdit` from `"std-widgets.slint"` are blocked in all
+//!    app views (replaced by Splot-tokenized primitives in `controls.slint`).
 
 #![forbid(unsafe_code)]
 
@@ -67,7 +67,9 @@ const DATA_OVERLAY_FILES: &[&str] = &[
     "crates/studio-app/ui/compare-pictures.slint",
 ];
 
-const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
+const RAW_STD_WIDGETS: &[&str] = &[
+    "Button", "LineEdit", "CheckBox", "ComboBox", "SpinBox", "TextEdit",
+];
 
 /// Pre-migration `std-widgets.slint` control imports with linked repair issues
 /// (`#376`–`#379`). All studio `.slint` files have completed migration; no new
@@ -119,6 +121,34 @@ const ROOT_SEMANTIC_SPECS: &[(&str, &[&str])] = &[
         ],
     ),
     ("StatusBadge", &[]),
+    (
+        "SelectField",
+        &[
+            "accessible-enabled",
+            "accessible-value",
+            "accessible-expandable",
+            "accessible-expanded",
+        ],
+    ),
+    (
+        "NumberStepper",
+        &[
+            "accessible-enabled",
+            "accessible-value",
+            "accessible-value-minimum",
+            "accessible-value-maximum",
+            "accessible-value-step",
+        ],
+    ),
+    (
+        "MultilineTextField",
+        &[
+            "accessible-enabled",
+            "accessible-read-only",
+            "accessible-value",
+        ],
+    ),
+    ("SegmentedStepper", &[]),
 ];
 
 /// Polls a synchronous `i-slint-compiler` future to completion using the
