@@ -295,6 +295,7 @@ mod tests {
 
         static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
         let runs = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::sync_channel::<()>(1);
         let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
 
@@ -305,11 +306,13 @@ mod tests {
             Duration::from_millis(20),
             move || {
                 runs_clone.fetch_add(1, Ordering::SeqCst);
+                let _ = started_tx.send(());
                 let _ = release_rx.recv();
                 let _ = done_tx.send(());
                 true
             }
         ));
+        assert!(started_rx.recv_timeout(Duration::from_secs(2)).is_ok());
         assert_eq!(runs.load(Ordering::SeqCst), 1);
         assert!(IN_FLIGHT.load(Ordering::Acquire));
 
@@ -337,7 +340,7 @@ mod tests {
         assert!(!IN_FLIGHT.load(Ordering::Acquire));
         assert!(run_bounded_probe(
             &IN_FLIGHT,
-            Duration::from_millis(200),
+            Duration::from_secs(2),
             || true
         ));
         assert!(!IN_FLIGHT.load(Ordering::Acquire));
