@@ -5,6 +5,8 @@
 //! observations in the engine tests, before the worker divides the region.
 
 use super::*;
+
+mod navigation;
 use slint::private_unstable_api::re_exports::AccessibleRole;
 use studio_app::StageInspector;
 use studio_app::engine::Delivery;
@@ -190,6 +192,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     filtering(platform, &mut viewer, &scratch);
     residual(platform, &mut viewer, &scratch);
     intra_prediction(platform, &mut viewer, &scratch);
+    navigation::inspect(platform, &mut viewer, &scratch);
 }
 
 fn intra_prediction(
@@ -659,7 +662,13 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     activate_button(platform, viewer.window, "Back to Samples");
     viewer.settle();
     assert!(ui.get_explanation().is_empty() && ui.get_visual_a());
-    for change in 0..4 {
+    interrupted_prediction(viewer);
+}
+
+fn interrupted_prediction(viewer: &mut Viewer<'_>) {
+    use slint::Model;
+    let ui = viewer.window.global::<StageInspector>();
+    for change in 0..6 {
         ui.invoke_sample("0".into(), "64".into());
         viewer.settle();
         ui.invoke_explain();
@@ -677,6 +686,12 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
                 };
                 if change == 2 {
                     evidence.stages[0].samples[0] += 1;
+                } else if change == 4 {
+                    evidence.operation = None;
+                } else if change == 5 {
+                    evidence.operation = None;
+                    evidence.coverage = studio_domain::blocks::BlockCoverage::Truncated;
+                    evidence.stages.clear();
                 } else {
                     evidence
                         .frame
@@ -699,14 +714,25 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
             assert!(ui.get_explanation().is_empty());
         } else {
             assert!(
-                ui.get_explanation().contains(if change == 1 {
-                    "stopped"
-                } else {
-                    "unavailable"
+                ui.get_explanation().contains(match change {
+                    1 => "stopped",
+                    4 => "invalid decoder evidence",
+                    5 => "capture budget",
+                    _ => "unavailable",
                 }),
                 "{}",
                 ui.get_explanation()
             );
+            let report = viewer
+                .session
+                .offline_report()
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(
+                report
+                    .text()
+                    .contains("Incomplete capture. No operation link.")
+            );
+            assert_eq!(ui.get_links().row_count(), 0);
             ui.invoke_explain();
             viewer.settle();
         }

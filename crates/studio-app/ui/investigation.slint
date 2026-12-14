@@ -75,6 +75,7 @@ export global Investigation {
     in property <bool> can-relink-report;
     in property <bool> has-report-finding;
     in property <bool> has-report-element;
+    in property <bool> report-operation;
     in property <bool> has-report-sample;
     callback preview-report(bool);
     callback export-offline(bool);
@@ -203,8 +204,8 @@ component OfflineEvidence inherits VerticalLayout {
         }
         if Investigation.has-report-element: ActionButton {
             compact: true;
-            text: "Element";
-            description: "Select the reported element in Analyze";
+            text: Investigation.report-operation ? "Operation" : "Element";
+            description: Investigation.report-operation ? "Capture the operation again in Analyze" : "Select the reported element in Analyze";
             enabled: !Investigation.busy;
             clicked => { Investigation.report-element(); }
         }

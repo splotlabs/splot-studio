@@ -157,6 +157,12 @@ impl Session {
                 ))
             }
             Visit::Element => {
+                if let Some(op) = &locator.operation
+                    && op.compatible(self.codec_revision())
+                {
+                    let replay = op.replay();
+                    return Ok(self.show_in_analyze(at, now, |a| a.go_to_operation(replay)));
+                }
                 let offset = locator.offset.ok_or("No element was selected.")?;
                 Ok(self.show_place(at, offset, None, now))
             }

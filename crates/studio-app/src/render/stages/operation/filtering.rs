@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-use super::{StageInspector, StageValue, model};
+use super::{Details, StageValue};
 use studio_domain::blocks::{CcsoBranch, ResidualInput};
 
 fn addition(input: u16, delta: i32, depth: u8, result: i32) -> String {
@@ -38,7 +38,7 @@ pub(super) fn reconstruction(
 }
 
 pub(super) fn ccso(
-    view: &StageInspector<'_>,
+    view: &mut Details,
     input: u16,
     branch: CcsoBranch,
     depth: u8,
@@ -59,7 +59,7 @@ pub(super) fn ccso(
                     value: sample.value.to_string().into(),
                 })
                 .collect();
-            view.set_operands(model(rows));
+            view.operands = rows;
             let threshold = t.quant_step;
             let upper = if t.intervals == 3 {
                 format!("Above {threshold} → 2\n")
@@ -68,11 +68,18 @@ pub(super) fn ccso(
             };
             let lower = -threshold;
             let sum = addition(input, i32::from(t.offset), depth, result);
-            view.set_arithmetic(format!(
+            view.arithmetic = format!(
                 "Tap − center · {} classes\nBelow {lower} → 0\n{upper}Otherwise → 1\n{} → {first} · {} → {second}\nBand {} >> {} = {band}\nIndex ({first} × {} + {second}) × {} + {band} = {}\nScaled offset {:+}\n{sum}",
-                t.intervals, difference(a.value), difference(b.value), center.value, t.band_shift,
-                t.intervals, t.bands, t.index, t.offset
-            ).into());
+                t.intervals,
+                difference(a.value),
+                difference(b.value),
+                center.value,
+                t.band_shift,
+                t.intervals,
+                t.bands,
+                t.index,
+                t.offset
+            );
             let effect = if i32::from(input) == result {
                 "unchanged"
             } else {

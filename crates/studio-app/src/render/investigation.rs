@@ -201,14 +201,22 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
     }
     let opened = investigation.offline.as_deref();
     let target = session.report_document();
+    let can_replay = target.is_ok_and(|(_, l)| {
+        l.operation
+            .as_ref()
+            .is_some_and(|op| op.compatible(session.codec_revision()))
+    });
     let status = opened.map_or_else(String::new, |report| {
         let identity = report.source().map_or_else(String::new, |d| {
             format!("{} bytes · SHA-256 {}. ", d.bytes, d.sha256)
         });
-        let state = target.as_ref().map_or_else(
-            |why| *why,
-            |_| "An open stream matches. Studio checks the file again before each selection.",
-        );
+        let state = match target {
+            Err(why)=>why,
+            Ok((_,locator)) if locator.operation.is_some() && !can_replay => {
+                "The Studio build or protocol differs. Select Element to visit the verified byte without replay."
+            }
+            Ok(_)=>"An open stream matches. Studio checks the file again before each selection.",
+        };
         format!("{identity}{state}")
     });
     global.set_offline_status(status.into());
@@ -217,6 +225,7 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
         opened.is_some_and(|r| r.for_source(r.source(), session.codec_revision()).is_ok()),
     );
     global.set_has_report_finding(target.is_ok_and(|(_, l)| l.finding.is_some()));
+    global.set_report_operation(can_replay);
     global.set_has_report_element(target.is_ok_and(|(_, l)| l.offset.is_some()));
     global.set_has_report_sample(target.is_ok_and(|(_, l)| l.sample.is_some()));
 }
