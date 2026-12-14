@@ -1188,27 +1188,64 @@ fn root_preserves_motion_freeze(comp_root: &ElementRc) -> bool {
     })
 }
 
+fn expr_is_exact_root_prop(expr: &Expression, comp_root: &ElementRc, prop_name: &str) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => {
+            Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == prop_name
+        }
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_exact_root_prop(from, comp_root, prop_name)
+        }
+        Expression::CodeBlock(stmts) => stmts
+            .last()
+            .is_some_and(|e| expr_is_exact_root_prop(e, comp_root, prop_name)),
+        _ => false,
+    }
+}
+
+fn expr_unconditionally_syncs_motion_freeze(expr: &Expression, comp_root: &ElementRc) -> bool {
+    expr_satisfies_on_all_paths(expr, &|sub| {
+        matches!(
+            sub,
+            Expression::SelfAssignment {
+                lhs, rhs, op: '=', ..
+            } if expr_is_global_motion_freeze(lhs)
+                && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion")
+        )
+    })
+}
+
 fn root_syncs_freeze_motion_to_global(comp_root: &ElementRc) -> bool {
-    let borrow = comp_root.borrow();
-    borrow
-        .change_callbacks
-        .get("freeze-motion")
-        .is_some_and(|cb_cell| {
-            cb_cell.borrow().iter().any(|expr| {
-                let mut syncs = false;
-                expr.visit_recursive(&mut |sub| {
-                    if let Expression::SelfAssignment {
-                        lhs, rhs, op: '=', ..
-                    } = sub
-                        && expr_is_global_motion_freeze(lhs)
-                        && expr_displays_root_prop(rhs, comp_root, "freeze-motion")
-                    {
-                        syncs = true;
-                    }
+    let (has_changed_sync, has_binding_init_sync, enclosing_comp) = {
+        let borrow = comp_root.borrow();
+        let has_changed_sync =
+            borrow
+                .change_callbacks
+                .get("freeze-motion")
+                .is_some_and(|cb_cell| {
+                    cb_cell
+                        .borrow()
+                        .iter()
+                        .any(|expr| expr_unconditionally_syncs_motion_freeze(expr, comp_root))
                 });
-                syncs
-            })
-        })
+        let has_binding_init_sync = borrow.binding("init").is_some_and(|b| {
+            is_source_binding(&b)
+                && expr_unconditionally_syncs_motion_freeze(&b.expression, comp_root)
+        });
+        (
+            has_changed_sync,
+            has_binding_init_sync,
+            borrow.enclosing_component.upgrade(),
+        )
+    };
+    let has_init_sync = has_binding_init_sync
+        || enclosing_comp.is_some_and(|comp| {
+            comp.init_code
+                .borrow()
+                .iter()
+                .any(|expr| expr_unconditionally_syncs_motion_freeze(expr, comp_root))
+        });
+    has_changed_sync && has_init_sync
 }
 
 fn is_motion_freeze_prop(
@@ -1591,7 +1628,11 @@ fn check_freeze_motion_binding(
 ) {
     let borrow = elem.borrow();
     if Rc::ptr_eq(elem, comp_root) {
-        if borrow.property_declarations.contains_key("freeze-motion")
+        let declares_freeze = borrow.property_declarations.contains_key("freeze-motion");
+        let overrides_freeze = borrow
+            .binding("freeze-motion")
+            .is_some_and(|b| is_source_binding(&b));
+        if (declares_freeze || overrides_freeze)
             && !root_preserves_motion_freeze(comp_root)
             && !root_syncs_freeze_motion_to_global(comp_root)
         {
@@ -2259,44 +2300,144 @@ fn find_drawer_sheet_header(root_el: &ElementRc) -> Option<ElementRc> {
         .cloned()
 }
 
-fn expr_invokes_root_callback(expr: &Expression, comp_root: &ElementRc, callback: &str) -> bool {
-    match expr {
-        Expression::FunctionCall {
-            function: Callable::Callback(nr),
-            arguments,
-            ..
-        } => {
-            (Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == callback)
-                || arguments
-                    .iter()
-                    .any(|arg| expr_invokes_root_callback(arg, comp_root, callback))
+#[derive(Clone, Copy)]
+struct PathSatisfaction {
+    fallthrough_satisfied: bool,
+    returns_satisfied: bool,
+    definitely_returns: bool,
+}
+
+fn eval_codeblock_paths(
+    stmts: &[Expression],
+    predicate: &dyn Fn(&Expression) -> bool,
+) -> PathSatisfaction {
+    let mut satisfied_so_far = false;
+    let mut returns_ok = true;
+    for stmt in stmts {
+        if satisfied_so_far {
+            return PathSatisfaction {
+                fallthrough_satisfied: true,
+                returns_satisfied: returns_ok,
+                definitely_returns: false,
+            };
         }
+        let s = eval_expr_paths(stmt, predicate);
+        returns_ok &= s.returns_satisfied;
+        if !returns_ok {
+            return PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: false,
+                definitely_returns: s.definitely_returns,
+            };
+        }
+        if s.definitely_returns {
+            return PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: returns_ok,
+                definitely_returns: true,
+            };
+        }
+        if s.fallthrough_satisfied {
+            satisfied_so_far = true;
+        }
+    }
+    PathSatisfaction {
+        fallthrough_satisfied: satisfied_so_far,
+        returns_satisfied: returns_ok,
+        definitely_returns: false,
+    }
+}
+
+fn eval_expr_paths(expr: &Expression, predicate: &dyn Fn(&Expression) -> bool) -> PathSatisfaction {
+    if predicate(expr) {
+        return PathSatisfaction {
+            fallthrough_satisfied: true,
+            returns_satisfied: true,
+            definitely_returns: false,
+        };
+    }
+    match expr {
+        Expression::FunctionCall { arguments, .. } => {
+            for arg in arguments {
+                let a = eval_expr_paths(arg, predicate);
+                if a.definitely_returns || a.fallthrough_satisfied || !a.returns_satisfied {
+                    return a;
+                }
+            }
+            PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: true,
+                definitely_returns: false,
+            }
+        }
+        Expression::ReturnStatement(Some(sub)) => {
+            let s = eval_expr_paths(sub, predicate);
+            PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: s.returns_satisfied
+                    && (s.definitely_returns || s.fallthrough_satisfied),
+                definitely_returns: true,
+            }
+        }
+        Expression::ReturnStatement(None) => PathSatisfaction {
+            fallthrough_satisfied: false,
+            returns_satisfied: false,
+            definitely_returns: true,
+        },
+        Expression::Cast { from, .. } => eval_expr_paths(from, predicate),
         Expression::Condition {
             condition,
             true_expr,
             false_expr,
             ..
         } => {
-            expr_invokes_root_callback(condition, comp_root, callback)
-                || match eval_const_bool(condition) {
-                    Some(true) => expr_invokes_root_callback(true_expr, comp_root, callback),
-                    Some(false) => expr_invokes_root_callback(false_expr, comp_root, callback),
-                    None => {
-                        expr_invokes_root_callback(true_expr, comp_root, callback)
-                            || expr_invokes_root_callback(false_expr, comp_root, callback)
+            let c = eval_expr_paths(condition, predicate);
+            if c.definitely_returns || c.fallthrough_satisfied || !c.returns_satisfied {
+                return c;
+            }
+            match eval_const_bool(condition) {
+                Some(true) => eval_expr_paths(true_expr, predicate),
+                Some(false) => eval_expr_paths(false_expr, predicate),
+                None => {
+                    let t = eval_expr_paths(true_expr, predicate);
+                    let f = eval_expr_paths(false_expr, predicate);
+                    let definitely_returns = t.definitely_returns && f.definitely_returns;
+                    let returns_satisfied = t.returns_satisfied && f.returns_satisfied;
+                    let fallthrough_satisfied = !definitely_returns
+                        && (t.definitely_returns || t.fallthrough_satisfied)
+                        && (f.definitely_returns || f.fallthrough_satisfied);
+                    PathSatisfaction {
+                        fallthrough_satisfied,
+                        returns_satisfied,
+                        definitely_returns,
                     }
                 }
+            }
         }
-        _ => {
-            let mut found = false;
-            expr.visit(|sub| {
-                if !found && expr_invokes_root_callback(sub, comp_root, callback) {
-                    found = true;
-                }
-            });
-            found
-        }
+        Expression::CodeBlock(stmts) => eval_codeblock_paths(stmts, predicate),
+        _ => PathSatisfaction {
+            fallthrough_satisfied: false,
+            returns_satisfied: true,
+            definitely_returns: false,
+        },
     }
+}
+
+fn expr_satisfies_on_all_paths(expr: &Expression, predicate: &dyn Fn(&Expression) -> bool) -> bool {
+    let p = eval_expr_paths(expr, predicate);
+    p.returns_satisfied && (p.definitely_returns || p.fallthrough_satisfied)
+}
+
+fn expr_invokes_root_callback(expr: &Expression, comp_root: &ElementRc, callback: &str) -> bool {
+    expr_satisfies_on_all_paths(expr, &|sub| {
+        matches!(
+            sub,
+            Expression::FunctionCall {
+                function: Callable::Callback(nr),
+                ..
+            } if Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == callback
+        )
+    })
 }
 
 fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
@@ -2309,7 +2450,7 @@ fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<
     let line = line_of_location(None, &*comp.root_element.borrow());
     let Some(header) = find_drawer_sheet_header(&comp.root_element) else {
         violations.push(format!(
-            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` must render a header `HorizontalLayout` containing an unhidden `Text` displaying `root.title` and an unhidden dismiss `IconButton` (`icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`). Recommended fix: preserve the `DrawerSheet` header title and dismiss button semantics."
+            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` must render a header `HorizontalLayout` containing an unhidden `Text` displaying `root.title` and an unhidden enabled dismiss `IconButton` (`icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`). Recommended fix: preserve the `DrawerSheet` header title and dismiss button semantics."
         ));
         return;
     };
@@ -2325,6 +2466,9 @@ fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<
             has_title_text = true;
         }
         if element_inherits_component(el, "IconButton") {
+            let is_statically_disabled = b.binding("enabled").is_some_and(|bind| {
+                is_source_binding(&bind) && eval_const_bool(&bind.expression) == Some(false)
+            });
             let has_close_icon = b.binding("icon").is_some_and(|bind| {
                 is_source_binding(&bind) && expr_is_global_prop(&bind.expression, "Icons", "close")
             });
@@ -2338,14 +2482,19 @@ fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<
                 is_source_binding(&bind)
                     && expr_invokes_root_callback(&bind.expression, &comp.root_element, "dismissed")
             });
-            if has_close_icon && has_label && has_description && has_dismissed_click {
+            if !is_statically_disabled
+                && has_close_icon
+                && has_label
+                && has_description
+                && has_dismissed_click
+            {
                 has_dismiss_button = true;
             }
         }
     });
     if !has_title_text || !has_dismiss_button {
         violations.push(format!(
-            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` header must render an unhidden `Text` element displaying `root.title` and an unhidden dismiss `IconButton` with `icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`. Recommended fix: preserve header title text and dismiss button semantics in `DrawerSheet`."
+            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` header must render an unhidden `Text` element displaying `root.title` and an unhidden enabled dismiss `IconButton` with `icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`. Recommended fix: preserve header title text and dismiss button semantics in `DrawerSheet`."
         ));
     }
 }

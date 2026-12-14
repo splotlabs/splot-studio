@@ -1224,6 +1224,56 @@ fn motion_token_guards_reject_unlinked_freeze_motion_bindings() {
                 }
             "#,
         ),
+        (
+            "crates/studio-app/ui/bad-motion-sync-missing-init.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                import { Bar } from "controls.slint";
+                export component Bad inherits Window {
+                    in property <bool> freeze-motion: false;
+                    changed freeze-motion => { Motion.freeze = root.freeze-motion; }
+                    Bar { known: false; freeze-motion: root.freeze-motion; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-sync-conditional-changed.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                import { Bar } from "controls.slint";
+                export component Bad inherits Window {
+                    in property <bool> active: false;
+                    in property <bool> freeze-motion: false;
+                    changed freeze-motion => { if root.active { Motion.freeze = root.freeze-motion; } }
+                    init => { Motion.freeze = root.freeze-motion; }
+                    Bar { known: false; freeze-motion: root.freeze-motion; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-sync-early-return.slint",
+            r#"
+                import { Motion } from "tokens.slint";
+                import { Bar } from "controls.slint";
+                export component Bad inherits Window {
+                    in property <bool> active: false;
+                    in property <bool> freeze-motion: false;
+                    changed freeze-motion => { if !root.active { return; } Motion.freeze = root.freeze-motion; }
+                    init => { Motion.freeze = root.freeze-motion; }
+                    Bar { known: false; freeze-motion: root.freeze-motion; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-inherited-bar-override.slint",
+            r#"
+                import { Bar } from "controls.slint";
+                export component BadInheritedBar inherits Bar {
+                    known: false;
+                    freeze-motion: false;
+                }
+            "#,
+        ),
     ];
 
     for (file, src) in bad_cases {
@@ -1343,17 +1393,17 @@ fn drawer_sheet_requires_root_role_and_label() {
     );
 }
 
-#[test]
-fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
-    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
-        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-
-    let drawer_fixture = |title_block: &str, close_btn_block: &str, body_block: &str| {
-        replace_component_in_source(
-            &real_controls,
-            "DrawerSheet",
-            &format!(
-                r#"export component DrawerSheet inherits Rectangle {{
+fn drawer_sheet_fixture(
+    real_controls: &str,
+    title_block: &str,
+    close_btn_block: &str,
+    body_block: &str,
+) -> String {
+    replace_component_in_source(
+        real_controls,
+        "DrawerSheet",
+        &format!(
+            r#"export component DrawerSheet inherits Rectangle {{
     in property <string> title;
     in property <string> subtitle;
     in property <string> badge-text;
@@ -1373,16 +1423,20 @@ fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
         @children
     }}
 }}"#
-            ),
-        )
-    };
+        ),
+    )
+}
 
+#[test]
+fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
     let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
     let good_close = "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }";
 
     let good_violations = check_sources(&[(
         CONTROLS_FILE.to_owned(),
-        drawer_fixture(good_title, good_close, ""),
+        drawer_sheet_fixture(&real_controls, good_title, good_close, ""),
     )]);
     assert!(
         good_violations.is_empty(),
@@ -1390,27 +1444,35 @@ fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
     );
 
     let mutations = [
-        ("missing title text", drawer_fixture("", good_close, "")),
+        (
+            "missing title text",
+            drawer_sheet_fixture(&real_controls, "", good_close, ""),
+        ),
         (
             "title moved to body",
-            drawer_fixture("", good_close, good_title),
+            drawer_sheet_fixture(&real_controls, "", good_close, good_title),
         ),
         (
             "hidden title text",
-            drawer_fixture(
+            drawer_sheet_fixture(
+                &real_controls,
                 "Text { visible: false; text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; }",
                 good_close,
                 "",
             ),
         ),
-        ("missing close button", drawer_fixture(good_title, "", "")),
+        (
+            "missing close button",
+            drawer_sheet_fixture(&real_controls, good_title, "", ""),
+        ),
         (
             "close moved to body",
-            drawer_fixture(good_title, "", good_close),
+            drawer_sheet_fixture(&real_controls, good_title, "", good_close),
         ),
         (
             "wrong close icon",
-            drawer_fixture(
+            drawer_sheet_fixture(
+                &real_controls,
                 good_title,
                 "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.chevron-left; clicked => { root.dismissed(); } }",
                 "",
@@ -1418,25 +1480,65 @@ fn drawer_sheet_requires_header_title_and_dismiss_semantics() {
         ),
         (
             "missing close description",
-            drawer_fixture(
+            drawer_sheet_fixture(
+                &real_controls,
                 good_title,
                 "close-btn := IconButton { label: root.close-label; icon: Icons.close; clicked => { root.dismissed(); } }",
                 "",
             ),
         ),
         (
+            "hidden close button",
+            drawer_sheet_fixture(
+                &real_controls,
+                good_title,
+                "close-btn := IconButton { visible: false; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+                "",
+            ),
+        ),
+    ];
+
+    for (desc, mutated) in mutations {
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), mutated)])
+                .iter()
+                .any(|v| v.contains("`DrawerSheet` header must render an unhidden `Text`")),
+            "DrawerSheet mutation ({desc}) must fail"
+        );
+    }
+}
+
+#[test]
+fn drawer_sheet_requires_enabled_unconditional_dismiss_click() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+    let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
+
+    let mutations = [
+        (
             "missing close clicked dismissed",
-            drawer_fixture(
+            drawer_sheet_fixture(
+                &real_controls,
                 good_title,
                 "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; }",
                 "",
             ),
         ),
         (
-            "hidden close button",
-            drawer_fixture(
+            "conditional close clicked dismissed",
+            drawer_sheet_fixture(
+                &real_controls,
                 good_title,
-                "close-btn := IconButton { visible: false; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
+                "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { if root.focus-close-on-init { root.dismissed(); } } }",
+                "",
+            ),
+        ),
+        (
+            "disabled close button",
+            drawer_sheet_fixture(
+                &real_controls,
+                good_title,
+                "close-btn := IconButton { enabled: false; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }",
                 "",
             ),
         ),
