@@ -66,7 +66,10 @@ impl Document {
     ) {
         if !evidence.matches(query) {
             self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
-        } else if matches!(query.kind, BlockEvidenceKind::Stages(_)) {
+        } else if matches!(
+            query.kind,
+            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_)
+        ) {
             self.stages.accept(id, evidence);
         } else {
             self.blocks.accept(id, evidence);
@@ -80,7 +83,10 @@ impl Document {
         code: Option<AnalysisFailure>,
         message: &str,
     ) {
-        if matches!(query.kind, BlockEvidenceKind::Stages(_)) {
+        if matches!(
+            query.kind,
+            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_)
+        ) {
             self.stages.fail(id, code, message);
         } else {
             self.blocks.fail(id, code, message);

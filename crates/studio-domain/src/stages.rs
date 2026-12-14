@@ -225,6 +225,7 @@ mod tests {
             Event::AnalysisBlocksReady {
                 document: 2,
                 evidence: Box::new(BlockEvidence {
+                    prediction: None,
                     entropy: None,
                     coefficients: None,
                     query,

@@ -3,6 +3,8 @@
 
 //! Presents exact stage values and an independently scaled display image.
 
+mod prediction;
+
 use std::fmt::Write;
 
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer, SharedString};
@@ -18,6 +20,10 @@ use crate::ui::{AppWindow, StageInspector, StageValue};
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<StageInspector>();
     let submit = move |input| send(Input::Stage(input));
+    view.on_explain({
+        let submit = submit.clone();
+        move || submit(StageInput::Explain)
+    });
     view.on_capture({
         let submit = submit.clone();
         move |plane, x, y, grain| submit(StageInput::Capture(plane, x.into(), y.into(), grain))
@@ -107,9 +113,14 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         return;
     };
     render_evidence(&view, stages, evidence);
+    prediction::render(&view, doc);
 }
 
 fn clear_evidence(view: &StageInspector<'_>) {
+    view.set_can_explain(false);
+    view.set_explanation("".into());
+    view.set_operands(model(Vec::new()));
+    view.set_provenance("".into());
     view.set_browsing(false);
     view.set_can_export_a(false);
     view.set_can_export_b(false);

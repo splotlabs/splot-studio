@@ -208,14 +208,19 @@ fn invalid_region_identity_and_budget_cannot_start_publication() -> TestResult {
     fs::write(&path, MULTI_TILE)?;
     let capture = probe(&mut Inspect::spawn()?, &path, 60, SamplePlane::Y)?;
     let mut wrong = vec![capture.clone(); 3];
-    wrong[0].codec_revision.push('0');
+    wrong[0].codec_revision = "f0481eb702e8ad7ceb354927b671687b8f5d3c46".into();
     wrong[1].frame.sequence_offset += 1;
     wrong[2].extent.width += 1;
     for selection in wrong {
         let outcome = run(request(&path, &selection, &out)?, || {
             Err("Published a mismatched stage".into())
         })?;
-        assert!(matches!(outcome, ExportOutcome::Failed { .. }));
+        let ExportOutcome::Failed { failure } = outcome else {
+            return Err("The invalid capture did not fail.".into());
+        };
+        if selection.codec_revision != capture.codec_revision {
+            assert!(failure.message.contains("start a new export"));
+        }
     }
     let mut too_large = capture.clone();
     too_large.region = super::rect(0, 0, 8192, 8193);

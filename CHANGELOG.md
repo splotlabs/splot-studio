@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(analyze)* explain a native prediction sample with Splot 0.6 ([#441](https://github.com/splotlabs/splot-studio/pull/441))
 - *(ui)* add restrained eased motion respecting Motion.freeze and determinism tests ([#445](https://github.com/splotlabs/splot-studio/pull/445))
 - *(ui)* de-clutter Analyze and Compare pro toolbars with joined controls and tabular numerals ([#443](https://github.com/splotlabs/splot-studio/pull/443))
 - *(ui)* redesign Encode first-run hero, anchored drawers, and desktop shortcuts ([#442](https://github.com/splotlabs/splot-studio/pull/442))

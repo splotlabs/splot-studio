@@ -16,6 +16,62 @@ use studio_domain::blocks::{
 
 use super::{Refusal, unsupported, wire_rect};
 
+pub(super) fn operands(
+    native: splot_decode::block_evidence::PredictionEvidence,
+) -> Result<studio_domain::blocks::PredictionEvidence, Refusal> {
+    use splot_decode::block_evidence::PredictionOperation as Native;
+    use studio_domain::blocks::{PredictionEvidence, PredictionOperand, PredictionOperation};
+
+    let operation = match native.operation {
+        Native::DcLeft { shift } => PredictionOperation::DcLeft { shift },
+        Native::DcAbove { shift } => PredictionOperation::DcAbove { shift },
+        Native::Horizontal {
+            reference:
+                NativeReference::Frame {
+                    list_index,
+                    slot,
+                    scaled: Some(false),
+                    ..
+                },
+            vector: mv,
+            interpolation,
+            filter,
+        } => PredictionOperation::Horizontal {
+            list_index,
+            slot,
+            vector: vector(mv),
+            interpolation: format!("{interpolation:?}"),
+            origin: filter.origin,
+            phase: filter.phase,
+            weights: filter.weights.to_vec(),
+            shifts: filter.shifts,
+        },
+        _ => {
+            return Err(unsupported(
+                "Studio cannot display this prediction operation.",
+            ));
+        }
+    };
+    let coordinate =
+        |n| u32::try_from(n).map_err(|_| unsupported("The reference coordinate is too large."));
+    let operands = native
+        .operands
+        .into_iter()
+        .map(|o| {
+            Ok(PredictionOperand {
+                x: coordinate(o.x)?,
+                y: coordinate(o.y)?,
+                value: o.value,
+            })
+        })
+        .collect::<Result<_, Refusal>>()?;
+    Ok(PredictionEvidence {
+        block: super::stages::wire(native.block)?,
+        operation,
+        operands,
+    })
+}
+
 pub(super) fn prediction(native: NativePrediction) -> Option<BlockPrediction> {
     Some(match native {
         NativePrediction::Intra(intra) => BlockPrediction::Intra {
@@ -237,4 +293,45 @@ fn blend(blend: BlockCompoundBlend) -> Option<BlockBlend> {
         BlockCompoundBlend::Wedge { index, sign, .. } => BlockBlend::Wedge { index, sign },
         _ => return None,
     })
+}
+
+#[test]
+fn exhausted_prediction_budget_discards_the_stage_and_operands() -> Result<(), Refusal> {
+    use studio_domain::blocks::{BlockCoverage, BlockEvidenceKind, BlockQuery};
+    use studio_domain::layers::LayerDecodeSelection;
+    use studio_domain::preview::{SamplePlane, SampleRect};
+    use studio_domain::stages::StageScope;
+
+    let bytes = include_bytes!("../../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+    let mut query = BlockQuery {
+        coded_offset: 101,
+        selection: LayerDecodeSelection::Default,
+        kind: BlockEvidenceKind::Prediction(StageScope {
+            plane: SamplePlane::Y,
+            region: SampleRect {
+                x: 1,
+                y: 1,
+                width: 1,
+                height: 1,
+            },
+            include_grain: false,
+        }),
+        region: None,
+        detail: None,
+        max_events: 1,
+        max_bytes: 2049,
+    };
+    assert!(!query.is_valid());
+    query.max_bytes = 100;
+    assert!(query.is_valid());
+    let evidence = super::replay(
+        &bytes[..],
+        bytes.len() as u64,
+        false,
+        query,
+        super::Cancellation::for_export(std::sync::Arc::default()),
+    )?;
+    assert_eq!(evidence.coverage, BlockCoverage::Truncated);
+    assert!(evidence.prediction.is_none() && evidence.stages.is_empty());
+    Ok(())
 }

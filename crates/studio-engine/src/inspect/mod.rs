@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use studio_domain::analysis::{
     AnalysisFailure, ExpectedFile, LocateTarget, RowFilter, ScanOutcome, SourceDigest,
 };
-use studio_domain::blocks::{BlockEvidence, BlockQuery};
+use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::compare::DescribeInput;
 use studio_domain::identity::IdentityKind;
 use studio_domain::job::{SourceFingerprint, WirePath};
@@ -266,7 +266,15 @@ impl EvidenceRequest {
                 let (file, query) = doc.prepare_layers(id, element, selection)?;
                 EvidenceTask::Layers(file, query)
             }
-            Self::Blocks(query) => EvidenceTask::blocks(doc, query, None)?,
+            Self::Blocks(query) => {
+                if matches!(query.kind, BlockEvidenceKind::Prediction(_)) {
+                    return Err(Refusal::new(
+                        AnalysisFailure::InvalidRequest,
+                        "Request prediction operands with a stage tile for the current source and codec.",
+                    ));
+                }
+                EvidenceTask::blocks(doc, query, None)?
+            }
             Self::StageTile(tile) => {
                 let capture = &tile.capture;
                 if capture.codec_revision != env!("SPLOT_CODEC_REVISION")

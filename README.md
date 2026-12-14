@@ -60,6 +60,18 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 
+### Explain a prediction
+
+1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
+2. Select **Prediction** in A or B. Click the image or enter native X and Y coordinates and select **Read**.
+3. Select **Explain Prediction**. Use **Back to Samples** to return to the same location.
+
+The inspector shows the recorded prediction before residual addition. A single-edge DC prediction uses the left or upper edge with equal weights. Horizontal subpixel motion uses one unscaled reference. The list index and slot identify the reference at the selected coded frame. Motion uses eighths of a luma sample. Tap positions use the selected plane. Repeated coordinates show edge extension.
+
+Each operation ID gives the coded byte, plane, column, row and branch within the selected source, codec and operating point. The reference can include padding outside the visible picture. To scroll through the reads, press Tab to focus the details. Use Page Up, Page Down, Home or End.
+
+The formulas give the AV2 integer precision and rounding. Splot supplies the result. Studio verifies it against the selected stage sample. Other prediction families and missing operands have no derivation. **Stop** cancels the observation.
+
 ### Export native stage samples
 
 1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.
@@ -73,6 +85,8 @@ The export includes the entire selected region of one plane. Zoom, gain, pan and
 The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v1`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. No source path is included.
 
 Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
+
+Finish stage exports before you update Studio. Each queued stage job requires its original codec revision. If the codec changes, capture the stage again in **Analyze** and start a new export. Retrying the saved job keeps its original revision.
 
 Each stage job requires queue journal version 26. Earlier versions of Studio leave the entire newer journal untouched. Before you switch back, finish or cancel all stage jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
