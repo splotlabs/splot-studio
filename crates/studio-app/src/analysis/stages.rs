@@ -289,12 +289,12 @@ impl Analysis {
                 let stages = &mut self.documents[at].stages;
                 let previous = stages.sample;
                 stages.navigate(input);
-                if stages.sample != previous
+                let changed = stages.sample != previous
                     || !stages
                         .selected()
-                        .contains(&studio_domain::stages::DecodeStage::Prediction)
-                {
-                    stages.explanation = None;
+                        .contains(&studio_domain::stages::DecodeStage::Prediction);
+                if changed && stages.explanation.take() == Some(Explanation::Loading) {
+                    self.retire_stage_request(at, out);
                 }
                 self.next_stage_tile(at, out);
             }
@@ -396,11 +396,17 @@ impl Analysis {
         }
     }
 
-    pub(super) fn cancel_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
+    fn retire_stage_request(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.stop_stages(at, out);
-        if let Some(id) = self.documents[at].stages.pending {
+        let stages = &mut self.documents[at].stages;
+        stages.stopping = false;
+        if let Some(id) = stages.pending.take() {
             self.stop_request(id);
         }
+    }
+
+    pub(super) fn cancel_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
+        self.retire_stage_request(at, out);
         self.documents[at].stages = Stages::default();
     }
 }

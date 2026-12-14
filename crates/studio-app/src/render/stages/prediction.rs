@@ -39,6 +39,7 @@ fn details(
     evidence: &BlockEvidence,
     scope: &StageRegion,
 ) -> Option<String> {
+    let id = evidence.prediction_id()?;
     let prediction = evidence.prediction.as_ref()?;
     let stage = evidence.stages.first()?;
     let region = stage.region?;
@@ -108,7 +109,7 @@ fn details(
     let frame = scope.frame;
     let layers = frame.layers;
     view.set_provenance(format!(
-        "Round2(s, n) = (s + 2^(n−1)) >> n\nCoded byte {} · sequence byte {}\nLayers E/M/T {}/{}/{} · {:?}\nAV2 1.0.0 · Studio {} · protocol {}\nSplot {}\nSHA-256 of {} indexed bytes\n{}",
+        "Round2(s, n) = (s + 2^(n−1)) >> n\nOperation {id}\nCoded byte {} · sequence byte {}\nLayers E/M/T {}/{}/{} · {:?}\nAV2 1.0.0 · Studio {} · protocol {}\nSplot {}\nSHA-256 of {} indexed bytes\n{}",
         frame.coded_offset, frame.sequence_offset, layers.extended, layers.embedded, layers.temporal,
         scope.selection, env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION, scope.codec_revision, scope.digest.bytes, scope.digest.sha256
     ).into());

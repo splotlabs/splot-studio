@@ -286,17 +286,38 @@ export component StageControls inherits ScrollView {
             accessible-live-region: polite;
         }
 
-        if StageInspector.browsing && !root.editing: ActionButton {
-            compact: true;
-            text: root.explaining ? (StageInspector.busy ? "Stop" : "Back to Samples") : "Explain Prediction";
-            description: root.explaining
-                ? (StageInspector.busy ? "Stop reading prediction operands." : "Show the stage images again.")
-                : "Select Prediction in A or B and read a sample. Inspect the reference samples and rounding.";
-            enabled: root.explaining || StageInspector.can-explain;
-            busy: root.explaining && StageInspector.stopping;
-            clicked => {
-                if StageInspector.busy { StageInspector.stop(); }
-                else { StageInspector.explain(); }
+        if StageInspector.browsing && !root.editing: HorizontalLayout {
+            spacing: Tokens.space-2;
+            if !root.explaining: ActionButton {
+                compact: true;
+                text: StageInspector.busy ? "Stop" : "Change Region";
+                description: StageInspector.busy ? "Stop reading tiles." : "Choose the plane, grain policy or region.";
+                busy: StageInspector.stopping;
+                clicked => {
+                    if StageInspector.busy {
+                        StageInspector.stop();
+                    } else {
+                        root.editing = true;
+                    }
+                }
+            }
+            if root.explaining || StageInspector.can-explain: ActionButton {
+                compact: true;
+                text: root.explaining ? (StageInspector.busy ? "Stop" : "Back to Samples") : "Explain Prediction";
+                description: root.explaining
+                    ? (StageInspector.busy ? "Stop reading prediction operands." : "Show the stage images again.")
+                    : "Inspect the reference samples and rounding for the selected prediction.";
+                busy: root.explaining && StageInspector.stopping;
+                clicked => {
+                    if StageInspector.busy { StageInspector.stop(); }
+                    else { StageInspector.explain(); }
+                }
+            }
+            if !root.explaining && !StageInspector.can-explain: Caption {
+                horizontal-stretch: 1;
+                text: "Pan with W, A, S or D.";
+                wrap: word-wrap;
+                vertical-alignment: center;
             }
         }
         if root.explaining: details := KeyboardFocus {
@@ -325,28 +346,6 @@ export component StageControls inherits ScrollView {
                 y: max(-3px, Tokens.space-1 - root.content-y - details.y);
                 height: min(parent.height + 3px - self.y, root.visible-height - root.content-y - details.y - self.y - Tokens.space-1);
                 radius: Tokens.radius-small;
-            }
-        }
-        if StageInspector.browsing && !root.editing && !root.explaining: HorizontalLayout {
-            spacing: Tokens.space-2;
-            ActionButton {
-                compact: true;
-                text: StageInspector.busy ? "Stop" : "Change Region";
-                description: StageInspector.busy ? "Stop reading tiles." : "Choose the plane, grain policy or region.";
-                busy: StageInspector.stopping;
-                clicked => {
-                    if StageInspector.busy {
-                        StageInspector.stop();
-                    } else {
-                        root.editing = true;
-                    }
-                }
-            }
-            Caption {
-                horizontal-stretch: 1;
-                text: "Pan with W, A, S or D.";
-                wrap: word-wrap;
-                vertical-alignment: center;
             }
         }
         StageSetup {

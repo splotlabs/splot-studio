@@ -55,7 +55,7 @@ pub(super) fn write(
 ) -> Result<Verified, Stop> {
     if capture.codec_revision != env!("SPLOT_CODEC_REVISION") {
         return Err(unsupported(
-            "Capture the stage again with the current codec.",
+            "This job requires a different codec revision. In Analyze, capture the stage again and start a new export.",
         ));
     }
     let total = capture

@@ -229,6 +229,7 @@ fn intra_prediction(
             .contains("DC · left edge · 64 equal weights")
     );
     assert!(ui.get_explanation().contains("Round2(sum, 6)"));
+    assert!(ui.get_provenance().contains("prediction/60/Y/64/0/dc-left"));
     let rows = ui.get_operands();
     assert_eq!(rows.row_count(), 64);
     assert!(rows.iter().all(|row| row.value == "80"));
@@ -529,22 +530,34 @@ fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratc
     viewer.settle();
     assert!(!ui.get_browsing());
     assert!(ui.get_status().contains("Coded byte 60"));
-    fatal_reply(viewer, true);
+    fatal_reply(viewer, true, false);
     viewer.session.analysis_input(AnalysisInput::Close);
     viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
-    fatal_reply(viewer, false);
+    fatal_reply(viewer, false, false);
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
+    fatal_reply(viewer, false, true);
 }
 
-fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool) {
+fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool, explain: bool) {
     use studio_domain::analysis::AnalysisFailure;
 
     let ui = viewer.window.global::<StageInspector>();
     ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
+    if explain {
+        viewer.settle();
+        ui.invoke_sample("0".into(), "64".into());
+        viewer.settle();
+        ui.invoke_explain();
+    }
     let (route, pending) = if identity {
         viewer.hold(|event| matches!(event, Event::Hello { .. }))
     } else {
         viewer.hold_tile()
     };
+    if explain {
+        assert!(ui.get_explanation().contains("Reading prediction"));
+    }
     let Delivery::Event(mut reply) = pending else {
         unreachable!()
     };
@@ -570,6 +583,7 @@ fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool) {
     assert!(!viewer.session.analysis().waiting());
     assert!(!ui.get_busy() && !ui.get_browsing() && !ui.get_has_evidence());
     assert!(!ui.get_can_capture() && !ui.get_can_copy());
+    assert!(ui.get_explanation().is_empty() && !ui.get_can_explain());
 }
 
 fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
@@ -591,6 +605,10 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     assert!(text.contains("Round2(Q7 weighted sum, 3)"));
     assert!(text.contains("Round2(128 × H, 11)"));
     assert!(ui.get_provenance().contains("Coded byte 7835"));
+    assert!(
+        ui.get_provenance()
+            .contains("prediction/7835/U/0/64/horizontal")
+    );
     let rows = ui.get_operands();
     assert_eq!(rows.row_count(), 6);
     for (i, term) in [
@@ -641,6 +659,9 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
             }
         }
         viewer.flush();
+        if change == 0 {
+            assert!(!ui.get_busy() && ui.get_can_explain());
+        }
         viewer.session.deliver(route, delivery, Instant::now());
         viewer.settle();
         assert_eq!(ui.get_operands().row_count(), 0);

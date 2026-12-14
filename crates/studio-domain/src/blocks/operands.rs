@@ -73,6 +73,24 @@ pub struct PredictionEvidence {
 }
 
 impl BlockEvidence {
+    /// Stable operation ID within a source digest, codec revision and operating point.
+    /// The coded offset identifies one frame, including its layer, within that source.
+    #[must_use]
+    pub fn prediction_id(&self) -> Option<String> {
+        let super::BlockEvidenceKind::Prediction(scope) = self.query.kind else {
+            return None;
+        };
+        let branch = match self.prediction.as_ref()?.operation {
+            PredictionOperation::DcLeft { .. } => "dc-left",
+            PredictionOperation::DcAbove { .. } => "dc-above",
+            PredictionOperation::Horizontal { .. } => "horizontal",
+        };
+        Some(format!(
+            "prediction/{}/{:?}/{}/{}/{branch}",
+            self.frame?.coded_offset, scope.plane, scope.region.x, scope.region.y
+        ))
+    }
+
     pub(super) fn valid_prediction(&self, scope: StageScope) -> bool {
         if self.coverage != BlockCoverage::Complete {
             return self.prediction.is_none() && self.stages.is_empty();
@@ -90,7 +108,11 @@ impl BlockEvidence {
             && stage.length(scope) == Some(1)
             && (1..=64).contains(&p.operands.len())
             && 4 + p.operands.len() * 2 <= self.query.max_bytes as usize
-            && p.operands.iter().all(|o| o.value < 1 << stage.bit_depth)
+            && p.operands.iter().all(|o| {
+                u16::try_from(o.x).is_ok()
+                    && u16::try_from(o.y).is_ok()
+                    && o.value < 1 << stage.bit_depth
+            })
             && p.valid_geometry(scope.region, extent)
     }
 }
@@ -153,14 +175,20 @@ impl PredictionEvidence {
     }
 
     fn valid_taps(&self, point: SampleRect, extent: SampleRect, origin: [i32; 2]) -> bool {
-        // Stage length validation guarantees a nonempty extent with representable edges.
+        // Splot reports actual storage coordinates, including padding outside the
+        // visible crop. The last tap is the furthest read on this row. Validate
+        // the complete sequence against the smallest bounds consistent with both
+        // the observed reads and the visible extent. Never crop reference reads.
+        let Some(last) = self.operands.last() else {
+            return false;
+        };
+        let right = last.x.max(extent.x + extent.width - 1);
+        let bottom = last.y.max(extent.y + extent.height - 1);
         let x = i64::from(origin[0]) + i64::from(point.x - self.block.x);
         let y = i64::from(origin[1]) + i64::from(point.y - self.block.y);
-        let row = y.clamp(i64::from(extent.y), i64::from(extent.y + extent.height - 1));
+        let row = y.clamp(0, i64::from(bottom));
         self.operands.iter().zip(x..).all(|(o, col)| {
-            i64::from(o.y) == row
-                && i64::from(o.x)
-                    == col.clamp(i64::from(extent.x), i64::from(extent.x + extent.width - 1))
+            i64::from(o.y) == row && i64::from(o.x) == col.clamp(0, i64::from(right))
         }) && self
             .operands
             .windows(2)
@@ -170,4 +198,61 @@ impl PredictionEvidence {
 
 fn valid_edge(count: usize, shift: u8, size: u32) -> bool {
     (2..=6).contains(&shift) && count == 1 << shift && size == 1 << shift
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn padded_taps_can_extend_past_the_crop_on_both_axes() {
+        // Wire example with a 270 × 69 crop in 272 × 72 storage. A run
+        // ends at storage column 271 and repeats its value after clipping.
+        let extent = SampleRect {
+            x: 0,
+            y: 0,
+            width: 270,
+            height: 69,
+        };
+        let point = SampleRect {
+            x: 269,
+            y: 68,
+            width: 1,
+            height: 1,
+        };
+        let mut p = PredictionEvidence {
+            block: SampleRect {
+                x: 264,
+                y: 64,
+                width: 8,
+                height: 8,
+            },
+            operation: PredictionOperation::Horizontal {
+                list_index: 0,
+                slot: 1,
+                vector: BlockVector { col: 4, row: 40 },
+                interpolation: "EightTapSharp".into(),
+                origin: [261, 69],
+                phase: 8,
+                weights: vec![-4, 12, -24, 80, 80, -24, 12, -4],
+                shifts: [3, 11],
+            },
+            operands: [266, 267, 268, 269, 270, 271, 271, 271]
+                .map(|x| PredictionOperand {
+                    x,
+                    y: 71,
+                    value: 100,
+                })
+                .to_vec(),
+        };
+        assert!(p.valid_geometry(point, extent));
+        p.operands[6].value = 101;
+        assert!(!p.valid_geometry(point, extent));
+        p.operands[6].value = 100;
+        p.operands[4].x = 269;
+        assert!(!p.valid_geometry(point, extent));
+        p.operands[4].x = 270;
+        p.operands[0].y = 68;
+        assert!(!p.valid_geometry(point, extent));
+    }
 }
