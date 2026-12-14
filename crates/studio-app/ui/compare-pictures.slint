@@ -642,7 +642,7 @@ component SideToggleSegment inherits KeyboardFocus {
             : touch.pressed ? Tokens.control-pressed
             : touch.has-hover ? Tokens.control-hover
             : transparent;
-        animate background { duration: Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
 
         Text {
             text: root.text;
