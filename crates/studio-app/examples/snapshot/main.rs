@@ -1071,6 +1071,7 @@ fn parse_scenario_flags(
                 | "investigation-result"
                 | "experiment"
                 | "decisions"
+                | "file-drag"
                 | "compact"
                 | "narrow"
                 | "long"
@@ -1082,6 +1083,9 @@ fn parse_scenario_flags(
 }
 
 fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
+    if rest.iter().any(|a| a == "file-drag") {
+        window.set_file_drag_active(true);
+    }
     let jobs = rest.iter().any(|a| a == "jobs");
     if rest.iter().any(|a| a == "updates") {
         populate_updates(window, long);

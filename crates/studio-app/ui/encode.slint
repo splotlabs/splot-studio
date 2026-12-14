@@ -11,8 +11,8 @@ import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
-    ActionButton, Bar, Caption, FactRow, FormRow, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
-    PanelCard, PrimaryButton, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone, Tones, Wordmark
+    ActionButton, Bar, Caption, FactRow, FormRow, Icons, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
+    PanelCard, PrimaryButton, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone, Tones
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
@@ -464,6 +464,7 @@ component SourcePane inherits VerticalLayout {
     in property <bool> can-add;
     in property <bool> card-replaces;
     in property <bool> sheet-open;
+    in property <bool> file-drag-active: false;
     in property <length> stage-height;
     in property <int> list-visible-rows: 3;
 
@@ -497,9 +498,52 @@ component SourcePane inherits VerticalLayout {
         }
     }
 
-    if !root.has-source: PanelCard {
+    if root.has-source && root.file-drag-active && root.can-add: Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: Tokens.accent-subtle;
+        border-width: 2px;
+        border-color: Tokens.accent;
+
+        HorizontalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+            alignment: center;
+
+            Path {
+                width: 16px;
+                height: 16px;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: Icons.upload;
+                fill: transparent;
+                stroke: Tokens.accent;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                accessible-role: none;
+            }
+
+            Text {
+                text: "Release to add to Encode queue";
+                color: Tokens.accent;
+                font-size: Tokens.type-body * 1rem;
+                font-weight: Tokens.weight-semibold;
+                vertical-alignment: center;
+                accessible-live-region: polite;
+            }
+        }
+    }
+
+    if !root.has-source: Rectangle {
         min-height: 220px;
         vertical-stretch: 1;
+        border-radius: Tokens.radius-large;
+        background: root.file-drag-active ? Tokens.accent-subtle : Tokens.surface;
+        border-width: root.file-drag-active ? 2px : 1px;
+        border-color: root.file-drag-active ? Tokens.accent
+            : zone.has-hover && root.can-add ? Tokens.accent.transparentize(0.45)
+            : Tokens.border;
 
         zone := TouchArea {
             enabled: root.can-add;
@@ -516,19 +560,47 @@ component SourcePane inherits VerticalLayout {
 
             HorizontalLayout {
                 alignment: center;
-                Wordmark { size: Tokens.type-display * 1rem; }
+
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: Tokens.radius-large;
+                    background: root.file-drag-active ? Tokens.accent : Tokens.accent-subtle;
+                    border-width: 1px;
+                    border-color: root.file-drag-active ? Tokens.accent : Tokens.accent.transparentize(0.75);
+
+                    Path {
+                        width: 24px;
+                        height: 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        viewbox-width: 16;
+                        viewbox-height: 16;
+                        commands: Icons.upload;
+                        fill: transparent;
+                        stroke: root.file-drag-active ? Tokens.on-accent : Tokens.accent;
+                        stroke-width: 1.5px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        accessible-role: none;
+                    }
+                }
             }
 
             Text {
-                text: "Open a video to begin";
-                color: Tokens.text;
+                text: root.file-drag-active ? "Release to add to Encode queue" : "Drop a video here or open a file";
+                color: root.file-drag-active ? Tokens.accent : Tokens.text;
                 font-size: Tokens.type-title * 1rem;
                 font-weight: Tokens.weight-semibold;
                 horizontal-alignment: center;
+                wrap: word-wrap;
+                accessible-live-region: polite;
             }
 
             Caption {
-                text: root.empty-caption;
+                text: root.file-drag-active
+                    ? "Drop one or more video files to inspect and convert them to AV2."
+                    : root.empty-caption;
                 horizontal-alignment: center;
             }
 
@@ -536,7 +608,7 @@ component SourcePane inherits VerticalLayout {
                 padding-top: Tokens.space-1;
 
                 PrimaryButton {
-                    text: "Open…";
+                    text: "Open Video…";
                     enabled: root.can-add;
                     description: "Choose a video file (" + root.open-shortcut + ")";
                     clicked => {
@@ -786,6 +858,7 @@ component InspectorPane inherits VerticalLayout {
     in-out property <bool> advanced-expert-enabled;
     in property <int> advanced-focus-request;
     in property <string> advanced-focus-field;
+    in property <int> advanced-search-focus-seq: 0;
     in-out property <int> advanced-preset-candidate;
     in property <int> advanced-draft-reset;
 
@@ -1289,6 +1362,7 @@ component InspectorPane inherits VerticalLayout {
             editable: !root.locked && root.advanced-open;
             focus-request: root.advanced-focus-request;
             focus-field: root.advanced-focus-field;
+            search-focus-seq: root.advanced-search-focus-seq;
             draft-reset: root.advanced-draft-reset;
             query <=> root.advanced-query;
             modified-only <=> root.advanced-modified-only;
@@ -1577,9 +1651,11 @@ export component EncodeView inherits Rectangle {
     in-out property <bool> advanced-expert-enabled;
     in property <int> advanced-focus-request;
     in property <string> advanced-focus-field;
+    in property <int> advanced-search-focus-seq: 0;
     in-out property <int> advanced-preset-candidate;
     in property <int> advanced-draft-reset;
     in property <bool> compact-advanced;
+    in property <bool> file-drag-active: false;
 
     callback open-requested();
     callback change-requested();
@@ -1616,9 +1692,21 @@ export component EncodeView inherits Rectangle {
     callback advanced-import-preset();
 
     property <bool> has-source: root.view-mode != ViewMode.empty;
+    property <bool> empty-hero: !root.has-source && !root.advanced-open;
     property <bool> job-active: root.job-view == JobView.running || root.job-view == JobView.cancelling;
     property <bool> show-settings: !(root.view-mode == ViewMode.single && root.job-view == JobView.completed);
     property <bool> wide-layout: root.width >= 910px;
+    property <string> default-quality-text: root.rate-overridden
+        ? "Custom rate control"
+        : root.quality-index >= 0 && root.quality-index < root.quality-labels.length
+            ? root.quality-labels[root.quality-index]
+            : "CRF " + root.crf;
+    property <string> default-priority-text: root.priority-index >= 0 && root.priority-index < root.priority-labels.length
+        ? root.priority-labels[root.priority-index]
+        : "Preset " + root.preset;
+    property <string> default-output-text: root.output-index >= 0 && root.output-index < root.output-labels.length
+        ? root.output-labels[root.output-index]
+        : "AV2";
 
     out property <length> stage-width: root.has-source && Playback.state != StageState.none
         ? (root.wide-layout ? max(360px, (root.width - 3 * Tokens.space-4) * 0.52) : max(280px, root.width - 2 * Tokens.space-4))
@@ -1629,7 +1717,124 @@ export component EncodeView inherits Rectangle {
     accessible-role: main;
     accessible-label: root.workspace-title;
 
-    if root.wide-layout: HorizontalLayout {
+    // Balanced, purposeful first-run drop-target hero when no source is loaded
+    // and Advanced options are collapsed — eliminates the half-empty right card.
+    if root.empty-hero: hero-scroll := ScrollView {
+        width: root.width;
+        height: root.height;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, hero-wrap.preferred-height);
+
+        hero-wrap := VerticalLayout {
+            width: hero-scroll.visible-width;
+            min-height: hero-scroll.visible-height;
+            alignment: root.height < 640px ? start : center;
+            padding: root.width < 640px ? Tokens.space-3 : Tokens.space-6;
+
+            HorizontalLayout {
+                alignment: center;
+
+                VerticalLayout {
+                    width: min(600px, max(280px, hero-scroll.visible-width - 2 * (root.width < 640px ? Tokens.space-3 : Tokens.space-6)));
+                    spacing: Tokens.space-4;
+
+                    SourcePane {
+                        has-source: false;
+                        view-mode: root.view-mode;
+                        source-view: root.source-view;
+                        source-name: root.source-name;
+                        source-path: root.source-path;
+                        source-line: root.source-line;
+                        source-problem: root.source-problem;
+                        source-problem-tone: root.source-problem-tone;
+                        omission-summary: root.omission-summary;
+                        empty-caption: root.empty-caption;
+                        open-shortcut: root.open-shortcut;
+                        notices: root.notices;
+                        rows: root.rows;
+                        row-thumbs: root.row-thumbs;
+                        selected-row: root.selected-row;
+                        list-title: root.list-title;
+                        can-add: root.can-add;
+                        card-replaces: root.card-replaces;
+                        sheet-open: root.sheet-open;
+                        file-drag-active: root.file-drag-active;
+                        stage-height: root.stage-height;
+                        open-requested => { root.open-requested(); }
+                        change-requested => { root.change-requested(); }
+                        row-selected(i) => { root.row-selected(i); }
+                        row-action(i) => { root.row-action(i); }
+                        remove-requested(i) => { root.remove-requested(i); }
+                    }
+
+                    if !root.can-encode && root.encode-status != "" && (root.encode-status-tone == Tone.error || root.encode-status-tone == Tone.warning): InlineNotice {
+                        text: root.encode-status;
+                        tone: root.encode-status-tone;
+                    }
+
+                    // Compact default preset summary strip + direct jump to Advanced options.
+                    PanelCard {
+                        VerticalLayout {
+                            padding: Tokens.space-4;
+                            spacing: Tokens.space-2;
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-3;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: Tokens.space-1;
+
+                                    SectionTitle {
+                                        text: "DEFAULT ENCODE PRESET";
+                                    }
+
+                                    Text {
+                                        text: root.default-quality-text + " · " + root.default-priority-text + " · " + root.default-output-text + (root.advanced-custom ? " · Custom" : "");
+                                        color: Tokens.text;
+                                        font-size: Tokens.type-body * 1rem;
+                                        font-weight: Tokens.weight-semibold;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Caption {
+                                        text: root.settings-note != ""
+                                            ? root.settings-note
+                                            : "CRF " + root.crf + " · Preset " + root.preset + (root.priority-caption != "" ? " · " + root.priority-caption : "");
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+
+                                    ActionButton {
+                                        compact: true;
+                                        text: "Advanced…";
+                                        description: "Configure quality, container, and detailed encoder options before opening a video";
+                                        clicked => {
+                                            root.advanced-open = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+
+                        MicroText {
+                            text: "Engine: " + root.engine-identity + (root.media-tool-line != "" ? " · " + root.media-tool-line : "");
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !root.empty-hero && root.wide-layout: HorizontalLayout {
         padding: Tokens.space-4;
         spacing: Tokens.space-4;
 
@@ -1660,6 +1865,7 @@ export component EncodeView inherits Rectangle {
                 can-add: root.can-add;
                 card-replaces: root.card-replaces;
                 sheet-open: root.sheet-open;
+                file-drag-active: root.file-drag-active;
                 stage-height: root.stage-height;
                 list-visible-rows: 6;
                 open-requested => { root.open-requested(); }
@@ -1779,6 +1985,7 @@ export component EncodeView inherits Rectangle {
                     advanced-expert-enabled <=> root.advanced-expert-enabled;
                     advanced-focus-request: root.advanced-focus-request;
                     advanced-focus-field: root.advanced-focus-field;
+                    advanced-search-focus-seq: root.advanced-search-focus-seq;
                     advanced-preset-candidate <=> root.advanced-preset-candidate;
                     advanced-draft-reset: root.advanced-draft-reset;
                     clear-finished => { root.clear-finished(); }
@@ -1814,7 +2021,7 @@ export component EncodeView inherits Rectangle {
         }
     }
 
-    if !root.wide-layout: narrow-scroll := ScrollView {
+    if !root.empty-hero && !root.wide-layout: narrow-scroll := ScrollView {
         width: root.width;
         height: root.height;
         horizontal-scrollbar-policy: always-off;
@@ -1848,6 +2055,7 @@ export component EncodeView inherits Rectangle {
                 can-add: root.can-add;
                 card-replaces: root.card-replaces;
                 sheet-open: root.sheet-open;
+                file-drag-active: root.file-drag-active;
                 stage-height: root.stage-height;
                 list-visible-rows: 3;
                 open-requested => { root.open-requested(); }
@@ -1953,6 +2161,7 @@ export component EncodeView inherits Rectangle {
                 advanced-expert-enabled <=> root.advanced-expert-enabled;
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
+                advanced-search-focus-seq: root.advanced-search-focus-seq;
                 advanced-preset-candidate <=> root.advanced-preset-candidate;
                 advanced-draft-reset: root.advanced-draft-reset;
                 clear-finished => { root.clear-finished(); }

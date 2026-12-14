@@ -21,7 +21,9 @@ studio-domain.workspace = true
 # Winit backend (Wayland + X11 on Linux, native on Windows/macOS) with AccessKit
 # accessibility; FemtoVG/OpenGL as the GPU renderer and the software renderer as
 # the fallback (`SLINT_BACKEND=winit-software`). `raw-window-handle-06` lets the
-# Open dialog be parented to the main window. No Qt, Skia, tray, wgpu or extras.
+# Open dialog be parented to the main window. `unstable-winit-030` re-exports the
+# already-compiled `i-slint-backend-winit` so native OS file drag-and-drop events
+# (`HoveredFile`/`DroppedFile`) reach the controller. No Qt, Skia, tray, wgpu or extras.
 slint = { workspace = true, features = [
   "std",
   "compat-1-18",
@@ -30,6 +32,7 @@ slint = { workspace = true, features = [
   "renderer-software",
   "accessibility",
   "raw-window-handle-06",
+  "unstable-winit-030",
 ] }
 # XDG desktop portal (dlopened libdbus, zenity fallback) with Wayland parenting on
 # Linux; native panels on Windows/macOS. No GTK, no async runtime.

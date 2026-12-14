@@ -5,7 +5,7 @@
 // decoded exports running while the window is open.
 
 import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Bar, Caption, InlineNotice, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
+import { ActionButton, Bar, Caption, DrawerSheet, InlineNotice, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
@@ -97,15 +97,17 @@ export component JobList inherits VerticalLayout {
             }
 
             if job.can-show || job.can-cancel || job.can-remove || job.can-export || job.can-open-result || job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: VerticalLayout {
-                spacing: Tokens.space-1;
+                spacing: Tokens.space-2;
 
-                if job.can-show || job.can-cancel || job.can-remove: HorizontalLayout {
+                // Primary action row: clear single focal action + destructive Cancel where live.
+                if job.can-show || job.can-open-result || job.can-cancel || job.can-remove: HorizontalLayout {
                     alignment: start;
                     spacing: Tokens.space-2;
 
                     if job.can-show: ActionButton {
                         compact: true;
                         property <bool> export-file: job.kind == "Export Y4M" || job.kind == "Export raw" || job.kind == "Frame hashes";
+                        primary: job.kind == "Validate" || self.export-file;
                         text: job.kind == "Validate" ? "Open in Analyze" : self.export-file ? "Show in Folder" : "Show";
                         description: job.kind == "Validate" ? "Open validation for " + job.name + " in Analyze"
                             : self.export-file ? "Show the export of " + job.name + " in its folder"
@@ -116,8 +118,18 @@ export component JobList inherits VerticalLayout {
                         }
                     }
 
+                    if job.can-open-result: ActionButton {
+                        compact: true;
+                        primary: true;
+                        text: "Open in Analyze";
+                        description: "Inspect the converted file of " + job.name + " in Analyze";
+                        focused => { root.focused-key = job.key; root.focused-action = "result"; root.focused-ring = self.ring; }
+                        clicked => { root.action(i, JobAction.analyze); }
+                    }
+
                     if job.can-cancel: ActionButton {
                         compact: true;
+                        destructive: true;
                         text: "Cancel";
                         description: "Stop " + job.kind + " · " + job.name;
                         focused => { root.focused-key = job.key; root.focused-action = "cancel"; root.focused-ring = self.ring; }
@@ -135,77 +147,71 @@ export component JobList inherits VerticalLayout {
                     }
                 }
 
-                if job.can-export: HorizontalLayout {
-                    alignment: start;
-                    spacing: Tokens.space-3;
+                // Grouped secondary utility actions separated by a quiet hairline.
+                if job.can-open-result || job.can-clone-settings || job.can-reencode || job.can-encode-with-pass || job.can-export: VerticalLayout {
+                    spacing: Tokens.space-1;
 
-                    LinkButton {
-                        text: "Full report JSON…";
-                        quiet: true;
-                        description: "Save the full validation report for " + job.name + " as JSON";
-                        focused => { root.focused-key = job.key; root.focused-action = "export"; root.focused-ring = self.ring; }
-                        clicked => { root.export-report(i, true); }
+                    Rectangle {
+                        height: 1px;
+                        background: Tokens.border-subtle;
+                        accessible-role: none;
                     }
 
-                    LinkButton {
-                        text: "Full report text…";
-                        quiet: true;
-                        description: "Save the full validation report for " + job.name + " as text";
-                        focused => { root.focused-key = job.key; root.focused-action = "export"; root.focused-ring = self.ring; }
-                        clicked => { root.export-report(i, false); }
-                    }
-                }
+                    FlexboxLayout {
+                        alignment: start;
+                        spacing-horizontal: Tokens.space-3;
+                        spacing-vertical: Tokens.space-1;
 
-                if job.can-open-result: HorizontalLayout {
-                    alignment: start;
-                    spacing: Tokens.space-3;
+                        if job.can-open-result: LinkButton {
+                            text: "Compare with Source";
+                            quiet: true;
+                            description: "Pair the converted file of " + job.name + " with the source that its job read";
+                            focused => { root.focused-key = job.key; root.focused-action = "result"; root.focused-ring = self.ring; }
+                            clicked => { root.action(i, JobAction.compare); }
+                        }
 
-                    LinkButton {
-                        text: "Open in Analyze";
-                        quiet: true;
-                        description: "Inspect the converted file of " + job.name + " in Analyze";
-                        focused => { root.focused-key = job.key; root.focused-action = "result"; root.focused-ring = self.ring; }
-                        clicked => { root.action(i, JobAction.analyze); }
-                    }
+                        if job.can-clone-settings: LinkButton {
+                            text: "Clone settings";
+                            quiet: true;
+                            enabled: root.actions-enabled;
+                            description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
+                            focused => { root.focused-key = job.key; root.focused-action = "clone"; root.focused-ring = self.ring; }
+                            clicked => { root.action(i, JobAction.clone-settings); }
+                        }
 
-                    LinkButton {
-                        text: "Compare with Source";
-                        quiet: true;
-                        description: "Pair the converted file of " + job.name + " with the source that its job read";
-                        focused => { root.focused-key = job.key; root.focused-action = "result"; root.focused-ring = self.ring; }
-                        clicked => { root.action(i, JobAction.compare); }
-                    }
-                }
+                        if job.can-reencode: LinkButton {
+                            text: "Re-encode";
+                            quiet: true;
+                            enabled: root.actions-enabled;
+                            description: "Review a new encode with the settings recorded for " + job.name;
+                            focused => { root.focused-key = job.key; root.focused-action = "reencode"; root.focused-ring = self.ring; }
+                            clicked => { root.action(i, JobAction.reencode); }
+                        }
 
-                if job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: HorizontalLayout {
-                    alignment: start;
-                    spacing: Tokens.space-3;
+                        if job.can-encode-with-pass: LinkButton {
+                            text: "Encode with pass";
+                            quiet: true;
+                            enabled: root.actions-enabled;
+                            description: "Review an encode that uses the first pass for " + job.name;
+                            focused => { root.focused-key = job.key; root.focused-action = "pass"; root.focused-ring = self.ring; }
+                            clicked => { root.action(i, JobAction.final-pass); }
+                        }
 
-                    if job.can-clone-settings: LinkButton {
-                        text: "Clone settings";
-                        quiet: true;
-                        enabled: root.actions-enabled;
-                        description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
-                        focused => { root.focused-key = job.key; root.focused-action = "clone"; root.focused-ring = self.ring; }
-                        clicked => { root.action(i, JobAction.clone-settings); }
-                    }
+                        if job.can-export: LinkButton {
+                            text: "Full report JSON…";
+                            quiet: true;
+                            description: "Save the full validation report for " + job.name + " as JSON";
+                            focused => { root.focused-key = job.key; root.focused-action = "export"; root.focused-ring = self.ring; }
+                            clicked => { root.export-report(i, true); }
+                        }
 
-                    if job.can-reencode: LinkButton {
-                        text: "Re-encode";
-                        quiet: true;
-                        enabled: root.actions-enabled;
-                        description: "Review a new encode with the settings recorded for " + job.name;
-                        focused => { root.focused-key = job.key; root.focused-action = "reencode"; root.focused-ring = self.ring; }
-                        clicked => { root.action(i, JobAction.reencode); }
-                    }
-
-                    if job.can-encode-with-pass: LinkButton {
-                        text: "Encode with pass";
-                        quiet: true;
-                        enabled: root.actions-enabled;
-                        description: "Review an encode that uses the first pass for " + job.name;
-                        focused => { root.focused-key = job.key; root.focused-action = "pass"; root.focused-ring = self.ring; }
-                        clicked => { root.action(i, JobAction.final-pass); }
+                        if job.can-export: LinkButton {
+                            text: "Full report text…";
+                            quiet: true;
+                            description: "Save the full validation report for " + job.name + " as text";
+                            focused => { root.focused-key = job.key; root.focused-action = "export"; root.focused-ring = self.ring; }
+                            clicked => { root.export-report(i, false); }
+                        }
                     }
                 }
 
@@ -245,15 +251,7 @@ export component JobsPanel inherits Rectangle {
     callback stop-validation-batch();
     callback stop-export-batch();
 
-    background: Tokens.raised;
-    border-color: Tokens.border-strong;
-    border-width: 1px;
-    border-radius: Tokens.radius-large;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Tokens.shadow-overlay;
-    drop-shadow-offset-y: 8px;
-    accessible-role: groupbox;
-    accessible-label: "Jobs";
+    background: transparent;
 
     in-out property <string> focused-job-key;
     in-out property <string> focused-job-action;
@@ -263,11 +261,7 @@ export component JobsPanel inherits Rectangle {
         root.focused-job-key = "";
         root.focused-job-action = "";
         root.focused-job-ring = false;
-        if from-keyboard {
-            jobs-close.focus-visible();
-        } else {
-            jobs-close.focus();
-        }
+        drawer.focus-close(from-keyboard);
     }
     init => {
         root.focused-job-key = "";
@@ -279,6 +273,8 @@ export component JobsPanel inherits Rectangle {
     }
 
     panel-focus := FocusScope {
+        width: 100%;
+        height: 100%;
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
@@ -289,34 +285,21 @@ export component JobsPanel inherits Rectangle {
             reject
         }
 
-        VerticalLayout {
-            padding: Tokens.space-4;
-            spacing: Tokens.space-3;
-
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-
-                Text {
-                    horizontal-stretch: 1;
-                    text: "Jobs";
-                    color: Tokens.text;
-                    font-size: Tokens.type-title * 1rem;
-                    font-weight: Tokens.weight-semibold;
-                    vertical-alignment: center;
-                }
-
-                Caption {
-                    text: root.jobs.length == 0
-                        ? "Idle"
-                        : root.jobs.length == 1 ? "1 job" : root.jobs.length + " jobs";
-                    vertical-alignment: center;
-                }
-            }
-
-            Caption {
-                text: root.jobs.length == 0
-                    ? "Encodes, stream reads, validations and exports appear here."
-                    : "Jobs run while the window is open.";
+        drawer := DrawerSheet {
+            width: 100%;
+            height: 100%;
+            title: "Jobs";
+            badge-text: root.jobs.length == 0
+                ? "Idle"
+                : root.jobs.length == 1 ? "1 job" : root.jobs.length + " jobs";
+            subtitle: root.jobs.length == 0
+                ? "Encodes, stream reads, validations and exports appear here."
+                : "Jobs run while the window is open.";
+            focus-close-on-init: true;
+            dismissed => { root.close(); }
+            close-focused => {
+                root.focused-job-key = "";
+                root.focused-job-action = "";
             }
 
             if root.validation-job-notice != "": Caption {
@@ -461,24 +444,6 @@ export component JobsPanel inherits Rectangle {
                             root.remove(i);
                             root.focus-close-preserving-mode(root.focused-job-ring);
                         }
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                alignment: end;
-
-                jobs-close := ActionButton {
-                    text: "Close";
-                    init => {
-                        self.focus-visible();
-                    }
-                    focused => {
-                        root.focused-job-key = "";
-                        root.focused-job-action = "";
-                    }
-                    clicked => {
-                        root.close();
                     }
                 }
             }
