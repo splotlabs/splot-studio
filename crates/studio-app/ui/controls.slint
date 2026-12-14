@@ -2018,10 +2018,10 @@ export component NumberStepper inherits Rectangle {
     accessible-value-maximum: root.maximum;
     accessible-value-step: root.step;
     accessible-action-increment => {
-        root.set-clamped(root.value + root.step);
+        root.step-by(root.step);
     }
     accessible-action-decrement => {
-        root.set-clamped(root.value - root.step);
+        root.step-by(-root.step);
     }
     accessible-action-set-value(v) => {
         if root.enabled && v.is-float() {
