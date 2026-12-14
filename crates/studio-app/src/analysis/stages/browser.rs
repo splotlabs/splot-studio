@@ -324,7 +324,7 @@ impl Document {
             || self.layer_decode_selection() != scope.selection
             || self.summary()?.fingerprint.len != scope.digest.bytes
             || scope.codec_revision.is_empty()
-            || scope.tile_count()? > studio_domain::export::MAX_EXPORT_TILES
+            || scope.export_replay_limit().is_err()
             || !browser.visible().all(|index| {
                 browser
                     .entry(Key { stage, index })

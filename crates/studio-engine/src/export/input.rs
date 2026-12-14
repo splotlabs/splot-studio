@@ -14,7 +14,7 @@ use splot_core::types::ObuType;
 use splot_decode::{DataProps, DecodeError, Decoder, Picture, SendStatus};
 use studio_domain::analysis::{Framing, SourceDigest};
 use studio_domain::blocks::BlockEvidence;
-use studio_domain::export::{ExportSource, ExportStage};
+use studio_domain::export::{ExportRequestError, ExportSource, ExportStage};
 use studio_domain::job::{FailureCode, Rational};
 use studio_domain::stages::StageTile;
 
@@ -98,14 +98,34 @@ impl<'a> Source<'a> {
         last: bool,
     ) -> Result<BlockEvidence, Stop> {
         self.check()?;
-        self.file.rewind().map_err(|e| read_failed(control, e))?;
+        let limit = tile
+            .capture
+            .export_replay_limit()
+            .map_err(|e| super::unsupported(e.to_string()))?;
+        self.file
+            .rewind()
+            .map_err(|e| crate::source::change_first(self.check(), read_failed(control, e)))?;
         let cancelled = || control.cancelled();
         let file = (&mut self.file).take(self.declared.digest.bytes);
         let mut hashed = HashReader::new(Checked::new(file, &cancelled));
-        let evidence = blocks::replay_tile(&mut hashed, false, tile, cancellation);
+        // One extra byte distinguishes an oversized replay from an exact fit.
+        let evidence =
+            blocks::replay_tile((&mut hashed).take(limit + 1), false, tile, cancellation);
         let prefix = hashed.snapshot();
+        if prefix.bytes > limit {
+            self.check_at_end(control.cancelled())?;
+            return Err(Stop::failed(
+                FailureCode::TooLarge,
+                ExportRequestError::Replay.to_string(),
+            ));
+        }
         if last || self.replay_prefix.as_ref() != Some(&prefix) {
-            io::copy(&mut hashed, &mut io::sink()).map_err(|e| read_failed(control, e))?;
+            if let Err(error) = io::copy(&mut hashed, &mut io::sink()) {
+                return Err(crate::source::change_first(
+                    self.check(),
+                    read_failed(control, error),
+                ));
+            }
             if hashed.finish() != self.declared.digest {
                 return Err(changed());
             }

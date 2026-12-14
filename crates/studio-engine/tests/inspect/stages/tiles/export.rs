@@ -157,6 +157,35 @@ pub(super) fn incomplete(input: &Path, capture: &StageRegion) -> TestResult {
 }
 
 #[test]
+fn short_offset_cannot_hide_a_unit_larger_than_the_replay_budget() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.ivf");
+    let out = dir.path().join("out.stage");
+    fs::write(&path, MULTI_TILE)?;
+    let mut capture = probe(&mut Inspect::spawn()?, &path, 60, SamplePlane::Y)?;
+    // A hostile request declares the maximum tile grid and a small offset.
+    // The enclosing IVF record exceeds the 128 KiB allowance for one replay.
+    let mut bytes = MULTI_TILE.to_vec();
+    bytes.resize(44 + 131_072, 0);
+    bytes[32..36].copy_from_slice(&131_072_u32.to_le_bytes());
+    fs::write(&path, &bytes)?;
+    capture.region = super::rect(0, 0, 8192, 8192);
+    capture.extent = capture.region;
+    capture.digest.sha256 = super::hex(Sha256::digest(&bytes))?;
+    capture.digest.bytes = bytes.len() as u64;
+    let export = request(&path, &capture, &out)?;
+    export.validate()?;
+    let outcome = run(export, || Err("Published an oversized replay".into()))?;
+    assert!(
+        matches!(&outcome, ExportOutcome::Failed { failure } if failure.code == studio_domain::job::FailureCode::TooLarge),
+        "{outcome:?}"
+    );
+    assert_eq!(dir.path().read_dir()?.count(), 1);
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[test]
 fn invalid_region_identity_and_budget_cannot_start_publication() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("input.ivf");
@@ -177,6 +206,20 @@ fn invalid_region_identity_and_budget_cannot_start_publication() -> TestResult {
     too_large.region = super::rect(0, 0, 8192, 8193);
     too_large.extent = too_large.region;
     assert!(request(&path, &too_large, &out)?.validate().is_err());
+    // At 65,536 tiles each pass can read at most 128 KiB.
+    let mut late = too_large;
+    late.region.height = 8192;
+    late.extent = late.region;
+    late.digest.bytes = u64::MAX;
+    late.frame.coded_offset = 131_071;
+    assert_eq!(late.export_replay_limit()?, 131_072);
+    late.frame.coded_offset += 1;
+    assert_eq!(
+        late.export_replay_limit(),
+        Err(studio_domain::export::ExportRequestError::Replay)
+    );
+    late.frame.coded_offset = u64::MAX - 1;
+    assert!(late.export_replay_limit().is_err());
     let mut bad_digest = request(&path, &capture, &out)?;
     bad_digest.source.digest.sha256 = "0".repeat(64);
     assert!(bad_digest.validate().is_err());

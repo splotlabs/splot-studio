@@ -66,7 +66,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 2. Select **View Plane** for the full plane. For a smaller region, enter X, Y, width and height in plane samples and select **View Region**.
 3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file.
 
-The export includes the entire selected region of one plane. Zoom, gain, pan and difference mode affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limit is 65,536 tiles per export.
+The export includes the entire selected region of one plane. Zoom, gain, pan and difference mode affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limits are 65,536 tiles and 8 GiB of cumulative decoder input per export, including read-ahead. For a late frame, select a smaller region if the repeated decodes exceed this limit.
 
 The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v1`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. No source path is included.
 

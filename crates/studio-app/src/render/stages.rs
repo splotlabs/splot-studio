@@ -232,11 +232,8 @@ fn status(doc: &Document) -> String {
             ""
         };
         let scope = &browser.scope;
-        if scope
-            .tile_count()
-            .is_some_and(|n| n > studio_domain::export::MAX_EXPORT_TILES)
-        {
-            return "Select a smaller region to export up to 65,536 tiles.".into();
+        if let Err(error) = scope.export_replay_limit() {
+            return error.to_string();
         }
         if doc
             .summary()

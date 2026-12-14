@@ -157,6 +157,15 @@ pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Erro
     let at = header + 5 + 4 * (67 * 32 + 32 * 32);
     assert_eq!(i32::from_le_bytes(data[at..at + 4].try_into()?), -184);
     assert_eq!(fs::read(input)?, bytes);
+    rig.stop();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(scratch.journal())?)?;
+    assert_eq!(saved["version"], 26);
+    let journal::Loaded::Found(mut queue) = journal::load(&scratch.journal()) else {
+        return Err("Missing stage journal".into());
+    };
+    queue.exports = studio_app::export_jobs::ExportJobs::default();
+    let ordinary: serde_json::Value = serde_json::from_slice(&journal::encode(&queue)?)?;
+    assert_eq!(ordinary["version"], 22);
     rig.start(&scratch);
     let jobs = rig.session().jobs();
     let job = jobs
