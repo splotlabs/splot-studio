@@ -111,8 +111,9 @@ impl Browser {
     pub(super) fn zoom(&mut self, zoom: i32, anchor: Option<(u32, u32)>) {
         let r = self.scope.region;
         let w = &mut self.window;
-        w.width = r.width.min(SIDE >> zoom);
-        w.height = r.height.min(SIDE >> zoom);
+        let factor = 1 << zoom;
+        w.width = r.width.min(SIDE).div_ceil(factor);
+        w.height = r.height.min(SIDE).div_ceil(factor);
         if let Some((x, y)) = anchor.filter(|p| contains(r, *p)) {
             w.x = x.saturating_sub(w.width / 2);
             w.y = y.saturating_sub(w.height / 2);

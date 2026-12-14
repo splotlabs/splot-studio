@@ -58,15 +58,20 @@ impl Viewer<'_> {
     }
 
     fn hold_tile(&mut self) -> (Route, Delivery) {
+        self.hold(|event| matches!(event, Event::AnalysisBlocksReady { .. }))
+    }
+
+    fn hold(&mut self, matches: impl Fn(&Event) -> bool) -> (Route, Delivery) {
         self.flush();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let (route, delivery) = self
                 .rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|e| unreachable!("No tile reply. {e}"));
-            if let Delivery::Event(reply) = &delivery
-                && matches!(reply.body, Event::AnalysisBlocksReady { .. })
+                .unwrap_or_else(|e| unreachable!("No inspect reply. {e}"));
+            if matches!(route, Route::Inspect(_))
+                && let Delivery::Event(reply) = &delivery
+                && matches(&reply.body)
             {
                 return (route, delivery);
             }
@@ -121,9 +126,13 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     viewer.settle();
     assert!(!ui.get_browsing() && ui.get_status().contains("inside the plane"));
     ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
-    viewer.flush();
+    let (route, identity) = viewer.hold(|event| matches!(event, Event::Hello { .. }));
     ui.invoke_stop();
-    viewer.settle();
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting());
+    viewer.session.deliver(route, identity, Instant::now());
+    assert!(!viewer.session.analysis().waiting());
+    viewer.flush();
     assert!(!ui.get_busy() && ui.get_status().contains("stopped"));
     ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
     viewer.flush();
@@ -146,11 +155,11 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     ui.invoke_pan(-32, -7);
     viewer.settle();
     assert!(
-        ui.get_status().contains("View (48, 9)"),
+        ui.get_status().contains("View (48, 29) · 48 × 28"),
         "{}",
         ui.get_status()
     );
-    ui.invoke_pick(false, 17, 32, 48, 48);
+    ui.invoke_pick(false, 17, 12, 48, 28);
     viewer.settle();
     assert!(ui.get_sample_text().starts_with("Y (65, 41)\nA 68\nB 58"));
     ui.invoke_choose(false, 1);
@@ -209,25 +218,48 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
     large_plane(platform, viewer, scratch);
 }
 
+// Click the centre of a native sample on the 67 by 69 chroma plane.
+// The inspector can move when the number of lines in its captions changes.
+fn click_image(window: &AppWindow, label: &str, x: f32, y: f32) {
+    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+    let native = window.window();
+    let root = ItemRc::new_root(WindowInner::from_pub(native).component());
+    let image = accessibility::find_accessible_item(&root, &|item, name| {
+        item.accessible_role() == AccessibleRole::Image && name == label
+    })
+    .unwrap_or_else(|| unreachable!("Missing stage image {label}"));
+    let rect = image.geometry();
+    let start = image.map_to_window(rect.origin);
+    let scale = native.scale_factor();
+    let fit = (rect.width() / 67.).min(rect.height() / 69.);
+    let position = |origin: f32, side: f32, count: f32, sample: f32| {
+        let extent = (count * fit * scale).round();
+        let offset = ((side * scale - extent) / 2.).floor();
+        origin + (offset + extent * sample / count) / scale
+    };
+    click_at(
+        window,
+        LogicalPosition::new(
+            position(start.x, rect.width(), 67., x),
+            position(start.y, rect.height(), 69., y),
+        ),
+    );
+}
+
 fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     let window = viewer.window;
     let ui = window.global::<StageInspector>();
-    for (factor, scale_factor, width, height) in [(1, 1.0, 760, 600), (2, 2.0, 1520, 1200)] {
+    for (scale_factor, width, height) in [(1.0, 1320, 840), (2.0, 2640, 1680)] {
         window
             .window()
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         window.window().set_size(PhysicalSize::new(width, height));
         render_once(platform, window);
-        ui.invoke_pick(false, 32 * factor, 32 * factor, 67 * factor, 69 * factor);
+        click_image(window, &ui.get_label_a(), 32.5, 32.5);
         viewer.settle();
         assert_eq!(ui.get_sample_text().as_str(), "U (32, 32)\nA -184\nB 365");
-        ui.invoke_pick(
-            true,
-            67 * factor - 1,
-            69 * factor - 1,
-            67 * factor,
-            69 * factor,
-        );
+        render_once(platform, window);
+        click_image(window, &ui.get_label_b(), 66.5, 68.5);
         viewer.settle();
         assert_eq!(ui.get_sample_text().as_str(), "U (66, 68)\nA 0\nB 493");
     }
@@ -241,6 +273,14 @@ fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     assert!(!ui.get_busy());
     assert!(ui.get_status().contains("stopped"));
     assert!(viewer.inputs.borrow().is_empty());
+    ui.invoke_browse("32".into(), "32".into(), "32".into(), "16".into());
+    viewer.settle();
+    for (zoom, expected) in [(0, (32, 16)), (1, (16, 8)), (2, (8, 4)), (3, (4, 2))] {
+        ui.invoke_choose_zoom(zoom);
+        viewer.settle();
+        let size = ui.get_image_a().size();
+        assert_eq!((size.width, size.height), expected);
+    }
 }
 
 fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
@@ -297,4 +337,45 @@ fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratc
     viewer.settle();
     assert!(!ui.get_browsing());
     assert!(ui.get_status().contains("Coded byte 60"));
+    fatal_reply(viewer, true);
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
+    fatal_reply(viewer, false);
+}
+
+fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool) {
+    use studio_domain::analysis::AnalysisFailure;
+
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
+    let (route, pending) = if identity {
+        viewer.hold(|event| matches!(event, Event::Hello { .. }))
+    } else {
+        viewer.hold_tile()
+    };
+    let Delivery::Event(mut reply) = pending else {
+        unreachable!()
+    };
+    let doc = viewer
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!());
+    reply.body = Event::AnalysisFailed {
+        document: doc.id(),
+        code: if identity {
+            AnalysisFailure::UnknownDocument
+        } else {
+            AnalysisFailure::SourceChanged
+        },
+        file: None,
+        message: "The document is no longer available.".into(),
+    };
+    viewer
+        .session
+        .deliver(route, Delivery::Event(reply), Instant::now());
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting());
+    assert!(!ui.get_busy() && !ui.get_browsing() && !ui.get_has_evidence());
+    assert!(!ui.get_can_capture() && !ui.get_can_copy());
 }
