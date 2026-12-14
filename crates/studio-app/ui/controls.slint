@@ -1839,10 +1839,27 @@ export component SelectField inherits KeyboardFocus {
                     reject
                 }
 
-                ScrollView {
+                menu-scroll := ScrollView {
                     width: 100%;
                     height: 100%;
                     content-width: self.visible-width;
+                    property <int> active-idx: root.current-index;
+                    function reveal-active() {
+                        if root.current-index < 0 || self.visible-height <= 0px {
+                            return;
+                        }
+                        if (4px + root.current-index * (Tokens.row-height + 2px)) < -self.content-y {
+                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px));
+                        } else if (4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px) > (-self.content-y + self.visible-height) {
+                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px - self.visible-height);
+                        }
+                    }
+                    init => {
+                        self.reveal-active();
+                    }
+                    changed active-idx => {
+                        self.reveal-active();
+                    }
 
                 menu-list := VerticalLayout {
                     padding: 4px;
@@ -1929,9 +1946,12 @@ export component NumberStepper inherits Rectangle {
     in property <bool> compact: false;
     callback edited(int);
 
-    property <bool> can-dec: root.enabled && root.value > root.minimum;
-    property <bool> can-inc: root.enabled && root.value < root.maximum;
     property <string> draft: "\{root.value}";
+    property <int> effective-value: root.draft.is-float()
+        ? max(root.minimum, min(root.maximum, round(root.draft.to-float())))
+        : root.value;
+    property <bool> can-dec: root.enabled && root.effective-value > root.minimum;
+    property <bool> can-inc: root.enabled && root.effective-value < root.maximum;
     property <bool> from-keyboard: false;
     property <bool> show-on-focus: false;
     property <bool> pointer-focused: false;
@@ -1978,6 +1998,10 @@ export component NumberStepper inherits Rectangle {
         } else {
             root.draft = "\{root.value}";
         }
+    }
+
+    function step-by(delta: int) {
+        root.set-clamped(root.effective-value + delta);
     }
 
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
@@ -2039,26 +2063,22 @@ export component NumberStepper inherits Rectangle {
                     }
                     if event.text == Key.UpArrow {
                         root.from-keyboard = true;
-                        root.commit-draft();
-                        root.set-clamped(root.value + root.step);
+                        root.step-by(root.step);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
                         root.from-keyboard = true;
-                        root.commit-draft();
-                        root.set-clamped(root.value - root.step);
+                        root.step-by(-root.step);
                         return accept;
                     }
                     if event.text == Key.PageUp {
                         root.from-keyboard = true;
-                        root.commit-draft();
-                        root.set-clamped(root.value + root.step * 5);
+                        root.step-by(root.step * 5);
                         return accept;
                     }
                     if event.text == Key.PageDown {
                         root.from-keyboard = true;
-                        root.commit-draft();
-                        root.set-clamped(root.value - root.step * 5);
+                        root.step-by(-root.step * 5);
                         return accept;
                     }
                     reject
@@ -2154,8 +2174,7 @@ export component NumberStepper inherits Rectangle {
                     mouse-cursor: root.can-dec ? pointer : default;
                     clicked => {
                         root.from-keyboard = false;
-                        root.commit-draft();
-                        root.set-clamped(root.value - root.step);
+                        root.step-by(-root.step);
                     }
                 }
             }
@@ -2195,8 +2214,7 @@ export component NumberStepper inherits Rectangle {
                     mouse-cursor: root.can-inc ? pointer : default;
                     clicked => {
                         root.from-keyboard = false;
-                        root.commit-draft();
-                        root.set-clamped(root.value + root.step);
+                        root.step-by(root.step);
                     }
                 }
             }
