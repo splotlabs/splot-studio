@@ -148,6 +148,10 @@ export component GalleryWindow inherits Window {
         crf-stepper.focus-visible();
     }
 
+    public function select-number-stepper-all() {
+        crf-stepper.select-all();
+    }
+
     public function focus-multiline-field() {
         notes-field.focus-input();
     }
@@ -602,7 +606,7 @@ export component GalleryWindow inherits Window {
                                 }
 
                                 NumericText {
-                                    text: "43 / 300 · 40.94 dB";
+                                    text: "Output #1 · (64, 32) 16×16";
                                 }
 
                                 Rectangle { horizontal-stretch: 1; }

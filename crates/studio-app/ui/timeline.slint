@@ -186,6 +186,13 @@ export component TimelinePane inherits VerticalLayout {
     in property <bool> full-view: false;
     property <bool> compact-toolbar: root.width < 880px;
     property <bool> ultra-compact: root.width < 580px;
+    private property <int> go-to-kind: 0;
+    private property <bool> time-available: TimelineUi.can-go-to-time;
+    changed time-available => {
+        if !self.time-available && root.go-to-kind >= 2 {
+            root.go-to-kind = 0;
+        }
+    }
     callback copy(string);
     spacing: Tokens.space-2;
 
@@ -298,6 +305,7 @@ export component TimelinePane inherits VerticalLayout {
                         min-width: 108px;
                         preferred-width: 126px;
                         max-width: 136px;
+                        current-index <=> root.go-to-kind;
                         model: TimelineUi.can-go-to-time
                             ? ["Coded index", "Output index", "Time"]
                             : ["Coded index", "Output index"];
@@ -306,16 +314,16 @@ export component TimelinePane inherits VerticalLayout {
                     target := TextField {
                         compact: true;
                         width: 118px;
-                        placeholder: kind.current-index == 2 ? "Sec or frac" : "Index from 0";
-                        label: kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                        placeholder: root.go-to-kind == 2 ? "Sec or frac" : "Index from 0";
+                        label: root.go-to-kind == 2 ? "Time in seconds" : "Frame index";
                         description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
-                        accepted(text) => { TimelineUi.go-to(kind.current-index, text); }
+                        accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
                     }
                     ActionButton {
                         compact: true;
                         text: "Go";
                         description: "Select the requested timeline position.";
-                        clicked => { TimelineUi.go-to(kind.current-index, target.text); }
+                        clicked => { TimelineUi.go-to(root.go-to-kind, target.text); }
                     }
                 }
 
@@ -381,6 +389,7 @@ export component TimelinePane inherits VerticalLayout {
                             min-width: 104px;
                             preferred-width: 124px;
                             max-width: 136px;
+                            current-index <=> root.go-to-kind;
                             model: TimelineUi.can-go-to-time
                                 ? ["Coded index", "Output index", "Time"]
                                 : ["Coded index", "Output index"];
@@ -391,16 +400,16 @@ export component TimelinePane inherits VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 84px;
                             max-width: 180px;
-                            placeholder: compact-kind.current-index == 2 ? "Sec or frac" : "Index from 0";
-                            label: compact-kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                            placeholder: root.go-to-kind == 2 ? "Sec or frac" : "Index from 0";
+                            label: root.go-to-kind == 2 ? "Time in seconds" : "Frame index";
                             description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
-                            accepted(text) => { TimelineUi.go-to(compact-kind.current-index, text); }
+                            accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
                         }
                         ActionButton {
                             compact: true;
                             text: "Go";
                             description: "Select the requested timeline position.";
-                            clicked => { TimelineUi.go-to(compact-kind.current-index, compact-target.text); }
+                            clicked => { TimelineUi.go-to(root.go-to-kind, compact-target.text); }
                         }
                     }
                 }

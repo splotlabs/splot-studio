@@ -1594,36 +1594,26 @@ export component NumericText inherits Text {
 }
 
 // Splot-tokenized dropdown selector replacing raw `std-widgets::ComboBox`.
-// Single Tab stop; Arrow/Home/End step or navigate; Space/Return opens menu;
-// Escape closes safely without mutating unrelated state.
+// Single Tab stop; Space opens the menu; Arrow/Home/End step or navigate;
+// Return/Space/Escape close the menu safely without mutating unrelated state.
 export component SelectField inherits KeyboardFocus {
     in property <[string]> model;
     in-out property <int> current-index: 0;
-    in-out property <string> current-value: "";
+    out property <string> current-value: (root.current-index >= 0 && root.current-index < root.model.length)
+        ? root.model[root.current-index]
+        : "";
     in property <string> label;
     in property <string> description;
     in property <bool> compact: false;
     callback selected(string);
 
     property <bool> popup-open: false;
-    property <string> active-label: (root.current-index >= 0 && root.current-index < root.model.length)
-        ? ((root.current-value != "" && root.model[root.current-index] != root.current-value)
-            ? root.current-value
-            : root.model[root.current-index])
-        : root.current-value;
-
-    changed current-index => {
-        if root.current-index >= 0 && root.current-index < root.model.length {
-            root.current-value = root.model[root.current-index];
-        }
-    }
 
     function choose-index(idx: int) {
-        if !root.enabled || idx < 0 || idx >= root.model.length {
+        if !root.enabled || idx < 0 || idx >= root.model.length || idx == root.current-index {
             return;
         }
         root.current-index = idx;
-        root.current-value = root.model[idx];
         root.selected(root.model[idx]);
     }
 
@@ -1635,15 +1625,20 @@ export component SelectField inherits KeyboardFocus {
         popup.show();
     }
 
-    function close-popup() {
+    function close-popup(restore-keyboard-focus: bool) {
         root.popup-open = false;
         popup.close();
-        root.focus-visible();
+        if restore-keyboard-focus {
+            root.focus-visible();
+        }
     }
 
-    function select-and-close(idx: int) {
+    function select-and-close(idx: int, from-pointer: bool) {
         root.choose-index(idx);
-        root.close-popup();
+        if from-pointer {
+            root.pointer-used();
+        }
+        root.close-popup(!from-pointer);
     }
 
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
@@ -1653,7 +1648,7 @@ export component SelectField inherits KeyboardFocus {
     accessible-label: root.label;
     accessible-description: root.description;
     accessible-enabled: root.enabled;
-    accessible-value: root.active-label;
+    accessible-value: root.current-value;
     accessible-expandable: true;
     accessible-expanded: root.popup-open;
     accessible-action-expand => {
@@ -1661,6 +1656,11 @@ export component SelectField inherits KeyboardFocus {
     }
     accessible-action-default => {
         root.open-popup();
+    }
+    focus-gained(reason) => {
+        if reason == FocusReason.popup-activation {
+            root.popup-open = false;
+        }
     }
     focus-lost(reason) => {
         if reason != FocusReason.popup-activation {
@@ -1674,18 +1674,18 @@ export component SelectField inherits KeyboardFocus {
         if event.text == " " {
             root.keyboard-used();
             if root.popup-open {
-                root.close-popup();
+                root.close-popup(true);
             } else {
                 root.open-popup();
             }
             return accept;
         }
         if event.text == Key.Return && root.popup-open {
-            root.close-popup();
+            root.close-popup(true);
             return accept;
         }
         if event.text == Key.Escape && root.popup-open {
-            root.close-popup();
+            root.close-popup(true);
             return accept;
         }
         if event.text == Key.DownArrow {
@@ -1742,7 +1742,7 @@ export component SelectField inherits KeyboardFocus {
 
             Text {
                 horizontal-stretch: 1;
-                text: root.active-label;
+                text: root.current-value;
                 color: root.enabled ? Tokens.text : Tokens.text-disabled;
                 font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
                 font-weight: Tokens.weight-regular;
@@ -1806,13 +1806,18 @@ export component SelectField inherits KeyboardFocus {
                 init => {
                     self.focus();
                 }
-                key-pressed(event) => {
-                    if event.text == Key.Escape || event.text == Key.Tab || event.text == Key.Backtab {
-                        root.close-popup();
-                        return accept;
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.popup-open = false;
                     }
-                    if event.text == Key.Return || event.text == " " {
-                        root.close-popup();
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        root.close-popup(false);
+                        return reject;
+                    }
+                    if event.text == Key.Escape || event.text == Key.Return || event.text == " " {
+                        root.close-popup(true);
                         return accept;
                     }
                     if event.text == Key.DownArrow {
@@ -1844,8 +1849,7 @@ export component SelectField inherits KeyboardFocus {
                     spacing: 2px;
 
                     for item[i] in root.model: row := Rectangle {
-                        property <bool> selected-row: item == root.active-label
-                            && (root.current-index < 0 || i == root.current-index || (root.current-index < root.model.length && root.model[root.current-index] != root.active-label));
+                        property <bool> selected-row: i == root.current-index;
                         height: Tokens.row-height;
                         border-radius: Tokens.radius-small;
                         background: self.selected-row ? Tokens.accent-subtle
@@ -1858,7 +1862,7 @@ export component SelectField inherits KeyboardFocus {
                         accessible-item-index: i;
                         accessible-item-count: root.model.length;
                         accessible-action-default => {
-                            root.select-and-close(i);
+                            root.select-and-close(i, false);
                         }
 
                         HorizontalLayout {
@@ -1901,7 +1905,7 @@ export component SelectField inherits KeyboardFocus {
                         item-touch := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.select-and-close(i);
+                                root.select-and-close(i, true);
                             }
                         }
                     }
@@ -1913,19 +1917,39 @@ export component SelectField inherits KeyboardFocus {
 }
 
 // Splot-tokenized numeric stepper replacing raw `std-widgets::SpinBox`.
-// Monospace value readout with joined 1.5px `−` / `+` buttons and spinbox semantics.
-export component NumberStepper inherits KeyboardFocus {
+// Supports direct numeric entry plus joined 1.5px `−` / `+` buttons and spinbox semantics.
+export component NumberStepper inherits Rectangle {
     in-out property <int> value: 0;
     in property <int> minimum: 0;
     in property <int> maximum: 100;
     in property <int> step: 1;
     in property <string> label;
     in property <string> description;
+    in property <bool> enabled: true;
     in property <bool> compact: false;
     callback edited(int);
 
     property <bool> can-dec: root.enabled && root.value > root.minimum;
     property <bool> can-inc: root.enabled && root.value < root.maximum;
+    property <string> draft: "\{root.value}";
+    property <bool> from-keyboard: false;
+    property <bool> show-on-focus: false;
+    property <bool> pointer-focused: false;
+
+    changed value => {
+        root.draft = "\{root.value}";
+    }
+
+    public function focus-visible() {
+        root.show-on-focus = !num-input.has-focus;
+        root.from-keyboard = true;
+        root.pointer-focused = false;
+        num-input.focus();
+    }
+
+    public function select-all() {
+        num-input.select-all();
+    }
 
     function set-clamped(next: int) {
         if !root.enabled {
@@ -1945,11 +1969,22 @@ export component NumberStepper inherits KeyboardFocus {
             root.value = next;
             root.edited(root.value);
         }
+        root.draft = "\{root.value}";
+    }
+
+    function commit-draft() {
+        if root.draft.is-float() {
+            root.set-clamped(round(root.draft.to-float()));
+        } else {
+            root.draft = "\{root.value}";
+        }
     }
 
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
     min-width: 112px;
     horizontal-stretch: 0;
+    background: transparent;
+    forward-focus: num-input;
     accessible-role: spinbox;
     accessible-label: root.label;
     accessible-description: root.description;
@@ -1964,45 +1999,14 @@ export component NumberStepper inherits KeyboardFocus {
     accessible-action-decrement => {
         root.set-clamped(root.value - root.step);
     }
-    key-pressed(event) => {
-        if !root.enabled {
-            return reject;
+    accessible-action-set-value(v) => {
+        if root.enabled && v.is-float() {
+            root.set-clamped(round(v.to-float()));
         }
-        if event.text == Key.UpArrow || event.text == Key.RightArrow {
-            root.keyboard-used();
-            root.set-clamped(root.value + root.step);
-            return accept;
-        }
-        if event.text == Key.DownArrow || event.text == Key.LeftArrow {
-            root.keyboard-used();
-            root.set-clamped(root.value - root.step);
-            return accept;
-        }
-        if event.text == Key.PageUp {
-            root.keyboard-used();
-            root.set-clamped(root.value + root.step * 5);
-            return accept;
-        }
-        if event.text == Key.PageDown {
-            root.keyboard-used();
-            root.set-clamped(root.value - root.step * 5);
-            return accept;
-        }
-        if event.text == Key.Home {
-            root.keyboard-used();
-            root.set-clamped(root.minimum);
-            return accept;
-        }
-        if event.text == Key.End {
-            root.keyboard-used();
-            root.set-clamped(root.maximum);
-            return accept;
-        }
-        reject
     }
 
     FocusRing {
-        shown: root.ring;
+        shown: num-input.has-focus && root.from-keyboard;
         x: -3px;
         y: -3px;
         width: root.width + 6px;
@@ -2017,26 +2021,101 @@ export component NumberStepper inherits KeyboardFocus {
         background: root.enabled ? Tokens.surface : Tokens.track;
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
-            : root.ring ? Tokens.border-strong
+            : num-input.has-focus && root.from-keyboard ? Tokens.border-strong
+            : num-input.has-focus ? Tokens.accent
             : Tokens.border;
         clip: true;
 
         HorizontalLayout {
             spacing: 0px;
 
-            HorizontalLayout {
+            FocusScope {
                 horizontal-stretch: 1;
-                padding-left: Tokens.space-3;
-                padding-right: Tokens.space-2;
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                capture-key-pressed(event) => {
+                    if !root.enabled {
+                        return reject;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.from-keyboard = true;
+                        root.commit-draft();
+                        root.set-clamped(root.value + root.step);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.from-keyboard = true;
+                        root.commit-draft();
+                        root.set-clamped(root.value - root.step);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        root.from-keyboard = true;
+                        root.commit-draft();
+                        root.set-clamped(root.value + root.step * 5);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        root.from-keyboard = true;
+                        root.commit-draft();
+                        root.set-clamped(root.value - root.step * 5);
+                        return accept;
+                    }
+                    reject
+                }
 
-                Text {
-                    text: "\{root.value}";
-                    color: root.enabled ? Tokens.text : Tokens.text-disabled;
-                    font-family: Tokens.font-mono;
-                    font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                    font-weight: Tokens.weight-semibold;
-                    vertical-alignment: center;
-                    accessible-role: none;
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            root.pointer-focused = !num-input.has-focus;
+                            root.from-keyboard = false;
+                            root.show-on-focus = false;
+                            if !num-input.has-focus {
+                                num-input.focus();
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.space-3;
+                        padding-right: Tokens.space-2;
+
+                        num-input := TextInput {
+                            horizontal-stretch: 1;
+                            height: 100%;
+                            single-line: true;
+                            enabled: root.enabled;
+                            text <=> root.draft;
+                            color: root.enabled ? Tokens.text : Tokens.text-disabled;
+                            font-family: Tokens.font-mono;
+                            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            vertical-alignment: center;
+                            selection-background-color: Tokens.accent;
+                            selection-foreground-color: Tokens.on-accent;
+                            accessible-role: none;
+
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.from-keyboard = root.show-on-focus || !root.pointer-focused;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                } else {
+                                    root.commit-draft();
+                                    root.from-keyboard = false;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                }
+                            }
+                            accepted => {
+                                root.commit-draft();
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2074,7 +2153,8 @@ export component NumberStepper inherits KeyboardFocus {
                     enabled: root.can-dec;
                     mouse-cursor: root.can-dec ? pointer : default;
                     clicked => {
-                        root.pointer-used();
+                        root.from-keyboard = false;
+                        root.commit-draft();
                         root.set-clamped(root.value - root.step);
                     }
                 }
@@ -2114,7 +2194,8 @@ export component NumberStepper inherits KeyboardFocus {
                     enabled: root.can-inc;
                     mouse-cursor: root.can-inc ? pointer : default;
                     clicked => {
-                        root.pointer-used();
+                        root.from-keyboard = false;
+                        root.commit-draft();
                         root.set-clamped(root.value + root.step);
                     }
                 }
@@ -2133,6 +2214,7 @@ export component MultilineTextField inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> read-only: false;
     in property <bool> monospace: false;
+    in property <TextWrap> wrap: word-wrap;
     out property <bool> has-focus: input.has-focus;
     property <bool> from-keyboard: false;
     property <bool> show-on-focus: false;
@@ -2167,6 +2249,9 @@ export component MultilineTextField inherits Rectangle {
             root.text = v;
             root.edited(v);
         }
+    }
+    accessible-action-set-selection-offsets(anchor, focus) => {
+        input.set-selection-offsets(anchor, focus);
     }
 
     FocusRing {
@@ -2255,7 +2340,7 @@ export component MultilineTextField inherits Rectangle {
                             color: Tokens.text-secondary;
                             font-family: root.monospace ? Tokens.font-mono : "";
                             font-size: Tokens.type-caption * 1rem;
-                            wrap: word-wrap;
+                            wrap: root.wrap;
                             accessible-role: none;
                         }
 
@@ -2263,7 +2348,7 @@ export component MultilineTextField inherits Rectangle {
                             vertical-stretch: 1;
                             min-height: 48px;
                             single-line: false;
-                            wrap: word-wrap;
+                            wrap: root.wrap;
                             enabled: root.enabled;
                             read-only: root.read-only;
                             font-family: root.monospace ? Tokens.font-mono : "";

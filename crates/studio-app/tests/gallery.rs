@@ -392,28 +392,43 @@ fn verify_ds2_controls(platform: &MinimalSoftwareWindow, window: &GalleryWindow)
     press(window, Key::Home);
     assert_eq!(window.get_format_index(), 0);
 
-    // NumberStepper keyboard increment/decrement and min/max clamping.
+    // NumberStepper keyboard stepping, direct numeric entry, and min/max clamping.
     assert_eq!(window.get_crf_value(), 20);
     window.invoke_focus_number_stepper();
     press(window, Key::UpArrow);
     assert_eq!(window.get_crf_value(), 21);
     press(window, Key::DownArrow);
     assert_eq!(window.get_crf_value(), 20);
-    press(window, Key::Home);
-    assert_eq!(window.get_crf_value(), 1);
-    press(window, Key::DownArrow);
+    press(window, Key::PageUp);
+    assert_eq!(window.get_crf_value(), 25);
+    press(window, Key::PageDown);
+    assert_eq!(window.get_crf_value(), 20);
+    window.invoke_select_number_stepper_all();
+    press(window, "4");
+    press(window, "2");
+    press(window, Key::Return);
     assert_eq!(
         window.get_crf_value(),
-        1,
-        "NumberStepper must clamp at minimum"
+        42,
+        "NumberStepper must accept direct numeric entry"
     );
-    press(window, Key::End);
-    assert_eq!(window.get_crf_value(), 63);
-    press(window, Key::UpArrow);
+    window.invoke_select_number_stepper_all();
+    press(window, "9");
+    press(window, "9");
+    press(window, "9");
+    press(window, Key::Return);
     assert_eq!(
         window.get_crf_value(),
         63,
-        "NumberStepper must clamp at maximum"
+        "NumberStepper must clamp direct entry at maximum"
+    );
+    window.invoke_select_number_stepper_all();
+    press(window, "0");
+    press(window, Key::Return);
+    assert_eq!(
+        window.get_crf_value(),
+        1,
+        "NumberStepper must clamp direct entry at minimum"
     );
 
     // MultilineTextField keyboard focus + typing.

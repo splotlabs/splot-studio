@@ -186,6 +186,7 @@ component OfflineEvidence inherits VerticalLayout {
         height: 88px;
         label: "Report notes";
         read-only: true;
+        wrap: char-wrap;
         text: Investigation.offline-notes;
     }
     if Investigation.can-relink-report: FlexboxLayout {

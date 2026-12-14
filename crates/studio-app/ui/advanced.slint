@@ -21,6 +21,7 @@ export struct FieldRow {
     kind: string,
     text: string,
     choices: [string],
+    choice-index: int,
     help: string,
 }
 
@@ -196,7 +197,7 @@ component SettingField inherits VerticalLayout {
             if self.focus-trigger > 0 && self.enabled { self.focus(); }
         }
         model: root.item.choices;
-        current-value <=> root.choice-text;
+        current-index: root.item.choice-index;
         label: root.item.label;
         description: root.item.help;
         selected(value) => { root.committed(value); }
