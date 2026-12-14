@@ -122,6 +122,11 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(!ui.get_browsing() && ui.get_status().contains("inside the plane"));
     ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
     viewer.flush();
+    ui.invoke_stop();
+    viewer.settle();
+    assert!(!ui.get_busy() && ui.get_status().contains("stopped"));
+    ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
+    viewer.flush();
     assert!(ui.get_busy() && !ui.get_visual_a());
     assert!(ui.get_label_a().contains("Missing samples"));
     viewer.settle();
@@ -267,6 +272,9 @@ fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratc
         viewer.flush();
         render_once(platform, window);
         times.push(start.elapsed());
+        // The last jump revisits the first window after more than 48
+        // distinct tiles. Its evicted samples must be requested again.
+        assert!(ui.get_busy() && !ui.get_visual_a(), "x = {x}");
         viewer.settle();
         assert!(
             ui.get_visual_a() && ui.get_visual_b(),

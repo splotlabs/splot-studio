@@ -1435,7 +1435,7 @@ impl Analysis {
         match (asked, event) {
             (Asked::VerifySource, event) => self.checked_source(at, event, &mut out),
             (Asked::Entropy(query), event) => {
-                self.entropy_event(at, request_id, query, event, &mut out)
+                self.entropy_event(at, request_id, query, event, &mut out);
             }
             (Asked::StageIdentity, Event::Hello { capabilities, .. }) => {
                 let codec = capabilities

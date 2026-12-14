@@ -71,27 +71,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
         exact.as_str(),
         "Y (3, 5)\nA 120\nB 110\nB − A -10\n|B − A| 10"
     );
-    activate_analyze_key(
-        rig,
-        &Input::Stage(StageInput::Browse([
-            "0".into(),
-            "0".into(),
-            String::new(),
-            String::new(),
-        ])),
-    );
-    rig.idle("the full grain plane");
-    assert!(view(rig).get_browsing());
-    view(rig).invoke_sample("3".into(), "5".into());
-    rig.idle("the tiled signed difference");
-    assert_eq!(view(rig).get_sample_text(), exact);
-    view(rig).invoke_capture(0, "0".into(), "0".into(), true);
-    rig.idle("a new small capture");
-    view(rig).invoke_choose(false, 8);
-    view(rig).invoke_choose(true, 9);
-    view(rig).invoke_choose_mode(1);
-    view(rig).invoke_sample("3".into(), "5".into());
-    rig.idle("the small sample");
+    check_plane_and_recapture(rig, exact.as_str());
     let before: Image = view(rig).get_image_b();
     view(rig).invoke_choose_gain(2);
     view(rig).invoke_choose_zoom(2);
@@ -141,6 +121,30 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
         "{}",
         view(rig).get_status()
     );
+}
+
+fn check_plane_and_recapture(rig: &mut Rig, exact: &str) {
+    activate_analyze_key(
+        rig,
+        &Input::Stage(StageInput::Browse([
+            "0".into(),
+            "0".into(),
+            String::new(),
+            String::new(),
+        ])),
+    );
+    rig.idle("the full grain plane");
+    assert!(view(rig).get_browsing());
+    view(rig).invoke_sample("3".into(), "5".into());
+    rig.idle("the tiled signed difference");
+    assert_eq!(view(rig).get_sample_text().as_str(), exact);
+    view(rig).invoke_capture(0, "0".into(), "0".into(), true);
+    rig.idle("a new small capture");
+    view(rig).invoke_choose(false, 8);
+    view(rig).invoke_choose(true, 9);
+    view(rig).invoke_choose_mode(1);
+    view(rig).invoke_sample("3".into(), "5".into());
+    rig.idle("the small sample");
 }
 
 fn click_cut_stage_image(rig: &mut Rig) {
