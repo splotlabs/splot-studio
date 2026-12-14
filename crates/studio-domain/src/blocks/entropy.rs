@@ -310,7 +310,7 @@ mod tests {
             records: Vec::new(),
             coefficients: None,
             stages: Vec::new(),
-            prediction: None,
+            operation: None,
             entropy: Some(EntropyEvidence {
                 schema: 1,
                 spec: "1.0.0".to_owned(),

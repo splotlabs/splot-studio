@@ -566,7 +566,7 @@ mod tests {
             records,
             coefficients: None,
             stages: Vec::new(),
-            prediction: None,
+            operation: None,
             entropy: None,
         }
     }

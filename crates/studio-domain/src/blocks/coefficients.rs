@@ -78,13 +78,7 @@ impl BlockCoefficients {
             return false;
         }
         if let Some(scan) = &self.scan {
-            let mut seen = [false; 1024];
-            self.eob > 0
-                && scan.len() == size
-                && scan.iter().all(|&index| {
-                    let index = usize::from(index);
-                    index < size && !std::mem::replace(&mut seen[index], true)
-                })
+            self.eob > 0 && valid_scan(scan, size)
         } else {
             self.eob == 0
                 && self
@@ -129,4 +123,14 @@ pub struct BlockSecondaryTransform {
     pub sec_tx_type: u8,
     /// Signaled most probable secondary transform set, when present.
     pub most_probable_stx_set: Option<u8>,
+}
+
+pub(super) fn valid_scan(scan: &[u16], size: usize) -> bool {
+    let mut seen = [false; 1024];
+    size <= seen.len()
+        && scan.len() == size
+        && scan.iter().all(|&index| {
+            let index = usize::from(index);
+            index < size && !std::mem::replace(&mut seen[index], true)
+        })
 }

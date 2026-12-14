@@ -63,7 +63,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 ### Explain a prediction
 
 1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
-2. Select **Prediction** in A or B. Click the image or enter native X and Y coordinates and select **Read**.
+2. Select **Prediction** in A. Click the image or enter native X and Y coordinates and select **Read**.
 3. Select **Explain Prediction**. Use **Back to Samples** to return to the same location.
 
 The inspector shows the recorded prediction before residual addition. A single-edge DC prediction uses the left or upper edge with equal weights. Horizontal subpixel motion uses one unscaled reference. The list index and slot identify the reference at the selected coded frame. Motion uses eighths of a luma sample. Tap positions use the selected plane. Repeated coordinates show edge extension.
@@ -71,6 +71,18 @@ The inspector shows the recorded prediction before residual addition. A single-e
 Each operation ID gives the coded byte, plane, column, row and branch within the selected source, codec and operating point. The reference can include padding outside the visible picture. To scroll through the reads, press Tab to focus the details. Use Page Up, Page Down, Home or End.
 
 The formulas give the AV2 integer precision and rounding. Splot supplies the result. Studio verifies it against the selected stage sample. Other prediction families and missing operands have no derivation. **Stop** cancels the observation.
+
+### Explain a decoded residual
+
+1. In **Analyze → Stages**, select a coded frame and the Y plane. Select **Capture**, then **View Plane**.
+2. Select **Decoded residual** in A. Click a sample or enter its native X and Y coordinates and select **Read**.
+3. Select **Explain Residual**. For a DCT, select a coefficient row to inspect its horizontal inputs. Use **Back to Samples** to return.
+
+The button uses the first available operation in A, then B. The residual is the signed decoder output before prediction addition. It cannot tell you the original source error. A skipped residual shows zero and the skipped region.
+
+For a primary luma DCT, each entry gives the zero-based scan position, local (column, row), decoded level, dequantized value D and horizontal weight H. EOB counts positions in scan order, including zeros. The second list shows the clipped horizontal results and the vertical weights V for the selected sample. The formulas show the order of scaling, rounding and clipping. The decoder supplies both passes.
+
+Capture supports lossy DCT × DCT blocks with each side from 4 to 32. Chroma, cross-component and secondary transforms, quantization matrices, DPCM and upsampling have no residual derivation. **Stop** discards unfinished work.
 
 ### Export native stage samples
 

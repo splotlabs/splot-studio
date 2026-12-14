@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 55;
+pub const PROTOCOL_VERSION: u32 = 56;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1515,10 +1515,10 @@ pub fn write_inspect_event(
 ) -> Result<(), ProtocolError> {
     if let Event::AnalysisBlocksReady { evidence, .. } = &envelope.body
         && (!evidence.stages.is_empty()
-            || evidence.prediction.is_some()
+            || evidence.operation.is_some()
             || matches!(
                 evidence.query.kind,
-                crate::blocks::BlockEvidenceKind::Prediction(_)
+                crate::blocks::BlockEvidenceKind::Explain(..)
             ))
     {
         if !evidence.matches(evidence.query) {
@@ -1530,8 +1530,8 @@ pub fn write_inspect_event(
             .flat_map(crate::stages::StageSamples::native_bytes)
             .chain(
                 evidence
-                    .prediction
-                    .iter()
+                    .prediction()
+                    .into_iter()
                     .flat_map(|p| p.operands.iter().flat_map(|o| o.value.to_le_bytes())),
             )
             .collect();
@@ -1701,15 +1701,17 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
                 return Err(ProtocolError::InvalidStageSamples);
             }
         }
-        if let Some(prediction) = &mut evidence.prediction {
+        if let Some(crate::blocks::SampleOperation::Prediction(prediction)) =
+            evidence.operation.as_deref_mut()
+        {
             for operand in &mut prediction.operands {
                 let mut bytes = [0; 2];
                 read_payload(reader, &mut bytes)?;
                 operand.value = u16::from_le_bytes(bytes);
             }
-            if !evidence.matches(evidence.query) {
-                return Err(ProtocolError::InvalidStageSamples);
-            }
+        }
+        if evidence.operation.is_some() && !evidence.matches(evidence.query) {
+            return Err(ProtocolError::InvalidStageSamples);
         }
     }
     if let Event::ComparePictures { pictures } = &envelope.body {

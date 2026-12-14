@@ -4,8 +4,8 @@
 //! Stage replay and local numerical inspection.
 
 mod browser;
-mod prediction;
-pub(crate) use prediction::Explanation;
+mod operation;
+pub(crate) use operation::Explanation;
 
 use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::preview::{SamplePlane, SampleRect};
@@ -24,8 +24,10 @@ pub enum StageInput {
     Capture(i32, String, String, bool),
     /// Browse the full plane or a native rectangle (column, row, width, height).
     Browse([String; 4]),
-    /// Inspect the selected prediction or return to the stage images.
+    /// Inspect the selected sample or return to the stage images.
     Explain,
+    /// Choose a row of the captured inverse transform.
+    DctRow(i32),
     /// Use the selected block's visible origin in luma coordinates.
     UseBlock,
     /// Change the plane for the next capture.
@@ -105,8 +107,8 @@ impl Stages {
         self.pending = None;
         let selected = self.selected();
         let stopped = std::mem::take(&mut self.stopping);
-        if matches!(evidence.query.kind, BlockEvidenceKind::Prediction(_)) {
-            self.accept_prediction(evidence, stopped);
+        if matches!(evidence.query.kind, BlockEvidenceKind::Explain(..)) {
+            self.accept_operation(evidence, stopped);
         } else if stopped || evidence.coverage == BlockCoverage::Cancelled {
             self.stopped();
         } else if let Some(browser) = &mut self.browser {
@@ -270,6 +272,17 @@ impl Analysis {
             }
             StageInput::Browse(bounds) => self.browse(at, &bounds, out),
             StageInput::Explain => self.explain(at, out),
+            StageInput::DctRow(index) => {
+                if let Some(Explanation::Ready(evidence, row)) =
+                    &mut self.documents[at].stages.explanation
+                    && let Some(studio_domain::blocks::SampleOperation::Dct(d)) =
+                        evidence.operation.as_deref()
+                    && let Ok(i) = usize::try_from(index)
+                    && i < d.vertical.len()
+                {
+                    *row = i;
+                }
+            }
             StageInput::Cancel => self.stop_stages(at, out),
             StageInput::UseBlock => {
                 if let Some(origin) = self.stage_block_origin(&self.documents[at]) {
@@ -287,12 +300,9 @@ impl Analysis {
             }
             input => {
                 let stages = &mut self.documents[at].stages;
-                let previous = stages.sample;
+                let previous = (stages.sample, stages.selections);
                 stages.navigate(input);
-                let changed = stages.sample != previous
-                    || !stages
-                        .selected()
-                        .contains(&studio_domain::stages::DecodeStage::Prediction);
+                let changed = (stages.sample, stages.selections) != previous;
                 if changed && stages.explanation.take() == Some(Explanation::Loading) {
                     self.retire_stage_request(at, out);
                 }
