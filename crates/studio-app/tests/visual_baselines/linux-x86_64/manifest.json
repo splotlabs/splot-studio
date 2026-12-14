@@ -29,8 +29,8 @@
         "light",
         "gallery"
       ],
-      "sha256": "dff04a36601c2c6a3e2eec045477d2b06e8c6d930fb67283efe006deb3cfaa71",
-      "bytes": 151909
+      "sha256": "10f559ffdb0ff95e2f6c562de6dfe314d458c8104150817347e69f52fc6fe25d",
+      "bytes": 151902
     },
     {
       "id": "gallery-dark",
@@ -44,8 +44,8 @@
         "dark",
         "gallery"
       ],
-      "sha256": "fd9ffeaaa3b8ad2c9e6466187206d84fdd7388249bd5609466e6f6cf5116fefd",
-      "bytes": 152210
+      "sha256": "d1c9dd3ac699d188e24c41830d320241eefcd233784ec64625e08c895d512093",
+      "bytes": 152232
     },
     {
       "id": "unsupported-light",
@@ -59,8 +59,8 @@
         "light",
         "unsupported"
       ],
-      "sha256": "faec863438ad97dffeff909d0f3e41dc45cba165fdea07e8bad5ef18a1f6616d",
-      "bytes": 65327
+      "sha256": "d193ae7861e2e05f3c79411e8c70edd69d758c43788903e2f6b169529019443b",
+      "bytes": 65334
     },
     {
       "id": "unsupported-dark",
@@ -74,8 +74,8 @@
         "dark",
         "unsupported"
       ],
-      "sha256": "b271458ce17f00048275b87a1c920ff2d3fab23278bd2652406b91fa5fd0d7a2",
-      "bytes": 65260
+      "sha256": "335aeb9e45d70cec24b0c8a6f97dc6d178ed3c6394baccdacdb2ebd8c6e5c721",
+      "bytes": 65257
     },
     {
       "id": "confirm-light",
@@ -89,8 +89,8 @@
         "light",
         "confirm"
       ],
-      "sha256": "0845ae6ece4a398314ff9e04cf3aff8aa5e3e0d21ee9da1408f290cd2b845d7d",
-      "bytes": 130618
+      "sha256": "198e08d1c4f0c0ada02aa440c4ac0c1e3d938a35ce978c67030af2193366e30b",
+      "bytes": 130596
     },
     {
       "id": "confirm-dark",
@@ -104,8 +104,8 @@
         "dark",
         "confirm"
       ],
-      "sha256": "ef7ef95a5ae7c064ec1fcdc1571d971520a26340e3f84115937fa6df1ea9bb44",
-      "bytes": 121655
+      "sha256": "b42809ec0b46b886297d31eae9099aab787f0de528e166ea574b388f2f9e7b36",
+      "bytes": 121622
     },
     {
       "id": "analyze-blocks-8bit-light",
@@ -119,8 +119,8 @@
         "light",
         "analyze-blocks-8bit"
       ],
-      "sha256": "ba73f9315b54e36a20b6a553039e4c3266ba8b98e47e302d3331208d179415a3",
-      "bytes": 108418
+      "sha256": "46a36a71747200c46c3669aff8eedf22c4588d9aded9829a1afed551fa1d6b4a",
+      "bytes": 107183
     },
     {
       "id": "analyze-blocks-8bit-dark",
@@ -134,8 +134,8 @@
         "dark",
         "analyze-blocks-8bit"
       ],
-      "sha256": "f436f283bd795316de89400b47db759bbc69214629bc34f3afa2d18b6bdb3d56",
-      "bytes": 108624
+      "sha256": "caf7289f6e3b153554c1515e5df1042ef932a83be54438a75a90f352b37f5d3f",
+      "bytes": 107480
     }
   ]
 }

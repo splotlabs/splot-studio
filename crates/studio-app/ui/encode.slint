@@ -250,7 +250,7 @@ component FileRow inherits Rectangle {
 
                 if root.file.line != "": Text {
                     horizontal-stretch: 0;
-                    text: root.file.line + "  •";
+                    text: root.file.line + " •";
                     color: Tokens.text-secondary;
                     font-size: Tokens.type-caption * 1rem;
                     accessible-role: none;
@@ -1257,7 +1257,7 @@ component InspectorPane inherits VerticalLayout {
             ActionButton {
                 compact: true;
                 active: root.advanced-open;
-                text: root.advanced-open ? "Hide Advanced  ‹" : "Advanced  ›";
+                text: root.advanced-open ? "Hide Advanced ‹" : "Advanced ›";
                 description: "Encoder options, output destination, and source details";
                 accessible-expandable: true;
                 accessible-expanded: root.advanced-open;

@@ -528,9 +528,9 @@ export component AdvancedEditor inherits VerticalLayout {
                             text: root.error;
                             tone: Tone.error;
                         }
-                        if root.effective != "": Caption { text: "Effective  " + root.effective; }
-                        if root.origin != "": Caption { text: "Origin  " + root.origin; }
-                        if root.screen != "": Caption { text: "Screen content  " + root.screen; }
+                        if root.effective != "": Caption { text: "Effective: " + root.effective; }
+                        if root.origin != "": Caption { text: "Origin: " + root.origin; }
+                        if root.screen != "": Caption { text: "Screen content: " + root.screen; }
                         HorizontalLayout {
                             spacing: Tokens.space-2;
                             alignment: start;

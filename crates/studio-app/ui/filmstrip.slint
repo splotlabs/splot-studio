@@ -4,7 +4,7 @@
 // Real decoded AV2 frame thumbnail filmstrip for the Analyze navigation dock.
 // Rust owns bounded scheduling, decoding, and caching. Nothing here decodes.
 
-import { ActionButton, Caption, MicroText } from "controls.slint";
+import { ActionButton, Caption, MicroText, SegmentedStepper } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -59,24 +59,19 @@ export component FilmstripBar inherits VerticalLayout {
         height: Tokens.compact-control-height;
         spacing: Tokens.space-1;
 
-        ActionButton {
-            compact: true;
-            focus-on-tab-navigation: false;
-            text: "‹";
-            description: "Scroll thumbnail filmstrip earlier without changing the selected frame.";
-            enabled: FilmstripUi.first-visible > 0;
-            clicked => {
+        SegmentedStepper {
+            tab-stop: false;
+            label: "Filmstrip range";
+            prev-label: "Earlier thumbnails";
+            next-label: "Later thumbnails";
+            prev-description: "Scroll thumbnail filmstrip earlier without changing the selected frame.";
+            next-description: "Scroll thumbnail filmstrip later without changing the selected frame.";
+            prev-enabled: FilmstripUi.first-visible > 0;
+            next-enabled: FilmstripUi.total > FilmstripUi.first-visible + root.cells-fit;
+            prev => {
                 FilmstripUi.scroll-by(-max(1, root.cells-fit - 1));
             }
-        }
-
-        ActionButton {
-            compact: true;
-            focus-on-tab-navigation: false;
-            text: "›";
-            description: "Scroll thumbnail filmstrip later without changing the selected frame.";
-            enabled: FilmstripUi.total > FilmstripUi.first-visible + root.cells-fit;
-            clicked => {
+            next => {
                 FilmstripUi.scroll-by(max(1, root.cells-fit - 1));
             }
         }

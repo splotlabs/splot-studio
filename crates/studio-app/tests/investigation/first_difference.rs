@@ -441,12 +441,19 @@ fn check_narrow_toolbar(rig: &Rig) {
         let zoom = zoom.clone();
         move |index| zoom.set(Some(index))
     });
-    for label in ["Fit", "Actual pixels (1:1)", "Focus Viewer"] {
+    for label in ["Actual pixels (1:1)", "Focus Viewer"] {
         let item = accessible_button(rig, label);
         let bounds = item.geometry();
         let left = item.map_to_window(bounds.origin).x;
         assert!(left >= 0.0 && left + bounds.size.width <= 460.0, "{label}");
     }
+    let zoom_box = accessible_button(rig, "Zoom");
+    let zoom_bounds = zoom_box.geometry();
+    let zoom_left = zoom_box.map_to_window(zoom_bounds.origin).x;
+    assert!(
+        zoom_left >= 0.0 && zoom_left + zoom_bounds.size.width <= 460.0,
+        "Zoom"
+    );
 
     let tab_from_zoom_in = |steps| {
         let item = accessible_button(rig, "+");
@@ -457,13 +464,15 @@ fn check_narrow_toolbar(rig: &Rig) {
         rig.press(Key::Return);
     };
     tab_from_zoom_in(1);
-    assert_eq!(zoom.take(), Some(0), "Fit");
-    tab_from_zoom_in(2);
     assert_eq!(zoom.take(), Some(1), "Actual pixels (1:1)");
-    tab_from_zoom_in(3);
+    tab_from_zoom_in(2);
     assert!(pictures.get_focus_viewer());
     rig.press(Key::Escape);
     assert!(!pictures.get_focus_viewer());
+    // Fit is selected via the Zoom selector (Home selects index 0 = Fit).
+    WindowInner::from_pub(native).set_focus_item(&zoom_box, true, FocusReason::TabNavigation);
+    rig.press(Key::Home);
+    assert_eq!(zoom.take(), Some(0), "Fit via Zoom selector");
     pictures.on_choose_zoom(|_| {});
     native.set_size(size);
 }
