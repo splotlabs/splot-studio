@@ -162,6 +162,7 @@ export component TimelineGraph inherits PressFocus {
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        root.pointer-used();
                         root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         TimelineUi.pick(index);
                     }

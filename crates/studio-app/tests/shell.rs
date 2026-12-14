@@ -22,6 +22,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{
     Clipboard, EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
 };
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
 use slint::{
     ComponentHandle, EventLoopError, LogicalPosition, Model, PhysicalSize, PlatformError,
     Rgb8Pixel, SharedString, VecModel,
@@ -384,6 +385,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
     jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
     investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
+    investigation_offline_evidence_compact_bounds(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
     disabled_convert_cannot_invoke(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
@@ -2727,6 +2729,22 @@ fn clicks_at_the_page_end_keep_the_page(
     }
     animate(platform, window);
     let quality = spot(platform, window, RING);
+    // Pointer click on an already-keyboard-focused Segmented control clears the FocusRing,
+    // and subsequent keyboard navigation restores it (DS11 pointer-used parity).
+    let click_x = f32::from(u16::try_from(quality.0 + 40).unwrap_or_else(|e| unreachable!("{e}")));
+    let click_y = f32::from(u16::try_from(quality.1 + 10).unwrap_or_else(|e| unreachable!("{e}")));
+    click_at(window, click_x, click_y);
+    animate(platform, window);
+    let after_pointer_click = pixels(platform, window);
+    assert!(
+        try_spot_in(&after_pointer_click, SIZE.0 as usize, RING).is_none(),
+        "pointer click on an already-keyboard-focused Segmented control must clear FocusRing"
+    );
+    press(window, Key::Home);
+    animate(platform, window);
+    let _ = spot(platform, window, RING);
+    chosen.borrow_mut().clear();
+
     press(window, Key::Backtab);
     animate(platform, window);
     click_at_page_end(platform, window, quality.0 + 40, quality.1 + 3);
@@ -2735,4 +2753,121 @@ fn clicks_at_the_page_end_keep_the_page(
         chosen.borrow_mut().drain(..).collect::<Vec<_>>(),
         [("quality", 0), ("quality", 3)]
     );
+}
+
+fn find_control_bounds(window: &AppWindow, label: &str) -> Option<(f32, f32, String)> {
+    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32, String)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            let rect = item.geometry();
+            let start = item.map_to_window(rect.origin);
+            let end = item.map_to_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                let description = item
+                    .accessible_string_property(AccessibleStringProperty::Description)
+                    .map_or_else(String::new, |s| s.to_string());
+                return Some((start.x, end.x, description));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, label) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    for popup in inner.active_popups().iter() {
+        let root = ItemRc::new_root(popup.component.clone());
+        if let Some((x0, x1, description)) = visit(&root, label) {
+            let popup_w = root.geometry().width();
+            assert!(
+                popup_w <= 460.0,
+                "popup root exceeded 460px compact window width: {popup_w}"
+            );
+            assert!(
+                x0 >= 0.0 && x1 <= popup_w,
+                "popup control {label:?} overflowed popup width {popup_w}: x=[{x0}, {x1}]"
+            );
+            return Some((x0, x1, description));
+        }
+    }
+    let root = ItemRc::new_root(inner.component());
+    visit(&root, label)
+}
+
+fn investigation_offline_evidence_compact_bounds(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let inv = window.global::<studio_app::Investigation>();
+    inv.set_offline_status("Offline report loaded · SHA-256 unverified.".into());
+    inv.set_can_relink_report(true);
+    inv.set_result_relinking(true);
+    inv.set_has_report_element(true);
+    inv.set_has_report_finding(true);
+    inv.set_has_report_sample(true);
+
+    window.window().set_size(PhysicalSize::new(460, 540));
+    window.invoke_show_investigation();
+    let _ = pixels_sized(platform, window, 460, 540);
+    let _ = pixels_sized(platform, window, 460, 540);
+
+    for label in [
+        "Relink…",
+        "Stop check",
+        "Element",
+        "Finding",
+        "Sample",
+        "Close",
+    ] {
+        let (x0, x1, description) = find_control_bounds(window, label).unwrap_or_else(|| {
+            unreachable!("DS11 OfflineEvidence control {label:?} must be visible at 460x540")
+        });
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "DS11 OfflineEvidence control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
+        );
+        assert!(
+            !description.trim().is_empty(),
+            "DS11 OfflineEvidence control {label:?} must expose an accessible description"
+        );
+    }
+
+    // Verify ReportPreview footer buttons expose accessible descriptions and fit 460x540.
+    inv.set_preview_text("Investigation report preview".into());
+    inv.set_html_fits(true);
+    let _ = pixels_sized(platform, window, 460, 540);
+    for label in ["Cancel", "Save Text…", "Save HTML…"] {
+        let (x0, x1, description) = find_control_bounds(window, label).unwrap_or_else(|| {
+            unreachable!("DS11 ReportPreview control {label:?} must be visible at 460x540")
+        });
+        assert!(
+            x0 >= 0.0 && x1 <= 460.0,
+            "DS11 ReportPreview control {label:?} overflowed 460px width: x=[{x0}, {x1}]"
+        );
+        assert!(
+            !description.trim().is_empty(),
+            "DS11 ReportPreview control {label:?} must expose an accessible description"
+        );
+    }
+
+    inv.set_preview_text("".into());
+    inv.set_offline_status("".into());
+    inv.set_can_relink_report(false);
+    inv.set_result_relinking(false);
+    inv.set_has_report_element(false);
+    inv.set_has_report_finding(false);
+    inv.set_has_report_sample(false);
+    press(window, Key::Escape);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    let _ = pixels(platform, window);
 }

@@ -53,24 +53,25 @@ export component SemanticPanel inherits PanelCard {
     VerticalLayout {
         padding: Tokens.space-3;
         spacing: Tokens.space-2;
-        HorizontalLayout {
+        header-row := FlexboxLayout {
             alignment: start;
-            spacing: Tokens.space-2;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
             Label {
                 text: "AV2 evidence";
                 vertical-alignment: center;
             }
             scope := ComboBox {
-                width: 184px;
+                width: min(184px, header-row.width);
                 current-index <=> Semantic.scope-index;
                 accessible-label: "Evidence to compare";
                 model: ["Sequence header", "Coded header", "Showing header", "Blocks", "Transforms"];
                 enabled: !root.running;
             }
-            point := CheckField {
+            if root.regional: CheckField {
                 text: "Sample only";
                 checked <=> Semantic.single;
-                visible: root.regional;
                 enabled: !root.running;
                 description: "Restrict the region to the selected picture sample.";
             }
@@ -80,11 +81,11 @@ export component SemanticPanel inherits PanelCard {
                 description: root.running ? "Stop reading both streams." : "Check both AV2 streams at this output.";
                 clicked => {
                     Semantic.request(root.running ? SemanticAction.stop
-                        : scope.current-index == 0 ? SemanticAction.sequence
-                        : scope.current-index == 1 ? SemanticAction.coded
-                        : scope.current-index == 2 ? SemanticAction.showing
-                        : scope.current-index == 3 ? (point.checked ? SemanticAction.block-point : SemanticAction.blocks)
-                        : point.checked ? SemanticAction.transform-point : SemanticAction.transforms);
+                        : Semantic.scope-index == 0 ? SemanticAction.sequence
+                        : Semantic.scope-index == 1 ? SemanticAction.coded
+                        : Semantic.scope-index == 2 ? SemanticAction.showing
+                        : Semantic.scope-index == 3 ? (Semantic.single ? SemanticAction.block-point : SemanticAction.blocks)
+                        : Semantic.single ? SemanticAction.transform-point : SemanticAction.transforms);
                 }
             }
         }
@@ -132,9 +133,11 @@ export component SemanticPanel inherits PanelCard {
                 text: Semantic.view.detail;
                 accessible-label: "Observed values and coverage for A and B";
             }
-            HorizontalLayout {
-                spacing: Tokens.space-2;
+            FlexboxLayout {
+                spacing-horizontal: Tokens.space-2;
+                spacing-vertical: Tokens.space-1;
                 alignment: start;
+                cross-axis-alignment: center;
                 Destination { side: "A"; available: Semantic.view.has-a; }
                 Destination { side: "B"; other: true; available: Semantic.view.has-b; }
                 if Semantic.view.locate: ActionButton {

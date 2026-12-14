@@ -53,14 +53,19 @@ export component StatisticsPane inherits PanelCard {
         padding: root.width < 600px ? Tokens.space-2 : Tokens.space-3;
         spacing: root.width < 600px ? Tokens.space-1 : Tokens.space-2;
 
-        HorizontalLayout {
-            spacing: Tokens.space-2;
+        controls-row := FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+
             ComboBox {
                 model: StatisticsUi.tools;
                 accessible-label: "Match coding tool";
                 current-index <=> StatisticsUi.tool;
                 selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
                 enabled: !StatisticsUi.busy;
+                max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
             ComboBox {
@@ -69,6 +74,7 @@ export component StatisticsPane inherits PanelCard {
                 selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
                 accessible-label: "Entropy replay limit";
                 enabled: !StatisticsUi.busy;
+                max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
             if !StatisticsUi.can-cancel: ActionButton {
@@ -82,24 +88,30 @@ export component StatisticsPane inherits PanelCard {
             if StatisticsUi.can-cancel: ActionButton {
                 text: "Cancel";
                 compact: true;
+                description: "Stop the running coding statistics query.";
                 clicked => { StatisticsUi.cancel(); }
             }
         }
-        HorizontalLayout {
-            spacing: Tokens.space-2;
+        FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+
             ActionButton {
                 compact: true;
                 text: "Previous Range";
+                description: "Read the previous range of coded frames.";
                 enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
                 clicked => { StatisticsUi.read(StatisticsUi.previous, StatisticsUi.tool, StatisticsUi.budget); }
             }
             ActionButton {
                 compact: true;
                 text: "Next Range";
+                description: "Read the next range of coded frames.";
                 enabled: !StatisticsUi.busy && StatisticsUi.next != "";
                 clicked => { StatisticsUi.read(StatisticsUi.next, StatisticsUi.tool, StatisticsUi.budget); }
             }
-            Rectangle { horizontal-stretch: 1; }
             ActionButton {
                 compact: true;
                 text: "Save JSON…";
@@ -113,8 +125,12 @@ export component StatisticsPane inherits PanelCard {
             text: StatisticsUi.export-status;
             accessible-live-region: polite;
         }
-        if StatisticsUi.retained > 0: HorizontalLayout {
-            spacing: Tokens.space-1;
+        if StatisticsUi.retained > 0: FlexboxLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-1;
+            spacing-vertical: Tokens.space-1;
+
             ActionButton {
                 compact: true;
                 text: "Previous";
@@ -129,7 +145,6 @@ export component StatisticsPane inherits PanelCard {
                 enabled: !StatisticsUi.busy && StatisticsUi.selected + 1 < StatisticsUi.retained;
                 clicked => { StatisticsUi.select-hit(StatisticsUi.selected + 1); }
             }
-            Rectangle { horizontal-stretch: 1; }
             ActionButton {
                 compact: true;
                 private property <bool> retry: !StatisticsUi.busy && StatisticsUi.frame == "";
@@ -182,15 +197,20 @@ export component StatisticsPane inherits PanelCard {
                 if StatisticsUi.matches != "": Caption { text: StatisticsUi.matches; }
                 for hit in StatisticsUi.hits: HorizontalLayout {
                     spacing: Tokens.space-2;
-                    ActionButton {
-                        compact: true;
-                        text: hit.label;
-                        description: hit.detail;
-                        active: hit.index == StatisticsUi.selected;
-                        enabled: !StatisticsUi.busy;
-                        clicked => { StatisticsUi.select-hit(hit.index); }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ActionButton {
+                            compact: true;
+                            text: hit.label;
+                            description: hit.detail;
+                            active: hit.index == StatisticsUi.selected;
+                            enabled: !StatisticsUi.busy;
+                            clicked => { StatisticsUi.select-hit(hit.index); }
+                        }
                     }
                     Caption {
+                        min-width: 0px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                         text: hit.detail;

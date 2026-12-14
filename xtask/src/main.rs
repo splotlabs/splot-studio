@@ -161,7 +161,12 @@ fn ci(fast: bool) -> Result<(), String> {
         "snapshot",
     ])?;
     if fast {
-        run::cargo(&["test", "--workspace", "--lib", "--bins", "--locked"])?;
+        // Test each workspace crate with its own feature set so `xtask` (`i-slint-compiler`)
+        // and `studio-app` (`slint`) do not invalidate `studio-engine`'s prebuilt `splot-*` artifacts.
+        for pkg in ["studio-domain", "studio-engine", "studio-app"] {
+            run::cargo(&["test", "--locked", "-p", pkg, "--lib", "--bins"])?;
+        }
+        run::cargo(&["test", "--locked", "-p", "xtask", "--bins"])?;
         run::cargo(&[
             "test",
             "--locked",
