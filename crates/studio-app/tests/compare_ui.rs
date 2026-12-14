@@ -1235,5 +1235,381 @@ fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     check_partial_metrics_and_compact_paging(&platform, &window);
     check_ds11_compact_semantic_panel(&platform, &window);
     check_ds2_compare_toolbar_ergonomics(&platform, &window);
+    check_compare_drop_target_highlights(&platform, &window);
+    check_compare_dropped_session_routing(&platform, &window);
     check_real_engine_compare_journey(&platform, &window);
+}
+
+const ACCENT_SUBTLE: Rgb8Pixel = Rgb8Pixel::new(0xEF, 0xEA, 0xFD);
+
+fn item_pixel_bounds(window: &AppWindow, label: &str) -> Option<(usize, usize, usize, usize)> {
+    fn visit(item: &ItemRc, label: &str) -> Option<(f32, f32, f32, f32)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .as_deref()
+            == Some(label)
+        {
+            let rect = item.geometry();
+            let start = item.map_to_window(rect.origin);
+            let end = item.map_to_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                return Some((start.x, start.y, end.x, end.y));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, label) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let (x0, y0, x1, y1) = visit(&root, label)?;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some((
+        x0.max(0.0).floor() as usize,
+        y0.max(0.0).floor() as usize,
+        x1.max(0.0).ceil() as usize,
+        y1.max(0.0).ceil() as usize,
+    ))
+}
+
+fn count_color_in_rect(
+    buf: &[Rgb8Pixel],
+    width: usize,
+    rect: (usize, usize, usize, usize),
+    color: Rgb8Pixel,
+) -> usize {
+    let mut hits = 0_usize;
+    for y in rect.1..rect.3 {
+        let row = y * width;
+        if row + rect.2 > buf.len() {
+            continue;
+        }
+        hits += buf[row + rect.0..row + rect.2]
+            .iter()
+            .filter(|&&px| px == color)
+            .count();
+    }
+    hits
+}
+
+fn check_compare_drop_target_highlights(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    window.set_workspace(WorkspaceView::Compare);
+    let cmp = window.global::<Comparison>();
+    let empty_side = {
+        let mut s = cmp.get_a();
+        s.name = SharedString::default();
+        s.lines = Rc::new(VecModel::<SharedString>::default()).into();
+        s.exact = Rc::new(VecModel::<SharedString>::default()).into();
+        s
+    };
+    cmp.set_state(CompareState::Empty);
+    cmp.set_a(empty_side.clone());
+    cmp.set_b(empty_side.clone());
+    cmp.set_setup_locked(false);
+    cmp.set_reference_setup(false);
+    cmp.set_notice(SharedString::default());
+    window.global::<ComparePictures>().set_available(false);
+    window.set_file_drag_active(false);
+
+    check_compare_empty_drop_highlights(platform, window, &cmp);
+    check_compare_ready_drop_overlay(platform, window, &cmp);
+
+    cmp.set_state(CompareState::Empty);
+    cmp.set_a(empty_side.clone());
+    cmp.set_b(empty_side);
+    window.set_workspace(WorkspaceView::Encode);
+}
+
+fn check_compare_empty_drop_highlights(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    cmp: &Comparison<'_>,
+) {
+    // 1. Empty state, both sides unset -> file_drag_active highlights Side A only.
+    let empty_idle = pixels(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Release to load into Side A or stage reference")
+            .is_none()
+    );
+    assert!(
+        find_visible_accessible_item(window, "Release to load AV2 stream into Side B").is_none()
+    );
+
+    window.set_file_drag_active(true);
+    let empty_drag_a = pixels(platform, window);
+    let left_rect = item_pixel_bounds(window, "Side A: ")
+        .unwrap_or_else(|| unreachable!("expected Side A card in empty CompareView"));
+    let right_rect = item_pixel_bounds(window, "Side B: ")
+        .unwrap_or_else(|| unreachable!("expected Side B card in empty CompareView"));
+    assert!(
+        find_visible_accessible_item(window, "Release to load into Side A or stage reference")
+            .is_some(),
+        "empty Side A must display drop-target prompt when file_drag_active=true"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Release to load AV2 stream into Side B").is_none(),
+        "Side B must not highlight while Side A is unset"
+    );
+    assert!(
+        count_color_in_rect(&empty_drag_a, 1320, left_rect, ACCENT_SUBTLE) >= 500,
+        "Side A card must paint Tokens.accent-subtle highlight during drag"
+    );
+    assert_eq!(
+        count_color_in_rect(&empty_drag_a, 1320, right_rect, ACCENT_SUBTLE),
+        0,
+        "Side B card must not paint Tokens.accent-subtle while Side A is unset"
+    );
+
+    window.set_file_drag_active(false);
+    let after_cancel = pixels(platform, window);
+    assert_eq!(
+        empty_idle, after_cancel,
+        "clearing file_drag_active must hide CompareView drop highlight cleanly"
+    );
+
+    // 2. Empty state, Side A set and Side B unset -> file_drag_active highlights Side B only.
+    let mut side_a = cmp.get_a();
+    side_a.name = "baseline.ivf".into();
+    cmp.set_a(side_a);
+    let _ = pixels(platform, window);
+
+    window.set_file_drag_active(true);
+    let empty_drag_b = pixels(platform, window);
+    let a_set_rect = item_pixel_bounds(window, "Side A: baseline.ivf")
+        .unwrap_or_else(|| unreachable!("expected Side A card with baseline.ivf"));
+    let b_set_rect = item_pixel_bounds(window, "Side B: ")
+        .unwrap_or_else(|| unreachable!("expected Side B card"));
+    assert!(
+        find_visible_accessible_item(window, "Release to load AV2 stream into Side B").is_some(),
+        "unset Side B must display drop-target prompt when Side A is already set"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Release to load into Side A or stage reference")
+            .is_none(),
+        "Side A must not highlight once Side A is already set"
+    );
+    assert_eq!(
+        count_color_in_rect(&empty_drag_b, 1320, a_set_rect, ACCENT_SUBTLE),
+        0,
+        "Side A card must not paint Tokens.accent-subtle when Side B is the active drop target"
+    );
+    assert!(
+        count_color_in_rect(&empty_drag_b, 1320, b_set_rect, ACCENT_SUBTLE) >= 500,
+        "Side B card must paint Tokens.accent-subtle when Side A is set and Side B is unset"
+    );
+
+    // Modal overlay suppresses drop-target highlight even while file_drag_active is true.
+    window.invoke_show_sheet();
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Release to load AV2 stream into Side B").is_none(),
+        "modal_open must suppress CompareView drop-target feedback"
+    );
+    window.invoke_close_sheet();
+    window.set_file_drag_active(false);
+}
+
+fn check_compare_ready_drop_overlay(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    cmp: &Comparison<'_>,
+) {
+    let mut side_b = cmp.get_b();
+    side_b.name = "candidate.ivf".into();
+    cmp.set_b(side_b);
+    cmp.set_state(CompareState::Ready);
+    cmp.set_drop_targets_side_a(false);
+    let ready_idle = pixels(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
+            .is_none()
+    );
+
+    window.set_file_drag_active(true);
+    let ready_drag = pixels(platform, window);
+    assert_ne!(ready_idle, ready_drag);
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
+            .is_some(),
+        "Ready CompareView must render Side B drop overlay when drop_targets_side_a=false"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Compare is running — stop pass before dropping")
+            .is_none()
+    );
+
+    cmp.set_drop_targets_side_a(true);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side A or stage reference")
+            .is_some(),
+        "Ready CompareView must render Side A drop overlay when drop_targets_side_a=true"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Release to load Compare Side B or stage reference")
+            .is_none()
+    );
+    cmp.set_drop_targets_side_a(false);
+
+    cmp.set_setup_locked(true);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Compare is running — stop pass before dropping")
+            .is_some(),
+        "setup_locked must show locked drop overlay in CompareView"
+    );
+
+    cmp.set_setup_locked(false);
+    cmp.set_state(CompareState::Reading);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Compare is running — stop pass before dropping")
+            .is_some(),
+        "CompareState::Reading must show locked drop overlay in CompareView"
+    );
+
+    cmp.set_state(CompareState::Ready);
+    window.set_file_drag_active(false);
+    let ready_restored = pixels(platform, window);
+    assert_eq!(
+        ready_idle, ready_restored,
+        "Ready CompareView must hide drop overlay completely when file_drag_active=false"
+    );
+
+    // Comparison.drop-notice must remain visible in CompareView even when Focus Viewer is active.
+    let pics = window.global::<ComparePictures>();
+    let prev_avail = pics.get_available();
+    let prev_focus_avail = pics.get_focus_viewer_available();
+    let prev_focus = pics.get_focus_viewer();
+    let prev_drop_notice = cmp.get_drop_notice();
+    let prev_drop_problem = cmp.get_drop_notice_problem();
+
+    pics.set_available(true);
+    pics.set_focus_viewer_available(true);
+    pics.set_focus_viewer(true);
+    cmp.set_drop_notice("Dropped stream loaded into Side B.".into());
+    cmp.set_drop_notice_problem(false);
+    render_once(platform, window);
+    assert!(
+        find_visible_accessible_item(window, "Close Comparison").is_none(),
+        "focus-active=true must hide secondary Compare chrome outside Focus Viewer"
+    );
+    assert!(
+        find_visible_accessible_item(window, "Dropped stream loaded into Side B.").is_some(),
+        "Comparison.drop-notice must remain visible in CompareView when focus-active=true"
+    );
+
+    cmp.set_drop_notice(prev_drop_notice);
+    cmp.set_drop_notice_problem(prev_drop_problem);
+    pics.set_focus_viewer(prev_focus);
+    pics.set_focus_viewer_available(prev_focus_avail);
+    pics.set_available(prev_avail);
+    cmp.set_drop_targets_side_a(true);
+}
+
+fn check_compare_dropped_session_routing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let scratch = ScratchDir::new("compare-dropped-ui");
+    let a_path = scratch.write_new("drop-a.ivf", IVF_8BIT_A);
+    let b_path = scratch.write_new("drop-b.ivf", IVF_8BIT_B);
+    let unsupported = scratch.write_new("ignore.mp4", b"not-av2");
+    let ref_y4m = scratch.write_new(
+        "ref.y4m",
+        b"YUV4MPEG2 W16 H16 F25:1 Ip A1:1 C420jpeg\nFRAME\n",
+    );
+
+    let (tx, rx) = mpsc::channel();
+    let post = Arc::new(move |route, delivery| {
+        let _ = tx.send((route, delivery));
+    });
+    let mut session = Session::new(AppState::default(), Ok(engine_binary()), post, None);
+    let _ = session.dispatch(
+        Intent::WorkspaceRequested(Workspace::Compare),
+        Instant::now(),
+    );
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    render_compare_session(platform, window, &session);
+
+    // 1. Unsupported extension declines cleanly without routing to Encode.
+    let outcome = session.compare_dropped(unsupported, Instant::now());
+    assert!(outcome.compare);
+    assert_eq!(session.state().workspace(), Workspace::Compare);
+    assert!(
+        session.state().items().is_empty(),
+        "Compare drops must never queue into Encode"
+    );
+    assert_eq!(
+        session.compare().drop_notice(),
+        Some((
+            "Unsupported file for Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw).",
+            true,
+        ))
+    );
+    assert_eq!(session.compare().notice(), None);
+    render_compare_session(platform, window, &session);
+    assert!(
+        find_visible_accessible_item(
+            window,
+            "Unsupported file for Compare. Drop an AV2 stream (.ivf, .obu) or reference (.y4m, .yuv, .raw)."
+        )
+        .is_some()
+    );
+
+    // 2. First AV2 stream loads Side A, second loads Side B and settles in Ready.
+    let outcome = session.compare_dropped(a_path.clone(), Instant::now());
+    assert!(outcome.compare);
+    assert_eq!(session.state().items(), []);
+    let outcome = session.compare_dropped(b_path, Instant::now());
+    assert!(outcome.compare);
+    assert_eq!(session.state().items(), []);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    settle_session(&mut session, &rx, deadline, |s| {
+        !s.comparing() && matches!(s.compare().status(), CompareStatus::Ready(_))
+    });
+    render_compare_session(platform, window, &session);
+    let labels = collect_visible_accessible_labels(window);
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("drop-a.ivf") && l.contains("drop-b.ivf")),
+        "ComparePairBanner must display dropped pair names, got: {labels:?}"
+    );
+
+    // 3. Reference media opens ReferenceSetup without guessing GrainPolicy or touching Encode.
+    let outcome = session.compare_dropped(ref_y4m, Instant::now());
+    assert!(outcome.compare);
+    assert!(session.compare().reference_draft().is_some());
+    assert_eq!(session.state().items(), []);
+    render_compare_session(platform, window, &session);
+    assert!(window.global::<Comparison>().get_reference_setup());
+    let _ = session.compare_input(CompareInput::CancelReference, Instant::now());
+
+    // 4. Dropping while an active compare pass is in flight declines cleanly and preserves pair.
+    let _ = session.compare_dropped(a_path.clone(), Instant::now());
+    assert!(
+        session.compare().busy(),
+        "dropping Side B on Ready pair must start an active ReplaceB pass"
+    );
+    let busy_outcome = session.compare_dropped(a_path, Instant::now());
+    assert!(busy_outcome.compare);
+    assert_eq!(
+        session.compare().drop_notice(),
+        Some((
+            "Stop the active compare pass before dropping a new file.",
+            true
+        ))
+    );
+    assert_eq!(session.compare().notice(), None);
+    assert_eq!(session.state().items(), []);
+
+    let _ = session.compare_input(CompareInput::Stop, Instant::now());
+    settle_session(&mut session, &rx, deadline, |s| !s.comparing());
+    let _ = session.shutdown();
 }

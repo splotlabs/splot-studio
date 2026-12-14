@@ -976,6 +976,8 @@ export component DialogCard inherits Rectangle {
     in property <string> title;
     in property <string> description;
     in property <length> max-card-width: 420px;
+    in property <bool> scrollable: false;
+    in property <length> card-padding: Tokens.space-6;
 
     property <bool> entered: Motion.freeze;
     init => {
@@ -988,7 +990,9 @@ export component DialogCard inherits Rectangle {
 
     Rectangle {
         width: min(root.max-card-width, max(240px, parent.width - 2 * Tokens.space-6));
-        height: body.preferred-height;
+        height: root.scrollable
+            ? min(max(0px, parent.height - 2 * Tokens.space-3), body.preferred-height)
+            : body.preferred-height;
         x: (parent.width - self.width) / 2;
         y: max(Tokens.space-3, (parent.height - self.height) / 2.5) + (root.entered ? 0px : 6px);
         opacity: root.entered ? 1.0 : 0.88;
@@ -1010,10 +1014,60 @@ export component DialogCard inherits Rectangle {
         TouchArea { }
 
         body := VerticalLayout {
-            padding: Tokens.space-6;
+            height: root.scrollable ? parent.height : self.preferred-height;
+            padding: root.card-padding;
             spacing: Tokens.space-3;
 
             @children
+        }
+    }
+}
+
+// Shared state for passive, non-focus-stealing toolbar tooltips.
+export global TooltipState {
+    in-out property <bool> pending: false;
+    in-out property <bool> visible: false;
+    in-out property <int> request-seq: 0;
+    in-out property <string> active-id;
+    in-out property <string> label;
+    in-out property <string> shortcut;
+    in-out property <length> anchor-x;
+    in-out property <length> anchor-y;
+    in-out property <length> anchor-w;
+    in-out property <length> anchor-h;
+
+    public function request(
+        id: string,
+        label: string,
+        shortcut: string,
+        x: length,
+        y: length,
+        w: length,
+        h: length,
+    ) {
+        self.active-id = id;
+        self.label = label;
+        self.shortcut = shortcut;
+        self.anchor-x = x;
+        self.anchor-y = y;
+        self.anchor-w = w;
+        self.anchor-h = h;
+        self.pending = true;
+        self.visible = false;
+        self.request-seq += 1;
+    }
+
+    public function reveal() {
+        if self.pending && !Motion.freeze {
+            self.visible = true;
+        }
+    }
+
+    public function clear(id: string) {
+        if id == "" || id == self.active-id {
+            self.pending = false;
+            self.visible = false;
+            self.active-id = "";
         }
     }
 }
@@ -1030,6 +1084,10 @@ export component IconButton inherits KeyboardFocus {
     in property <bool> compact: false;
     in property <bool> grouped: false;
     in property <bool> tab-stop: true;
+    in property <bool> show-tooltip: false;
+    in property <string> tooltip-id: "";
+    in property <string> shortcut;
+    property <string> effective-tooltip-id: root.tooltip-id != "" ? root.tooltip-id : root.label;
     callback clicked();
 
     width: root.compact ? Tokens.compact-control-height : 30px;
@@ -1043,17 +1101,28 @@ export component IconButton inherits KeyboardFocus {
     accessible-enabled: root.enabled;
     accessible-action-default => {
         if root.enabled {
+            if root.show-tooltip {
+                TooltipState.clear(root.effective-tooltip-id);
+            }
             root.clicked();
         }
     }
     key-pressed(event) => {
         if root.enabled && (event.text == Key.Return || event.text == " ") {
             if !event.repeat {
+                if root.show-tooltip {
+                    TooltipState.clear(root.effective-tooltip-id);
+                }
                 root.clicked();
             }
             return accept;
         }
         reject
+    }
+    changed enabled => {
+        if !self.enabled && root.show-tooltip {
+            TooltipState.clear(root.effective-tooltip-id);
+        }
     }
 
     Rectangle {
@@ -1106,8 +1175,31 @@ export component IconButton inherits KeyboardFocus {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
+        changed has-hover => {
+            if root.show-tooltip && self.has-hover && !self.pressed && root.enabled && root.label != "" {
+                TooltipState.request(
+                    root.effective-tooltip-id,
+                    root.label,
+                    root.shortcut,
+                    root.absolute-position.x,
+                    root.absolute-position.y,
+                    root.width,
+                    root.height,
+                );
+            } else if root.show-tooltip && !self.has-hover {
+                TooltipState.clear(root.effective-tooltip-id);
+            }
+        }
+        changed pressed => {
+            if self.pressed && root.show-tooltip {
+                TooltipState.clear(root.effective-tooltip-id);
+            }
+        }
         clicked => {
             root.pointer-used();
+            if root.show-tooltip {
+                TooltipState.clear(root.effective-tooltip-id);
+            }
             root.clicked();
         }
     }
@@ -2472,11 +2564,14 @@ export component ScrollContainer inherits ScrollView {
     in property <length> pad-right: Tokens.space-4;
     in property <length> pad-bottom: Tokens.space-4;
     in property <length> content-spacing: Tokens.space-2;
+    out property <length> content-preferred-height: inner.preferred-height;
 
     content-width: self.visible-width;
+    content-height: inner.preferred-height;
 
-    VerticalLayout {
+    inner := VerticalLayout {
         width: root.visible-width;
+        height: self.preferred-height;
         padding-top: root.pad-top;
         padding-left: root.pad-left;
         padding-right: root.pad-right;
@@ -2796,6 +2891,118 @@ export component DrawerSheet inherits Rectangle {
         }
 
         @children
+        }
+    }
+}
+
+// Passive, non-focus-stealing in-scene tooltip overlay mounted at AppWindow root.
+export component TooltipOverlay inherits Rectangle {
+    in property <bool> allowed: true;
+
+    property <int> seq: TooltipState.request-seq;
+    property <bool> motion-frozen: Motion.freeze;
+    property <bool> shown: TooltipState.visible && root.allowed && !Motion.freeze;
+    property <length> anchor-rel-x: TooltipState.anchor-x - root.absolute-position.x;
+    property <length> anchor-rel-y: TooltipState.anchor-y - root.absolute-position.y;
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+    accessible-role: none;
+
+    changed seq => {
+        delay-timer.restart();
+    }
+
+    changed motion-frozen => {
+        if self.motion-frozen {
+            TooltipState.clear("");
+        }
+    }
+
+    changed allowed => {
+        if !root.allowed {
+            TooltipState.clear("");
+        }
+    }
+
+    delay-timer := Timer {
+        interval: 500ms;
+        running: TooltipState.pending && !TooltipState.visible && root.allowed && !Motion.freeze;
+        triggered => {
+            TooltipState.reveal();
+        }
+    }
+
+    bubble := Rectangle {
+        property <length> below-y: root.anchor-rel-y + TooltipState.anchor-h + Tokens.space-1;
+        property <length> above-y: max(Tokens.space-2, root.anchor-rel-y - self.height - Tokens.space-1);
+
+        width: content.preferred-width;
+        height: content.preferred-height;
+        x: max(
+            Tokens.space-2,
+            min(
+                root.width - self.width - Tokens.space-2,
+                root.anchor-rel-x + TooltipState.anchor-w / 2 - self.width / 2,
+            ),
+        );
+        y: self.below-y + self.height <= root.height - Tokens.space-2 ? self.below-y : self.above-y;
+        visible: root.shown || (self.opacity > 0.0 && !TooltipState.pending);
+        opacity: root.shown ? 1.0 : 0.0;
+        background: Tokens.raised;
+        border-width: 1px;
+        border-color: Tokens.border-strong;
+        border-radius: Tokens.radius-small;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Tokens.shadow-overlay;
+        drop-shadow-offset-y: 4px;
+        accessible-role: none;
+        animate opacity { duration: Tokens.motion-short; easing: ease-out; }
+
+        content := HorizontalLayout {
+            padding-left: Tokens.space-2;
+            padding-right: Tokens.space-2;
+            padding-top: Tokens.space-1;
+            padding-bottom: Tokens.space-1;
+            spacing: Tokens.space-2;
+
+            Text {
+                text: TooltipState.label;
+                color: Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            if TooltipState.shortcut != "": VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: keycap-layout.preferred-width;
+                    height: keycap-layout.preferred-height;
+                    background: Tokens.control-bg;
+                    border-width: 1px;
+                    border-color: Tokens.border;
+                    border-radius: Tokens.radius-small;
+                    accessible-role: none;
+
+                    keycap-layout := HorizontalLayout {
+                        padding-left: Tokens.space-1;
+                        padding-right: Tokens.space-1;
+                        padding-top: 1px;
+                        padding-bottom: 1px;
+
+                        Text {
+                            text: TooltipState.shortcut;
+                            color: Tokens.text-secondary;
+                            font-size: Tokens.type-micro * 1rem;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                    }
+                }
+            }
         }
     }
 }

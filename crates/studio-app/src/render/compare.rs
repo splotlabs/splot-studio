@@ -119,6 +119,11 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     global.set_reference_error(reference.map_or("", |(_, error)| error).into());
     global.set_notice(view.notice.into());
     global.set_notice_problem(view.notice_problem);
+    global.set_drop_notice(view.drop_notice.into());
+    global.set_drop_notice_problem(view.drop_notice_problem);
+    global.set_drop_busy(view.drop_busy);
+    global.set_drop_targets_side_a(view.drop_targets_side_a);
+    global.set_reference_draft_seq(view.reference_draft_seq);
     global.set_progress(view.progress.into());
     global.set_a(side(&view.a));
     global.set_b(side(&view.b));

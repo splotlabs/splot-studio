@@ -11,8 +11,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalSize, Model, PlatformError};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedString, VecModel,
+};
 use studio_app::analysis::{Document, Input as AnalysisInput};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::export_setup::Draft;
@@ -21,7 +25,7 @@ use studio_app::preview::{self, Dirty};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, DecodeExport, ExportPurpose};
+use studio_app::{AppWindow, DecodeExport, ExportPurpose, ExportSourceRow};
 use studio_domain::preview::PictureBox;
 use studio_domain::protocol::Event;
 
@@ -199,7 +203,7 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     let mut rig = open_frame(source.clone(), journal_path.clone())?;
 
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(platform)))?;
+    slint::platform::set_platform(Box::new(Headless(platform.clone())))?;
     let window = studio_app::new_window()?;
     window.window().set_size(LogicalSize::new(800.0, 680.0));
     window.show()?;
@@ -263,6 +267,213 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert_eq!(layout["endianness"], "little");
     assert_eq!(std::fs::read(source)?, CLIP);
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
+    check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
     Ok(())
+}
+
+fn find_popup_item_bounds(
+    window: &AppWindow,
+    label_substring: &str,
+) -> Option<(f32, f32, f32, f32)> {
+    fn visit(item: &ItemRc, target: &str) -> Option<(f32, f32, f32, f32)> {
+        if !item.is_visible() {
+            return None;
+        }
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| label.contains(target))
+        {
+            let rect = item.geometry();
+            let start = item.map_to_native_window(rect.origin);
+            let end = item.map_to_native_window(rect.max());
+            if end.x > start.x && end.y > start.y {
+                return Some((start.x, start.y, end.x, end.y));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            if let Some(found) = visit(&node, target) {
+                return Some(found);
+            }
+            child = node.next_sibling();
+        }
+        None
+    }
+    let inner = WindowInner::from_pub(window.window());
+    for popup in inner.active_popups().iter() {
+        let root = ItemRc::new_root(popup.component.clone());
+        if let Some(bounds) = visit(&root, label_substring) {
+            return Some(bounds);
+        }
+    }
+    None
+}
+
+fn render_compact_460x540(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.window().request_redraw();
+    let mut buf = vec![Rgb8Pixel::default(); 460 * 540];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buf, 460);
+    });
+}
+
+fn click_bounds_center(window: &AppWindow, bounds: (f32, f32, f32, f32)) {
+    let center = LogicalPosition::new(
+        f32::midpoint(bounds.0, bounds.2),
+        f32::midpoint(bounds.1, bounds.3),
+    );
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position: center });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: center,
+        button: PointerEventButton::Left,
+    });
+}
+
+fn wire_compact_export_callbacks(
+    window: &AppWindow,
+    export: &DecodeExport<'_>,
+) -> (Rc<RefCell<usize>>, Rc<RefCell<usize>>) {
+    let cancels = Rc::new(RefCell::new(0_usize));
+    let chooses = Rc::new(RefCell::new(0_usize));
+    export.on_cancel({
+        let weak = window.as_weak();
+        let cancels = cancels.clone();
+        move || {
+            *cancels.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_export_setup();
+            }
+        }
+    });
+    export.on_choose_destination({
+        let weak = window.as_weak();
+        let chooses = chooses.clone();
+        move |_| {
+            *chooses.borrow_mut() += 1;
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_export_setup();
+            }
+        }
+    });
+    (cancels, chooses)
+}
+
+fn check_compact_export_setup_scrollable_dialog(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let export = window.global::<DecodeExport>();
+    let (cancels, chooses) = wire_compact_export_callbacks(window, &export);
+
+    let rows: Vec<ExportSourceRow> = (1..=5)
+        .map(|i| ExportSourceRow {
+            name: format!("stream-{i}.ivf").into(),
+            path: format!("/media/batch/stream-{i}.ivf").into(),
+            selected: i <= 2,
+            depth: 1,
+            chroma: 2,
+        })
+        .collect();
+    export.set_purpose(ExportPurpose::Video);
+    export.set_sources(Rc::new(VecModel::from(rows)).into());
+    export.set_selected_count(2);
+    export.set_notice(SharedString::from(
+        "Output folder check: existing files will not be overwritten during batch export.",
+    ));
+    export.set_busy(false);
+    export.set_checking(false);
+
+    window.window().set_size(PhysicalSize::new(460, 540));
+    window.invoke_show_export_setup();
+    assert!(window.get_export_open());
+    render_compact_460x540(platform, window);
+    render_compact_460x540(platform, window);
+
+    let card = find_popup_item_bounds(window, "Export Decoded Video")
+        .unwrap_or_else(|| unreachable!("ExportSetup DialogCard must be visible at 460x540"));
+    assert!(
+        card.0 >= 0.0 && card.2 <= 460.0 && card.1 >= 0.0 && card.3 <= 540.0,
+        "ExportSetup DialogCard must fit inside 460x540 viewport, got {card:?}"
+    );
+
+    let cancel_bounds = find_popup_item_bounds(window, "Cancel")
+        .unwrap_or_else(|| unreachable!("Cancel footer button must be visible at 460x540"));
+    let folder_bounds = find_popup_item_bounds(window, "Choose Folder…")
+        .unwrap_or_else(|| unreachable!("Choose Folder… footer button must be visible at 460x540"));
+    for (name, b) in [("Cancel", cancel_bounds), ("Choose Folder…", folder_bounds)] {
+        assert!(
+            b.0 >= 0.0 && b.2 <= 460.0 && b.1 >= 0.0 && b.3 <= 540.0,
+            "ExportSetup footer {name} clipped outside 460x540: {b:?}"
+        );
+    }
+
+    // ScrollContainer must scroll the multi-source form while keeping footer buttons pinned.
+    let first_source_before = find_popup_item_bounds(window, "Export stream-1.ivf")
+        .unwrap_or_else(|| unreachable!("first ExportSourceRow inside ScrollContainer"));
+    let scroll_pos = LogicalPosition::new(
+        f32::midpoint(card.0, card.2),
+        f32::midpoint(first_source_before.3, cancel_bounds.1),
+    );
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: scroll_pos,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: scroll_pos,
+            delta_x: 0.0,
+            delta_y: -360.0,
+        });
+    render_compact_460x540(platform, window);
+    let notice_after = find_popup_item_bounds(
+        window,
+        "Output folder check: existing files will not be overwritten during batch export.",
+    )
+    .unwrap_or_else(|| {
+        unreachable!("bottom InlineNotice must scroll into view inside ScrollContainer")
+    });
+    assert!(
+        notice_after.1 >= card.1 && notice_after.3 <= cancel_bounds.1,
+        "scrolled ExportSetup InlineNotice must sit cleanly above the pinned footer, got {notice_after:?} (cancel={cancel_bounds:?})"
+    );
+    let cancel_after = find_popup_item_bounds(window, "Cancel")
+        .unwrap_or_else(|| unreachable!("Cancel after scroll"));
+    assert!(
+        (cancel_after.1 - cancel_bounds.1).abs() < 1.0,
+        "ExportSetup footer must remain pinned outside ScrollContainer while scrolling"
+    );
+
+    click_bounds_center(window, folder_bounds);
+    assert_eq!(*chooses.borrow(), 1);
+    assert!(!window.get_export_open());
+
+    // Single-source ("Choose Destination…"): Tab+Return activates export, and Escape dismisses.
+    export.set_selected_count(1);
+    window.invoke_show_export_setup();
+    render_compact_460x540(platform, window);
+    assert!(
+        find_popup_item_bounds(window, "Choose Destination…").is_some(),
+        "single-selected ExportSetup must show Choose Destination… footer button"
+    );
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(
+        *chooses.borrow(),
+        2,
+        "Tab+Return in ExportSetup must activate Choose Destination…"
+    );
+    assert!(!window.get_export_open());
+
+    window.invoke_show_export_setup();
+    render_compact_460x540(platform, window);
+    let before_cancel = *cancels.borrow();
+    press(window, Key::Escape);
+    assert_eq!(*cancels.borrow(), before_cancel + 1);
+    assert!(!window.get_export_open());
 }

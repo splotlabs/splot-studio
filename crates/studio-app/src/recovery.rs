@@ -276,6 +276,8 @@ pub struct Recovered {
     pub exports: crate::export_jobs::ExportJobs,
     /// Restored Analyze workbench layout preferences, clamped on load.
     pub workbench: Option<crate::analysis::WorkbenchLayout>,
+    /// Restored reduce-motion preference, if explicitly configured.
+    pub reduce_motion: Option<crate::motion::ReduceMotionPref>,
 }
 
 /// The view the journal recorded. Its documents are only where to read
@@ -395,6 +397,7 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
         })
         .collect();
     let workbench = journal.workbench.map(journal::WorkbenchPrefs::into_layout);
+    let reduce_motion = journal.reduce_motion;
     Recovered {
         items,
         next_id,
@@ -406,6 +409,7 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
         view,
         exports,
         workbench,
+        reduce_motion,
     }
 }
 
@@ -691,6 +695,7 @@ mod tests {
             earlier_metrics: Vec::new(),
             staged: Vec::new(),
             workbench: None,
+            reduce_motion: None,
             version: VERSION,
             next_id: 2,
             exports: crate::export_jobs::ExportJobs::default(),
@@ -1324,5 +1329,20 @@ mod tests {
         );
         assert!(fs::symlink_metadata(&partial).is_ok());
         assert_eq!(fs::read(&precious).ok().as_deref(), Some(&b"keep"[..]));
+    }
+
+    #[test]
+    fn recover_preserves_reduce_motion_preference() {
+        for pref in [
+            None,
+            Some(crate::motion::ReduceMotionPref::System),
+            Some(crate::motion::ReduceMotionPref::On),
+            Some(crate::motion::ReduceMotionPref::Off),
+        ] {
+            let mut saved = journal(JournalState::Waiting);
+            saved.reduce_motion = pref;
+            let recovered = recover(saved, &FakeDisk::default());
+            assert_eq!(recovered.reduce_motion, pref);
+        }
     }
 }

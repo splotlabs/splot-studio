@@ -522,6 +522,7 @@ pub struct AppState {
     restored_view: RestoredView,
     restored_exports: crate::export_jobs::ExportJobs,
     restored_workbench: Option<crate::analysis::WorkbenchLayout>,
+    restored_reduce_motion: Option<crate::motion::ReduceMotionPref>,
     checks: destinations::Checks,
 }
 
@@ -571,6 +572,7 @@ impl AppState {
             restored_view: RestoredView::default(),
             restored_exports: crate::export_jobs::ExportJobs::default(),
             restored_workbench: None,
+            restored_reduce_motion: None,
             checks: destinations::Checks::default(),
         };
         if let Some(recovered) = startup.recovered {
@@ -597,6 +599,7 @@ impl AppState {
             state.restored_view = recovered.view;
             state.restored_exports = recovered.exports;
             state.restored_workbench = recovered.workbench;
+            state.restored_reduce_motion = recovered.reduce_motion;
             state.kept_staged = recovered.kept_staged;
         }
         state
@@ -613,6 +616,12 @@ impl AppState {
 
     pub(crate) fn take_restored_workbench(&mut self) -> Option<crate::analysis::WorkbenchLayout> {
         self.restored_workbench.take()
+    }
+
+    pub(crate) fn take_restored_reduce_motion(
+        &mut self,
+    ) -> Option<crate::motion::ReduceMotionPref> {
+        self.restored_reduce_motion.take()
     }
 
     /// Applies one intent at time `now`. Out-of-range values, stale answers

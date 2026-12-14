@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(ui)* compare drag-and-drop, OS reduce motion, unified modal/sheet headers, and toolbar tooltips ([#446](https://github.com/splotlabs/splot-studio/pull/446))
 - *(analyze)* explain a selected luma residual with Splot 0.7 ([#447](https://github.com/splotlabs/splot-studio/pull/447))
 - *(analyze)* explain a native prediction sample with Splot 0.6 ([#441](https://github.com/splotlabs/splot-studio/pull/441))
 - *(ui)* add restrained eased motion respecting Motion.freeze and determinism tests ([#445](https://github.com/splotlabs/splot-studio/pull/445))
