@@ -306,6 +306,40 @@ impl Browser {
     }
 }
 
+impl Document {
+    /// The full selected region, independent of pan, zoom and display gain.
+    #[must_use]
+    pub fn stage_export(&self, right: bool) -> Option<StageRegion> {
+        let browser = self.stages.browser.as_ref()?;
+        let stage = self.stages.selected()[usize::from(right)];
+        let scope = &browser.scope;
+        if self.evidence.tab != super::TAB
+            || self.layers.shown
+            || self.source_changed()
+            || !self.block_query_ready()
+            || self.stages.busy()
+            || self.stages.input_error.is_some()
+            || self.stages.failure.is_some()
+            || self.coded_offset() != Some(scope.frame.coded_offset)
+            || self.layer_decode_selection() != scope.selection
+            || self.summary()?.fingerprint.len != scope.digest.bytes
+            || scope.codec_revision.is_empty()
+            || scope.tile_count()? > studio_domain::export::MAX_EXPORT_TILES
+            || !browser.visible().all(|index| {
+                browser
+                    .entry(Key { stage, index })
+                    .is_some_and(|entry| entry.samples.is_ok())
+            })
+        {
+            return None;
+        }
+        Some(StageRegion {
+            stage,
+            ..scope.clone()
+        })
+    }
+}
+
 impl Stages {
     pub(crate) fn selected(&self) -> [DecodeStage; 2] {
         self.selections.map(|i| DecodeStage::ALL[i])

@@ -28,6 +28,9 @@ use crate::job::Stop;
 
 /// Synchronous worker services for the decoded export job.
 pub(crate) trait ExportControl {
+    /// The same cancellation flag for callbacks retained by the decoder.
+    fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool>;
+
     /// Whether the worker accepted a cancellation.
     fn cancelled(&self) -> bool;
 

@@ -4,7 +4,7 @@
 //! Authenticated input and sequential decoding in display order.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::PathBuf;
 
 use splot_core::annexb::AnnexBObuCursor;
@@ -12,12 +12,15 @@ use splot_core::ivf::IvfHeader;
 use splot_core::stream_reader::{ReaderError, TemporalUnitReader};
 use splot_core::types::ObuType;
 use splot_decode::{DataProps, DecodeError, Decoder, Picture, SendStatus};
-use studio_domain::analysis::Framing;
+use studio_domain::analysis::{Framing, SourceDigest};
+use studio_domain::blocks::BlockEvidence;
 use studio_domain::export::{ExportSource, ExportStage};
 use studio_domain::job::{FailureCode, Rational};
+use studio_domain::stages::StageTile;
 
 use super::check_cancelled;
 use crate::inspect::document::{Checked, HashReader};
+use crate::inspect::{Cancellation, blocks};
 use crate::job::Stop;
 use crate::output::{ExportControl, FileId};
 use crate::stream::{MAX_DOCUMENT_UNITS, MAX_UNIT_BYTES};
@@ -26,6 +29,7 @@ pub(super) struct Source<'a> {
     path: PathBuf,
     file: File,
     declared: &'a ExportSource,
+    replay_prefix: Option<SourceDigest>,
     pub id: FileId,
 }
 
@@ -55,6 +59,7 @@ impl<'a> Source<'a> {
             path,
             file,
             declared,
+            replay_prefix: None,
             id,
         };
         source.check()?;
@@ -80,6 +85,34 @@ impl<'a> Source<'a> {
             return Err(crate::source::change_first(checked, Stop::Cancelled));
         }
         checked
+    }
+
+    /// Authenticate the bytes the decoder actually reads on every pass.
+    /// Hash the remaining suffix on the first and last pass, and whenever
+    /// read-ahead ends at a different position.
+    pub fn replay(
+        &mut self,
+        tile: &StageTile,
+        cancellation: Cancellation,
+        control: &dyn ExportControl,
+        last: bool,
+    ) -> Result<BlockEvidence, Stop> {
+        self.check()?;
+        self.file.rewind().map_err(|e| read_failed(control, e))?;
+        let cancelled = || control.cancelled();
+        let file = (&mut self.file).take(self.declared.digest.bytes);
+        let mut hashed = HashReader::new(Checked::new(file, &cancelled));
+        let evidence = blocks::replay_tile(&mut hashed, false, tile, cancellation);
+        let prefix = hashed.snapshot();
+        if last || self.replay_prefix.as_ref() != Some(&prefix) {
+            io::copy(&mut hashed, &mut io::sink()).map_err(|e| read_failed(control, e))?;
+            if hashed.finish() != self.declared.digest {
+                return Err(changed());
+            }
+            self.replay_prefix = Some(prefix);
+        }
+        self.check_at_end(control.cancelled())?;
+        evidence.map_err(|e| super::unsupported(e.message))
     }
 
     /// Decode the necessary prefix and verify the actual bytes from this handle.
@@ -378,6 +411,9 @@ mod tests {
     struct Reading;
 
     impl ExportControl for Reading {
+        fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+            std::sync::Arc::default()
+        }
         fn cancelled(&self) -> bool {
             false
         }

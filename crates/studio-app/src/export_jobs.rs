@@ -274,6 +274,12 @@ impl ExportJob {
     }
 
     fn frames_match(&self, frames: u64) -> bool {
+        if matches!(
+            self.request.format,
+            studio_domain::export::ExportFormat::Stage { .. }
+        ) {
+            return frames == 1;
+        }
         if frames == 0 {
             return false;
         }

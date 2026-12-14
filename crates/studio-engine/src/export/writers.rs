@@ -42,6 +42,9 @@ impl<'a> Writers<'a> {
     ) -> Result<Self, Stop> {
         let output =
             match &request.format {
+                ExportFormat::Stage { .. } => {
+                    return Err(unsupported("Use coded frame replay for stage samples."));
+                }
                 ExportFormat::Y4m { path } => Self::Y4m(Box::new(Video {
                     file: Some(Artifact::create(
                         control,

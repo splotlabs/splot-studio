@@ -1022,27 +1022,7 @@ fn a_byte_only_finding_keeps_both_offsets(rig: &mut Rig, scratch: &Scratch) {
 
 /// Activate the actual panel control in keyboard order, by accessible name.
 fn press_report_button(rig: &Rig, label: &str) {
-    use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
-
-    // Standard buttons delegate focus to an inner item. Their accessible
-    // names belong to the button, not necessarily to that item.
-    fn contains_focus(item: &ItemRc, focus: &ItemRc, label: Option<&str>) -> bool {
-        let label = label.filter(|label| {
-            item.accessible_string_property(AccessibleStringProperty::Label)
-                .is_none_or(|text| text != *label)
-        });
-        if item == focus {
-            return label.is_none();
-        }
-        let mut child = item.first_child();
-        while let Some(next) = child {
-            if contains_focus(&next, focus, label) {
-                return true;
-            }
-            child = next.next_sibling();
-        }
-        false
-    }
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
 
     studio_app::render_investigation(&rig.window, &rig.session);
     let native = rig.window.window();
@@ -1058,7 +1038,7 @@ fn press_report_button(rig: &Rig, label: &str) {
         let focused = inner.focus_item.borrow().upgrade();
         if focused.is_some_and(|focus| {
             inner.active_popups().iter().any(|popup| {
-                contains_focus(
+                accessibility::contains_focus(
                     &ItemRc::new_root(popup.component.clone()),
                     &focus,
                     Some(label),

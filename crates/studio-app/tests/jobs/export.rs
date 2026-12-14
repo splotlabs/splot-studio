@@ -111,6 +111,66 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
     Ok(())
 }
 
+pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::analysis::StageInput;
+    use studio_app::jobs::Work;
+
+    let scratch = Scratch::new("stage-export");
+    let input = scratch.media("chroma.ivf");
+    let out = scratch.media("residual.stage");
+    let bytes = include_bytes!(
+        "../../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
+    );
+    fs::write(&input, bytes)?;
+    rig.start(&scratch);
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    for action in [
+        Input::Open(vec![input.clone()]),
+        Input::GoTo("7835".into()),
+        Input::EvidenceView(6),
+        Input::Stage(StageInput::Capture(1, "0".into(), "0".into(), false)),
+        Input::Stage(StageInput::Choose(false, 1)),
+        Input::Stage(StageInput::Browse(Default::default())),
+        Input::Stage(StageInput::Gain(2)),
+        Input::Stage(StageInput::Zoom(2)),
+    ] {
+        rig.input(action);
+        rig.settle("the U stage", |s| !reading(s));
+    }
+    let doc = rig.session().analysis().shown().ok_or("Missing source")?;
+    let residual = doc.stage_export(false).ok_or("Missing residual")?;
+    let reference = doc.stage_export(true).ok_or("Missing reference")?;
+    assert_eq!((residual.region.width, residual.region.height), (67, 69));
+    // The selection changed while the native file chooser was open.
+    rig.session().export_stage(false, reference, &out);
+    assert!(rig.session().export_notice().is_some() && !out.exists());
+    rig.session().export_stage(false, residual, &out);
+    rig.settle("stage publication", |s| !s.export_active());
+    assert_eq!(rig.session().export_notice(), None);
+    let data = fs::read(&out)?;
+    let header = data
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or("Missing layout")?
+        + 1;
+    // U(32,32) starts tile five after four status bytes and one tile row plus 32 columns.
+    let at = header + 5 + 4 * (67 * 32 + 32 * 32);
+    assert_eq!(i32::from_le_bytes(data[at..at + 4].try_into()?), -184);
+    assert_eq!(fs::read(input)?, bytes);
+    rig.start(&scratch);
+    let jobs = rig.session().jobs();
+    let job = jobs
+        .iter()
+        .find(|j| matches!(j.work, Work::Export(_)))
+        .ok_or("Missing restored stage job")?;
+    assert_eq!(job.state, State::Completed);
+    let line = studio_app::present::jobs::line(job);
+    assert_eq!(line.kind, "Export stage");
+    assert!(line.detail.contains("67 × 69 native samples"));
+    rig.stop();
+    Ok(())
+}
+
 fn open_export_fixture(rig: &mut Rig, scratch: &Scratch, input: PathBuf) -> PathBuf {
     rig.start(scratch);
     rig.dispatch(Intent::FilesOpened(vec![input]));

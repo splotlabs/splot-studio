@@ -88,6 +88,8 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_can_use_block(analysis.stage_block_origin(doc).is_some() && ready);
     view.set_busy(busy);
     view.set_browsing(stages.browser.is_some());
+    view.set_can_export_a(doc.stage_export(false).is_some());
+    view.set_can_export_b(doc.stage_export(true).is_some());
     view.set_stopping(stages.stopping);
     view.set_status(status(doc).into());
     view.set_origin_x(stages.origin.0.to_string().into());
@@ -109,6 +111,8 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
 
 fn clear_evidence(view: &StageInspector<'_>) {
     view.set_browsing(false);
+    view.set_can_export_a(false);
+    view.set_can_export_b(false);
     view.set_visual_a(false);
     view.set_visual_b(false);
     view.set_image_a(Image::default());
@@ -228,6 +232,18 @@ fn status(doc: &Document) -> String {
             ""
         };
         let scope = &browser.scope;
+        if scope
+            .tile_count()
+            .is_some_and(|n| n > studio_domain::export::MAX_EXPORT_TILES)
+        {
+            return "Select a smaller region to export up to 65,536 tiles.".into();
+        }
+        if doc
+            .summary()
+            .is_some_and(|s| s.fingerprint.len != scope.digest.bytes)
+        {
+            return "Read the complete source before you export a stage.".into();
+        }
         let grain = if scope.include_grain { "on" } else { "off" };
         let region = if r == scope.extent {
             "Full plane".to_owned()

@@ -120,6 +120,11 @@ pub struct StageSamples {
 }
 
 impl StageSamples {
+    /// Exact little-endian i32 storage shared by inspect replies and exports.
+    pub fn native_bytes(&self) -> impl Iterator<Item = u8> + '_ {
+        self.samples.iter().flat_map(|value| value.to_le_bytes())
+    }
+
     pub(crate) fn length(&self, scope: StageScope) -> Option<usize> {
         if !matches!(self.bit_depth, 8 | 10)
             || (self.stage == DecodeStage::Grain && !scope.include_grain)

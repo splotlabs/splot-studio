@@ -255,6 +255,42 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
     large_plane(platform, viewer, scratch);
 }
 
+fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+    let view = window.global::<StageInspector>();
+    assert!(view.get_can_export_a() && view.get_can_export_b());
+    let selected = Rc::new(RefCell::new(Vec::new()));
+    view.on_export_stage({
+        let selected = selected.clone();
+        move |right| selected.borrow_mut().push(right)
+    });
+    let inner = WindowInner::from_pub(window.window());
+    let root = ItemRc::new_root(inner.component());
+    for label in ["Export A…", "Export B…"] {
+        let button = accessibility::find_accessible_item(&root, &|item, name| {
+            item.accessible_role() == AccessibleRole::Button && name == label
+        })
+        .unwrap_or_else(|| unreachable!("Missing {label}"));
+        let mut reached = false;
+        for _ in 0..96 {
+            press(window, Key::Tab);
+            slint::platform::update_timers_and_animations();
+            reached = inner
+                .focus_item
+                .borrow()
+                .upgrade()
+                .is_some_and(|focus| accessibility::contains_focus(&button, &focus, None));
+            if reached {
+                render_once(platform, window);
+                press(window, Key::Return);
+                break;
+            }
+        }
+        assert!(reached, "Cannot reach {label} with Tab");
+    }
+    assert_eq!(selected.take(), [false, true]);
+}
+
 // Click the centre of a native sample on the 67 by 69 chroma plane.
 // The inspector can move when the number of lines in its captions changes.
 fn click_image(window: &AppWindow, label: &str, x: f32, y: f32) {
@@ -292,6 +328,10 @@ fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         window.window().set_size(PhysicalSize::new(width, height));
         render_once(platform, window);
+        if width == 1320 {
+            stage_export_buttons(platform, window);
+            render_once(platform, window);
+        }
         click_image(window, &ui.get_label_a(), 32.5, 32.5);
         viewer.settle();
         assert_eq!(ui.get_sample_text().as_str(), "U (32, 32)\nA -184\nB 365");
@@ -309,6 +349,7 @@ fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     viewer.settle();
     assert!(!ui.get_busy());
     assert!(ui.get_status().contains("stopped"));
+    assert!(!ui.get_can_export_a() && !ui.get_can_export_b());
     ui.invoke_sample("32".into(), "32".into());
     viewer.flush();
     assert!(!ui.get_busy() && ui.get_status().contains("stopped"));

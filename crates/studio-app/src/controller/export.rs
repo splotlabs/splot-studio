@@ -12,12 +12,16 @@ use slint::ComponentHandle;
 use crate::analysis::Document;
 use crate::export_setup::{Draft, Plan};
 use crate::session::Session;
-use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose};
+use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, StageInspector};
 
 use super::{Controller, with};
 
 impl Controller {
     pub(super) fn wire_export(self: &Rc<Self>, window: &AppWindow) {
+        window.global::<StageInspector>().on_export_stage({
+            let ctl = Rc::downgrade(self);
+            move |right| with(&ctl, |ctl| ctl.choose_stage_destination(right))
+        });
         let export = window.global::<DecodeExport>();
         export.on_open({
             let ctl = Rc::downgrade(self);
@@ -72,6 +76,63 @@ impl Controller {
                 });
             }
         });
+    }
+
+    fn choose_stage_destination(self: &Rc<Self>, right: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let view = window.global::<StageInspector>();
+        if window.get_modal_open()
+            || view.get_choosing_file()
+            || self.session.borrow().export_active()
+        {
+            return;
+        }
+        let Some(capture) = self
+            .session
+            .borrow()
+            .analysis()
+            .shown()
+            .and_then(|doc| doc.stage_export(right))
+        else {
+            return;
+        };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(&window.window().window_handle())
+            .set_title("Export Native Stage Samples")
+            .set_file_name(format!(
+                "{:?}-{:?}-{}.stage",
+                capture.stage, capture.plane, capture.frame.coded_offset
+            ))
+            .add_filter("Native stage samples", &["stage"]);
+        let weak = Rc::downgrade(self);
+        view.set_choosing_file(true);
+        if crate::file_task::spawn_local(async move {
+            let file = dialog.save_file().await;
+            with(&weak, |ctl| {
+                let Some(window) = ctl.window.upgrade() else {
+                    return;
+                };
+                window.global::<StageInspector>().set_choosing_file(false);
+                if let Some(file) = file {
+                    let outcome =
+                        ctl.session
+                            .borrow_mut()
+                            .export_stage(right, capture, file.path());
+                    ctl.handle(outcome);
+                    window.invoke_show_jobs();
+                }
+            });
+        })
+        .is_err()
+        {
+            view.set_choosing_file(false);
+            window
+                .global::<DecodeExport>()
+                .set_job_notice("Cannot open the export destination dialog.".into());
+            window.invoke_show_jobs();
+        }
     }
 
     fn open_export_setup(&self, purpose: ExportPurpose) {

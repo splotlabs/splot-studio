@@ -231,6 +231,9 @@ mod tests {
     struct Control;
 
     impl ExportControl for Control {
+        fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+            std::sync::Arc::default()
+        }
         fn cancelled(&self) -> bool {
             false
         }

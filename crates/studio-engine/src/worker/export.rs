@@ -459,6 +459,10 @@ impl Worker<'_> {
 }
 
 impl ExportControl for Worker<'_> {
+    fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.outbox.cancel.clone()
+    }
+
     fn cancelled(&self) -> bool {
         self.outbox.cancel.load(Ordering::Relaxed)
     }
