@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-13
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-14
 
 ### Added
 
@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(compare)* prevent winit FlexboxLayout text-wrap recursion ([#435](https://github.com/splotlabs/splot-studio/pull/435))
 - *(compare)* preserve the seek target for a slow playback writer ([#430](https://github.com/splotlabs/splot-studio/pull/430))
 - *(ui)* avoid unused mut on DirBuilder for Windows clippy ([#373](https://github.com/splotlabs/splot-studio/pull/373)) ([#425](https://github.com/splotlabs/splot-studio/pull/425))
 - *(vmaf)* build and qualify native Windows packages with MSVC ([#406](https://github.com/splotlabs/splot-studio/pull/406))
