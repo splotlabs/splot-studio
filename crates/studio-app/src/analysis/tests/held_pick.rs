@@ -77,7 +77,7 @@ fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u6
         }],
         coefficients: None,
         stages: Vec::new(),
-        prediction: None,
+        operation: None,
         entropy: None,
     };
     let _ = analysis.event(

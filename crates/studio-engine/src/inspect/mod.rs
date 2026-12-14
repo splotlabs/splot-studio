@@ -267,10 +267,10 @@ impl EvidenceRequest {
                 EvidenceTask::Layers(file, query)
             }
             Self::Blocks(query) => {
-                if matches!(query.kind, BlockEvidenceKind::Prediction(_)) {
+                if matches!(query.kind, BlockEvidenceKind::Explain(..)) {
                     return Err(Refusal::new(
                         AnalysisFailure::InvalidRequest,
-                        "Request prediction operands with a stage tile for the current source and codec.",
+                        "Request sample operands with a stage tile for the current source and codec.",
                     ));
                 }
                 EvidenceTask::blocks(doc, query, None)?

@@ -5,6 +5,7 @@
 //! observations in the engine tests, before the worker divides the region.
 
 use super::*;
+use slint::private_unstable_api::re_exports::AccessibleRole;
 use studio_app::StageInspector;
 use studio_app::engine::Delivery;
 use studio_app::session::Route;
@@ -186,6 +187,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(!ui.get_visual_a() && ui.get_sample_text().is_empty());
     viewer.session.analysis_input(AnalysisInput::Close);
     chroma(platform, &mut viewer, &scratch);
+    residual(platform, &mut viewer, &scratch);
     intra_prediction(platform, &mut viewer, &scratch);
 }
 
@@ -233,7 +235,7 @@ fn intra_prediction(
     let rows = ui.get_operands();
     assert_eq!(rows.row_count(), 64);
     assert!(rows.iter().all(|row| row.value == "80"));
-    scroll_prediction(platform, viewer.window);
+    scroll_details(platform, viewer.window, "Prediction details");
     ui.invoke_explain();
     viewer.settle();
     ui.invoke_explain();
@@ -252,13 +254,13 @@ fn intra_prediction(
     assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
 }
 
-fn scroll_prediction(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+fn scroll_details(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
     use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
     render_once(platform, window);
     let inner = WindowInner::from_pub(window.window());
     let root = ItemRc::new_root(inner.component());
-    let panel = accessibility::find_accessible_item(&root, &|_, name| name == "Prediction details")
-        .unwrap_or_else(|| unreachable!("Missing prediction details"));
+    let panel = accessibility::find_accessible_item(&root, &|_, name| name == label)
+        .unwrap_or_else(|| unreachable!("Missing {label}"));
     for _ in 0..96 {
         press(window, Key::Tab);
         slint::platform::update_timers_and_animations();
@@ -284,7 +286,7 @@ fn scroll_prediction(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             return;
         }
     }
-    unreachable!("Cannot reach prediction details with Tab");
+    unreachable!("Cannot reach {label} with Tab");
 }
 
 fn incomplete_tiles(viewer: &mut Viewer<'_>) {
@@ -370,11 +372,21 @@ fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
 }
 
 fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
-    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+    focus_control(platform, window, label, AccessibleRole::Button);
+    press(window, Key::Return);
+}
+
+fn focus_control(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    label: &str,
+    role: AccessibleRole,
+) {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
     let inner = WindowInner::from_pub(window.window());
     let root = ItemRc::new_root(inner.component());
-    let button = accessibility::find_accessible_item(&root, &|item, name| {
-        item.accessible_role() == AccessibleRole::Button && name == label
+    let control = accessibility::find_accessible_item(&root, &|item, name| {
+        name == label && item.accessible_role() == role
     })
     .unwrap_or_else(|| unreachable!("Missing {label}"));
     let mut reached = false;
@@ -385,10 +397,9 @@ fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: 
             .focus_item
             .borrow()
             .upgrade()
-            .is_some_and(|focus| accessibility::contains_focus(&button, &focus, None));
+            .is_some_and(|focus| accessibility::contains_focus(&control, &focus, None));
         if reached {
             render_once(platform, window);
-            press(window, Key::Return);
             break;
         }
     }
@@ -398,7 +409,7 @@ fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: 
 // Click the centre of a native sample on the 67 by 69 chroma plane.
 // The inspector can move when the number of lines in its captions changes.
 fn click_image(window: &AppWindow, label: &str, x: f32, y: f32) {
-    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
     let native = window.window();
     let root = ItemRc::new_root(WindowInner::from_pub(native).component());
     let image = accessibility::find_accessible_item(&root, &|item, name| {
@@ -682,4 +693,91 @@ fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
             viewer.settle();
         }
     }
+}
+
+fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+    use slint::Model;
+    viewer.session.analysis_input(AnalysisInput::Close);
+    let path = scratch.0.join("transform.ivf");
+    fs::write(
+        &path,
+        include_bytes!(
+            "../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"
+        ),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    viewer.open(path, "62", 0);
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_choose(false, 1);
+    ui.invoke_browse("64".into(), "56".into(), "3".into(), "11".into());
+    viewer.settle();
+    ui.invoke_sample("65".into(), "58".into());
+    viewer.settle();
+    assert!(
+        ui.get_can_explain() && ui.get_residual(),
+        "{}",
+        ui.get_status()
+    );
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Explain Residual");
+    viewer.settle();
+    let text = ui.get_explanation();
+    assert!(
+        text.contains("Y (65, 58) · 10-bit signed residual = 3"),
+        "{text}"
+    );
+    assert!(text.contains("Primary DCT × DCT · 4 × 8"));
+    assert!(ui.get_provenance().contains("residual/62/Y/65/58/dct-dct"));
+    let formula = ui.get_arithmetic();
+    for term in [
+        "DC 4992 · AC 4992",
+        "2896 × D, 12",
+        "Σ X × H, 7",
+        "Σ row × V, 10",
+        "−1024…1023",
+    ] {
+        assert!(formula.contains(term), "{formula}");
+    }
+    assert_eq!(ui.get_dct_rows().row_count(), 8);
+    let rows = ui.get_operands();
+    assert_eq!(rows.row_count(), 12);
+    for (i, value) in [(0, "1 → 624 · 64"), (4, "221 × 64"), (5, "-220 × 50")] {
+        assert_eq!(
+            rows.row_data(i)
+                .unwrap_or_else(|| unreachable!())
+                .value
+                .as_str(),
+            value
+        );
+    }
+    render_once(platform, viewer.window);
+    focus_control(
+        platform,
+        viewer.window,
+        "Coefficient row",
+        AccessibleRole::Combobox,
+    );
+    press(viewer.window, Key::DownArrow);
+    viewer.flush();
+    assert!(!ui.get_busy());
+    let first = ui
+        .get_operands()
+        .row_data(0)
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(first.label.as_str(), "1 · (0, 1)");
+    assert_eq!(first.value.as_str(), "-1 → -624 · 64");
+    scroll_details(platform, viewer.window, "Residual details");
+    ui.invoke_sample("66".into(), "58".into());
+    viewer.settle();
+    assert!(ui.get_dct_rows().row_count() == 0 && ui.get_arithmetic().is_empty());
+    assert!(ui.get_explanation().is_empty() && ui.get_provenance().is_empty());
+    ui.invoke_sample("65".into(), "58".into());
+    viewer.settle();
+    ui.invoke_explain();
+    let (route, late) = viewer.hold_tile();
+    ui.invoke_choose(false, 0);
+    viewer.flush();
+    viewer.session.deliver(route, late, Instant::now());
+    viewer.settle();
+    assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
 }

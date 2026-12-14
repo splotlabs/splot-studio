@@ -10,6 +10,51 @@ use studio_domain::stages::{DecodeStage, StageSamples, StageScope, StageStatus};
 
 use super::{Refusal, decode_failed, unsupported};
 
+pub(super) fn operation(
+    requested: DecodeStage,
+    prediction: Option<splot_decode::block_evidence::PredictionEvidence>,
+    residual: Option<splot_decode::block_evidence::ResidualEvidence>,
+) -> Result<studio_domain::blocks::SampleOperation, Refusal> {
+    use splot_decode::block_evidence::ResidualEvidence;
+    use studio_domain::blocks::{DctEvidence, SampleOperation};
+    match (requested, prediction, residual) {
+        (DecodeStage::Prediction, Some(p), None) => {
+            Ok(SampleOperation::Prediction(super::prediction::operands(p)?))
+        }
+        (DecodeStage::Residual, None, Some(ResidualEvidence::Skipped(block))) => {
+            Ok(SampleOperation::SkippedResidual {
+                block: wire(block)?,
+            })
+        }
+        (DecodeStage::Residual, None, Some(ResidualEvidence::Dct(d))) => {
+            Ok(SampleOperation::Dct(DctEvidence {
+                block: wire(d.block)?,
+                quantization: super::quantization(d.quantization)?,
+                use_tcq: d.use_tcq,
+                eob: u16::try_from(d.eob)
+                    .map_err(|_| unsupported("The residual scan exceeds the protocol range."))?,
+                scan: d.scan.to_vec(),
+                coefficients: d
+                    .coefficients
+                    .into_iter()
+                    .map(|c| [c.quantized, c.dequantized])
+                    .collect(),
+                rescale: d.rescale,
+                horizontal: d.horizontal,
+                vertical: d
+                    .vertical
+                    .into_iter()
+                    .map(|r| [r.value, r.weight])
+                    .collect(),
+                shifts: [d.row_shift, d.col_shift],
+            }))
+        }
+        _ => Err(unsupported(
+            "The decoder did not supply the requested operation.",
+        )),
+    }
+}
+
 pub(super) fn region(r: SampleRect) -> Result<PlaneRect, Refusal> {
     PlaneRect::new(
         r.x as usize,

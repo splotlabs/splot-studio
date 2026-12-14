@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Reference reads for one native prediction sample in a coded frame.
+//! Observed operands for one native sample in a coded frame.
 
 use serde::{Deserialize, Serialize};
 
-use super::{BlockCoverage, BlockEvidence, BlockVector};
-use crate::preview::SampleRect;
+use super::{BlockCoverage, BlockEvidence, BlockVector, DctEvidence};
+use crate::preview::{SamplePlane, SampleRect};
 use crate::stages::{DecodeStage, StageScope, StageStatus};
 
 /// Decoder storage budget for one operation, up to 64 reads and the stage samples.
@@ -72,49 +72,129 @@ pub struct PredictionEvidence {
     pub operands: Vec<PredictionOperand>,
 }
 
+/// A complete operation on one stage sample. The result travels in the binary stage payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SampleOperation {
+    /// Actual prediction inputs.
+    Prediction(PredictionEvidence),
+    /// Luma region with no residual transform.
+    SkippedResidual {
+        /// Full native rectangle including any padding.
+        block: SampleRect,
+    },
+    /// Primary inverse DCT on luma.
+    Dct(DctEvidence),
+}
+
+pub(crate) const fn operation_budget(stage: DecodeStage, plane: SamplePlane) -> u32 {
+    match (stage, plane) {
+        (DecodeStage::Prediction, _) => MAX_PREDICTION_BYTES,
+        // Splot borrows a static scan. It charges the 32 × 32 grid of signed
+        // pairs, 32 weights, 32 row pairs and nine stage samples.
+        (DecodeStage::Residual, SamplePlane::Y) => 8192 + 128 + 256 + 36,
+        _ => 0,
+    }
+}
+
 impl BlockEvidence {
-    /// Stable operation ID within a source digest, codec revision and operating point.
-    /// The coded offset identifies one frame, including its layer, within that source.
+    /// Reference reads exist only for a complete prediction operation.
     #[must_use]
-    pub fn prediction_id(&self) -> Option<String> {
-        let super::BlockEvidenceKind::Prediction(scope) = self.query.kind else {
+    pub fn prediction(&self) -> Option<&PredictionEvidence> {
+        match self.operation.as_deref()? {
+            SampleOperation::Prediction(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Stable within the source digest, codec revision and operating point.
+    #[must_use]
+    pub fn operation_id(&self) -> Option<String> {
+        let super::BlockEvidenceKind::Explain(scope, _) = self.query.kind else {
             return None;
         };
-        let branch = match self.prediction.as_ref()?.operation {
-            PredictionOperation::DcLeft { .. } => "dc-left",
-            PredictionOperation::DcAbove { .. } => "dc-above",
-            PredictionOperation::Horizontal { .. } => "horizontal",
+        let (stage, branch) = match self.operation.as_deref()? {
+            SampleOperation::Prediction(p) => (
+                "prediction",
+                match p.operation {
+                    PredictionOperation::DcLeft { .. } => "dc-left",
+                    PredictionOperation::DcAbove { .. } => "dc-above",
+                    PredictionOperation::Horizontal { .. } => "horizontal",
+                },
+            ),
+            SampleOperation::SkippedResidual { .. } => ("residual", "skipped"),
+            SampleOperation::Dct(_) => ("residual", "dct-dct"),
         };
         Some(format!(
-            "prediction/{}/{:?}/{}/{}/{branch}",
+            "{stage}/{}/{:?}/{}/{}/{branch}",
             self.frame?.coded_offset, scope.plane, scope.region.x, scope.region.y
         ))
     }
 
-    pub(super) fn valid_prediction(&self, scope: StageScope) -> bool {
-        if self.coverage != BlockCoverage::Complete {
-            return self.prediction.is_none() && self.stages.is_empty();
+    pub(super) fn valid_result(&self) -> bool {
+        match self.operation.as_deref() {
+            Some(SampleOperation::SkippedResidual { .. }) => {
+                matches!(self.stages.as_slice(), [s] if s.samples == [0])
+            }
+            Some(SampleOperation::Dct(_)) => {
+                matches!(self.stages.as_slice(), [s] if matches!(s.bit_depth, 8 | 10)
+                && matches!(s.samples.as_slice(), [v] if (-(1 << s.bit_depth)..(1 << s.bit_depth)).contains(v)))
+            }
+            _ => true,
         }
-        let (Some(p), [stage]) = (self.prediction.as_deref(), self.stages.as_slice()) else {
+    }
+
+    pub(super) fn valid_operation(&self, scope: StageScope, requested: DecodeStage) -> bool {
+        if self.coverage != BlockCoverage::Complete {
+            return self.operation.is_none() && self.stages.is_empty();
+        }
+        let (Some(operation), [stage]) = (self.operation.as_deref(), self.stages.as_slice()) else {
             return false;
         };
         let Some(extent) = stage.plane_extent else {
             return false;
         };
-        self.frame.is_some()
-            && stage.stage == DecodeStage::Prediction
-            && stage.status == StageStatus::Applied
-            && stage.region == Some(scope.region)
-            && stage.length(scope) == Some(1)
-            && (1..=64).contains(&p.operands.len())
-            && 4 + p.operands.len() * 2 <= self.query.max_bytes as usize
-            && p.operands.iter().all(|o| {
-                u16::try_from(o.x).is_ok()
-                    && u16::try_from(o.y).is_ok()
-                    && o.value < 1 << stage.bit_depth
-            })
-            && p.valid_geometry(scope.region, extent)
+        if self.frame.is_none()
+            || stage.stage != requested
+            || stage.region != Some(scope.region)
+            || stage.length(scope) != Some(1)
+        {
+            return false;
+        }
+        let budget = self.query.max_bytes as usize;
+        match (operation, requested, stage.status) {
+            (
+                SampleOperation::SkippedResidual { block },
+                DecodeStage::Residual,
+                StageStatus::Skipped,
+            ) => contains(*block, scope.region),
+            (SampleOperation::Dct(d), DecodeStage::Residual, StageStatus::Applied) => {
+                contains(d.block, scope.region) && d.valid(stage.bit_depth, budget)
+            }
+            (SampleOperation::Prediction(p), DecodeStage::Prediction, StageStatus::Applied) => {
+                (1..=64).contains(&p.operands.len())
+                    && 4 + p.operands.len() * 2 <= budget
+                    && p.operands.iter().all(|o| {
+                        u16::try_from(o.x).is_ok()
+                            && u16::try_from(o.y).is_ok()
+                            && o.value < 1 << stage.bit_depth
+                    })
+                    && p.valid_geometry(scope.region, extent)
+            }
+            _ => false,
+        }
     }
+}
+
+fn contains(block: SampleRect, point: SampleRect) -> bool {
+    block
+        .x
+        .checked_add(block.width)
+        .is_some_and(|end| (block.x..end).contains(&point.x))
+        && block
+            .y
+            .checked_add(block.height)
+            .is_some_and(|end| (block.y..end).contains(&point.y))
 }
 
 impl PredictionEvidence {

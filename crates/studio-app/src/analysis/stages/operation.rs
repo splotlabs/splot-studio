@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Keep one prediction observation tied to the current native sample.
+//! Keep one operation tied to the current native sample.
 
 use studio_domain::blocks::{BlockCoverage, BlockEvidence};
 use studio_domain::preview::SampleRect;
@@ -13,15 +13,29 @@ use super::{Analysis, Asked, Document, Effect, Stages};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Explanation {
     Loading,
-    Ready(Box<BlockEvidence>),
+    Ready(Box<BlockEvidence>, usize),
     Failed(String),
 }
 
 impl Stages {
-    fn prediction_tile(&self) -> Option<(StageTile, i32)> {
+    pub(crate) fn operation_stage(&self) -> Option<DecodeStage> {
         let browser = self.browser.as_ref()?;
         let (x, y) = self.sample?;
-        let stage = DecodeStage::Prediction;
+        self.selected().into_iter().find(|&stage| {
+            (stage == DecodeStage::Prediction
+                || (stage == DecodeStage::Residual
+                    && browser.scope.plane == studio_domain::preview::SamplePlane::Y))
+                && browser
+                    .at(stage, (x, y))
+                    .and_then(|s| s.sample(x, y))
+                    .is_some()
+        })
+    }
+
+    fn operation_tile(&self) -> Option<(StageTile, i32)> {
+        let browser = self.browser.as_ref()?;
+        let (x, y) = self.sample?;
+        let stage = self.operation_stage()?;
         let expected = browser.at(stage, (x, y))?.sample(x, y)?;
         Some((
             StageTile {
@@ -43,11 +57,11 @@ impl Stages {
         ))
     }
 
-    pub(super) fn accept_prediction(&mut self, evidence: Box<BlockEvidence>, stopped: bool) {
+    pub(super) fn accept_operation(&mut self, evidence: Box<BlockEvidence>, stopped: bool) {
         if self.explanation != Some(Explanation::Loading) {
             return;
         }
-        let Some((tile, expected)) = self.prediction_tile() else {
+        let Some((tile, expected)) = self.operation_tile() else {
             self.explanation = None;
             return;
         };
@@ -61,12 +75,14 @@ impl Stages {
             })
         };
         self.explanation = Some(match result {
-            Ok(()) => Explanation::Ready(evidence),
+            Ok(()) => Explanation::Ready(evidence, 0),
             Err(error) => Explanation::Failed(match error {
+                TileError::Incomplete(BlockCoverage::Unavailable) if tile.capture.stage.is_residual() =>
+                    "Residual operands unavailable. Select skipped luma or a primary luma DCT up to 32 × 32 without a quantization matrix or secondary transform.".into(),
                 TileError::Incomplete(BlockCoverage::Unavailable) => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.".into(),
-                TileError::Incomplete(BlockCoverage::Truncated) => "The prediction exceeded the capture budget.".into(),
-                TileError::Incomplete(BlockCoverage::Cancelled) => "Prediction inspection stopped.".into(),
-                _ => format!("Prediction unavailable. {error}"),
+                TileError::Incomplete(BlockCoverage::Truncated) => "The operation exceeded the capture budget.".into(),
+                TileError::Incomplete(BlockCoverage::Cancelled) => "Sample inspection stopped.".into(),
+                _ => format!("Sample operation unavailable. {error}"),
             }),
         });
     }
@@ -79,7 +95,7 @@ impl Document {
             && stages.failure.is_none()
             && !self.source_changed()
             && self.block_query_ready()
-            && stages.selected().contains(&DecodeStage::Prediction)
+            && stages.operation_stage().is_some()
             && stages.browser.as_ref().is_some_and(|browser| {
                 let s = &browser.scope;
                 self.id() == s.document
@@ -87,9 +103,6 @@ impl Document {
                     && self.coded_offset() == Some(s.frame.coded_offset)
                     && self.layer_decode_selection() == s.selection
                     && self.summary().and_then(|d| d.digest.as_deref()) == Some(&s.digest)
-                    && stages
-                        .sample
-                        .is_some_and(|p| browser.at(DecodeStage::Prediction, p).is_some())
             })
     }
 }
@@ -100,7 +113,7 @@ impl Analysis {
         if doc.stages.busy() || doc.stages.explanation.take().is_some() || !doc.can_explain() {
             return;
         }
-        let Some((tile, _)) = doc.stages.prediction_tile() else {
+        let Some((tile, _)) = doc.stages.operation_tile() else {
             return;
         };
         let Some(query) = tile.query() else { return };

@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use self::{coefficients::*, entropy::*, operands::*, prediction::*};
+pub use self::{coefficients::*, entropy::*, operands::*, prediction::*, residual::*};
 use crate::identity::DecodeLayers;
 use crate::layers::LayerDecodeSelection;
 use crate::preview::SamplePlane;
@@ -19,6 +19,7 @@ mod coefficients;
 mod entropy;
 mod operands;
 mod prediction;
+mod residual;
 
 /// Most records in one result. The result fits one control message.
 pub const MAX_BLOCK_RECORDS: u32 = 64;
@@ -41,9 +42,9 @@ pub enum BlockEvidenceKind {
     Coefficients,
     /// Exact samples for one requested plane and region.
     Stages(crate::stages::StageScope),
-    /// Prediction operation and actual reference reads for one native sample.
+    /// Observed operation and actual operands for one native sample.
     /// Only a stage tile can request these reads from the worker.
-    Prediction(crate::stages::StageScope),
+    Explain(crate::stages::StageScope, crate::stages::DecodeStage),
     /// Entropy operations in one exact block or transform.
     Entropy {
         /// Exact owner of the operations.
@@ -124,14 +125,14 @@ impl BlockQuery {
         }
         (1..=MAX_BLOCK_RECORDS).contains(&self.max_events)
             && match self.kind {
-                BlockEvidenceKind::Prediction(scope) => {
+                BlockEvidenceKind::Explain(scope, stage) => {
                     scope.is_valid()
                         && !scope.include_grain
                         && scope.region.width == 1
                         && scope.region.height == 1
                         && self.region.is_none()
                         && self.max_events == 1
-                        && (1..=MAX_PREDICTION_BYTES).contains(&self.max_bytes)
+                        && (1..=operation_budget(stage, scope.plane)).contains(&self.max_bytes)
                 }
                 BlockEvidenceKind::Stages(scope) => {
                     scope.is_valid()
@@ -304,9 +305,9 @@ pub struct BlockEvidence {
     /// Stage metadata and binary samples.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<crate::stages::StageSamples>,
-    /// Operands for the single returned prediction sample, only on complete capture.
+    /// Operands for the single returned stage sample, only on complete capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prediction: Option<Box<PredictionEvidence>>,
+    pub operation: Option<Box<SampleOperation>>,
     /// Entropy observations present only for a scoped entropy query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entropy: Option<EntropyEvidence>,
@@ -320,13 +321,13 @@ impl BlockEvidence {
             return None;
         }
         let scope = match self.query.kind {
-            BlockEvidenceKind::Prediction(scope) => {
-                if !self.valid_prediction(scope) {
+            BlockEvidenceKind::Explain(scope, stage) => {
+                if !self.valid_operation(scope, stage) {
                     return None;
                 }
                 scope
             }
-            _ if self.prediction.is_some() => return None,
+            _ if self.operation.is_some() => return None,
             BlockEvidenceKind::Stages(scope) => scope,
             _ => return self.stages.is_empty().then(Vec::new),
         };
@@ -389,6 +390,7 @@ impl BlockEvidence {
                     }))
                     && coefficients.is_valid()
             })
+            && self.valid_result()
             && self.stage_lengths().is_some_and(|lengths| {
                 self.stages.iter().zip(lengths).all(|(stage, length)| {
                     stage.samples.len() == length && stage.values_are_valid()
@@ -555,7 +557,7 @@ mod tests {
             stages: Vec::new(),
             records: vec![record; MAX_BLOCK_RECORDS as usize],
             coefficients: None,
-            prediction: None,
+            operation: None,
             entropy: None,
         };
         assert!(evidence.matches(query));
@@ -648,7 +650,7 @@ mod tests {
                     },
                 },
             }],
-            prediction: None,
+            operation: None,
             entropy: None,
             coefficients: Some(Box::new(BlockCoefficients {
                 id,

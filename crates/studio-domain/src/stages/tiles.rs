@@ -89,7 +89,7 @@ impl StageRegion {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageTile {
-    /// Request the prediction operands for a one-sample region.
+    /// Request the operation operands for a one-sample region.
     pub explain: bool,
     /// Source, frame, stage and geometry.
     pub capture: StageRegion,
@@ -108,17 +108,15 @@ impl StageTile {
             region: capture.tile(self.index)?,
         };
         let (kind, max_bytes) = if self.explain {
-            if capture.stage != DecodeStage::Prediction
+            let budget = crate::blocks::operation_budget(capture.stage, capture.plane);
+            if budget == 0
                 || capture.include_grain
                 || capture.region.width != 1
                 || capture.region.height != 1
             {
                 return None;
             }
-            (
-                BlockEvidenceKind::Prediction(scope),
-                crate::blocks::MAX_PREDICTION_BYTES,
-            )
+            (BlockEvidenceKind::Explain(scope, capture.stage), budget)
         } else {
             (BlockEvidenceKind::Stages(scope), MAX_STAGE_BYTES)
         };

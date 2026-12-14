@@ -25,7 +25,7 @@ use studio_domain::blocks::{
 };
 use studio_domain::identity::DecodeLayers;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
-use studio_domain::stages::{StageScope, StageTile, TileError};
+use studio_domain::stages::{DecodeStage, StageScope, StageTile, TileError};
 
 mod entropy;
 mod prediction;
@@ -78,7 +78,7 @@ pub(super) fn replay(
     let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
         .with_operating_point_selection(selection);
     let stage_scope = match query.kind {
-        BlockEvidenceKind::Stages(scope) | BlockEvidenceKind::Prediction(scope) => Some(scope),
+        BlockEvidenceKind::Stages(scope) | BlockEvidenceKind::Explain(scope, _) => Some(scope),
         _ => None,
     };
     let reader_cancellation = cancellation.clone();
@@ -138,7 +138,7 @@ fn capture_request(
         BlockEvidenceKind::Partitions => NativeKind::Partitions,
         BlockEvidenceKind::Coding => NativeKind::Blocks,
         BlockEvidenceKind::Transforms | BlockEvidenceKind::Coefficients => NativeKind::Transforms,
-        BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_) => NativeKind::Stages,
+        BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Explain(..) => NativeKind::Stages,
     })
     .with_cancellation(move || cancellation.is_set());
     let request = match query.detail {
@@ -153,14 +153,15 @@ fn capture_request(
             request
                 .with_entropy(entropy::native_scope(scope)?)
                 .with_entropy_start(start)
-        } else if let BlockEvidenceKind::Prediction(scope) = query.kind {
-            request
-                .with_prediction_sample(
-                    stages::plane(scope.plane),
-                    scope.region.x as usize,
-                    scope.region.y as usize,
-                )
-                .map_err(|error| unsupported(error.to_string()))?
+        } else if let BlockEvidenceKind::Explain(scope, stage) = query.kind {
+            let plane = stages::plane(scope.plane);
+            let (x, y) = (scope.region.x as usize, scope.region.y as usize);
+            match stage {
+                DecodeStage::Prediction => request.with_prediction_sample(plane, x, y),
+                DecodeStage::Residual => request.with_residual_sample(plane, x, y),
+                _ => return Err(unsupported("Select a supported stage.")),
+            }
+            .map_err(|error| unsupported(error.to_string()))?
         } else if let Some(scope) = stage_scope {
             request.with_stage_samples(stages::plane(scope.plane), stages::region(scope.region)?)
         } else {
@@ -238,23 +239,21 @@ fn assemble(
         stages.clear();
         coverage = BlockCoverage::Cancelled;
     }
-    let prediction = if matches!(query.kind, BlockEvidenceKind::Prediction(_)) {
+    let mut operation = None;
+    if let BlockEvidenceKind::Explain(_, requested) = query.kind {
         if coverage == BlockCoverage::Complete {
-            stages.retain(|stage| stage.stage == studio_domain::stages::DecodeStage::Prediction);
-            report
-                .prediction
-                .map(prediction::operands)
-                .transpose()?
-                .map(Box::new)
+            stages.retain(|stage| stage.stage == requested);
+            operation = Some(Box::new(stages::operation(
+                requested,
+                report.prediction,
+                report.residual,
+            )?));
         } else {
             stages.clear();
-            None
         }
-    } else {
-        None
-    };
+    }
     let evidence = BlockEvidence {
-        prediction,
+        operation,
         query,
         frame,
         coverage,
@@ -457,6 +456,28 @@ fn transform_id(id: NativeTransformId) -> Result<BlockTransformId, Refusal> {
     })
 }
 
+fn quantization(
+    q: splot_decode::block_evidence::BlockCoefficientQuantization,
+) -> Result<BlockCoefficientQuantization, Refusal> {
+    Ok(BlockCoefficientQuantization {
+        qindex: q.qindex,
+        dc_quant: q.dc_quant,
+        ac_quant: q.ac_quant,
+        denominator: q.denominator,
+        bit_depth: q.bit_depth.bits(),
+        matrix: q
+            .matrix
+            .map(|m| {
+                Ok::<_, Refusal>(BlockCoefficientMatrix {
+                    level: u8::try_from(m.level)
+                        .map_err(|_| unsupported("The matrix level exceeds the protocol range."))?,
+                    user_defined: m.user_defined,
+                })
+            })
+            .transpose()?,
+    })
+}
+
 fn coefficients(values: BlockTransformCoefficients) -> Result<BlockCoefficients, Refusal> {
     let domain = match values.domain {
         NativeDomain::Plane => BlockCoefficientDomain::Plane,
@@ -469,29 +490,7 @@ fn coefficients(values: BlockTransformCoefficients) -> Result<BlockCoefficients,
             ));
         }
     };
-    let quantization = values
-        .quantization
-        .map(|q| {
-            Ok::<_, Refusal>(BlockCoefficientQuantization {
-                qindex: q.qindex,
-                dc_quant: q.dc_quant,
-                ac_quant: q.ac_quant,
-                denominator: q.denominator,
-                bit_depth: q.bit_depth.bits(),
-                matrix: q
-                    .matrix
-                    .map(|m| {
-                        Ok::<_, Refusal>(BlockCoefficientMatrix {
-                            level: u8::try_from(m.level).map_err(|_| {
-                                unsupported("The matrix level exceeds the protocol range.")
-                            })?,
-                            user_defined: m.user_defined,
-                        })
-                    })
-                    .transpose()?,
-            })
-        })
-        .transpose()?;
+    let quantization = values.quantization.map(quantization).transpose()?;
     let size = |value| {
         u8::try_from(value)
             .map_err(|_| unsupported("The coefficient grid exceeds the protocol range."))
@@ -645,6 +644,26 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_residual_cannot_retain_an_operation() -> Result<(), String> {
+        let scope = StageScope {
+            plane: SamplePlane::Y,
+            include_grain: false,
+            region: studio_domain::preview::SampleRect {
+                x: 1,
+                y: 2,
+                width: 1,
+                height: 1,
+            },
+        };
+        let evidence = interrupt(
+            BlockEvidenceKind::Explain(scope, DecodeStage::Residual),
+            8612,
+        )?;
+        assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn cancellation_during_read_stops_before_decoder_submission() -> Result<(), String> {
         interrupt(BlockEvidenceKind::Structure, MAX_BLOCK_BYTES)?;
         Ok(())
@@ -664,7 +683,11 @@ mod tests {
             kind,
             region: None,
             detail: None,
-            max_events: MAX_BLOCK_RECORDS,
+            max_events: if matches!(kind, BlockEvidenceKind::Explain(..)) {
+                1
+            } else {
+                MAX_BLOCK_RECORDS
+            },
             max_bytes,
         };
         let evidence = replay(
@@ -682,5 +705,66 @@ mod tests {
         assert_eq!(evidence.replayed_through, 0);
         assert_eq!(evidence.records, []);
         Ok(evidence)
+    }
+
+    #[test]
+    fn exhausted_operation_budget_discards_the_stage_and_operands() -> Result<(), Refusal> {
+        use studio_domain::preview::SampleRect;
+
+        for (bytes, coded_offset, x, y, stage, limit) in [
+            (
+                &include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf")[..],
+                101,
+                1,
+                1,
+                DecodeStage::Prediction,
+                2048,
+            ),
+            (
+                &include_bytes!(
+                    "../../tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"
+                )[..],
+                62,
+                65,
+                58,
+                DecodeStage::Residual,
+                8612,
+            ),
+        ] {
+            let mut query = BlockQuery {
+                coded_offset,
+                selection: LayerDecodeSelection::Default,
+                kind: BlockEvidenceKind::Explain(
+                    StageScope {
+                        plane: SamplePlane::Y,
+                        region: SampleRect {
+                            x,
+                            y,
+                            width: 1,
+                            height: 1,
+                        },
+                        include_grain: false,
+                    },
+                    stage,
+                ),
+                region: None,
+                detail: None,
+                max_events: 1,
+                max_bytes: limit + 1,
+            };
+            assert!(!query.is_valid());
+            query.max_bytes = 100;
+            assert!(query.is_valid());
+            let evidence = replay(
+                bytes,
+                bytes.len() as u64,
+                false,
+                query,
+                Cancellation::for_export(Arc::default()),
+            )?;
+            assert_eq!(evidence.coverage, BlockCoverage::Truncated);
+            assert!(evidence.operation.is_none() && evidence.stages.is_empty());
+        }
+        Ok(())
     }
 }
