@@ -6,8 +6,7 @@
 // settings differ. The pictures of the pair are in compare-pictures.slint.
 // Rust owns every value and string. This view computes no number.
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, Icons, InlineNotice, Label, MultilineTextField, NumberStepper, PanelCard, SectionTitle, SelectField, StatusBadge, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, Icons, InlineNotice, Label, MultilineTextField, NumberStepper, PanelCard, ScrollContainer, SectionTitle, SelectField, StatusBadge, Tone } from "controls.slint";
 import { Semantic, SemanticPanel } from "semantic.slint";
 import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
@@ -663,10 +662,14 @@ export component CompareView inherits Rectangle {
     accessible-role: main;
     accessible-label: "Compare";
 
-    scroller := ScrollView {
+    scroller := ScrollContainer {
         width: 100%;
         height: 100%;
-        content-width: self.visible-width;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
 
     VerticalLayout {
         width: scroller.visible-width;

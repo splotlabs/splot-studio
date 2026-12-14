@@ -4,7 +4,6 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
-import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import {
     ActionButton,
@@ -17,6 +16,7 @@ import {
     MicroText,
     NumericText,
     PanelCard,
+    ScrollContainer,
     SectionTitle,
     Segmented,
     SegmentedStepper,
@@ -425,18 +425,20 @@ export component InspectInspectorPane inherits VerticalLayout {
             }
 
             // Contextual Summary: sample picker & byte links first for fast Tab reachability.
-            if Analysis.inspect-detail == 0: ScrollView {
+            if Analysis.inspect-detail == 0: ScrollContainer {
                 vertical-stretch: 1;
                 min-height: 96px;
                 preferred-height: 96px;
                 horizontal-scrollbar-policy: always-off;
-                content-width: self.visible-width;
-                content-height: summary-col.preferred-height;
+                pad-top: 4px;
+                pad-left: 4px;
+                pad-right: Tokens.space-4;
+                pad-bottom: Tokens.space-4;
+                content-spacing: 0px;
 
                 summary-col := VerticalLayout {
-                    width: parent.visible-width;
                     height: self.preferred-height;
-                    padding: 3px;
+                    padding: 0px;
                     spacing: Tokens.space-2;
                     alignment: start;
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
 import {
-    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, SectionTitle, SelectField, TextField, Tone
+    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, ScrollContainer, SectionTitle, SelectField,
+    TextField, Tone
 } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
@@ -404,11 +404,14 @@ export component AdvancedEditor inherits VerticalLayout {
             }
         }
 
-        preview-scroll := ScrollView {
+        preview-scroll := ScrollContainer {
             height: min(116px, max(50px, differences.preferred-height + 4px));
             horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: differences.preferred-height;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
 
             differences := Caption {
                 width: preview-scroll.visible-width - Tokens.space-4;
@@ -435,12 +438,16 @@ export component AdvancedEditor inherits VerticalLayout {
             border-radius: Tokens.radius-medium;
             clip: true;
 
-            index-scroll := ScrollView {
+            index-scroll := ScrollContainer {
                 width: parent.width;
                 height: parent.height;
                 horizontal-scrollbar-policy: always-off;
-                content-width: self.visible-width;
-                content-height: index-layout.preferred-height;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
+
                 index-layout := VerticalLayout {
                     width: index-scroll.visible-width - Tokens.space-2;
                     height: self.preferred-height;
@@ -495,12 +502,15 @@ export component AdvancedEditor inherits VerticalLayout {
             border-radius: Tokens.radius-medium;
             clip: true;
 
-            detail-scroll := ScrollView {
+            detail-scroll := ScrollContainer {
                 width: parent.width;
                 height: parent.height;
                 horizontal-scrollbar-policy: always-off;
-                content-width: self.visible-width;
-                content-height: detail.preferred-height;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
 
                 detail := VerticalLayout {
                     width: detail-scroll.visible-width - Tokens.space-3;

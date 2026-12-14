@@ -5,7 +5,7 @@
 // primitive across Light/Dark themes, standard/compact viewports, interactive
 // states, and modal dialog presentation. Never compiled into `splot-studio`.
 
-import { Palette, ScrollView } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 import { Motion, Tokens } from "../../ui/tokens.slint";
 import {
     ActionButton,
@@ -27,6 +27,7 @@ import {
     NumericText,
     PanelCard,
     PrimaryButton,
+    ScrollContainer,
     SectionTitle,
     Segmented,
     SegmentedStepper,
@@ -224,8 +225,13 @@ export component GalleryWindow inherits Window {
             }
         }
 
-        ScrollView {
+        ScrollContainer {
             vertical-stretch: 1;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
 
             VerticalLayout {
                 padding: root.compact ? Tokens.space-3 : Tokens.space-4;

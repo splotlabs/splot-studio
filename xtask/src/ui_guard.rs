@@ -5,7 +5,7 @@
 //! Slint sources (DS05), backed by `i-slint-compiler` 1.19.1's real CST and
 //! type-resolved object tree.
 //!
-//! Enforces five narrow, high-signal rules across `crates/studio-app/ui/` and
+//! Enforces six narrow, high-signal rules across `crates/studio-app/ui/` and
 //! `crates/studio-app/examples/gallery/`:
 //! 1. `chrome-color-literal`: zero raw hex/functional/named chrome colors or
 //!    direct `Palette.*` color accesses outside `tokens.slint` and the
@@ -17,13 +17,18 @@
 //! 3. `typography-token`: `font-size` and `font-weight` bindings use
 //!    `Tokens.type-*` and `Tokens.weight-*` (with `Wordmark` allowed to bind
 //!    `root.size`).
-//! 4. `accessible-control-semantics`: exported shared primitives in
+//! 4. `motion-token`: every `animate` block's `duration` uses
+//!    `Tokens.motion-short` / `Tokens.motion-medium`, gates explicitly on
+//!    `Motion.freeze` / `root.freeze-motion` -> `0ms`, or sits inside an
+//!    ancestor conditionally gated on `!Motion.freeze` / `!root.freeze-motion`.
+//! 5. `accessible-control-semantics`: exported shared primitives in
 //!    `controls.slint` and `Scrubber` in `stage.slint` keep explicit root
 //!    roles/labels/states/live-regions/non-color indicators, and every
 //!    `IconButton` instantiation supplies a non-empty `label:`.
-//! 5. `raw-std-widget-import`: `Button`, `LineEdit`, `CheckBox`, `ComboBox`,
+//! 6. `raw-std-widget-import`: `Button`, `LineEdit`, `CheckBox`, `ComboBox`,
 //!    `SpinBox`, and `TextEdit` from `"std-widgets.slint"` are blocked in all
-//!    app views (replaced by Splot-tokenized primitives in `controls.slint`).
+//!    app views, and raw `ScrollView` is forbidden outside `controls.slint`
+//!    (replaced by Splot-tokenized primitives in `controls.slint`).
 
 #![forbid(unsafe_code)]
 
@@ -149,6 +154,7 @@ const ROOT_SEMANTIC_SPECS: &[(&str, &[&str])] = &[
         ],
     ),
     ("SegmentedStepper", &[]),
+    ("DrawerSheet", &[]),
 ];
 
 /// Polls a synchronous `i-slint-compiler` future to completion using the
@@ -313,11 +319,15 @@ fn check_document(
     if !is_tokens {
         check_brand_and_gradients(rel, doc, is_controls, violations);
         check_typography(rel, doc, is_controls, violations);
+        check_animations(rel, doc, violations);
     }
     if !is_tokens && !is_data_overlay {
         check_chrome_colors(rel, doc, violations);
     }
-    check_std_widget_imports(rel, doc, seen_std_widgets, violations);
+    check_std_widget_imports(rel, doc, is_controls, seen_std_widgets, violations);
+    if !is_controls {
+        check_raw_scroll_views(rel, doc, violations);
+    }
     check_icon_button_labels(rel, doc, violations);
     if is_controls {
         check_controls_semantics(rel, doc, violations);
@@ -463,6 +473,21 @@ fn is_tokens_prop(nr: &NamedReference, target: &str, exact: bool) -> bool {
     }
 }
 
+fn expr_is_global_prop(expr: &Expression, global_id: &str, prop_name: &str) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => {
+            is_global_named(nr, global_id) && nr.declared_name() == prop_name
+        }
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_global_prop(from, global_id, prop_name)
+        }
+        Expression::CodeBlock(stmts) => stmts
+            .last()
+            .is_some_and(|e| expr_is_global_prop(e, global_id, prop_name)),
+        _ => false,
+    }
+}
+
 fn as_number_literal(expr: &Expression) -> Option<(f64, Unit)> {
     match expr {
         Expression::NumberLiteral(v, u) => Some((*v, *u)),
@@ -575,43 +600,228 @@ fn check_brand_and_gradients(
     }
 }
 
-fn eval_const_bool(expr: &Expression) -> Option<bool> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstBoolOutcome {
+    Unreachable,
+    Known(bool),
+    Unknown,
+}
+
+#[derive(Clone, Copy)]
+struct ConstBoolPaths {
+    fallthrough: ConstBoolOutcome,
+    returns: ConstBoolOutcome,
+}
+
+fn merge_const_bool_outcome(a: ConstBoolOutcome, b: ConstBoolOutcome) -> ConstBoolOutcome {
+    match (a, b) {
+        (ConstBoolOutcome::Unreachable, x) | (x, ConstBoolOutcome::Unreachable) => x,
+        (ConstBoolOutcome::Known(x), ConstBoolOutcome::Known(y)) if x == y => {
+            ConstBoolOutcome::Known(x)
+        }
+        (ConstBoolOutcome::Known(_) | ConstBoolOutcome::Unknown, _) => ConstBoolOutcome::Unknown,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FreezeAssume<'a> {
+    RuntimeConst,
+    AssumeFrozen(Option<(&'a ElementRc, bool)>),
+}
+
+fn eval_bool_binary_paths(
+    lhs: &Expression,
+    rhs: &Expression,
+    op: char,
+    ctx: FreezeAssume<'_>,
+) -> ConstBoolPaths {
+    let l = eval_bool_paths_with(lhs, ctx);
+    if l.fallthrough == ConstBoolOutcome::Unreachable {
+        return l;
+    }
+    if op == '&' && l.fallthrough == ConstBoolOutcome::Known(false) {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(false),
+            returns: l.returns,
+        };
+    }
+    if op == '|' && l.fallthrough == ConstBoolOutcome::Known(true) {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(true),
+            returns: l.returns,
+        };
+    }
+    let r = eval_bool_paths_with(rhs, ctx);
+    let returns = merge_const_bool_outcome(l.returns, r.returns);
+    let fallthrough = match (l.fallthrough, r.fallthrough) {
+        (ConstBoolOutcome::Unreachable, _) | (_, ConstBoolOutcome::Unreachable) => {
+            ConstBoolOutcome::Unreachable
+        }
+        (a, b) if op == '&' => match (a, b) {
+            (ConstBoolOutcome::Known(false), _) | (_, ConstBoolOutcome::Known(false)) => {
+                ConstBoolOutcome::Known(false)
+            }
+            (ConstBoolOutcome::Known(true), ConstBoolOutcome::Known(true)) => {
+                ConstBoolOutcome::Known(true)
+            }
+            _ => ConstBoolOutcome::Unknown,
+        },
+        (a, b) if op == '|' => match (a, b) {
+            (ConstBoolOutcome::Known(true), _) | (_, ConstBoolOutcome::Known(true)) => {
+                ConstBoolOutcome::Known(true)
+            }
+            (ConstBoolOutcome::Known(false), ConstBoolOutcome::Known(false)) => {
+                ConstBoolOutcome::Known(false)
+            }
+            _ => ConstBoolOutcome::Unknown,
+        },
+        (ConstBoolOutcome::Known(a), ConstBoolOutcome::Known(b)) if op == '=' => {
+            ConstBoolOutcome::Known(a == b)
+        }
+        (ConstBoolOutcome::Known(a), ConstBoolOutcome::Known(b)) if op == '!' => {
+            ConstBoolOutcome::Known(a != b)
+        }
+        _ => ConstBoolOutcome::Unknown,
+    };
+    ConstBoolPaths {
+        fallthrough,
+        returns,
+    }
+}
+
+fn eval_bool_codeblock_paths(stmts: &[Expression], ctx: FreezeAssume<'_>) -> ConstBoolPaths {
+    if stmts.is_empty() {
+        return ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Unknown,
+            returns: ConstBoolOutcome::Unreachable,
+        };
+    }
+    let mut returns = ConstBoolOutcome::Unreachable;
+    for (idx, stmt) in stmts.iter().enumerate() {
+        let s = eval_bool_paths_with(stmt, ctx);
+        returns = merge_const_bool_outcome(returns, s.returns);
+        if s.fallthrough == ConstBoolOutcome::Unreachable {
+            return ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unreachable,
+                returns,
+            };
+        }
+        if idx + 1 == stmts.len() {
+            return ConstBoolPaths {
+                fallthrough: s.fallthrough,
+                returns,
+            };
+        }
+    }
+    ConstBoolPaths {
+        fallthrough: ConstBoolOutcome::Unknown,
+        returns,
+    }
+}
+
+fn eval_bool_paths_with(expr: &Expression, ctx: FreezeAssume<'_>) -> ConstBoolPaths {
     match expr {
-        Expression::BoolLiteral(b) => Some(*b),
-        Expression::UnaryOp { sub, op: '!' } => eval_const_bool(sub).map(|b| !b),
-        Expression::BinaryExpression {
-            lhs, rhs, op: '&', ..
-        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
-            (Some(false), _) | (_, Some(false)) => Some(false),
-            (Some(true), Some(true)) => Some(true),
-            _ => None,
+        Expression::BoolLiteral(b) => ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Known(*b),
+            returns: ConstBoolOutcome::Unreachable,
         },
+        Expression::PropertyReference(nr) => {
+            let known = match ctx {
+                FreezeAssume::RuntimeConst => false,
+                FreezeAssume::AssumeFrozen(None) => is_global_motion_freeze_prop(nr),
+                FreezeAssume::AssumeFrozen(Some((comp_root, allow_syncing_root))) => {
+                    is_motion_freeze_prop(nr, comp_root, allow_syncing_root)
+                }
+            };
+            ConstBoolPaths {
+                fallthrough: if known {
+                    ConstBoolOutcome::Known(true)
+                } else {
+                    ConstBoolOutcome::Unknown
+                },
+                returns: ConstBoolOutcome::Unreachable,
+            }
+        }
+        Expression::UnaryOp { sub, op: '!' } => {
+            let s = eval_bool_paths_with(sub, ctx);
+            ConstBoolPaths {
+                fallthrough: match s.fallthrough {
+                    ConstBoolOutcome::Known(b) => ConstBoolOutcome::Known(!b),
+                    other => other,
+                },
+                returns: s.returns,
+            }
+        }
         Expression::BinaryExpression {
-            lhs, rhs, op: '|', ..
-        } => match (eval_const_bool(lhs), eval_const_bool(rhs)) {
-            (Some(true), _) | (_, Some(true)) => Some(true),
-            (Some(false), Some(false)) => Some(false),
-            _ => None,
+            lhs,
+            rhs,
+            op: op @ ('&' | '|' | '=' | '!'),
+            ..
+        } => eval_bool_binary_paths(lhs, rhs, *op, ctx),
+        Expression::ReturnStatement(Some(sub)) => {
+            let s = eval_bool_paths_with(sub, ctx);
+            ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unreachable,
+                returns: merge_const_bool_outcome(s.fallthrough, s.returns),
+            }
+        }
+        Expression::ReturnStatement(None) => ConstBoolPaths {
+            fallthrough: ConstBoolOutcome::Unreachable,
+            returns: ConstBoolOutcome::Unknown,
         },
+        Expression::Cast { from, .. } => eval_bool_paths_with(from, ctx),
         Expression::Condition {
             condition,
             true_expr,
             false_expr,
             ..
-        } => match eval_const_bool(condition) {
-            Some(true) => eval_const_bool(true_expr),
-            Some(false) => eval_const_bool(false_expr),
-            None => match (eval_const_bool(true_expr), eval_const_bool(false_expr)) {
-                (Some(a), Some(b)) if a == b => Some(a),
-                _ => None,
-            },
-        },
-        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
-            eval_const_bool(from)
+        } => {
+            let c = eval_bool_paths_with(condition, ctx);
+            if c.fallthrough == ConstBoolOutcome::Unreachable {
+                return c;
+            }
+            let branch = match c.fallthrough {
+                ConstBoolOutcome::Known(true) => eval_bool_paths_with(true_expr, ctx),
+                ConstBoolOutcome::Known(false) => eval_bool_paths_with(false_expr, ctx),
+                ConstBoolOutcome::Unknown | ConstBoolOutcome::Unreachable => {
+                    let t = eval_bool_paths_with(true_expr, ctx);
+                    let f = eval_bool_paths_with(false_expr, ctx);
+                    ConstBoolPaths {
+                        fallthrough: merge_const_bool_outcome(t.fallthrough, f.fallthrough),
+                        returns: merge_const_bool_outcome(t.returns, f.returns),
+                    }
+                }
+            };
+            ConstBoolPaths {
+                fallthrough: branch.fallthrough,
+                returns: merge_const_bool_outcome(c.returns, branch.returns),
+            }
         }
-        Expression::CodeBlock(stmts) => stmts.last().and_then(eval_const_bool),
-        _ => None,
+        Expression::CodeBlock(stmts) => eval_bool_codeblock_paths(stmts, ctx),
+        _ => {
+            let mut returns = ConstBoolOutcome::Unreachable;
+            expr.visit(|sub: &Expression| {
+                let s = eval_bool_paths_with(sub, ctx);
+                returns = merge_const_bool_outcome(returns, s.returns);
+            });
+            ConstBoolPaths {
+                fallthrough: ConstBoolOutcome::Unknown,
+                returns,
+            }
+        }
     }
+}
+
+fn eval_bool_with(expr: &Expression, ctx: FreezeAssume<'_>) -> Option<bool> {
+    let paths = eval_bool_paths_with(expr, ctx);
+    match merge_const_bool_outcome(paths.fallthrough, paths.returns) {
+        ConstBoolOutcome::Known(b) => Some(b),
+        ConstBoolOutcome::Unreachable | ConstBoolOutcome::Unknown => None,
+    }
+}
+
+fn eval_const_bool(expr: &Expression) -> Option<bool> {
+    eval_bool_with(expr, FreezeAssume::RuntimeConst)
 }
 
 fn eval_const_number(expr: &Expression) -> Option<(f64, Unit)> {
@@ -1108,9 +1318,595 @@ fn check_typography(rel: &str, doc: &Document, is_controls: bool, violations: &m
     }
 }
 
+fn is_global_motion_freeze_prop(nr: &NamedReference) -> bool {
+    is_global_named(nr, "Motion") && nr.declared_name() == "freeze"
+}
+
+fn expr_is_global_motion_freeze(expr: &Expression) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => is_global_motion_freeze_prop(nr),
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_global_motion_freeze(from)
+        }
+        Expression::CodeBlock(stmts) => stmts.last().is_some_and(expr_is_global_motion_freeze),
+        _ => false,
+    }
+}
+
+fn expr_preserves_motion_freeze(expr: &Expression) -> bool {
+    eval_bool_with(expr, FreezeAssume::AssumeFrozen(None)) == Some(true)
+        && eval_const_bool(expr) != Some(true)
+}
+
+fn root_preserves_motion_freeze(comp_root: &ElementRc) -> bool {
+    let borrow = comp_root.borrow();
+    borrow.binding("freeze-motion").is_some_and(|b| {
+        is_source_binding(&b)
+            && (expr_preserves_motion_freeze(&b.expression)
+                || b.two_way_bindings.iter().any(|twb| {
+                    matches!(twb, TwoWayBinding::Property { property, .. } if is_global_motion_freeze_prop(property))
+                }))
+    })
+}
+
+fn expr_is_exact_root_prop(expr: &Expression, comp_root: &ElementRc, prop_name: &str) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => {
+            Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == prop_name
+        }
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_exact_root_prop(from, comp_root, prop_name)
+        }
+        Expression::CodeBlock(stmts) => stmts
+            .last()
+            .is_some_and(|e| expr_is_exact_root_prop(e, comp_root, prop_name)),
+        _ => false,
+    }
+}
+
+fn expr_writes_motion_sync_vars(expr: &Expression, comp_root: &ElementRc) -> bool {
+    let mut writes = false;
+    expr.visit_recursive(&mut |sub| {
+        if let Expression::SelfAssignment { lhs, .. } = sub
+            && (expr_is_global_motion_freeze(lhs)
+                || expr_is_exact_root_prop(lhs, comp_root, "freeze-motion"))
+        {
+            writes = true;
+        }
+    });
+    writes
+}
+
+/// Evaluates whether every exit path through `expr` leaves `Motion.freeze`
+/// equal to `root.freeze-motion`. Returns `(fallthrough_synced, all_returns_synced)`.
+fn eval_motion_sync_expr(
+    expr: &Expression,
+    comp_root: &ElementRc,
+    in_synced: bool,
+) -> (Option<bool>, bool) {
+    match expr {
+        Expression::SelfAssignment { lhs, rhs, op, .. } if expr_is_global_motion_freeze(lhs) => {
+            if expr_writes_motion_sync_vars(rhs, comp_root) {
+                (Some(false), false)
+            } else if *op == '=' && expr_is_exact_root_prop(rhs, comp_root, "freeze-motion") {
+                (Some(true), true)
+            } else if *op == '=' && expr_is_global_motion_freeze(rhs) {
+                (Some(in_synced), true)
+            } else {
+                (Some(false), true)
+            }
+        }
+        Expression::SelfAssignment { lhs, rhs, .. } => {
+            if expr_writes_motion_sync_vars(rhs, comp_root) {
+                (Some(false), false)
+            } else if expr_is_exact_root_prop(lhs, comp_root, "freeze-motion") {
+                (Some(false), true)
+            } else {
+                (Some(in_synced), true)
+            }
+        }
+        Expression::ReturnStatement(Some(sub)) => {
+            let (sub_out, sub_ret) = eval_motion_sync_expr(sub, comp_root, in_synced);
+            (None, sub_ret && sub_out.unwrap_or(true))
+        }
+        Expression::ReturnStatement(None) => (None, in_synced),
+        Expression::Cast { from, .. } => eval_motion_sync_expr(from, comp_root, in_synced),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let (c_out, c_ret) = eval_motion_sync_expr(condition, comp_root, in_synced);
+            if !c_ret {
+                return (None, false);
+            }
+            let Some(mid) = c_out else {
+                return (None, true);
+            };
+            match eval_const_bool(condition) {
+                Some(true) => eval_motion_sync_expr(true_expr, comp_root, mid),
+                Some(false) => eval_motion_sync_expr(false_expr, comp_root, mid),
+                None => {
+                    let (t_out, t_ret) = eval_motion_sync_expr(true_expr, comp_root, mid);
+                    let (f_out, f_ret) = eval_motion_sync_expr(false_expr, comp_root, mid);
+                    let merged_out = match (t_out, f_out) {
+                        (Some(a), Some(b)) => Some(a && b),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    (merged_out, t_ret && f_ret)
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            let mut cur = in_synced;
+            for stmt in stmts {
+                let (s_out, s_ret) = eval_motion_sync_expr(stmt, comp_root, cur);
+                if !s_ret {
+                    return (None, false);
+                }
+                match s_out {
+                    Some(next) => cur = next,
+                    None => return (None, true),
+                }
+            }
+            (Some(cur), true)
+        }
+        _ if expr_writes_motion_sync_vars(expr, comp_root) => (Some(false), false),
+        _ => (Some(in_synced), true),
+    }
+}
+
+fn expr_unconditionally_syncs_motion_freeze(expr: &Expression, comp_root: &ElementRc) -> bool {
+    let (out_synced, returns_synced) = eval_motion_sync_expr(expr, comp_root, false);
+    returns_synced && out_synced.unwrap_or(true)
+}
+
+fn root_syncs_freeze_motion_to_global(comp_root: &ElementRc) -> bool {
+    let (has_changed_sync, has_binding_init_sync, enclosing_comp) = {
+        let borrow = comp_root.borrow();
+        let has_changed_sync =
+            borrow
+                .change_callbacks
+                .get("freeze-motion")
+                .is_some_and(|cb_cell| {
+                    cb_cell
+                        .borrow()
+                        .iter()
+                        .any(|expr| expr_unconditionally_syncs_motion_freeze(expr, comp_root))
+                });
+        let has_binding_init_sync = borrow.binding("init").is_some_and(|b| {
+            is_source_binding(&b)
+                && expr_unconditionally_syncs_motion_freeze(&b.expression, comp_root)
+        });
+        (
+            has_changed_sync,
+            has_binding_init_sync,
+            borrow.enclosing_component.upgrade(),
+        )
+    };
+    let has_init_sync = has_binding_init_sync
+        || enclosing_comp.is_some_and(|comp| {
+            comp.init_code
+                .borrow()
+                .iter()
+                .any(|expr| expr_unconditionally_syncs_motion_freeze(expr, comp_root))
+        });
+    has_changed_sync && has_init_sync
+}
+
+fn is_motion_freeze_prop(
+    nr: &NamedReference,
+    comp_root: &ElementRc,
+    allow_syncing_root: bool,
+) -> bool {
+    is_global_motion_freeze_prop(nr)
+        || (Rc::ptr_eq(&nr.element(), comp_root)
+            && nr.declared_name() == "freeze-motion"
+            && (root_preserves_motion_freeze(comp_root)
+                || (allow_syncing_root && root_syncs_freeze_motion_to_global(comp_root))))
+}
+
+/// True when `expr == true` implies motion is NOT frozen (e.g. `!Motion.freeze`
+/// or `!root.known && !root.freeze-motion`).
+fn expr_guards_motion_freeze(expr: &Expression, comp_root: &ElementRc) -> bool {
+    eval_bool_with(expr, FreezeAssume::AssumeFrozen(Some((comp_root, false)))) == Some(false)
+        && eval_const_bool(expr) != Some(false)
+}
+
+/// True when `expr == true` when `Motion.freeze` / `root.freeze-motion` is true
+/// (e.g. `Motion.freeze` or `root.freeze-motion`).
+fn expr_enables_when_motion_frozen_with(
+    expr: &Expression,
+    comp_root: &ElementRc,
+    allow_syncing_root: bool,
+) -> bool {
+    eval_bool_with(
+        expr,
+        FreezeAssume::AssumeFrozen(Some((comp_root, allow_syncing_root))),
+    ) == Some(true)
+        && eval_const_bool(expr) != Some(true)
+}
+
+fn expr_enables_when_motion_frozen(expr: &Expression, comp_root: &ElementRc) -> bool {
+    expr_enables_when_motion_frozen_with(expr, comp_root, false)
+}
+
+fn check_motion_codeblock_returns(expr: &Expression, comp_root: &ElementRc) -> (bool, bool) {
+    match expr {
+        Expression::ReturnStatement(Some(val)) => {
+            (expr_is_valid_motion_duration(val, comp_root), true)
+        }
+        Expression::ReturnStatement(None) => (false, true),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let (cond_ok, cond_ret) = check_motion_codeblock_returns(condition, comp_root);
+            if !cond_ok || cond_ret {
+                return (cond_ok, cond_ret);
+            }
+            match eval_const_bool(condition) {
+                Some(true) => check_motion_codeblock_returns(true_expr, comp_root),
+                Some(false) => check_motion_codeblock_returns(false_expr, comp_root),
+                None => {
+                    let (ok_t, ret_t) = check_motion_codeblock_returns(true_expr, comp_root);
+                    let (ok_f, ret_f) = check_motion_codeblock_returns(false_expr, comp_root);
+                    (ok_t && ok_f, ret_t && ret_f)
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            for stmt in stmts {
+                let (ok, def_ret) = check_motion_codeblock_returns(stmt, comp_root);
+                if !ok {
+                    return (false, def_ret);
+                }
+                if def_ret {
+                    return (true, true);
+                }
+            }
+            (true, false)
+        }
+        _ => {
+            let mut all_ok = true;
+            expr.visit(|sub| {
+                if all_ok {
+                    let (ok, _) = check_motion_codeblock_returns(sub, comp_root);
+                    if !ok {
+                        all_ok = false;
+                    }
+                }
+            });
+            (all_ok, false)
+        }
+    }
+}
+
+fn expr_is_zero_duration_codeblock_returns(expr: &Expression) -> (bool, bool) {
+    match expr {
+        Expression::ReturnStatement(Some(val)) => (expr_is_zero_duration(val), true),
+        Expression::ReturnStatement(None) => (false, true),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let (cond_ok, cond_ret) = expr_is_zero_duration_codeblock_returns(condition);
+            if !cond_ok || cond_ret {
+                return (cond_ok, cond_ret);
+            }
+            match eval_const_bool(condition) {
+                Some(true) => expr_is_zero_duration_codeblock_returns(true_expr),
+                Some(false) => expr_is_zero_duration_codeblock_returns(false_expr),
+                None => {
+                    let (ok_t, ret_t) = expr_is_zero_duration_codeblock_returns(true_expr);
+                    let (ok_f, ret_f) = expr_is_zero_duration_codeblock_returns(false_expr);
+                    (ok_t && ok_f, ret_t && ret_f)
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => {
+            for stmt in stmts {
+                let (ok, def_ret) = expr_is_zero_duration_codeblock_returns(stmt);
+                if !ok {
+                    return (false, def_ret);
+                }
+                if def_ret {
+                    return (true, true);
+                }
+            }
+            (true, false)
+        }
+        _ => {
+            let mut all_ok = true;
+            expr.visit(|sub| {
+                if all_ok {
+                    let (ok, _) = expr_is_zero_duration_codeblock_returns(sub);
+                    if !ok {
+                        all_ok = false;
+                    }
+                }
+            });
+            (all_ok, false)
+        }
+    }
+}
+
+fn expr_is_zero_duration(expr: &Expression) -> bool {
+    match expr {
+        Expression::NumberLiteral(v, _) => *v == 0.0,
+        Expression::UnaryOp { sub, op: '-' | '+' }
+        | Expression::Cast { from: sub, .. }
+        | Expression::ReturnStatement(Some(sub)) => expr_is_zero_duration(sub),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_is_zero_duration(true_expr),
+            Some(false) => expr_is_zero_duration(false_expr),
+            None => expr_is_zero_duration(true_expr) && expr_is_zero_duration(false_expr),
+        },
+        Expression::CodeBlock(stmts) => {
+            let Some((last, prefix)) = stmts.split_last() else {
+                return false;
+            };
+            for stmt in prefix {
+                let (ok, def_ret) = expr_is_zero_duration_codeblock_returns(stmt);
+                if !ok {
+                    return false;
+                }
+                if def_ret {
+                    return true;
+                }
+            }
+            let (ok, def_ret) = expr_is_zero_duration_codeblock_returns(last);
+            if !ok {
+                return false;
+            }
+            def_ret || expr_is_zero_duration(last)
+        }
+        _ => false,
+    }
+}
+
+fn expr_is_valid_motion_duration(expr: &Expression, comp_root: &ElementRc) -> bool {
+    match expr {
+        Expression::NumberLiteral(v, _) => *v == 0.0,
+        Expression::UnaryOp { sub, op: '-' } => {
+            eval_const_number(sub).is_some_and(|(v, _)| v == 0.0)
+        }
+        Expression::PropertyReference(nr) => {
+            is_tokens_prop(nr, "motion-short", true) || is_tokens_prop(nr, "motion-medium", true)
+        }
+        Expression::Cast { from, .. }
+        | Expression::ReturnStatement(Some(from))
+        | Expression::UnaryOp { sub: from, op: '+' } => {
+            expr_is_valid_motion_duration(from, comp_root)
+        }
+        Expression::CodeBlock(stmts) => {
+            let Some((last, prefix)) = stmts.split_last() else {
+                return false;
+            };
+            for stmt in prefix {
+                let (ok, def_ret) = check_motion_codeblock_returns(stmt, comp_root);
+                if !ok {
+                    return false;
+                }
+                if def_ret {
+                    return true;
+                }
+            }
+            let (ok, def_ret) = check_motion_codeblock_returns(last, comp_root);
+            if !ok {
+                return false;
+            }
+            def_ret || expr_is_valid_motion_duration(last, comp_root)
+        }
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            if expr_enables_when_motion_frozen(condition, comp_root)
+                && expr_is_zero_duration(true_expr)
+            {
+                return true;
+            }
+            if expr_guards_motion_freeze(condition, comp_root) && expr_is_zero_duration(false_expr)
+            {
+                return true;
+            }
+            match eval_const_bool(condition) {
+                Some(true) => expr_is_valid_motion_duration(true_expr, comp_root),
+                Some(false) => expr_is_valid_motion_duration(false_expr, comp_root),
+                None => {
+                    expr_is_valid_motion_duration(true_expr, comp_root)
+                        && expr_is_valid_motion_duration(false_expr, comp_root)
+                }
+            }
+        }
+        Expression::BinaryExpression {
+            lhs, rhs, op: '*', ..
+        } => {
+            (expr_is_valid_motion_duration(lhs, comp_root)
+                && eval_const_number(rhs).is_some_and(|(_, u)| u == Unit::None))
+                || (expr_is_valid_motion_duration(rhs, comp_root)
+                    && eval_const_number(lhs).is_some_and(|(_, u)| u == Unit::None))
+        }
+        Expression::BinaryExpression {
+            lhs, rhs, op: '/', ..
+        } => {
+            expr_is_valid_motion_duration(lhs, comp_root)
+                && eval_const_number(rhs).is_some_and(|(v, u)| u == Unit::None && v != 0.0)
+        }
+        _ => false,
+    }
+}
+
+fn check_anim_duration(
+    rel: &str,
+    comp_root: &ElementRc,
+    anim_elem: &ElementRc,
+    fallback_loc: Option<&SourceLocation>,
+    motion_guarded: bool,
+    violations: &mut Vec<String>,
+) {
+    if motion_guarded {
+        return;
+    }
+    let aborrow = anim_elem.borrow();
+    let duration_binding = aborrow
+        .binding("duration")
+        .filter(|b| is_source_binding(b) && !matches!(b.expression, Expression::Invalid));
+    match duration_binding {
+        None => {
+            let line = line_of_location(fallback_loc, &*aborrow);
+            violations.push(format!(
+                "{rel}:{line}: [motion-token] `animate` block is missing an explicit `duration:`. Recommended fix: bind `duration: Tokens.motion-short` or `Tokens.motion-medium` from `{TOKENS_FILE}`, or guard the subtree under `if !Motion.freeze:`."
+            ));
+        }
+        Some(binding) => {
+            if !expr_is_valid_motion_duration(&binding.expression, comp_root) {
+                let line = line_of_location(binding.span.as_ref().or(fallback_loc), &*aborrow);
+                violations.push(format!(
+                    "{rel}:{line}: [motion-token] unguarded animation `duration` outside `Tokens.motion-*` / `Motion.freeze`. Recommended fix: use `Tokens.motion-short` or `Tokens.motion-medium` from `{TOKENS_FILE}`, gate with `Motion.freeze ? 0ms : ...`, or place inside `if !Motion.freeze:`."
+                ));
+            }
+        }
+    }
+}
+
+fn check_freeze_motion_binding(
+    rel: &str,
+    comp_root: &ElementRc,
+    elem: &ElementRc,
+    violations: &mut Vec<String>,
+) {
+    let borrow = elem.borrow();
+    if Rc::ptr_eq(elem, comp_root) {
+        let declares_freeze = borrow.property_declarations.contains_key("freeze-motion");
+        let overrides_freeze = borrow
+            .binding("freeze-motion")
+            .is_some_and(|b| is_source_binding(&b));
+        if (declares_freeze || overrides_freeze)
+            && !root_preserves_motion_freeze(comp_root)
+            && !root_syncs_freeze_motion_to_global(comp_root)
+        {
+            let line = line_of_location(None, &*borrow);
+            violations.push(format!(
+                "{rel}:{line}: [motion-token] `freeze-motion` property must default to `Motion.freeze` (or propagate changes to `Motion.freeze`). Recommended fix: bind `in property <bool> freeze-motion: Motion.freeze;`."
+            ));
+        }
+        return;
+    }
+
+    let Some(binding) = borrow.binding("freeze-motion") else {
+        return;
+    };
+    if !is_source_binding(&binding) {
+        return;
+    }
+    let root_forwards_motion =
+        root_preserves_motion_freeze(comp_root) || root_syncs_freeze_motion_to_global(comp_root);
+    let expr_ok = !matches!(binding.expression, Expression::Invalid)
+        && (expr_preserves_motion_freeze(&binding.expression)
+            || (root_forwards_motion
+                && expr_enables_when_motion_frozen_with(&binding.expression, comp_root, true)));
+    let twb_ok = binding.two_way_bindings.iter().any(|twb| {
+        matches!(twb, TwoWayBinding::Property { property, .. }
+            if is_global_motion_freeze_prop(property)
+                || (root_forwards_motion
+                    && Rc::ptr_eq(&property.element(), comp_root)
+                    && property.declared_name() == "freeze-motion"))
+    });
+    if !expr_ok && !twb_ok {
+        let line = line_of_location(binding.span.as_ref(), &*borrow);
+        violations.push(format!(
+            "{rel}:{line}: [motion-token] `freeze-motion:` binding must preserve `Motion.freeze` (or `root.freeze-motion`). Recommended fix: pass `Motion.freeze` or `root.freeze-motion`."
+        ));
+    }
+}
+
+fn check_animations(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    for comp in &doc.inner_components {
+        object_tree::recurse_elem(&comp.root_element, &false, &mut |elem, &parent_guarded| {
+            check_freeze_motion_binding(rel, &comp.root_element, elem, violations);
+            let borrow = elem.borrow();
+            let self_guarded = borrow.repeated.as_ref().is_some_and(|rep| {
+                rep.is_conditional_element
+                    && expr_guards_motion_freeze(&rep.model, &comp.root_element)
+            });
+            let motion_guarded = parent_guarded || self_guarded;
+
+            for (_, cell) in borrow.real_bindings() {
+                let b = cell.borrow();
+                if let Some(anim) = &b.animation {
+                    match anim {
+                        PropertyAnimation::Static(anim_elem) => {
+                            check_anim_duration(
+                                rel,
+                                &comp.root_element,
+                                anim_elem,
+                                b.span.as_ref(),
+                                motion_guarded,
+                                violations,
+                            );
+                        }
+                        PropertyAnimation::Transition { animations, .. } => {
+                            for tpa in animations {
+                                check_anim_duration(
+                                    rel,
+                                    &comp.root_element,
+                                    &tpa.animation,
+                                    b.span.as_ref(),
+                                    motion_guarded,
+                                    violations,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            for tr in &borrow.transitions {
+                for (_, loc, anim_elem) in &tr.property_animations {
+                    check_anim_duration(
+                        rel,
+                        &comp.root_element,
+                        anim_elem,
+                        Some(loc),
+                        motion_guarded,
+                        violations,
+                    );
+                }
+                if let Some((loc, anim_elem)) = &tr.catch_all_property_animation {
+                    check_anim_duration(
+                        rel,
+                        &comp.root_element,
+                        anim_elem,
+                        Some(loc),
+                        motion_guarded,
+                        violations,
+                    );
+                }
+            }
+
+            motion_guarded
+        });
+    }
+}
+
 fn check_std_widget_imports(
     rel: &str,
     doc: &Document,
+    is_controls: bool,
     seen_std_widgets: &mut BTreeSet<(String, String)>,
     violations: &mut Vec<String>,
 ) {
@@ -1134,7 +1930,12 @@ fn check_std_widget_imports(
                     .and_then(|m| m.child_token(SyntaxKind::Star))
                     .is_some()
                 {
-                    RAW_STD_WIDGETS.iter().map(|s| (*s).to_owned()).collect()
+                    let mut all: Vec<String> =
+                        RAW_STD_WIDGETS.iter().map(|s| (*s).to_owned()).collect();
+                    if !is_controls {
+                        all.push("ScrollView".to_owned());
+                    }
+                    all
                 } else {
                     exports_list
                         .ExportSpecifier()
@@ -1145,7 +1946,8 @@ fn check_std_widget_imports(
             ImportKind::FileImport => Vec::new(),
         };
         for widget in widgets {
-            if !RAW_STD_WIDGETS.contains(&widget.as_str()) {
+            let is_scroll_view = !is_controls && widget == "ScrollView";
+            if !RAW_STD_WIDGETS.contains(&widget.as_str()) && !is_scroll_view {
                 continue;
             }
             seen_std_widgets.insert((rel.to_owned(), widget.clone()));
@@ -1156,6 +1958,7 @@ fn check_std_widget_imports(
                 let replacement = match widget.as_str() {
                     "Button" => "`ActionButton` or `PrimaryButton`",
                     "LineEdit" => "`TextField`",
+                    "ScrollView" => "`ScrollContainer` or `VirtualScrollContainer`",
                     _ => "`CheckField`",
                 };
                 violations.push(format!(
@@ -1163,6 +1966,55 @@ fn check_std_widget_imports(
                 ));
             }
         }
+    }
+}
+
+fn comp_is_defined_in_controls(comp: &Component) -> bool {
+    Spanned::source_file(&*comp.root_element.borrow()).is_some_and(|sf| {
+        sf.path()
+            .as_native_path()
+            .is_some_and(|p| p.ends_with(CONTROLS_FILE))
+    })
+}
+
+fn comp_is_std_widgets_scroll_view(comp: &Component) -> bool {
+    comp.id == "ScrollView"
+        && Spanned::source_file(&*comp.root_element.borrow())
+            .is_some_and(|sf| sf.path().is_builtin())
+}
+
+fn element_uses_raw_scroll_view(elem: &ElementRc) -> bool {
+    let borrow = elem.borrow();
+    if borrow
+        .builtin_type()
+        .is_some_and(|bt| bt.name == "ScrollView")
+    {
+        return true;
+    }
+    let mut base = borrow.base_type.clone();
+    drop(borrow);
+    while let ElementType::Component(comp) = base {
+        if comp_is_defined_in_controls(&comp) {
+            return false;
+        }
+        if comp_is_std_widgets_scroll_view(&comp) {
+            return true;
+        }
+        base = comp.root_element.borrow().base_type.clone();
+    }
+    false
+}
+
+fn check_raw_scroll_views(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    for comp in &doc.inner_components {
+        object_tree::recurse_elem(&comp.root_element, &(), &mut |elem, ()| {
+            if element_uses_raw_scroll_view(elem) {
+                let line = line_of_location(None, &*elem.borrow());
+                violations.push(format!(
+                    "{rel}:{line}: [raw-std-widget-import] raw `ScrollView` used outside `{CONTROLS_FILE}`. Recommended fix: use `ScrollContainer` or `VirtualScrollContainer` from `{CONTROLS_FILE}`."
+                ));
+            }
+        });
     }
 }
 
@@ -1575,6 +2427,257 @@ fn check_dialog_and_status_semantics(rel: &str, doc: &Document, violations: &mut
                 "{rel}:{line}: [accessible-control-semantics] `StatusBadge` must render an unhidden indicator alongside an unhidden `Text` element displaying `root.text`. Recommended fix: preserve both the status indicator and visible label text."
             ));
         }
+    }
+
+    check_drawer_sheet_semantics(rel, doc, violations);
+}
+
+fn find_drawer_sheet_header(root_el: &ElementRc) -> Option<ElementRc> {
+    let find_first_unhidden = |parent: &ElementRc, builtin: &str| -> Option<ElementRc> {
+        parent.borrow().children.iter().find_map(|child| {
+            if is_element_statically_hidden(child) {
+                return None;
+            }
+            let is_match = child
+                .borrow()
+                .builtin_type()
+                .is_some_and(|bt| bt.name == builtin);
+            is_match.then(|| child.clone())
+        })
+    };
+
+    let sheet_layout = find_first_unhidden(root_el, "VerticalLayout").or_else(|| {
+        find_first_unhidden(root_el, "Rectangle")
+            .and_then(|card| find_first_unhidden(&card, "VerticalLayout"))
+    })?;
+    sheet_layout
+        .borrow()
+        .children
+        .iter()
+        .find(|child| !is_element_statically_hidden(child))
+        .filter(|first| {
+            first
+                .borrow()
+                .builtin_type()
+                .is_some_and(|bt| bt.name == "HorizontalLayout")
+        })
+        .cloned()
+}
+
+#[derive(Clone, Copy)]
+struct PathSatisfaction {
+    fallthrough_satisfied: bool,
+    returns_satisfied: bool,
+    definitely_returns: bool,
+}
+
+fn eval_codeblock_paths(
+    stmts: &[Expression],
+    predicate: &dyn Fn(&Expression) -> bool,
+) -> PathSatisfaction {
+    let mut satisfied_so_far = false;
+    let mut returns_ok = true;
+    for stmt in stmts {
+        if satisfied_so_far {
+            return PathSatisfaction {
+                fallthrough_satisfied: true,
+                returns_satisfied: returns_ok,
+                definitely_returns: false,
+            };
+        }
+        let s = eval_expr_paths(stmt, predicate);
+        returns_ok &= s.returns_satisfied;
+        if !returns_ok {
+            return PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: false,
+                definitely_returns: s.definitely_returns,
+            };
+        }
+        if s.definitely_returns {
+            return PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: returns_ok,
+                definitely_returns: true,
+            };
+        }
+        if s.fallthrough_satisfied {
+            satisfied_so_far = true;
+        }
+    }
+    PathSatisfaction {
+        fallthrough_satisfied: satisfied_so_far,
+        returns_satisfied: returns_ok,
+        definitely_returns: false,
+    }
+}
+
+fn eval_expr_paths(expr: &Expression, predicate: &dyn Fn(&Expression) -> bool) -> PathSatisfaction {
+    if predicate(expr) {
+        return PathSatisfaction {
+            fallthrough_satisfied: true,
+            returns_satisfied: true,
+            definitely_returns: false,
+        };
+    }
+    match expr {
+        Expression::FunctionCall { arguments, .. } => {
+            for arg in arguments {
+                let a = eval_expr_paths(arg, predicate);
+                if a.definitely_returns || a.fallthrough_satisfied || !a.returns_satisfied {
+                    return a;
+                }
+            }
+            PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: true,
+                definitely_returns: false,
+            }
+        }
+        Expression::ReturnStatement(Some(sub)) => {
+            let s = eval_expr_paths(sub, predicate);
+            PathSatisfaction {
+                fallthrough_satisfied: false,
+                returns_satisfied: s.returns_satisfied
+                    && (s.definitely_returns || s.fallthrough_satisfied),
+                definitely_returns: true,
+            }
+        }
+        Expression::ReturnStatement(None) => PathSatisfaction {
+            fallthrough_satisfied: false,
+            returns_satisfied: false,
+            definitely_returns: true,
+        },
+        Expression::Cast { from, .. } => eval_expr_paths(from, predicate),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => {
+            let c = eval_expr_paths(condition, predicate);
+            if c.definitely_returns || c.fallthrough_satisfied || !c.returns_satisfied {
+                return c;
+            }
+            match eval_const_bool(condition) {
+                Some(true) => eval_expr_paths(true_expr, predicate),
+                Some(false) => eval_expr_paths(false_expr, predicate),
+                None => {
+                    let t = eval_expr_paths(true_expr, predicate);
+                    let f = eval_expr_paths(false_expr, predicate);
+                    let definitely_returns = t.definitely_returns && f.definitely_returns;
+                    let returns_satisfied = t.returns_satisfied && f.returns_satisfied;
+                    let fallthrough_satisfied = !definitely_returns
+                        && (t.definitely_returns || t.fallthrough_satisfied)
+                        && (f.definitely_returns || f.fallthrough_satisfied);
+                    PathSatisfaction {
+                        fallthrough_satisfied,
+                        returns_satisfied,
+                        definitely_returns,
+                    }
+                }
+            }
+        }
+        Expression::CodeBlock(stmts) => eval_codeblock_paths(stmts, predicate),
+        _ => PathSatisfaction {
+            fallthrough_satisfied: false,
+            returns_satisfied: true,
+            definitely_returns: false,
+        },
+    }
+}
+
+fn expr_satisfies_on_all_paths(expr: &Expression, predicate: &dyn Fn(&Expression) -> bool) -> bool {
+    let p = eval_expr_paths(expr, predicate);
+    p.returns_satisfied && (p.definitely_returns || p.fallthrough_satisfied)
+}
+
+fn expr_invokes_root_callback(expr: &Expression, comp_root: &ElementRc, callback: &str) -> bool {
+    expr_satisfies_on_all_paths(expr, &|sub| {
+        matches!(
+            sub,
+            Expression::FunctionCall {
+                function: Callable::Callback(nr),
+                ..
+            } if Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == callback
+        )
+    })
+}
+
+fn resolve_nearest_source_binding(elem: &ElementRc, prop: &str) -> Option<Expression> {
+    if let Some(bind) = elem.borrow().binding(prop)
+        && is_source_binding(&bind)
+    {
+        return Some(bind.expression.clone());
+    }
+    let mut base = elem.borrow().base_type.clone();
+    while let ElementType::Component(base_comp) = base {
+        let root_borrow = base_comp.root_element.borrow();
+        if let Some(bind) = root_borrow.binding(prop)
+            && is_source_binding(&bind)
+        {
+            return Some(bind.expression.clone());
+        }
+        base = root_borrow.base_type.clone();
+    }
+    None
+}
+
+fn check_drawer_sheet_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    let Some(comp) = find_exported_component(doc, "DrawerSheet") else {
+        violations.push(format!(
+            "{rel}:1: [accessible-control-semantics] expected exported component `DrawerSheet` in `{CONTROLS_FILE}`. Recommended fix: restore `DrawerSheet`."
+        ));
+        return;
+    };
+    let line = line_of_location(None, &*comp.root_element.borrow());
+    let Some(header) = find_drawer_sheet_header(&comp.root_element) else {
+        violations.push(format!(
+            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` must render a header `HorizontalLayout` containing an unhidden `Text` displaying `root.title` and an unhidden enabled dismiss `IconButton` (`icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`). Recommended fix: preserve the `DrawerSheet` header title and dismiss button semantics."
+        ));
+        return;
+    };
+    let mut has_title_text = false;
+    let mut has_dismiss_button = false;
+    visit_unhidden_elements(&header, &mut |el| {
+        let b = el.borrow();
+        let builtin_name = b.builtin_type().map(|bt| bt.name.clone());
+        if builtin_name.as_deref() == Some("Text")
+            && b.binding("text")
+                .is_some_and(|bind| binding_displays_root_prop(&bind, &comp.root_element, "title"))
+        {
+            has_title_text = true;
+        }
+        if element_inherits_component(el, "IconButton") {
+            let is_always_enabled = resolve_nearest_source_binding(el, "enabled")
+                .is_none_or(|expr| eval_const_bool(&expr) == Some(true));
+            let has_close_icon = b.binding("icon").is_some_and(|bind| {
+                is_source_binding(&bind) && expr_is_global_prop(&bind.expression, "Icons", "close")
+            });
+            let has_label = b
+                .binding("label")
+                .is_some_and(|bind| binding_has_non_empty_string(&bind));
+            let has_description = b
+                .binding("description")
+                .is_some_and(|bind| binding_has_non_empty_string(&bind));
+            let has_dismissed_click = b.binding("clicked").is_some_and(|bind| {
+                is_source_binding(&bind)
+                    && expr_invokes_root_callback(&bind.expression, &comp.root_element, "dismissed")
+            });
+            if is_always_enabled
+                && has_close_icon
+                && has_label
+                && has_description
+                && has_dismissed_click
+            {
+                has_dismiss_button = true;
+            }
+        }
+    });
+    if !has_title_text || !has_dismiss_button {
+        violations.push(format!(
+            "{rel}:{line}: [accessible-control-semantics] `DrawerSheet` header must render an unhidden `Text` element displaying `root.title` and an unhidden enabled dismiss `IconButton` with `icon: Icons.close`, non-empty `label:`, non-empty `description:`, and `clicked => {{ root.dismissed(); }}`. Recommended fix: preserve header title text and dismiss button semantics in `DrawerSheet`."
+        ));
     }
 }
 

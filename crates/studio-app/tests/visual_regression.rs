@@ -8,9 +8,10 @@
 //!    with Slint's own PNG decoder.
 //! 2. Candidate generation refuses to write into `visual_baselines`.
 //! 3. Two independent headless subprocess runs (`run_a` and `run_b`) produce
-//!    byte-for-byte identical PNGs across all 8 canonical surfaces (gallery,
-//!    Encode error/notice, confirmation modal, real-engine Analyze block table;
-//!    Light and Dark) with visible focus rings.
+//!    byte-for-byte identical PNGs across all 16 canonical surfaces (gallery,
+//!    Encode error/notice/empty, confirmation modal, real-engine Analyze block
+//!    table, Compare view, drawers, and compact 460x540 viewport; Light and
+//!    Dark) with visible focus rings.
 //! 4. Committed Linux golden baselines in `tests/visual_baselines/linux-x86_64/`
 //!    exist, obey size/format/manifest/font-pin invariants, and are never
 //!    mutated by running tests.
@@ -65,6 +66,14 @@ const EXPECTED_CASES: &[(&str, u32, u32)] = &[
     ("confirm-dark", 1320, 840),
     ("analyze-blocks-8bit-light", 1320, 840),
     ("analyze-blocks-8bit-dark", 1320, 840),
+    ("compare-ready-light", 1320, 840),
+    ("compare-ready-dark", 1320, 840),
+    ("encode-empty-light", 1320, 840),
+    ("encode-empty-dark", 1320, 840),
+    ("drawer-jobs-light", 1320, 840),
+    ("drawer-investigation-result-dark", 1320, 840),
+    ("compact-460x540-light", 460, 540),
+    ("compact-460x540-dark", 460, 540),
 ];
 
 const REPRODUCE_CMD: &str = "CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo build --locked -p studio-engine && CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 cargo run --locked -p studio-app --example snapshot -- --generate-candidates \"target/visual-regression-candidates-$(date +%s)\"";
@@ -169,6 +178,7 @@ struct ManifestCase {
     width: u32,
     height: u32,
     sha256: String,
+    bytes: u64,
 }
 
 #[derive(Debug)]
@@ -520,6 +530,14 @@ fn validate_manifest_and_files(
                 "PNG {} is {} bytes, exceeding the {MAX_GOLDEN_BYTES}-byte budget",
                 png_path.display(),
                 bytes.len()
+            ));
+        }
+        if u64::try_from(bytes.len()) != Ok(case.bytes) {
+            return Err(format!(
+                "PNG {} byte length {} does not match manifest {}",
+                png_path.display(),
+                bytes.len(),
+                case.bytes
             ));
         }
         let actual_sha = sha256_hex(&bytes);
@@ -1036,6 +1054,34 @@ fn compare_single_case(
                                 "baseline PNG {} is {} bytes, exceeding the {MAX_GOLDEN_BYTES}-byte budget",
                                 expected_path.display(),
                                 expected_bytes.len()
+                            ),
+                            artifact_subdir: case_artifact_dir,
+                            artifacts_written,
+                            artifact_errors,
+                        });
+                    }
+                    if u64::try_from(expected_bytes.len()) != Ok(mc.bytes) {
+                        record_copy(
+                            &expected_path,
+                            &case_artifact_dir.join("expected.png"),
+                            "expected.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        record_copy(
+                            &actual_path,
+                            &case_artifact_dir.join("actual.png"),
+                            "actual.png",
+                            &mut artifacts_written,
+                            &mut artifact_errors,
+                        );
+                        return Some(CaseFailure {
+                            case_id: case_id.to_owned(),
+                            detail: format!(
+                                "baseline PNG {} byte length {} does not match manifest {}",
+                                expected_path.display(),
+                                expected_bytes.len(),
+                                mc.bytes
                             ),
                             artifact_subdir: case_artifact_dir,
                             artifacts_written,
@@ -1815,5 +1861,50 @@ fn visual_regression_determinism_baselines_and_golden_check() {
     assert_eq!(
         pre_hashes, post_hashes,
         "visual regression tests must never mutate committed baselines"
+    );
+}
+
+#[test]
+fn manifest_rejects_mismatched_case_bytes() {
+    let linux_baselines = committed_linux_baseline_dir();
+    let scratch = TempDir::new("manifest-bytes-mismatch").unwrap_or_else(|e| unreachable!("{e}"));
+    copy_dir_files(&linux_baselines, scratch.path()).unwrap_or_else(|e| unreachable!("{e}"));
+
+    let manifest_path = scratch.path().join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|e| unreachable!("{e}"));
+    let original_bytes = doc["cases"][0]["bytes"]
+        .as_u64()
+        .unwrap_or_else(|| unreachable!("expected cases[0].bytes in manifest.json"));
+    doc["cases"][0]["bytes"] = serde_json::Value::from(original_bytes.saturating_add(1));
+    let tampered = serde_json::to_string_pretty(&doc).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(&manifest_path, format!("{tampered}\n")).unwrap_or_else(|e| unreachable!("{e}"));
+
+    let err = validate_manifest_and_files(scratch.path(), Some("linux-x86_64"))
+        .err()
+        .unwrap_or_else(|| unreachable!("tampered case bytes must fail manifest validation"));
+    assert!(
+        err.contains("byte length") && err.contains("does not match manifest"),
+        "expected explicit byte-length mismatch error, got: {err}"
+    );
+
+    let tampered_manifest = validate_manifest_structure(scratch.path(), Some("linux-x86_64"))
+        .unwrap_or_else(|e| unreachable!("structure check should parse tampered bytes: {e}"));
+    let artifacts = TempDir::new("manifest-bytes-art").unwrap_or_else(|e| unreachable!("{e}"));
+    let suite_err = compare_suite_with_manifest(
+        scratch.path(),
+        &linux_baselines,
+        artifacts.path(),
+        Some(&tampered_manifest),
+    )
+    .err()
+    .unwrap_or_else(|| unreachable!("compare_single_case must reject mismatched case bytes"));
+    assert!(
+        suite_err.failures.iter().any(|f| {
+            f.detail.contains("byte length") && f.detail.contains("does not match manifest")
+        }),
+        "expected explicit byte-length mismatch in compare_single_case, got:\n{}",
+        suite_err.report
     );
 }

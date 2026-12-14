@@ -136,6 +136,128 @@
       ],
       "sha256": "caf7289f6e3b153554c1515e5df1042ef932a83be54438a75a90f352b37f5d3f",
       "bytes": 107480
+    },
+    {
+      "id": "compare-ready-light",
+      "file": "compare-ready-light.png",
+      "scenario": "compare-ready",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "compare-ready"
+      ],
+      "sha256": "af07dfc1f091ff5ed5f42184f8a510b82d788765e46d2c421a5404a5469bd26f",
+      "bytes": 75630
+    },
+    {
+      "id": "compare-ready-dark",
+      "file": "compare-ready-dark.png",
+      "scenario": "compare-ready",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "compare-ready"
+      ],
+      "sha256": "8daad63c28a84f6b1eaafcac8c1e035ead423e2cab7a604465c3c65283b46dfb",
+      "bytes": 75743
+    },
+    {
+      "id": "encode-empty-light",
+      "file": "encode-empty-light.png",
+      "scenario": "empty",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "empty"
+      ],
+      "sha256": "85cd10c150db1fdbedc8bf6d00f2a1617e4eb3310529029dc9187982e9505274",
+      "bytes": 58077
+    },
+    {
+      "id": "encode-empty-dark",
+      "file": "encode-empty-dark.png",
+      "scenario": "empty",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "empty"
+      ],
+      "sha256": "83c0e2d6ba541da1ad58182972e50cb403d5ae2e215f2a380d65da12dfc11553",
+      "bytes": 58085
+    },
+    {
+      "id": "drawer-jobs-light",
+      "file": "drawer-jobs-light.png",
+      "scenario": "jobs",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "jobs"
+      ],
+      "sha256": "46ffcc22a0f673ff1f5d162a0d800345c12eee403afe01ccf010e6b02082c906",
+      "bytes": 65105
+    },
+    {
+      "id": "drawer-investigation-result-dark",
+      "file": "drawer-investigation-result-dark.png",
+      "scenario": "investigation-result",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "investigation-result"
+      ],
+      "sha256": "ac0c8ce83fb6219ca730bf8a40a47448ab252dc38cc0bb181efc32f49d211131",
+      "bytes": 121986
+    },
+    {
+      "id": "compact-460x540-light",
+      "file": "compact-460x540-light.png",
+      "scenario": "empty",
+      "scheme": "light",
+      "width": 460,
+      "height": 540,
+      "fixture": null,
+      "args": [
+        "light",
+        "compact",
+        "empty"
+      ],
+      "sha256": "fbe1168a9ead0dd44cc6d4528d4f351f950945bc17ba4b720686cdb3a3a5d8d4",
+      "bytes": 37842
+    },
+    {
+      "id": "compact-460x540-dark",
+      "file": "compact-460x540-dark.png",
+      "scenario": "empty",
+      "scheme": "dark",
+      "width": 460,
+      "height": 540,
+      "fixture": null,
+      "args": [
+        "dark",
+        "compact",
+        "empty"
+      ],
+      "sha256": "a4136258b269f4a350cb0bbaaeb52ed83808c5e5803cfa3aee6e172ebd33b5fe",
+      "bytes": 38013
     }
   ]
 }
