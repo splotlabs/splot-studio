@@ -340,13 +340,109 @@ fn verify_readonly_disabled_and_check_fields(window: &GalleryWindow) {
         "disabled TextField must ignore typed input"
     );
 
-    // CheckField unchecked -> checked -> unchecked transitions via Space.
+    // CheckField unchecked -> checked -> unchecked transitions via Space, and
+    // pointer click clears keyboard FocusRing.
     assert!(!window.get_check_unchecked());
     window.invoke_focus_check();
     press(window, " ");
     assert!(window.get_check_unchecked());
     press(window, " ");
     assert!(!window.get_check_unchecked());
+}
+
+fn verify_ds2_controls(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
+    // CheckField pointer click clears keyboard FocusRing.
+    window.invoke_focus_check();
+    let check_kb = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&check_kb, LIGHT_RING) > 0,
+        "keyboard-focused CheckField must show FocusRing"
+    );
+    let check_pos = LogicalPosition::new(window.get_check_center_x(), window.get_check_center_y());
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: check_pos,
+    });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: check_pos,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: check_pos,
+        button: PointerEventButton::Left,
+    });
+    assert!(window.get_check_unchecked());
+    let check_click = render(platform, window, 1180, 1080);
+    assert_eq!(
+        count_color(&check_click, LIGHT_RING),
+        0,
+        "pointer-clicked CheckField must clear keyboard FocusRing"
+    );
+    native.dispatch_event(WindowEvent::PointerExited);
+
+    // SelectField keyboard selection (Down / Up / Home / End).
+    assert_eq!(window.get_format_index(), 0);
+    window.invoke_focus_select_field();
+    press(window, Key::DownArrow);
+    assert_eq!(window.get_format_index(), 1);
+    press(window, Key::UpArrow);
+    assert_eq!(window.get_format_index(), 0);
+    press(window, Key::End);
+    assert_eq!(window.get_format_index(), 1);
+    press(window, Key::Home);
+    assert_eq!(window.get_format_index(), 0);
+
+    // NumberStepper keyboard stepping, direct numeric entry, and min/max clamping.
+    assert_eq!(window.get_crf_value(), 20);
+    window.invoke_focus_number_stepper();
+    press(window, Key::UpArrow);
+    assert_eq!(window.get_crf_value(), 21);
+    press(window, Key::DownArrow);
+    assert_eq!(window.get_crf_value(), 20);
+    press(window, Key::PageUp);
+    assert_eq!(window.get_crf_value(), 25);
+    press(window, Key::PageDown);
+    assert_eq!(window.get_crf_value(), 20);
+    window.invoke_select_number_stepper_all();
+    press(window, "4");
+    press(window, "2");
+    press(window, Key::Return);
+    assert_eq!(
+        window.get_crf_value(),
+        42,
+        "NumberStepper must accept direct numeric entry"
+    );
+    window.invoke_select_number_stepper_all();
+    press(window, "9");
+    press(window, "9");
+    press(window, "9");
+    press(window, Key::Return);
+    assert_eq!(
+        window.get_crf_value(),
+        63,
+        "NumberStepper must clamp direct entry at maximum"
+    );
+    window.invoke_select_number_stepper_all();
+    press(window, "0");
+    press(window, Key::Return);
+    assert_eq!(
+        window.get_crf_value(),
+        1,
+        "NumberStepper must clamp direct entry at minimum"
+    );
+
+    // MultilineTextField keyboard focus + typing.
+    window.invoke_focus_multiline_field();
+    let notes_kb = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&notes_kb, LIGHT_RING) > 0,
+        "keyboard-focused MultilineTextField must show FocusRing"
+    );
+    press(window, "!");
+    assert!(
+        window.get_notes_text().contains('!'),
+        "MultilineTextField did not accept typed input"
+    );
 }
 
 fn verify_dialog_containment(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
@@ -419,5 +515,6 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     verify_text_and_check_fields(&platform, &window);
     verify_hovered_text_field_focus_and_click(&platform, &window);
     verify_readonly_disabled_and_check_fields(&window);
+    verify_ds2_controls(&platform, &window);
     verify_dialog_containment(&platform, &window);
 }

@@ -6,7 +6,7 @@
 // states, and modal dialog presentation. Never compiled into `splot-studio`.
 
 import { Palette, ScrollView } from "std-widgets.slint";
-import { Tokens } from "../../ui/tokens.slint";
+import { Motion, Tokens } from "../../ui/tokens.slint";
 import {
     ActionButton,
     Bar,
@@ -22,10 +22,15 @@ import {
     LinkButton,
     MicroText,
     ModalScrim,
+    MultilineTextField,
+    NumberStepper,
+    NumericText,
     PanelCard,
     PrimaryButton,
     SectionTitle,
     Segmented,
+    SegmentedStepper,
+    SelectField,
     StatusBadge,
     TextField,
     ToggleChip,
@@ -34,7 +39,7 @@ import {
     WorkspaceSwitch,
 } from "../../ui/controls.slint";
 
-export { Palette }
+export { Motion, Palette }
 
 export component GalleryWindow inherits Window {
     title: "Splot Studio — Component Gallery";
@@ -47,6 +52,12 @@ export component GalleryWindow inherits Window {
     property <bool> compact: root.width < 680px;
 
     in property <bool> freeze-motion: false;
+    changed freeze-motion => {
+        Motion.freeze = root.freeze-motion;
+    }
+    init => {
+        Motion.freeze = root.freeze-motion;
+    }
     out property <bool> dialog-open: false;
 
     out property <int> action-clicks: 0;
@@ -69,12 +80,20 @@ export component GalleryWindow inherits Window {
     in-out property <bool> check-checked: true;
     in-out property <bool> check-invalid: false;
 
+    in-out property <int> format-index: 0;
+    in-out property <int> crf-value: 20;
+    in-out property <string> notes-text: "Checked output #1 chroma residual at block (64, 32).";
+    out property <int> stepper-prev-clicks: 0;
+    out property <int> stepper-next-clicks: 0;
+
     out property <int> dialog-cancels: 0;
     out property <int> dialog-confirms: 0;
 
     out property <float> default-field-left-x: default-field.absolute-position.x / 1px;
     out property <float> default-field-center-x: (default-field.absolute-position.x + default-field.width / 2) / 1px;
     out property <float> default-field-center-y: (default-field.absolute-position.y + default-field.height / 2) / 1px;
+    out property <float> check-center-x: (film-grain-check.absolute-position.x + 12px) / 1px;
+    out property <float> check-center-y: (film-grain-check.absolute-position.y + film-grain-check.height / 2) / 1px;
 
     function finish-dialog() {
         if root.dialog-open {
@@ -119,6 +138,22 @@ export component GalleryWindow inherits Window {
 
     public function focus-check() {
         film-grain-check.focus-visible();
+    }
+
+    public function focus-select-field() {
+        format-select.focus-visible();
+    }
+
+    public function focus-number-stepper() {
+        crf-stepper.focus-visible();
+    }
+
+    public function select-number-stepper-all() {
+        crf-stepper.select-all();
+    }
+
+    public function focus-multiline-field() {
+        notes-field.focus-input();
     }
 
     public function open-dialog() {
@@ -533,6 +568,62 @@ export component GalleryWindow inherits Window {
                                 text: "Write sidecar trace (disabled during encode)";
                                 checked: true;
                                 enabled: false;
+                            }
+                        }
+
+                        FormRow {
+                            label: "Container";
+                            stacked: root.compact;
+                            label-width: 84px;
+                            label-height: Tokens.compact-control-height;
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                format-select := SelectField {
+                                    compact: true;
+                                    width: 176px;
+                                    model: ["AV2 IVF", "AV2 Annex B (.obu)"];
+                                    current-index <=> root.format-index;
+                                    label: "Output container format";
+                                }
+
+                                crf-stepper := NumberStepper {
+                                    compact: true;
+                                    width: 132px;
+                                    minimum: 1;
+                                    maximum: 63;
+                                    value <=> root.crf-value;
+                                    label: "Rate factor";
+                                }
+
+                                SegmentedStepper {
+                                    label: "Frame stepper";
+                                    prev-label: "Previous frame";
+                                    next-label: "Next frame";
+                                    prev => { root.stepper-prev-clicks += 1; }
+                                    next => { root.stepper-next-clicks += 1; }
+                                }
+
+                                NumericText {
+                                    text: "Output #1 · (64, 32) 16×16";
+                                }
+
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        FormRow {
+                            label: "Notes";
+                            stacked: root.compact;
+                            label-width: 84px;
+                            label-height: Tokens.compact-control-height;
+
+                            notes-field := MultilineTextField {
+                                height: 68px;
+                                label: "Investigation notes";
+                                placeholder: "Add technical findings…";
+                                text <=> root.notes-text;
                             }
                         }
                     }

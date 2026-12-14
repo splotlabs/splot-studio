@@ -6,8 +6,7 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ComboBox } from "std-widgets.slint";
-import { ActionButton, Caption, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, SectionTitle, SelectField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -155,11 +154,13 @@ export component MetricsSection inherits VerticalLayout {
             accessible-role: none;
         }
 
-        ComboBox {
+        SelectField {
+            compact: true;
+            min-width: 156px;
             max-width: metric-row.width;
             model: QualityMetrics.metric-choices;
             current-index <=> QualityMetrics.metric-choice;
-            accessible-label: "Metric for the next measurement";
+            label: "Metric for the next measurement";
             enabled: !QualityMetrics.running;
             selected => {
                 QualityMetrics.choose-metric(self.current-index);

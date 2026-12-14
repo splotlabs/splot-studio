@@ -542,17 +542,28 @@ impl Editor {
                 let fields = detail
                     .fields
                     .into_iter()
-                    .map(|row| FieldRow {
-                        label: row.label.into(),
-                        kind: row.kind.into(),
-                        text: self
+                    .map(|row| {
+                        let text = self
                             .invalid
                             .get(&(self.selected.clone(), row.id.clone()))
-                            .map_or(row.text.as_str(), |invalid| invalid.text.as_str())
-                            .into(),
-                        id: row.id.into(),
-                        choices: model(row.choices.into_iter().map(SharedString::from).collect()),
-                        help: row.help.into(),
+                            .map_or(row.text.as_str(), |invalid| invalid.text.as_str());
+                        let choice_index = row
+                            .choices
+                            .iter()
+                            .position(|choice| choice == text)
+                            .and_then(|i| i32::try_from(i).ok())
+                            .unwrap_or(-1);
+                        FieldRow {
+                            label: row.label.into(),
+                            kind: row.kind.into(),
+                            text: text.into(),
+                            id: row.id.into(),
+                            choices: model(
+                                row.choices.into_iter().map(SharedString::from).collect(),
+                            ),
+                            choice_index,
+                            help: row.help.into(),
+                        }
                     })
                     .collect::<Vec<_>>();
                 (
@@ -739,6 +750,7 @@ fn same_fields(new: &[FieldRow], previous: &[FieldRow]) -> bool {
                 && a.label == b.label
                 && a.kind == b.kind
                 && a.text == b.text
+                && a.choice_index == b.choice_index
                 && a.help == b.help
                 && a.choices.iter().eq(b.choices.iter())
         })

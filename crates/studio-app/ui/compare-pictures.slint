@@ -7,8 +7,7 @@
 // owns every picture, value and string. Nothing here decodes, aligns or
 // subtracts. Nothing here animates.
 
-import { ComboBox } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, SectionTitle, TextField } from "controls.slint";
+import { ActionButton, Caption, CheckField, SectionTitle, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Semantic } from "semantic.slint";
@@ -649,25 +648,27 @@ export component ComparePicturesPanel inherits FocusScope {
             spacing-horizontal: Tokens.space-1;
             spacing-vertical: Tokens.space-1;
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 min-width: root.compact-toolbar ? 116px : 132px;
                 preferred-width: self.min-width;
                 max-width: self.min-width;
                 model: ComparePictures.mode-labels;
                 current-index <=> ComparePictures.mode-index;
-                accessible-label: "View";
+                label: "View";
                 selected => {
                     ComparePictures.choose-mode(self.current-index);
                 }
             }
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 min-width: root.compact-toolbar ? 120px : 140px;
                 preferred-width: self.min-width;
                 max-width: self.min-width;
                 model: ComparePictures.surface-labels;
                 current-index <=> ComparePictures.surface-index;
-                accessible-label: "Surface";
+                label: "Surface";
                 selected => {
                     ComparePictures.choose-surface(self.current-index);
                 }
@@ -705,15 +706,16 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 min-width: 78px;
                 preferred-width: 78px;
                 max-width: 78px;
                 model: ComparePictures.zoom-labels;
                 current-index <=> ComparePictures.zoom-index;
                 enabled: ComparePictures.shared;
-                accessible-label: "Zoom";
-                accessible-description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
+                label: "Zoom";
+                description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
                 selected => {
                     ComparePictures.choose-zoom(self.current-index);
                 }
@@ -802,14 +804,15 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            if !root.compact-toolbar && ComparePictures.difference: ComboBox {
+            if !root.compact-toolbar && ComparePictures.difference: SelectField {
+                compact: true;
                 min-width: 76px;
                 preferred-width: 76px;
                 max-width: 76px;
                 model: ComparePictures.gain-labels;
                 current-index <=> ComparePictures.gain-index;
-                accessible-label: "Display amplification of the differences";
-                accessible-description: "Changes the picture only. Sample values and differences stay exact.";
+                label: "Display amplification of the differences";
+                description: "Changes the picture only. Sample values and differences stay exact.";
                 selected => {
                     ComparePictures.choose-gain(self.current-index);
                 }
@@ -860,14 +863,15 @@ export component ComparePicturesPanel inherits FocusScope {
                 }
             }
 
-            if ComparePictures.difference: ComboBox {
+            if ComparePictures.difference: SelectField {
+                compact: true;
                 min-width: 76px;
                 preferred-width: 76px;
                 max-width: 76px;
                 model: ComparePictures.gain-labels;
                 current-index <=> ComparePictures.gain-index;
-                accessible-label: "Display amplification of the differences";
-                accessible-description: "Changes the picture only. Sample values and differences stay exact.";
+                label: "Display amplification of the differences";
+                description: "Changes the picture only. Sample values and differences stay exact.";
                 selected => {
                     ComparePictures.choose-gain(self.current-index);
                 }

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(ui)* ship Design System v2 primitives and replace raw std-widgets ([#440](https://github.com/splotlabs/splot-studio/pull/440))
 - *(analyze)* export exact stage regions through Jobs ([#439](https://github.com/splotlabs/splot-studio/pull/439))
 - *(analyze)* browse native stage tiles with linked sample navigation ([#436](https://github.com/splotlabs/splot-studio/pull/436))
 - *(analyze)* link bounded coding statistics to exact block evidence ([#419](https://github.com/splotlabs/splot-studio/pull/419))

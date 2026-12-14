@@ -12,7 +12,7 @@ import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
-import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
@@ -22,6 +22,7 @@ import {
     InspectorTabs,
     PanelCard,
     PrimaryButton,
+    SelectField,
     TextField,
     Tone,
 } from "controls.slint";
@@ -479,25 +480,27 @@ component EvidencePane inherits VerticalLayout {
     if root.findings: HorizontalLayout {
         spacing: Tokens.space-2;
 
-        ComboBox {
+        SelectField {
+            compact: true;
             min-width: 112px;
             preferred-width: 112px;
             max-width: 112px;
             model: ["All levels", "Errors", "Warnings", "Info"];
             current-index <=> Analysis.severity-index;
-            accessible-label: "Severity filter";
+            label: "Severity filter";
             selected => {
                 Analysis.evidence-severity(self.current-index);
             }
         }
 
-        ComboBox {
+        SelectField {
+            compact: true;
             min-width: 104px;
             preferred-width: 104px;
             max-width: 104px;
             model: Analysis.finding-layers;
             current-index <=> Analysis.finding-layer-index;
-            accessible-label: "Finding layer filter";
+            label: "Finding layer filter";
             selected => {
                 Analysis.evidence-layer(self.current-index);
             }
@@ -735,24 +738,26 @@ component NavigatorPane inherits PanelCard {
                 }
             }
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 horizontal-stretch: 1;
                 min-width: 96px;
                 model: Analysis.type-labels;
                 current-index <=> Analysis.type-index;
-                accessible-label: "Type filter";
+                label: "Type filter";
                 selected => {
                     Analysis.type-filter(self.current-index);
                 }
             }
 
-            if !root.narrow-filters: ComboBox {
+            if !root.narrow-filters: SelectField {
+                compact: true;
                 min-width: 100px;
                 preferred-width: 100px;
                 max-width: 100px;
                 model: Analysis.layer-labels;
                 current-index <=> Analysis.layer-index;
-                accessible-label: "Visible layers";
+                label: "Visible layers";
                 selected => {
                     Analysis.layer-filter(self.current-index);
                 }
@@ -762,12 +767,13 @@ component NavigatorPane inherits PanelCard {
         if root.narrow-filters: HorizontalLayout {
             vertical-stretch: 0;
 
-            ComboBox {
+            SelectField {
+                compact: true;
                 horizontal-stretch: 1;
                 min-width: 96px;
                 model: Analysis.layer-labels;
                 current-index <=> Analysis.layer-index;
-                accessible-label: "Visible layers";
+                label: "Visible layers";
                 selected => {
                     Analysis.layer-filter(self.current-index);
                 }
@@ -1067,13 +1073,14 @@ export component AnalyzeView inherits VerticalLayout {
             HorizontalLayout {
                 spacing: Tokens.space-1 + 2px;
 
-                if Analysis.documents.length > 0: ComboBox {
+                if Analysis.documents.length > 0: SelectField {
+                    compact: true;
                     min-width: root.compact-header ? 104px : 124px;
                     max-width: root.compact-header ? 160px : 210px;
                     horizontal-stretch: 0;
                     model: Analysis.documents;
                     current-index <=> Analysis.document-index;
-                    accessible-label: "Document";
+                    label: "Document";
                     selected => {
                         Analysis.show(self.current-index);
                     }

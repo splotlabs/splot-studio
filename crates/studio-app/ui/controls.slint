@@ -4,8 +4,32 @@
 // Shared desktop UI primitives: typography, buttons, segmented switches,
 // status badges, progress indicators, and workbench panel containers.
 
-import { Tokens } from "tokens.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Motion, Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
+
+// Crisp 1.5px stroke vector iconography on a 16x16 viewbox (round cap/join).
+export global Icons {
+    out property <string> sidebar-left: "M 2.5 3.5 H 13.5 A 1 1 0 0 1 14.5 4.5 V 11.5 A 1 1 0 0 1 13.5 12.5 H 2.5 A 1 1 0 0 1 1.5 11.5 V 4.5 A 1 1 0 0 1 2.5 3.5 Z M 5.5 3.5 V 12.5";
+    out property <string> panel-bottom: "M 2.5 3.5 H 13.5 A 1 1 0 0 1 14.5 4.5 V 11.5 A 1 1 0 0 1 13.5 12.5 H 2.5 A 1 1 0 0 1 1.5 11.5 V 4.5 A 1 1 0 0 1 2.5 3.5 Z M 1.5 9 H 14.5";
+    out property <string> sidebar-right: "M 2.5 3.5 H 13.5 A 1 1 0 0 1 14.5 4.5 V 11.5 A 1 1 0 0 1 13.5 12.5 H 2.5 A 1 1 0 0 1 1.5 11.5 V 4.5 A 1 1 0 0 1 2.5 3.5 Z M 10.5 3.5 V 12.5";
+    out property <string> layout-reset: "M 13 6.5 A 5.2 5.2 0 1 0 13.5 9.8 M 13 3 V 6.5 H 9.5";
+    out property <string> chevron-left: "M 10 3.5 L 5.5 8 L 10 12.5";
+    out property <string> chevron-right: "M 6 3.5 L 10.5 8 L 6 12.5";
+    out property <string> chevron-up-down: "M 5 6 L 8 3 L 11 6 M 5 10 L 8 13 L 11 10";
+    out property <string> minus: "M 3.5 8 H 12.5";
+    out property <string> plus: "M 3.5 8 H 12.5 M 8 3.5 V 12.5";
+    out property <string> close: "M 4 4 L 12 12 M 12 4 L 4 12";
+    out property <string> search: "M 7.2 2.5 A 4.7 4.7 0 1 0 7.2 11.9 A 4.7 4.7 0 1 0 7.2 2.5 Z M 10.8 10.8 L 13.8 13.8";
+    out property <string> export: "M 3 10.5 V 13 H 13 V 10.5 M 8 2.5 V 9.5 M 5 5.5 L 8 2.5 L 11 5.5";
+    out property <string> copy: "M 5.5 5.5 H 13 V 13 H 5.5 Z M 3 10.5 V 3 H 10.5";
+    out property <string> sun: "M 8 5.2 A 2.8 2.8 0 1 0 8 10.8 A 2.8 2.8 0 1 0 8 5.2 Z M 8 1.8 V 3.2 M 8 12.8 V 14.2 M 1.8 8 H 3.2 M 12.8 8 H 14.2 M 3.6 3.6 L 4.6 4.6 M 11.4 11.4 L 12.4 12.4 M 12.4 3.6 L 11.4 4.6 M 4.6 11.4 L 3.6 12.4";
+    out property <string> moon: "M 12.8 9.8 A 5.2 5.2 0 1 1 6.2 3.2 A 4.2 4.2 0 0 0 12.8 9.8 Z";
+    out property <string> monitor: "M 2 3 H 14 V 10.5 H 2 Z M 5.5 13 H 10.5 M 8 10.5 V 13";
+    out property <string> upload: "M 8 11.5 V 3.5 M 4.5 7 L 8 3.5 L 11.5 7 M 3 12.5 H 13";
+    out property <string> check: "M 3.5 8.5 L 6.5 11.5 L 12.5 4.8";
+    out property <string> focus-frame: "M 3 6 V 3 H 6 M 10 3 H 13 V 6 M 13 10 V 13 H 10 M 6 13 H 3 V 10";
+}
 
 // Semantic tone shared by notices, checks, jobs, and status indicators.
 export enum Tone { neutral, success, warning, error }
@@ -527,7 +551,7 @@ export component Bar inherits Rectangle {
     in property <float> fraction;
     in property <string> value-text;
     // Test/snapshot helper: holds the indeterminate segment at a fixed position.
-    in property <bool> freeze-motion: false;
+    in property <bool> freeze-motion: Motion.freeze;
 
     height: 6px;
     border-radius: 3px;
@@ -950,8 +974,10 @@ export component DialogCard inherits Rectangle {
 export component IconButton inherits KeyboardFocus {
     in property <string> label;
     in property <string> description;
-    // Path commands in a 16x16 box, filled.
+    // Path commands in a 16x16 box.
     in property <string> icon;
+    in property <bool> stroked: false;
+    in property <bool> active: false;
     in property <bool> tab-stop: true;
     callback clicked();
 
@@ -988,18 +1014,33 @@ export component IconButton inherits KeyboardFocus {
 
     Rectangle {
         border-radius: Tokens.radius-medium;
-        background: touch.pressed && root.enabled ? Tokens.control-pressed
+        background: root.active && root.enabled ? Tokens.accent-subtle
+            : touch.pressed && root.enabled ? Tokens.control-pressed
             : touch.has-hover && root.enabled ? Tokens.row-hover
             : transparent;
         animate background { duration: Tokens.motion-short; }
 
-        Path {
+        if !root.stroked: Path {
             width: 16px;
             height: 16px;
             viewbox-width: 16;
             viewbox-height: 16;
             commands: root.icon;
-            fill: root.enabled ? Tokens.text : Tokens.text-disabled;
+            fill: !root.enabled ? Tokens.text-disabled : root.active ? Tokens.accent : Tokens.text;
+            accessible-role: none;
+        }
+
+        if root.stroked: Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icon;
+            fill: transparent;
+            stroke: !root.enabled ? Tokens.text-disabled : root.active ? Tokens.accent : Tokens.text;
+            stroke-width: 1.5px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
             accessible-role: none;
         }
     }
@@ -1168,6 +1209,7 @@ export component TextField inherits Rectangle {
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
             : root.invalid ? Tokens.error
+            : input.has-focus && root.from-keyboard ? Tokens.border-strong
             : input.has-focus ? Tokens.accent
             : root.read-only ? Tokens.border-subtle
             : Tokens.border;
@@ -1424,6 +1466,7 @@ export component CheckField inherits KeyboardFocus {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
+            root.pointer-used();
             root.activate();
         }
     }
@@ -1537,5 +1580,1103 @@ export component FormRow inherits VerticalLayout {
                 text: root.hint;
             }
         }
+    }
+}
+
+
+// Monospace / tabular numeric text for live transport counters, coordinates,
+// byte offsets, and comparable metric columns.
+export component NumericText inherits Text {
+    color: Tokens.text;
+    font-family: Tokens.font-mono;
+    font-size: Tokens.type-caption * 1rem;
+    vertical-alignment: center;
+}
+
+// Splot-tokenized dropdown selector replacing raw `std-widgets::ComboBox`.
+// Single Tab stop; Space opens the menu; Arrow/Home/End step or navigate;
+// Return/Space/Escape close the menu safely without mutating unrelated state.
+export component SelectField inherits KeyboardFocus {
+    in property <[string]> model;
+    in-out property <int> current-index: 0;
+    out property <string> current-value: (root.current-index >= 0 && root.current-index < root.model.length)
+        ? root.model[root.current-index]
+        : "";
+    in property <string> label;
+    in property <string> description;
+    in property <bool> compact: false;
+    callback selected(string);
+
+    property <bool> popup-open: false;
+
+    function choose-index(idx: int) {
+        if !root.enabled || idx < 0 || idx >= root.model.length || idx == root.current-index {
+            return;
+        }
+        root.current-index = idx;
+        root.selected(root.model[idx]);
+    }
+
+    function open-popup() {
+        if !root.enabled || root.model.length == 0 {
+            return;
+        }
+        root.popup-open = true;
+        popup.show();
+    }
+
+    function close-popup(restore-keyboard-focus: bool) {
+        root.popup-open = false;
+        popup.close();
+        if restore-keyboard-focus {
+            root.focus-visible();
+        }
+    }
+
+    function select-and-close(idx: int, from-pointer: bool) {
+        root.choose-index(idx);
+        if from-pointer {
+            root.pointer-used();
+        }
+        root.close-popup(!from-pointer);
+    }
+
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    min-width: 72px;
+    horizontal-stretch: 0;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-value: root.current-value;
+    accessible-expandable: true;
+    accessible-expanded: root.popup-open;
+    accessible-action-expand => {
+        root.open-popup();
+    }
+    accessible-action-default => {
+        root.open-popup();
+    }
+    focus-gained(reason) => {
+        if reason == FocusReason.popup-activation {
+            root.popup-open = false;
+        }
+    }
+    focus-lost(reason) => {
+        if reason != FocusReason.popup-activation {
+            root.popup-open = false;
+        }
+    }
+    key-pressed(event) => {
+        if !root.enabled || root.model.length == 0 {
+            return reject;
+        }
+        if event.text == " " {
+            root.keyboard-used();
+            if root.popup-open {
+                root.close-popup(true);
+            } else {
+                root.open-popup();
+            }
+            return accept;
+        }
+        if event.text == Key.Return && root.popup-open {
+            root.close-popup(true);
+            return accept;
+        }
+        if event.text == Key.Escape && root.popup-open {
+            root.close-popup(true);
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            root.keyboard-used();
+            root.choose-index(min(root.model.length - 1, max(0, root.current-index + 1)));
+            return accept;
+        }
+        if event.text == Key.UpArrow {
+            root.keyboard-used();
+            root.choose-index(max(0, root.current-index < 0 ? 0 : root.current-index - 1));
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.keyboard-used();
+            root.choose-index(0);
+            return accept;
+        }
+        if event.text == Key.End {
+            root.keyboard-used();
+            root.choose-index(root.model.length - 1);
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small + 1px;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled ? Tokens.track
+            : touch.pressed ? Tokens.control-pressed
+            : touch.has-hover || root.popup-open ? Tokens.control-hover
+            : Tokens.control-bg;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : root.popup-open || touch.has-hover ? Tokens.border-strong
+            : Tokens.border;
+        animate background { duration: Tokens.motion-short; }
+        animate border-color { duration: Tokens.motion-short; }
+
+        HorizontalLayout {
+            padding-left: root.compact ? Tokens.space-2 : Tokens.space-3;
+            padding-right: Tokens.space-2;
+            spacing: Tokens.space-1;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.current-value;
+                color: root.enabled ? Tokens.text : Tokens.text-disabled;
+                font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                font-weight: Tokens.weight-regular;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                width: 14px;
+                horizontal-stretch: 0;
+
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Icons.chevron-up-down;
+                    fill: transparent;
+                    stroke: root.enabled ? Tokens.text-secondary : Tokens.text-disabled;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.pointer-used();
+            root.open-popup();
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 168px);
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            width: 100%;
+            height: min(260px, menu-list.preferred-height + 2px);
+            border-radius: Tokens.radius-medium;
+            background: Tokens.raised;
+            border-width: 1px;
+            border-color: Tokens.border-strong;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Tokens.shadow-overlay;
+            clip: true;
+
+            popup-focus := FocusScope {
+                width: 100%;
+                height: 100%;
+                init => {
+                    self.focus();
+                }
+                changed has-focus => {
+                    if !self.has-focus {
+                        root.popup-open = false;
+                    }
+                }
+                key-pressed(event) => {
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        root.close-popup(false);
+                        return reject;
+                    }
+                    if event.text == Key.Escape || event.text == Key.Return || event.text == " " {
+                        root.close-popup(true);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.choose-index(min(root.model.length - 1, max(0, root.current-index + 1)));
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.choose-index(max(0, root.current-index < 0 ? 0 : root.current-index - 1));
+                        return accept;
+                    }
+                    if event.text == Key.Home && root.model.length > 0 {
+                        root.choose-index(0);
+                        return accept;
+                    }
+                    if event.text == Key.End && root.model.length > 0 {
+                        root.choose-index(root.model.length - 1);
+                        return accept;
+                    }
+                    reject
+                }
+
+                menu-scroll := ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.visible-width;
+                    property <int> active-idx: root.current-index;
+                    function reveal-active() {
+                        if root.current-index < 0 || self.visible-height <= 0px {
+                            return;
+                        }
+                        if (4px + root.current-index * (Tokens.row-height + 2px)) < -self.content-y {
+                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px));
+                        } else if (4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px) > (-self.content-y + self.visible-height) {
+                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px - self.visible-height);
+                        }
+                    }
+                    init => {
+                        self.reveal-active();
+                    }
+                    changed active-idx => {
+                        self.reveal-active();
+                    }
+
+                menu-list := VerticalLayout {
+                    padding: 4px;
+                    spacing: 2px;
+
+                    for item[i] in root.model: row := Rectangle {
+                        property <bool> selected-row: i == root.current-index;
+                        height: Tokens.row-height;
+                        border-radius: Tokens.radius-small;
+                        background: self.selected-row ? Tokens.accent-subtle
+                            : item-touch.has-hover ? Tokens.row-hover
+                            : transparent;
+                        accessible-role: list-item;
+                        accessible-label: item;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: self.selected-row;
+                        accessible-item-index: i;
+                        accessible-item-count: root.model.length;
+                        accessible-action-default => {
+                            root.select-and-close(i, false);
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Tokens.space-2;
+                            padding-right: Tokens.space-2;
+                            spacing: Tokens.space-2;
+
+                            Rectangle {
+                                width: 14px;
+                                horizontal-stretch: 0;
+
+                                if row.selected-row: Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    y: (parent.height - self.height) / 2;
+                                    viewbox-width: 16;
+                                    viewbox-height: 16;
+                                    commands: Icons.check;
+                                    fill: transparent;
+                                    stroke: Tokens.accent;
+                                    stroke-width: 1.5px;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                    accessible-role: none;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: item;
+                                color: Tokens.text;
+                                font-size: Tokens.type-caption * 1rem;
+                                font-weight: row.selected-row ? Tokens.weight-semibold : Tokens.weight-regular;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                accessible-role: none;
+                            }
+                        }
+
+                        item-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.select-and-close(i, true);
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
+// Splot-tokenized numeric stepper replacing raw `std-widgets::SpinBox`.
+// Supports direct numeric entry plus joined 1.5px `−` / `+` buttons and spinbox semantics.
+export component NumberStepper inherits Rectangle {
+    in-out property <int> value: 0;
+    in property <int> minimum: 0;
+    in property <int> maximum: 100;
+    in property <int> step: 1;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    callback edited(int);
+
+    property <string> draft: "\{root.value}";
+    property <int> effective-value: root.draft.is-float()
+        ? max(root.minimum, min(root.maximum, round(root.draft.to-float())))
+        : root.value;
+    property <bool> can-dec: root.enabled && root.effective-value > root.minimum;
+    property <bool> can-inc: root.enabled && root.effective-value < root.maximum;
+    property <bool> from-keyboard: false;
+    property <bool> show-on-focus: false;
+    property <bool> pointer-focused: false;
+
+    changed value => {
+        root.draft = "\{root.value}";
+    }
+
+    public function focus-visible() {
+        root.show-on-focus = !num-input.has-focus;
+        root.from-keyboard = true;
+        root.pointer-focused = false;
+        num-input.focus();
+    }
+
+    public function select-all() {
+        num-input.select-all();
+    }
+
+    function set-clamped(next: int) {
+        if !root.enabled {
+            return;
+        }
+        if next < root.minimum {
+            if root.value != root.minimum {
+                root.value = root.minimum;
+                root.edited(root.value);
+            }
+        } else if next > root.maximum {
+            if root.value != root.maximum {
+                root.value = root.maximum;
+                root.edited(root.value);
+            }
+        } else if root.value != next {
+            root.value = next;
+            root.edited(root.value);
+        }
+        root.draft = "\{root.value}";
+    }
+
+    function commit-draft() {
+        if root.draft.is-float() {
+            root.set-clamped(round(root.draft.to-float()));
+        } else {
+            root.draft = "\{root.value}";
+        }
+    }
+
+    function step-by(delta: int) {
+        root.set-clamped(root.effective-value + delta);
+    }
+
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    min-width: 112px;
+    horizontal-stretch: 0;
+    background: transparent;
+    forward-focus: num-input;
+    accessible-role: spinbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-value: "\{root.value}";
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+    accessible-action-increment => {
+        root.step-by(root.step);
+    }
+    accessible-action-decrement => {
+        root.step-by(-root.step);
+    }
+    accessible-action-set-value(v) => {
+        if root.enabled && v.is-float() {
+            root.set-clamped(round(v.to-float()));
+        }
+    }
+
+    FocusRing {
+        shown: num-input.has-focus && root.from-keyboard;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small + 1px;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: root.enabled ? Tokens.surface : Tokens.track;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : num-input.has-focus && root.from-keyboard ? Tokens.border-strong
+            : num-input.has-focus ? Tokens.accent
+            : Tokens.border;
+        clip: true;
+
+        HorizontalLayout {
+            spacing: 0px;
+
+            FocusScope {
+                horizontal-stretch: 1;
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                capture-key-pressed(event) => {
+                    if !root.enabled {
+                        return reject;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.from-keyboard = true;
+                        root.step-by(root.step);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.from-keyboard = true;
+                        root.step-by(-root.step);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        root.from-keyboard = true;
+                        root.step-by(root.step * 5);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        root.from-keyboard = true;
+                        root.step-by(-root.step * 5);
+                        return accept;
+                    }
+                    reject
+                }
+
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            root.pointer-focused = !num-input.has-focus;
+                            root.from-keyboard = false;
+                            root.show-on-focus = false;
+                            if !num-input.has-focus {
+                                num-input.focus();
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.space-3;
+                        padding-right: Tokens.space-2;
+
+                        num-input := TextInput {
+                            horizontal-stretch: 1;
+                            height: 100%;
+                            single-line: true;
+                            enabled: root.enabled;
+                            text <=> root.draft;
+                            color: root.enabled ? Tokens.text : Tokens.text-disabled;
+                            font-family: Tokens.font-mono;
+                            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            vertical-alignment: center;
+                            selection-background-color: Tokens.accent;
+                            selection-foreground-color: Tokens.on-accent;
+                            accessible-role: none;
+
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.from-keyboard = root.show-on-focus || !root.pointer-focused;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                } else {
+                                    root.commit-draft();
+                                    root.from-keyboard = false;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                }
+                            }
+                            accepted => {
+                                root.commit-draft();
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                background: Tokens.border;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                width: root.compact ? 28px : 32px;
+                horizontal-stretch: 0;
+                background: !root.can-dec ? Tokens.track
+                    : dec-touch.pressed ? Tokens.control-pressed
+                    : dec-touch.has-hover ? Tokens.control-hover
+                    : Tokens.control-bg;
+                animate background { duration: Tokens.motion-short; }
+
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Icons.minus;
+                    fill: transparent;
+                    stroke: root.can-dec ? Tokens.text : Tokens.text-disabled;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    accessible-role: none;
+                }
+
+                dec-touch := TouchArea {
+                    enabled: root.can-dec;
+                    mouse-cursor: root.can-dec ? pointer : default;
+                    clicked => {
+                        root.from-keyboard = false;
+                        root.step-by(-root.step);
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                background: Tokens.border;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                width: root.compact ? 28px : 32px;
+                horizontal-stretch: 0;
+                background: !root.can-inc ? Tokens.track
+                    : inc-touch.pressed ? Tokens.control-pressed
+                    : inc-touch.has-hover ? Tokens.control-hover
+                    : Tokens.control-bg;
+                animate background { duration: Tokens.motion-short; }
+
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Icons.plus;
+                    fill: transparent;
+                    stroke: root.can-inc ? Tokens.text : Tokens.text-disabled;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    accessible-role: none;
+                }
+
+                inc-touch := TouchArea {
+                    enabled: root.can-inc;
+                    mouse-cursor: root.can-inc ? pointer : default;
+                    clicked => {
+                        root.from-keyboard = false;
+                        root.step-by(root.step);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Splot-tokenized multi-line text field replacing raw `std-widgets::TextEdit`.
+// Eliminates washed-out native dark grey backgrounds and OS blue borders.
+export component MultilineTextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> read-only: false;
+    in property <bool> monospace: false;
+    in property <TextWrap> wrap: word-wrap;
+    out property <bool> has-focus: input.has-focus;
+    property <bool> from-keyboard: false;
+    property <bool> show-on-focus: false;
+    property <bool> pointer-focused: false;
+    callback edited(string);
+
+    public function focus-input() {
+        root.show-on-focus = !input.has-focus;
+        root.from-keyboard = true;
+        root.pointer-focused = false;
+        input.focus();
+    }
+
+    public function select-all() {
+        input.select-all();
+    }
+
+    min-height: 84px;
+    min-width: 120px;
+    horizontal-stretch: 1;
+    background: transparent;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-read-only: root.read-only;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-action-set-value(v) => {
+        if root.enabled && !root.read-only {
+            root.text = v;
+            root.edited(v);
+        }
+    }
+    accessible-action-set-selection-offsets(anchor, focus) => {
+        input.set-selection-offsets(anchor, focus);
+    }
+
+    FocusRing {
+        shown: input.has-focus && root.from-keyboard;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small + 1px;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled || root.read-only ? Tokens.track : Tokens.surface;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : input.has-focus && root.from-keyboard ? Tokens.border-strong
+            : input.has-focus ? Tokens.accent
+            : root.read-only ? Tokens.border-subtle
+            : Tokens.border;
+
+        ContextMenuArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+
+            Menu {
+                if !root.read-only: MenuItem {
+                    title: "Undo";
+                    activated => { input.undo(); }
+                }
+                if !root.read-only: MenuItem {
+                    title: "Redo";
+                    activated => { input.redo(); }
+                }
+                if !root.read-only: MenuSeparator { }
+                if !root.read-only: MenuItem {
+                    title: "Cut";
+                    enabled: input.has-selection;
+                    activated => { input.cut(); }
+                }
+                MenuItem {
+                    title: "Copy";
+                    enabled: input.has-selection;
+                    activated => { input.copy(); }
+                }
+                if !root.read-only: MenuItem {
+                    title: "Paste";
+                    activated => { input.paste(); }
+                }
+                MenuItem {
+                    title: "Select All";
+                    enabled: root.text != "";
+                    activated => { root.select-all(); }
+                }
+            }
+
+            ScrollView {
+                width: 100%;
+                height: 100%;
+                content-width: self.visible-width;
+
+                TouchArea {
+                    width: 100%;
+                    height: max(parent.visible-height, text-box.preferred-height);
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.right) {
+                            root.pointer-focused = !input.has-focus;
+                            root.from-keyboard = false;
+                            root.show-on-focus = false;
+                            if !input.has-focus {
+                                input.focus();
+                            }
+                        }
+                    }
+
+                    text-box := VerticalLayout {
+                        padding: Tokens.space-2;
+
+                        if root.text == "" && input.preedit-text == "" && root.placeholder != "": Text {
+                            text: root.placeholder;
+                            color: Tokens.text-secondary;
+                            font-family: root.monospace ? Tokens.font-mono : "";
+                            font-size: Tokens.type-caption * 1rem;
+                            wrap: root.wrap;
+                            accessible-role: none;
+                        }
+
+                        input := TextInput {
+                            vertical-stretch: 1;
+                            min-height: 48px;
+                            single-line: false;
+                            wrap: root.wrap;
+                            enabled: root.enabled;
+                            read-only: root.read-only;
+                            font-family: root.monospace ? Tokens.font-mono : "";
+                            font-size: Tokens.type-caption * 1rem;
+                            color: !root.enabled ? Tokens.text-disabled
+                                : root.read-only ? Tokens.text-secondary
+                                : Tokens.text;
+                            selection-background-color: Tokens.accent;
+                            selection-foreground-color: Tokens.on-accent;
+                            accessible-role: none;
+
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.from-keyboard = root.show-on-focus || !root.pointer-focused;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                } else {
+                                    root.from-keyboard = false;
+                                    root.show-on-focus = false;
+                                    root.pointer-focused = false;
+                                }
+                            }
+                            edited => {
+                                root.edited(self.text);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Standardized inset scroll container with >=4px top/left focus-ring clearance
+// and 16px bottom/right breathing room so bottom notices never half-clip.
+export component ScrollContainer inherits ScrollView {
+    in property <length> pad-top: 4px;
+    in property <length> pad-left: 4px;
+    in property <length> pad-right: Tokens.space-4;
+    in property <length> pad-bottom: Tokens.space-4;
+    in property <length> content-spacing: Tokens.space-2;
+
+    content-width: self.visible-width;
+
+    VerticalLayout {
+        width: root.visible-width;
+        padding-top: root.pad-top;
+        padding-left: root.pad-left;
+        padding-right: root.pad-right;
+        padding-bottom: root.pad-bottom;
+        spacing: root.content-spacing;
+
+        @children
+    }
+}
+
+// Joined horizontal frame for related icon/toggle/zoom controls separated by
+// crisp 1px `Tokens.border` hairlines.
+export component ControlGroup inherits Rectangle {
+    in property <bool> compact: true;
+
+    height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    horizontal-stretch: 0;
+    border-radius: Tokens.radius-small + 1px;
+    background: Tokens.control-bg;
+    border-width: 1px;
+    border-color: Tokens.border;
+    clip: true;
+
+    HorizontalLayout {
+        spacing: 0px;
+        @children
+    }
+}
+
+// Joined prev/next navigation stepper (`[‹ | ›]`) with shared outer frame,
+// 1px center divider, crisp 1.5px vector chevrons, and unified focus rings.
+export component SegmentedStepper inherits Rectangle {
+    in property <string> label: "Step navigation";
+    in property <string> prev-label: "Previous";
+    in property <string> next-label: "Next";
+    in property <string> prev-description;
+    in property <string> next-description;
+    in property <bool> prev-enabled: true;
+    in property <bool> next-enabled: true;
+    in property <bool> compact: true;
+    callback prev();
+    callback next();
+
+    height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    width: root.compact ? 60px : 68px;
+    horizontal-stretch: 0;
+    border-radius: Tokens.radius-small + 1px;
+    background: Tokens.control-bg;
+    border-width: 1px;
+    border-color: Tokens.border;
+    accessible-role: groupbox;
+    accessible-label: root.label;
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        prev-btn := KeyboardFocus {
+            horizontal-stretch: 1;
+            enabled: root.prev-enabled;
+            accessible-role: button;
+            accessible-label: root.prev-label;
+            accessible-description: root.prev-description;
+            accessible-enabled: root.prev-enabled;
+            accessible-action-default => {
+                if root.prev-enabled {
+                    root.prev();
+                }
+            }
+            key-pressed(event) => {
+                if root.prev-enabled && (event.text == Key.Return || event.text == " ") {
+                    root.prev();
+                    return accept;
+                }
+                reject
+            }
+
+            FocusRing {
+                shown: prev-btn.ring;
+                x: -2px;
+                y: -2px;
+                width: prev-btn.width + 4px;
+                height: prev-btn.height + 4px;
+                radius: Tokens.radius-small;
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Tokens.radius-small;
+                background: !root.prev-enabled ? transparent
+                    : prev-touch.pressed ? Tokens.control-pressed
+                    : prev-touch.has-hover ? Tokens.control-hover
+                    : transparent;
+                animate background { duration: Tokens.motion-short; }
+
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Icons.chevron-left;
+                    fill: transparent;
+                    stroke: root.prev-enabled ? Tokens.text : Tokens.text-disabled;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    accessible-role: none;
+                }
+            }
+
+            prev-touch := TouchArea {
+                enabled: root.prev-enabled;
+                mouse-cursor: root.prev-enabled ? pointer : default;
+                clicked => {
+                    prev-btn.pointer-used();
+                    root.prev();
+                }
+            }
+        }
+
+        Rectangle {
+            width: 1px;
+            background: Tokens.border;
+            accessible-role: none;
+        }
+
+        next-btn := KeyboardFocus {
+            horizontal-stretch: 1;
+            enabled: root.next-enabled;
+            accessible-role: button;
+            accessible-label: root.next-label;
+            accessible-description: root.next-description;
+            accessible-enabled: root.next-enabled;
+            accessible-action-default => {
+                if root.next-enabled {
+                    root.next();
+                }
+            }
+            key-pressed(event) => {
+                if root.next-enabled && (event.text == Key.Return || event.text == " ") {
+                    root.next();
+                    return accept;
+                }
+                reject
+            }
+
+            FocusRing {
+                shown: next-btn.ring;
+                x: -2px;
+                y: -2px;
+                width: next-btn.width + 4px;
+                height: next-btn.height + 4px;
+                radius: Tokens.radius-small;
+            }
+
+            Rectangle {
+                width: 100%;
+                height: 100%;
+                border-radius: Tokens.radius-small;
+                background: !root.next-enabled ? transparent
+                    : next-touch.pressed ? Tokens.control-pressed
+                    : next-touch.has-hover ? Tokens.control-hover
+                    : transparent;
+                animate background { duration: Tokens.motion-short; }
+
+                Path {
+                    width: 14px;
+                    height: 14px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: Icons.chevron-right;
+                    fill: transparent;
+                    stroke: root.next-enabled ? Tokens.text : Tokens.text-disabled;
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    accessible-role: none;
+                }
+            }
+
+            next-touch := TouchArea {
+                enabled: root.next-enabled;
+                mouse-cursor: root.next-enabled ? pointer : default;
+                clicked => {
+                    next-btn.pointer-used();
+                    root.next();
+                }
+            }
+        }
+    }
+}
+
+// Anchored slide-over drawer/sheet surface for auxiliary workbench panels
+// (`Jobs`, `Investigation`) with clean header dismiss (`×`) and padded body.
+export component DrawerSheet inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge-text;
+    callback dismissed();
+
+    background: Tokens.raised;
+    border-width: 1px;
+    border-color: Tokens.border-strong;
+    border-radius: Tokens.radius-large;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Tokens.shadow-overlay;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    VerticalLayout {
+        padding: Tokens.space-4;
+        spacing: Tokens.space-3;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        text: root.title;
+                        color: Tokens.text;
+                        font-size: Tokens.type-subtitle * 1rem;
+                        font-weight: Tokens.weight-semibold;
+                        vertical-alignment: center;
+                    }
+
+                    if root.badge-text != "": StatusBadge {
+                        text: root.badge-text;
+                        tone: Tone.neutral;
+                    }
+                }
+
+                if root.subtitle != "": Caption {
+                    text: root.subtitle;
+                }
+            }
+
+            IconButton {
+                label: "Close " + root.title;
+                description: "Close this drawer";
+                icon: Icons.close;
+                stroked: true;
+                clicked => {
+                    root.dismissed();
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Tokens.border-subtle;
+            accessible-role: none;
+        }
+
+        @children
     }
 }
