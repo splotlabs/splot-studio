@@ -70,6 +70,7 @@ pub fn line(job: &Job<'_>) -> Line {
                 ExportFormat::Y4m { .. } => "Export Y4M",
                 ExportFormat::Raw { .. } => "Export raw",
                 ExportFormat::Hashes { .. } => "Frame hashes",
+                ExportFormat::Stage { .. } => "Export stage",
             },
             file.request
                 .source
@@ -149,10 +150,21 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
 }
 
 fn export_detail(file: &ExportJob) -> String {
+    let region = match &file.request.format {
+        ExportFormat::Stage { capture, .. } => Some(capture),
+        _ => None,
+    };
     let state = match &file.phase {
         ExportPhase::Queued => "Waiting for the shared worker.".to_owned(),
         ExportPhase::Running(ExportStage::Checking) => {
             "Checking the source and output paths.".to_owned()
+        }
+        ExportPhase::Running(ExportStage::Decoding) if let Some(capture) = region => {
+            format!(
+                "Captured {} of {} tiles.",
+                count(file.progress.as_ref().map_or(0, |p| p.decoded)),
+                count(capture.tile_count().unwrap_or_default())
+            )
         }
         ExportPhase::Running(ExportStage::Decoding) => file.progress.as_ref().map_or_else(
             || "Decoding frames.".to_owned(),
@@ -172,6 +184,12 @@ fn export_detail(file: &ExportJob) -> String {
             "Publishing the verified outputs.".to_owned()
         }
         ExportPhase::Cancelling => "Stopping the export.".to_owned(),
+        ExportPhase::Finished(ExportOutcome::Completed { .. }) if let Some(capture) = region => {
+            format!(
+                "Exported {:?} · {:?} · {} × {} native samples.",
+                capture.stage, capture.plane, capture.region.width, capture.region.height
+            )
+        }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. }) => {
             format!("Exported {}.", plural(*frames, "frame", "frames"))
         }

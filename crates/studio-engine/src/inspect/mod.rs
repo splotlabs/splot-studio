@@ -56,7 +56,7 @@ use studio_domain::protocol::{
     read_frame, write_inspect_event, write_message,
 };
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
-use studio_domain::stages::{StageTile, TileError};
+use studio_domain::stages::StageTile;
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
@@ -371,22 +371,11 @@ impl EvidenceTask {
                 limit,
                 partial,
             } => EvidenceResult::Blocks(
-                blocks::replay(file, limit, partial, query, cancellation).and_then(
-                    |mut evidence| {
-                        if let Some(tile) = tile {
-                            evidence
-                                .stages
-                                .retain(|stage| stage.stage == tile.capture.stage);
-                            if tile.samples(&evidence) == Err(TileError::Mismatch) {
-                                return Err(Refusal::new(
-                                    AnalysisFailure::InvalidRequest,
-                                    "Select the current frame and native stage geometry.",
-                                ));
-                            }
-                        }
-                        Ok(Box::new(evidence))
-                    },
-                ),
+                match tile {
+                    Some(tile) => blocks::replay_tile(file, partial, &tile, cancellation),
+                    None => blocks::replay(file, limit, partial, query, cancellation),
+                }
+                .map(Box::new),
             ),
             Self::References {
                 file,
@@ -587,12 +576,19 @@ impl Ledger {
 }
 
 #[derive(Clone)]
-struct Cancellation {
+pub(crate) struct Cancellation {
     stopped: Arc<AtomicBool>,
     requested: Arc<AtomicBool>,
 }
 
 impl Cancellation {
+    pub(crate) fn for_export(requested: Arc<AtomicBool>) -> Self {
+        Self {
+            stopped: Arc::default(),
+            requested,
+        }
+    }
+
     fn is_set(&self) -> bool {
         self.stopped.load(Ordering::SeqCst) || self.requested.load(Ordering::SeqCst)
     }

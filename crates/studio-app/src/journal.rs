@@ -42,7 +42,8 @@
 //! Version 22 adds structural quality policies and measurements to Compare
 //! and experiments. It also adds them to earlier measurements.
 //! Version 23 adds external reference inputs. Version 24 adds first-difference
-//! bookmarks. Studio writes version 22 unless the data requires a newer format.
+//! bookmarks. Version 25 adds VMAF metrics. Version 26 adds native stage exports.
+//! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -102,9 +103,10 @@ const PRE_REFERENCE_VERSION: u32 = 22;
 const EXTERNAL_REFERENCE_VERSION: u32 = 23;
 const MISMATCH_BOOKMARK_VERSION: u32 = 24;
 const VMAF_METRICS_VERSION: u32 = 25;
+const STAGE_EXPORT_VERSION: u32 = 26;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = VMAF_METRICS_VERSION;
+pub const VERSION: u32 = STAGE_EXPORT_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -156,8 +158,19 @@ impl Journal {
         self.view.has_vmaf_metrics() || self.earlier_metrics.iter().any(vmaf_metrics)
     }
 
+    fn has_stage_export(&self) -> bool {
+        self.exports.rows().iter().any(|job| {
+            matches!(
+                job.request.format,
+                studio_domain::export::ExportFormat::Stage { .. }
+            )
+        })
+    }
+
     fn write_version(&self) -> u32 {
-        if self.has_vmaf_metrics() {
+        if self.has_stage_export() {
+            STAGE_EXPORT_VERSION
+        } else if self.has_vmaf_metrics() {
             VMAF_METRICS_VERSION
         } else if self.view.investigation.has_mismatch_bookmark() {
             MISMATCH_BOOKMARK_VERSION
@@ -168,10 +181,9 @@ impl Journal {
         }
     }
 
-    /// Refuses external reference data, mismatch bookmarks and VMAF metrics in a journal
-    /// of an earlier `version`. No Studio writes them there, so they are
-    /// damage, as for an investigation file. The load rules then keep the
-    /// queue without the view when they can, or move the journal aside.
+    /// Refuses fields and variants introduced after a journal's declared format.
+    /// For damaged data, keep the queue without the view when possible.
+    /// A newer version stops the load before this check.
     fn in_format(self, version: u32) -> serde_json::Result<Self> {
         if version < EXTERNAL_REFERENCE_VERSION && self.has_external_reference() {
             return Err(serde::de::Error::custom(
@@ -186,6 +198,11 @@ impl Journal {
         if version < VMAF_METRICS_VERSION && self.has_vmaf_metrics() {
             return Err(serde::de::Error::custom(
                 "a VMAF measurement in a format that has none",
+            ));
+        }
+        if version < STAGE_EXPORT_VERSION && self.has_stage_export() {
+            return Err(serde::de::Error::custom(
+                "A stage export requires journal version 26.",
             ));
         }
         Ok(self)

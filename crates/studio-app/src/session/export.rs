@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use studio_domain::export::{ExportOutcome, ExportRequest, ExportStage};
+use studio_domain::export::{ExportFormat, ExportOutcome, ExportRequest, ExportStage};
+use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, ErrorCode, Event};
+use studio_domain::stages::StageRegion;
 
 use super::{Changed, Delivery, Intent, Outcome, Route, Session, UiEffect, Worker, ending_text};
 use crate::export_jobs::{ExportFrameSource, ExportJobs, ExportSource, Phase};
@@ -64,6 +66,31 @@ impl Session {
         self.preview.export_frame_source(source)
     }
 
+    /// Rechecks the selected operand when the native save dialog returns.
+    pub fn export_stage(
+        &mut self,
+        right: bool,
+        capture: StageRegion,
+        path: &std::path::Path,
+    ) -> Outcome {
+        let current = self
+            .analysis
+            .shown()
+            .filter(|doc| doc.stage_export(right).as_ref() == Some(&capture))
+            .and_then(ExportSource::from_document);
+        let Some(source) = current.filter(|_| !self.export_active()) else {
+            self.export_notice = Some(
+                "Check the selected stage and active jobs. Then start the export again.".into(),
+            );
+            return export_changed();
+        };
+        self.export_start(vec![ExportRequest::stage(
+            source.source,
+            capture,
+            WirePath::from_path(path),
+        )])
+    }
+
     /// Checks the output folders of one export job per source, with the
     /// options from the dialog, on another thread. When the check accepts
     /// them, the jobs are added. Until then [`Self::export_checking`] holds.
@@ -101,10 +128,15 @@ impl Session {
     /// The output paths of `requests`, or why they cannot start.
     fn export_outputs(&self, requests: &[ExportRequest]) -> Result<Vec<PathBuf>, String> {
         let sources = self.export_sources();
-        if requests
-            .iter()
-            .any(|request| !sources.iter().any(|source| source.source == request.source))
-        {
+        if !requests.iter().all(|request| {
+            sources.iter().any(|source| {
+                source.source == request.source
+                    && match &request.format {
+                        ExportFormat::Stage { capture, .. } => capture.document == source.document,
+                        _ => true,
+                    }
+            })
+        }) {
             Err("An export source changed. Open the source in Analyze again.".to_owned())
         } else if self.journal.is_none() {
             Err(

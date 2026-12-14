@@ -183,7 +183,12 @@ impl ExportRun {
                 "The temporary file does not match the requested export.",
             ));
         };
-        let mut temp = output::prepare(destination, source)?;
+        let mut temp = if kind == ExportArtifactKind::Stage {
+            output::check_destination(destination, source)?;
+            output::prepare_private(destination)?
+        } else {
+            output::prepare(destination, source)?
+        };
         let file = FileId::of_file(temp.as_file(), temp.path())
             .map_err(|e| output::output(format!("Cannot identify the temporary file. {e}")))?;
         let open = temp.as_file().try_clone().map_err(|e| {
@@ -459,6 +464,10 @@ impl Worker<'_> {
 }
 
 impl ExportControl for Worker<'_> {
+    fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.outbox.cancel.clone()
+    }
+
     fn cancelled(&self) -> bool {
         self.outbox.cancel.load(Ordering::Relaxed)
     }

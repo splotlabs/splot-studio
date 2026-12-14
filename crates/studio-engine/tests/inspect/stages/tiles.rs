@@ -6,6 +6,9 @@
 
 use std::{error::Error, fmt::Write, fs};
 
+#[path = "tiles/export.rs"]
+mod export;
+
 use sha2::{Digest, Sha256};
 use splot_core::stream_reader::TemporalUnitReader;
 use splot_decode::block_evidence::{
@@ -141,20 +144,42 @@ fn oracle(bytes: &[u8], capture: &StageRegion) -> Result<Vec<StageEvidence>, Box
         )?;
         let report = observe(tile, super::MAX_STAGE_BYTES as usize)?;
         assert_eq!(report.stages.len(), 9);
-        assert!(report.stages.iter().all(|s| s.region == Some(tile)));
+        for stage in &report.stages {
+            let missing = match (offset, index, stage.stage) {
+                (74, 0, NativeStage::Prediction) => Some(StageEvidenceStatus::Uncaptured),
+                (74, 127, NativeStage::Prediction | NativeStage::Residual) => {
+                    Some(StageEvidenceStatus::Unsupported)
+                }
+                _ => None,
+            };
+            if let Some(reason) = missing {
+                assert_eq!(stage.status, reason);
+                assert_eq!(stage.region, None);
+                assert_eq!(stage.samples.len(), 0);
+            } else {
+                assert_eq!(stage.region, Some(tile));
+            }
+        }
     }
     let report = observe(full, 5 * 1024 * 1024)?;
     assert_eq!(report.stages.len(), 9);
     // Upstream decoder-oracle.toml, avm_raw_sha256 for each complete stream.
     let avm = match offset {
         60 => "92e2f47d153066e5efa4188d0b9dcd926c583f686a82f0fef9c706a43d0c29e3",
+        74 => "04c960d34206732f75c761f8981109d281e15ae008b64fd203ee56b210a04d63",
         7835 => "88ed1eec0b69461416d840c759eaf37570b283d3c02ed18c482aa1a75a4f1a9f",
         _ => return Err("Missing AVM digest".into()),
     };
     assert_eq!(hex(Sha256::digest(plain))?, avm);
     for stage in &report.stages {
         assert_eq!(stage.plane_extent, full);
-        assert_eq!(stage.region, Some(full), "{:?}", stage.stage);
+        if offset == 74 && matches!(stage.stage, NativeStage::Prediction | NativeStage::Residual) {
+            assert_eq!(stage.status, StageEvidenceStatus::Uncaptured);
+            assert_eq!(stage.region, None);
+            assert_eq!(stage.samples.len(), 0);
+        } else {
+            assert_eq!(stage.region, Some(full), "{:?}", stage.stage);
+        }
         assert_eq!(stage.bit_depth.bits(), capture.bit_depth);
     }
     Ok(report.stages)
@@ -168,7 +193,13 @@ fn hex(bytes: impl IntoIterator<Item = u8>) -> Result<String, std::fmt::Error> {
     Ok(digest)
 }
 
-fn stitch(engine: &mut Inspect, capture: &StageRegion, expected: &StageEvidence) -> TestResult {
+fn stitch(
+    engine: &mut Inspect,
+    path: &std::path::Path,
+    capture: &StageRegion,
+    expected: &StageEvidence,
+) -> TestResult {
+    let (exported, status) = export::reopen(path, capture)?;
     let mut stream = StageStream::new(capture.clone()).ok_or("Invalid region")?;
     let area = capture.region;
     let mut stitched = vec![None; (area.width * area.height) as usize];
@@ -185,6 +216,10 @@ fn stitch(engine: &mut Inspect, capture: &StageRegion, expected: &StageEvidence)
         if expected.status == StageEvidenceStatus::Skipped {
             assert_eq!(tile.status, StageStatus::Skipped);
         }
+        assert_eq!(
+            status[usize::try_from(stream.completed() - 1)?],
+            u8::from(tile.status == StageStatus::Applied)
+        );
         applied |= tile.status == StageStatus::Applied;
         let r = tile.region.ok_or("Missing tile samples")?;
         for y in r.y..r.y + r.height {
@@ -213,6 +248,7 @@ fn stitch(engine: &mut Inspect, capture: &StageRegion, expected: &StageEvidence)
             let at = ((area.y + y) * capture.extent.width + area.x + x) as usize;
             let sample = stitched[(y * area.width + x) as usize].ok_or("Missing sample")?;
             assert_eq!(sample, expected.samples[at], "{x},{y}");
+            assert_eq!(exported[(y * area.width + x) as usize], sample, "{x},{y}");
             hash.update(sample.to_le_bytes());
         }
     }
@@ -233,6 +269,7 @@ fn c09_stage_tiles_match_full_plane_observations_and_preserve_decoded_output() -
             64,
             rect(33, 9, 95, 55),
         ),
+        (GDF, 74, SamplePlane::Y, 8, 512, 256, rect(0, 0, 512, 256)),
         (TEN, 7835, SamplePlane::U, 10, 67, 69, rect(0, 0, 67, 69)),
         (TEN, 7835, SamplePlane::Y, 10, 134, 69, rect(63, 27, 71, 42)),
     ] {
@@ -269,8 +306,18 @@ fn c09_stage_tiles_match_full_plane_observations_and_preserve_decoded_output() -
                 assert_eq!(expected.samples[50 * 134 + 127], values[i]);
             }
             capture.stage = stage;
-            stitch(&mut engine, &capture, expected)?;
+            if offset == 74 {
+                if matches!(stage, DecodeStage::Prediction | DecodeStage::Residual) {
+                    export::incomplete(&path, &capture)?;
+                    continue;
+                }
+                if stage == DecodeStage::Gdf {
+                    assert_eq!(expected.samples[512 * 42 + 503], 249);
+                }
+            }
+            stitch(&mut engine, &path, &capture, expected)?;
         }
+        assert_eq!(fs::read(path)?, bytes);
     }
     Ok(())
 }
@@ -548,13 +595,24 @@ fn grain_tiles_use_the_direct_display_without_changing_the_reference() -> TestRe
     Ok(())
 }
 
-// Full-plane Splot v0.4.0 observations cropped to the three documented
+// Full-plane Splot v0.4.0 observations cropped to the documented
 // rectangles. Hash the signed little-endian i32 samples in raster order.
 fn golden(capture: &StageRegion) -> Result<&'static str, Box<dyn Error>> {
     use DecodeStage::{
         Ccso, Cdef, Deblock, Gdf, Prediction, Reconstruction, Reference, Residual, Restoration,
     };
     use SamplePlane::{U, Y};
+    if capture.frame.coded_offset == 74 {
+        return Ok(match capture.stage {
+            Reconstruction => "3324e00597177234d9a702b806271e9ede62045c89683aaee0f3469fc518886d",
+            Deblock => "a534ce226dacf98416be831874408c2184b5bf7879e3336ae1dea888f6b43182",
+            Cdef | Ccso | Restoration => {
+                "f62a5bdb2066ef2a7929c28769ce3cda8554661bef58c8f38e488283415f15b6"
+            }
+            Gdf | Reference => "e2d684f9cb06270b0c54ee7371e46464927a75733212402b02effda22dced4e9",
+            _ => return Err("Missing full-plane samples".into()),
+        });
+    }
     Ok(match (capture.bit_depth, capture.plane, capture.stage) {
         (8, Y, Prediction) => "3d292d972d969314ba30c0cd722fb190293f35f5595a9decbef6dd08926967d9",
         (8, Y, Residual) => "1946fe9ea5ede4f440eaa00624d15eecb666eb679685b518a378b27848d1c9f2",

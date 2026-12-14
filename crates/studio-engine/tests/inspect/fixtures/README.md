@@ -372,6 +372,7 @@ plane coordinates. The first pair gives the origin.
 | `syn-2tile-zone1-edge-128x64-q192.ivf` · `c9fd016f591250511b12d9a28ce2608b28be98035794042b4f04468ab3507475` | 60 | 8-bit I420 Y, (33, 9), 95 × 55 | 3 × 2 |
 | `syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` · `81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad` | 7835 | 10-bit I422 U, (0, 0), 67 × 69 | 3 × 3 |
 | Same 10-bit input | 7835 | 10-bit I422 Y, (63, 27), 71 × 42 | 3 × 2 |
+| `syn-gdf-xtile-lr-512x256-q190.ivf` · `5dd6f512faa08c00a8594e33a94f7484082c99445fdeee484011af7c987e54aa` | 74 | 8-bit I420 Y, (0, 0), 512 × 256 | 16 × 8 |
 
 The [Splot corpus][c09-source] contains the deterministic two-column AVM
 intra fixture at QP 192. The [generator][c09-generator] specifies the three
@@ -406,6 +407,16 @@ For the grain check, use byte 2412 of the 10-bit I420 file
 Four tiles cover the 64 × 64 plane. At Y (3, 5), the reference sample is
 120 and the presentation sample is 110. A grain request on the 8-bit intra input returns skipped
 with no samples.
+
+The [export reader](../stages/tiles/export.rs) opens the published file
+independently. The test compares each status with the matching inspect tile
+and each sample with the full-plane observation. On the 512 × 256 input,
+prediction and residual have incomplete coverage. The worker must refuse
+both exports. The other seven stages have complete coverage. GDF and
+reference samples have SHA-256
+`e2d684f9cb06270b0c54ee7371e46464927a75733212402b02effda22dced4e9`.
+For grain, compare all 4,096 luma samples of output two against the
+[raw decode with and without grain](../../preview/fixtures/README.md).
 
 [c09-source]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tests/conformance/manifest.toml
 [c09-generator]: https://github.com/splotlabs/splot/blob/f0481eb702e8ad7ceb354927b671687b8f5d3c46/tools/decoder-fixtures/generate.py

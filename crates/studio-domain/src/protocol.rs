@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 53;
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1522,7 +1522,7 @@ pub fn write_inspect_event(
         let samples: Vec<_> = evidence
             .stages
             .iter()
-            .flat_map(|stage| stage.samples.iter().flat_map(|value| value.to_le_bytes()))
+            .flat_map(crate::stages::StageSamples::native_bytes)
             .collect();
         write_header(writer, envelope)?;
         writer.write_all(&samples)?;

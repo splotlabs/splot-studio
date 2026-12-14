@@ -6,10 +6,13 @@
 mod artifact;
 mod input;
 mod samples;
+mod stage;
 mod timing;
 mod writers;
 
-use studio_domain::export::{ExportProgress, ExportRange, ExportRequest, ExportStage};
+use studio_domain::export::{
+    ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportStage,
+};
 use studio_domain::job::FailureCode;
 
 use self::input::Source;
@@ -26,6 +29,32 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     request
         .validate()
         .map_err(|e| Stop::failed(FailureCode::InvalidSettings, e.to_string()))?;
+    control.stage(ExportStage::Checking);
+    let mut source = Source::open(&request.source)?;
+    let (verified, frames) = match &request.format {
+        ExportFormat::Stage { capture, path } => {
+            (vec![stage::write(&mut source, capture, path, control)?], 1)
+        }
+        _ => decoded(&mut source, request, control)?,
+    };
+    source.check_at_end(control.cancelled())?;
+    control.claim_publish(frames)?;
+    // Publication permission can wait on the application journal.
+    source.check()?;
+    for artifact in &verified {
+        artifact.check()?;
+    }
+    for artifact in verified {
+        artifact.publish(control)?;
+    }
+    Ok(frames)
+}
+
+fn decoded(
+    source: &mut Source<'_>,
+    request: &ExportRequest,
+    control: &dyn ExportControl,
+) -> Result<(Vec<artifact::Verified>, u64), Stop> {
     let (first, last) = match request.range {
         ExportRange::All => (0, None),
         ExportRange::Inclusive { first, last } => {
@@ -39,10 +68,8 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
         }
     };
 
-    control.stage(ExportStage::Checking);
     let decoder = document_decoder(PREVIEW_DECODE_THREADS, request.grain, request.selection)
         .map_err(|e| input::decode_failed(&e))?;
-    let mut source = Source::open(&request.source)?;
     let mut writers = Writers::prepare(request, &source.id, control)?;
     control.await_prepared()?;
     source.check()?;
@@ -88,17 +115,7 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     progress.exported = selected_count;
     progress.bytes_written = verified.iter().map(|artifact| artifact.bytes).sum();
     control.progress(progress);
-    source.check_at_end(control.cancelled())?;
-    control.claim_publish(progress.exported)?;
-    // Publication permission can wait on the application journal.
-    source.check()?;
-    for artifact in &verified {
-        artifact.check()?;
-    }
-    for artifact in verified {
-        artifact.publish(control)?;
-    }
-    Ok(progress.exported)
+    Ok((verified, progress.exported))
 }
 
 fn check_cancelled(control: &dyn ExportControl) -> Result<(), Stop> {

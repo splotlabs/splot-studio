@@ -41,7 +41,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
@@ -597,7 +597,7 @@ struct Outbox {
     state: Mutex<State>,
     changed: Condvar,
     /// Set by `Cancel`, the end of input, or a failed output.
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     /// The packets of an encode job go here. Dropped when the job ends,
     /// which ends the live thread.
     live: Mutex<Option<live::Feed>>,

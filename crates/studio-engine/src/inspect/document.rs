@@ -585,7 +585,7 @@ impl<R> HashReader<R> {
         }
     }
 
-    fn snapshot(&self) -> SourceDigest {
+    pub(crate) fn snapshot(&self) -> SourceDigest {
         SourceDigest {
             sha256: crate::artifact::hex(&self.hash.clone().finalize()),
             bytes: self.bytes,

@@ -558,7 +558,12 @@ fn stage_region(scenario: &mut Scenario, window: &studio_app::AppWindow) -> Resu
     studio_app::bind_analysis(window, |_| {});
     studio_app::render_analysis(window, scenario.session.analysis());
     let ui = window.global::<studio_app::StageInspector>();
-    if !ui.get_visual_a() || !ui.get_visual_b() || !ui.get_sample_text().contains("A -184") {
+    if !ui.get_visual_a()
+        || !ui.get_visual_b()
+        || !ui.get_can_export_a()
+        || !ui.get_can_export_b()
+        || !ui.get_sample_text().contains("A -184")
+    {
         return Err(format!(
             "Missing tiled residual. {} {}",
             ui.get_status(),
@@ -579,6 +584,19 @@ fn stage_region(scenario: &mut Scenario, window: &studio_app::AppWindow) -> Resu
             .window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
     }
+    // Reveal the native export controls below the pictures in shorter windows.
+    let position = match window.window().size().width {
+        460 => slint::LogicalPosition::new(220., 300.),
+        760 => slint::LogicalPosition::new(650., 210.),
+        _ => return Ok(()),
+    };
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.,
+            delta_y: -195.,
+        });
     Ok(())
 }
 

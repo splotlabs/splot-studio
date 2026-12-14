@@ -10,7 +10,33 @@ use thiserror::Error;
 
 use crate::analysis::{Framing, SourceDigest};
 use crate::job::{ChromaLayout, Failure, Rational, SourceFingerprint, WirePath};
+use crate::stages::StageRegion;
 use crate::{layers::LayerDecodeSelection, preview::GrainPolicy};
+
+/// At most 256 MiB of native i32 samples plus one status byte per tile.
+const MAX_EXPORT_TILES: u64 = 65_536;
+
+/// Cumulative decoder input per stage job, including read-ahead.
+const MAX_STAGE_REPLAY_BYTES: u64 = 8 << 30;
+
+impl StageRegion {
+    /// Each tile replays the same prefix. Divide the budget equally and
+    /// reject a coded offset that cannot fit even before the first replay.
+    ///
+    /// # Errors
+    /// Returns an error if the requested region or prefix exceeds the job limits.
+    pub fn export_replay_limit(&self) -> Result<u64, ExportRequestError> {
+        let count = self
+            .tile_count()
+            .filter(|n| *n <= MAX_EXPORT_TILES)
+            .ok_or(ExportRequestError::Stage)?;
+        let limit = MAX_STAGE_REPLAY_BYTES / count;
+        if self.frame.coded_offset >= limit {
+            return Err(ExportRequestError::Replay);
+        }
+        Ok(limit)
+    }
+}
 
 /// The complete source observed in Analyze.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +90,13 @@ pub struct ExportSampleFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExportFormat {
+    /// One native plane region at a coded frame boundary.
+    Stage {
+        /// A single file with the layout and exact sample records.
+        path: WirePath,
+        /// The selection verified by the stage inspector.
+        capture: Box<StageRegion>,
+    },
     /// A YUV4MPEG2 stream with a constant frame rate.
     Y4m {
         /// The video file.
@@ -87,6 +120,7 @@ impl ExportFormat {
     /// The files required by this format.
     pub fn destinations(&self) -> impl Iterator<Item = (ExportArtifactKind, &WirePath)> {
         let (first, second) = match self {
+            Self::Stage { path, .. } => ((ExportArtifactKind::Stage, path), None),
             Self::Y4m { path } => ((ExportArtifactKind::Video, path), None),
             Self::Raw { samples, layout } => (
                 (ExportArtifactKind::Layout, layout),
@@ -114,7 +148,7 @@ pub struct ExportRequest {
     pub grain: GrainPolicy,
     /// An explicit rate for unknown timing. Known variable timing still cannot use Y4M.
     pub frame_rate: Option<Rational>,
-    /// The sample format selected in Analyze.
+    /// The output layout. A stage exports one plane, even for chroma.
     pub expected: ExportSampleFormat,
     /// The output format and paths.
     pub format: ExportFormat,
@@ -123,6 +157,12 @@ pub struct ExportRequest {
 /// A request field contains an unsupported value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ExportRequestError {
+    /// The selection is inconsistent or exceeds the stage replay budget.
+    #[error("Select a matching stage region with 65,536 tiles or fewer.")]
+    Stage,
+    /// Replaying the coded frame for every tile exceeds the input limit.
+    #[error("Stage replay exceeds 8 GiB. Select a smaller region or an earlier frame.")]
+    Replay,
     /// The request lacks a full source digest.
     #[error("Read the complete source in Analyze before exporting.")]
     Source,
@@ -147,6 +187,31 @@ pub enum ExportRequestError {
 }
 
 impl ExportRequest {
+    /// Captures one coded frame region without selecting any display ordinals.
+    #[must_use]
+    pub fn stage(source: ExportSource, capture: StageRegion, path: WirePath) -> Self {
+        Self {
+            source,
+            range: ExportRange::All,
+            layer: None,
+            selection: capture.selection,
+            grain: if capture.include_grain {
+                GrainPolicy::Apply
+            } else {
+                GrainPolicy::Skip
+            },
+            frame_rate: None,
+            expected: ExportSampleFormat {
+                bit_depth: capture.bit_depth,
+                chroma: ChromaLayout::Monochrome,
+            },
+            format: ExportFormat::Stage {
+                path,
+                capture: Box::new(capture),
+            },
+        }
+    }
+
     /// Checks request fields before file access.
     ///
     /// # Errors
@@ -182,6 +247,22 @@ impl ExportRequest {
             return Err(ExportRequestError::FrameRate);
         }
         match &self.format {
+            ExportFormat::Stage { capture, .. } => {
+                capture.export_replay_limit()?;
+                if &capture.digest != digest
+                    || capture.codec_revision.is_empty()
+                    || capture.bit_depth != self.expected.bit_depth
+                    || self.expected.chroma != ChromaLayout::Monochrome
+                    || self.selection != capture.selection
+                    || (self.grain == GrainPolicy::Apply) != capture.include_grain
+                    || self.range != ExportRange::All
+                    || self.layer.is_some()
+                    || self.frame_rate.is_some()
+                {
+                    return Err(ExportRequestError::Stage);
+                }
+                Ok(())
+            }
             ExportFormat::Hashes { .. } if self.grain != GrainPolicy::Skip => {
                 Err(ExportRequestError::HashGrain)
             }
@@ -197,6 +278,8 @@ impl ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportArtifactKind {
+    /// One native stage region with its layout.
+    Stage,
     /// YUV4MPEG2 video.
     Video,
     /// Packed decoded samples.
@@ -284,9 +367,9 @@ pub enum ExportStage {
 /// Counts of work actually done by the exporter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportProgress {
-    /// Output pictures decoded, including prerequisites outside the selection.
+    /// Output pictures decoded, or verified tiles for a stage export.
     pub decoded: u64,
-    /// Selected output pictures written.
+    /// Selected output pictures written, or one complete stage region.
     pub exported: u64,
     /// Bytes written to the temporary files.
     pub bytes_written: u64,
