@@ -1487,11 +1487,11 @@ fn c05_source_target(path: &std::path::Path) -> Result<PictureTarget, Box<dyn st
 }
 
 /// Required vector `c05-paired-clock` (in-process engine with injected delays
-/// on side B at outputs 3 and 7): verifies exact paired identity (never
+/// on side B at outputs 0, 3 and 7): verifies exact paired identity (never
 /// A(n)/B(n-1)), explicit buffering/drop policy, and bounded cache/pair state.
 #[test]
 #[allow(clippy::too_many_lines)]
-fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
+fn c05_paired_clock_delays_b_at_0_3_and_7_and_preserves_alignment()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::sync::Mutex;
     use studio_domain::compare::{
@@ -1518,11 +1518,11 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
         let shared = Shared::default();
         let observed_pairs: Arc<Mutex<Vec<PairHeader>>> = Arc::default();
         let observed_events: Arc<Mutex<Vec<Event>>> = Arc::default();
-        let buffering_row3: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+        let buffering_row: Arc<(Mutex<Option<u64>>, Condvar)> = Arc::default();
         let pairs_writer = Arc::clone(&observed_pairs);
         let events_writer = Arc::clone(&observed_events);
-        let buffering_signal = Arc::clone(&buffering_row3);
-        let buffering_wait = Arc::clone(&buffering_row3);
+        let buffering_signal = Arc::clone(&buffering_row);
+        let buffering_wait = Arc::clone(&buffering_row);
 
         // Drain the writer side concurrently so row replacement and
         // coalesced status updates behave exactly like the real preview worker.
@@ -1556,22 +1556,21 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
                     } else if let Some(env) = state.progress.take() {
                         drop(state);
                         shared.changed.notify_all();
-                        if matches!(
-                            env.body,
-                            Event::ComparePlaybackStatus {
-                                generation: 1,
-                                row: 3,
-                                state: PairPlaybackState::Buffering {
-                                    waiting_for: WaitingSide::SideB
+                        if let Event::ComparePlaybackStatus {
+                            generation: 1,
+                            row,
+                            state:
+                                PairPlaybackState::Buffering {
+                                    waiting_for: WaitingSide::SideB,
                                 },
-                                ..
-                            }
-                        ) {
+                            ..
+                        } = env.body
+                        {
                             let mut seen = buffering_signal
                                 .0
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner);
-                            *seen = true;
+                            *seen = Some(row);
                             buffering_signal.1.notify_all();
                         }
                         events_writer
@@ -1591,24 +1590,28 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
             });
 
             let finish_guard = FinishGuard(&shared);
-            // Gate side B at output 3 until the drain observes live
-            // Buffering(SideB) for row 3 (with bounded 2 s timeout so a missing
-            // event fails without hanging), and delay B(7) by 20 ms.
-            let saw_live_buffering = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let saw_live_hook = Arc::clone(&saw_live_buffering);
+            // Keep each selected B output pending until the writer has
+            // taken its status. A later Playing event can replace progress.
+            let reported: Arc<Mutex<Vec<u64>>> = Arc::default();
+            let observed = Arc::clone(&reported);
             compare::BEFORE_PLAY_SIDE.set(Some(Box::new(move |side, ordinal| {
-                if side == Side::B && ordinal == 3 {
+                if side == Side::B && matches!(ordinal, 0 | 3 | 7) {
                     let seen = buffering_wait
                         .0
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     let (seen, _) = buffering_wait
                         .1
-                        .wait_timeout_while(seen, Duration::from_secs(2), |ready| !*ready)
+                        .wait_timeout_while(seen, Duration::from_secs(2), |row| {
+                            *row != Some(ordinal)
+                        })
                         .unwrap_or_else(PoisonError::into_inner);
-                    saw_live_hook.store(*seen, Ordering::SeqCst);
-                } else if side == Side::B && ordinal == 7 {
-                    thread::sleep(Duration::from_millis(20));
+                    if *seen == Some(ordinal) {
+                        observed
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(ordinal);
+                    }
                 }
             })));
 
@@ -1647,9 +1650,10 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
             compare::BEFORE_PLAY_SIDE.set(None);
             drop(finish_guard);
             assert!(drain.join().is_ok(), "{label}: drain thread panicked");
-            assert!(
-                saw_live_buffering.load(Ordering::SeqCst),
-                "{label}: drain must observe Buffering(SideB) for row 3 before B(3) is released"
+            assert_eq!(
+                *reported.lock().unwrap_or_else(PoisonError::into_inner),
+                [0, 3, 7],
+                "{label}: the writer must observe each wait before B is released"
             );
             assert!(previews.targets.len() <= OPEN_TARGETS);
             Ok::<(), Box<dyn std::error::Error>>(())
