@@ -25,6 +25,7 @@
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
+//! `analyze-stage-region` shows a signed residual at a chroma tile seam.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
 //! (and with `long` exercises active range buttons and long wrapping match rows).
 
@@ -173,7 +174,8 @@ impl Scenario {
         if mode.is_some()
             || matches!(
                 name,
-                "analyze-playback"
+                "analyze-stage-region"
+                    | "analyze-playback"
                     | "analyze-compact"
                     | "analyze-sample"
                     | "analyze-export-setup"
@@ -186,7 +188,10 @@ impl Scenario {
                 u32::try_from(window.get_stage_px_width()).unwrap_or(1),
                 u32::try_from(window.get_stage_px_height()).unwrap_or(1),
             );
-            self.playback(stage, name == "analyze-sample")?;
+            self.playback(stage, name)?;
+            if name == "analyze-stage-region" {
+                stage_region(self, window)?;
+            }
             if long && matches!(name, "analyze-playback" | "analyze-compact") {
                 self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
             }
@@ -255,8 +260,12 @@ impl Scenario {
         Ok(())
     }
 
-    fn playback(&mut self, stage: PictureBox, inspect_sample: bool) -> Result<(), String> {
-        let path = if let Some(path) = std::env::var_os("STUDIO_PLAYBACK_FIXTURE") {
+    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        let path = if name == "analyze-stage-region" {
+            self.file("stage samples.ivf", include_bytes!(
+                "../../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
+            ))?
+        } else if let Some(path) = std::env::var_os("STUDIO_PLAYBACK_FIXTURE") {
             PathBuf::from(path)
         } else {
             self.file(
@@ -311,7 +320,7 @@ impl Scenario {
         if view.state != StageState::Picture {
             return Err(view.message);
         }
-        if inspect_sample {
+        if name == "analyze-sample" {
             self.session
                 .preview_input(preview::Input::Surface(PictureSurface::Y));
             self.session.preview_input(preview::Input::Zoom(4));
@@ -444,6 +453,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     );
     match name {
         "analyze-empty"
+        | "analyze-stage-region"
         | "analyze-playback"
         | "analyze-compact"
         | "analyze-sample"
@@ -520,6 +530,56 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         other => return Err(format!("unknown scenario {other:?}")),
     }
     Ok(Some(scenario))
+}
+
+fn stage_region(scenario: &mut Scenario, window: &studio_app::AppWindow) -> Result<(), String> {
+    use studio_app::analysis::StageInput;
+    scenario.session.preview_input(preview::Input::Seek(1));
+    scenario.wait_until(|s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|p| p.header.frame == 1)
+    })?;
+    scenario.input(Input::GoTo("7835".into()));
+    scenario.settle()?;
+    scenario.input(Input::EvidenceView(6));
+    scenario.input(Input::Stage(StageInput::Capture(
+        1,
+        "0".into(),
+        "0".into(),
+        false,
+    )));
+    scenario.settle()?;
+    scenario.input(Input::Stage(StageInput::Choose(false, 1)));
+    scenario.input(Input::Stage(StageInput::Browse(Default::default())));
+    scenario.input(Input::Stage(StageInput::Sample("32".into(), "32".into())));
+    scenario.settle()?;
+    studio_app::bind_analysis(window, |_| {});
+    studio_app::render_analysis(window, scenario.session.analysis());
+    let ui = window.global::<studio_app::StageInspector>();
+    if !ui.get_visual_a() || !ui.get_visual_b() || !ui.get_sample_text().contains("A -184") {
+        return Err(format!(
+            "Missing tiled residual. {} {}",
+            ui.get_status(),
+            ui.get_sample_text()
+        ));
+    }
+    if window.window().size().width == 460 {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(175., 197.);
+        let button = PointerEventButton::Left;
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+    Ok(())
 }
 
 fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {

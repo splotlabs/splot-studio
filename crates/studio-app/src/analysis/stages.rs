@@ -3,6 +3,8 @@
 
 //! Stage replay and local numerical inspection.
 
+mod browser;
+
 use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::preview::{SamplePlane, SampleRect};
 use studio_domain::protocol::Command;
@@ -18,6 +20,8 @@ pub(crate) const TAB: i32 = 6;
 pub enum StageInput {
     /// Supply the plane and absolute origin for one bounded capture.
     Capture(i32, String, String, bool),
+    /// Browse the full plane or a native rectangle (column, row, width, height).
+    Browse([String; 4]),
     /// Use the selected block's visible origin in luma coordinates.
     UseBlock,
     /// Change the plane for the next capture.
@@ -46,8 +50,10 @@ pub enum StageInput {
 pub(crate) struct Stages {
     pub(super) pending: Option<u64>,
     pub(crate) stopping: bool,
+    pub(crate) browser: Option<Box<browser::Browser>>,
     pub(crate) evidence: Option<Box<BlockEvidence>>,
-    pub(crate) notice: Option<String>,
+    pub(crate) input_error: Option<&'static str>,
+    pub(crate) failure: Option<String>,
     pub(crate) selections: [usize; 2],
     pub(crate) mode: i32,
     pub(crate) gain: i32,
@@ -64,8 +70,10 @@ impl Default for Stages {
         Self {
             pending: None,
             stopping: false,
+            browser: None,
             evidence: None,
-            notice: None,
+            input_error: None,
+            failure: None,
             selections: [0, 8],
             mode: 0,
             gain: 0,
@@ -89,23 +97,38 @@ impl Stages {
             return;
         }
         self.pending = None;
+        let selected = self.selected();
         let stopped = std::mem::take(&mut self.stopping);
         if stopped || evidence.coverage == BlockCoverage::Cancelled {
-            self.notice = Some("Stage inspection stopped.".into());
+            self.stopped();
+        } else if let Some(browser) = &mut self.browser {
+            if let Err(error) = browser.accept(*evidence, selected) {
+                self.failure = Some(format!("{error} Select Change Region to try again."));
+            }
         } else {
             self.evidence = Some(evidence);
         }
     }
 
+    fn stopped(&mut self) {
+        self.pending = None;
+        self.stopping = false;
+        self.failure = Some(if let Some(browser) = &mut self.browser {
+            browser.cancel();
+            "Stage inspection stopped. Select Change Region to start again.".into()
+        } else {
+            "Stage inspection stopped.".into()
+        });
+    }
+
     pub(super) fn fail(&mut self, id: u64, code: Option<AnalysisFailure>, message: &str) {
         if self.pending == Some(id) {
-            self.pending = None;
-            self.stopping = false;
-            self.notice = Some(if code == Some(AnalysisFailure::Cancelled) {
-                "Stage inspection stopped.".into()
-            } else {
-                format!("Studio could not inspect the decoder stages. {message}")
-            });
+            self.stopped();
+            if code != Some(AnalysisFailure::Cancelled) {
+                self.failure = Some(format!(
+                    "Studio could not inspect the decoder stages. {message}"
+                ));
+            }
         }
     }
 
@@ -123,6 +146,9 @@ impl Stages {
     }
 
     pub(crate) fn crop(&self, r: SampleRect) -> SampleRect {
+        if self.browser.is_some() {
+            return r;
+        }
         let width = r.width.min(self.extent());
         let height = r.height.min(self.extent());
         SampleRect {
@@ -130,6 +156,64 @@ impl Stages {
             y: r.y + self.pan.1.min(r.height - height),
             width,
             height,
+        }
+    }
+
+    fn navigate(&mut self, input: StageInput) {
+        match input {
+            StageInput::Choose(right, index) => {
+                if let Ok(index) = usize::try_from(index)
+                    && index < studio_domain::stages::DecodeStage::ALL.len()
+                {
+                    self.selections[usize::from(right)] = index;
+                }
+            }
+            StageInput::Gain(gain) => self.gain = gain.clamp(0, 2),
+            StageInput::Mode(mode) => self.mode = mode.clamp(0, 2),
+            StageInput::Zoom(zoom) => {
+                self.zoom = zoom.clamp(0, 3);
+                if let Some(browser) = &mut self.browser {
+                    browser.zoom(self.zoom, self.sample);
+                }
+            }
+            StageInput::Pan(x, y) => {
+                if let Some(browser) = &mut self.browser {
+                    browser.pan(x, y);
+                    if self.sample.is_none_or(|point| !browser.contains(point)) {
+                        self.sample = Some((browser.window.x, browser.window.y));
+                    }
+                } else {
+                    let (w, h) = self.pan_limit();
+                    self.pan = (
+                        self.pan.0.saturating_add_signed(x).min(w),
+                        self.pan.1.saturating_add_signed(y).min(h),
+                    );
+                }
+            }
+            StageInput::Sample(x, y) => {
+                self.sample = coords(&x, &y);
+                if let Some(browser) = &mut self.browser
+                    && self
+                        .sample
+                        .is_none_or(|point| !browser.reveal(point, self.zoom))
+                {
+                    self.sample = None;
+                }
+            }
+            StageInput::Pick(right, x, y, width, height) => {
+                let r = self.browser.as_ref().map(|b| b.window).or_else(|| {
+                    self.stage(right)
+                        .and_then(|stage| stage.region)
+                        .map(|r| self.crop(r))
+                });
+                if let Some(r) = r
+                    && let Some((col, row)) =
+                        project(x, width, r.width).zip(project(y, height, r.height))
+                {
+                    self.sample = Some((r.x + col, r.y + row));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -165,59 +249,45 @@ impl Analysis {
         if self.documents[at].evidence.tab != TAB || self.documents[at].layers.shown {
             return;
         }
+        self.documents[at].stages.input_error = None;
         match input {
             StageInput::Capture(plane, x, y, grain) => {
                 self.capture_stages(at, plane, &x, &y, grain, out);
             }
+            StageInput::Browse(bounds) => self.browse(at, &bounds, out),
             StageInput::Cancel => self.stop_stages(at, out),
             StageInput::UseBlock => {
                 if let Some(origin) = self.stage_block_origin(&self.documents[at]) {
-                    let stages = &mut self.documents[at].stages;
-                    stages.origin = origin;
-                    stages.plane = 0;
+                    self.stage_policy(at, 0, self.documents[at].stages.include_grain, out);
+                    self.documents[at].stages.origin = origin;
                 }
+            }
+            StageInput::Plane(plane) => {
+                let grain = self.documents[at].stages.include_grain;
+                self.stage_policy(at, plane.clamp(0, 2), grain, out);
+            }
+            StageInput::Grain(grain) => {
+                let plane = self.documents[at].stages.plane;
+                self.stage_policy(at, plane, grain, out);
             }
             input => {
-                let stages = &mut self.documents[at].stages;
-                match input {
-                    StageInput::Choose(right, index) => {
-                        if let Ok(index) = usize::try_from(index)
-                            && index < studio_domain::stages::DecodeStage::ALL.len()
-                        {
-                            stages.selections[usize::from(right)] = index;
-                        }
-                    }
-                    StageInput::Plane(plane) => stages.plane = plane.clamp(0, 2),
-                    StageInput::Gain(gain) => stages.gain = gain.clamp(0, 2),
-                    StageInput::Grain(include)
-                        if !stages.busy() && stages.include_grain != include =>
-                    {
-                        stages.include_grain = include;
-                        stages.evidence = None;
-                    }
-                    StageInput::Mode(mode) => stages.mode = mode.clamp(0, 2),
-                    StageInput::Zoom(zoom) => stages.zoom = zoom.clamp(0, 3),
-                    StageInput::Pan(x, y) => {
-                        let (w, h) = stages.pan_limit();
-                        stages.pan = (
-                            stages.pan.0.saturating_add_signed(x).min(w),
-                            stages.pan.1.saturating_add_signed(y).min(h),
-                        );
-                    }
-                    StageInput::Sample(x, y) => stages.sample = coords(&x, &y),
-                    StageInput::Pick(right, x, y, width, height) => {
-                        if let Some(r) = stages.stage(right).and_then(|stage| stage.region) {
-                            let r = stages.crop(r);
-                            if let Some((col, row)) =
-                                project(x, width, r.width).zip(project(y, height, r.height))
-                            {
-                                stages.sample = Some((r.x + col, r.y + row));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                self.documents[at].stages.navigate(input);
+                self.next_stage_tile(at, out);
             }
+        }
+    }
+
+    fn stage_policy(&mut self, at: usize, plane: i32, include_grain: bool, out: &mut Vec<Effect>) {
+        let stages = &self.documents[at].stages;
+        if plane != stages.plane || include_grain != stages.include_grain {
+            let origin = stages.origin;
+            self.cancel_stages(at, out);
+            self.documents[at].stages = Stages {
+                origin,
+                plane,
+                include_grain,
+                ..Stages::default()
+            };
         }
     }
 
@@ -235,7 +305,7 @@ impl Analysis {
             return;
         }
         let Some((x, y)) = coords(x, y) else {
-            doc.stages.notice = Some("Enter a nonnegative column and row.".into());
+            doc.stages.input_error = Some("Enter a nonnegative column and row.");
             return;
         };
         let sample_plane = match plane {
@@ -258,7 +328,7 @@ impl Analysis {
             },
         };
         if !scope.is_valid() {
-            doc.stages.notice = Some("The region exceeds the coordinate limit.".into());
+            doc.stages.input_error = Some("The region exceeds the coordinate limit.");
             return;
         }
         let query = BlockQuery {
@@ -289,6 +359,11 @@ impl Analysis {
         if let Some(blocks) = doc.stages.pending
             && !doc.stages.stopping
         {
+            if matches!(self.pending.get(&blocks), Some((_, Asked::StageIdentity))) {
+                doc.stages.stopped();
+                self.stop_request(blocks);
+                return;
+            }
             doc.stages.stopping = true;
             let document = doc.id;
             self.send(document, Asked::Cancel, out, |document| {

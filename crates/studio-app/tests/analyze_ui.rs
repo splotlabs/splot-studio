@@ -71,7 +71,10 @@ fn press(window: &AppWindow, key: impl Into<SharedString>) {
 fn click(window: &AppWindow, x: usize, y: usize) {
     let x = f32::from(u16::try_from(x).unwrap_or_else(|e| unreachable!("{e}")));
     let y = f32::from(u16::try_from(y).unwrap_or_else(|e| unreachable!("{e}")));
-    let position = LogicalPosition::new(x, y);
+    click_at(window, LogicalPosition::new(x, y));
+}
+
+fn click_at(window: &AppWindow, position: LogicalPosition) {
     window
         .window()
         .dispatch_event(WindowEvent::PointerMoved { position });
@@ -1287,4 +1290,10 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_compact_dock_graph_tab_persists_across_pane_switches(&platform, &window);
     check_slow_analyze_work_responsiveness(&platform, &window);
     check_real_engine_in_flight_responsiveness(&platform, &window);
+    stages::inspect(&platform, &window);
 }
+
+#[path = "analyze/accessibility.rs"]
+mod accessibility;
+#[path = "analyze_ui/stages.rs"]
+mod stages;

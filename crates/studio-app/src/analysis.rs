@@ -335,6 +335,7 @@ enum Asked {
     CancelLayers,
     References(studio_domain::references::ReferenceQuery),
     Blocks(studio_domain::blocks::BlockQuery),
+    StageIdentity,
     Overlay(studio_domain::blocks::BlockQuery),
     Entropy(studio_domain::blocks::BlockQuery),
     ReferencePreview(references::ReferencePreviewQuery),
@@ -1431,12 +1432,18 @@ impl Analysis {
             return out;
         };
         self.dirty = true;
-        if asked == Asked::VerifySource {
-            self.checked_source(at, event, &mut out);
-        } else if let Asked::Entropy(query) = asked {
-            self.entropy_event(at, request_id, query, event, &mut out);
-        } else {
-            self.event_for_document(at, request_id, asked, event, &mut out);
+        match (asked, event) {
+            (Asked::VerifySource, event) => self.checked_source(at, event, &mut out),
+            (Asked::Entropy(query), event) => {
+                self.entropy_event(at, request_id, query, event, &mut out);
+            }
+            (Asked::StageIdentity, Event::Hello { capabilities, .. }) => {
+                let codec = capabilities
+                    .analysis_evidence
+                    .map(|identity| identity.codec_revision);
+                self.stage_identity(at, request_id, codec, &mut out);
+            }
+            (asked, event) => self.event_for_document(at, request_id, asked, event, &mut out),
         }
         self.ensure_layers(&mut out);
         if let Some(at) = self.index_of(document) {
@@ -1519,6 +1526,7 @@ impl Analysis {
             }
             (Asked::Blocks(query), Event::AnalysisBlocksReady { evidence, .. }) => {
                 self.documents[at].accept_block_query(request_id, query, evidence);
+                self.next_stage_tile(at, out);
             }
             (Asked::Overlay(query), Event::AnalysisBlocksReady { evidence, .. }) => {
                 self.accept_overlay(request_id, query, evidence, out);
@@ -1863,6 +1871,7 @@ impl Analysis {
             | Asked::Timeline(_)
             | Asked::Layers(_)
             | Asked::References(_)
+            | Asked::StageIdentity
             | Asked::Blocks(_)
             | Asked::ReferencePreview(_)
                 if fatal =>
@@ -1874,6 +1883,7 @@ impl Analysis {
             Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),
             Asked::Layers(request) => doc.layers.fail(request_id, request, message),
             Asked::References(_) => doc.references.fail(request_id, code, &message),
+            Asked::StageIdentity => doc.stages.fail(request_id, code, &message),
             Asked::Blocks(query) => doc.fail_block_query(request_id, query, code, &message),
             Asked::ReferencePreview(_) => self.fail_reference_preview(at, request_id, message),
             Asked::Overlay(_) => {

@@ -34,6 +34,8 @@ use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{AnalysisState, AppWindow, ByteRegion};
 
+#[path = "analyze/accessibility.rs"]
+mod accessibility;
 #[path = "analyze/blocks.rs"]
 mod blocks;
 #[path = "analyze/entropy.rs"]
@@ -1848,28 +1850,6 @@ fn click_cut_byte_view(rig: &mut Rig) {
     rig.idle("close inline bytes");
 }
 
-fn find_accessible_item(
-    root: &slint::private_unstable_api::re_exports::ItemRc,
-    match_label: &impl Fn(&str) -> bool,
-) -> Option<slint::private_unstable_api::re_exports::ItemRc> {
-    use slint::private_unstable_api::re_exports::AccessibleStringProperty;
-    if root.is_visible()
-        && root
-            .accessible_string_property(AccessibleStringProperty::Label)
-            .is_some_and(|label| match_label(label.as_str()))
-    {
-        return Some(root.clone());
-    }
-    let mut child = root.first_child();
-    while let Some(item) = child {
-        if let Some(found) = find_accessible_item(&item, match_label) {
-            return Some(found);
-        }
-        child = item.next_sibling();
-    }
-    None
-}
-
 fn check_accesskit_focus_byte_view(rig: &Rig) {
     use slint::private_unstable_api::re_exports::{FocusReason, ItemRc, WindowInner};
     unfocus_via_workspace(rig);
@@ -1880,7 +1860,7 @@ fn check_accesskit_focus_byte_view(rig: &Rig) {
             .try_component()
             .unwrap_or_else(|| unreachable!("window root component")),
     );
-    let bytes = find_accessible_item(&root, &|label| label == "Bytes")
+    let bytes = accessibility::find_accessible_item(&root, &|_, label| label == "Bytes")
         .unwrap_or_else(|| unreachable!("visible accessible ByteView"));
     inner.set_focus_item(&bytes, true, FocusReason::PointerClick);
     rig.animate();
