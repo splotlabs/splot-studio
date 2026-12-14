@@ -19,7 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, ItemRc, WindowInner, ensure_item_tree_instantiated,
+};
 use slint::{
     ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
     VecModel,
@@ -961,6 +963,127 @@ fn check_ds11_compact_semantic_panel(platform: &MinimalSoftwareWindow, window: &
     let _ = pixels(platform, window);
 }
 
+fn walk_all_geometries(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    required_labels: &[&str],
+) {
+    fn visit(item: &ItemRc, labels: &mut Vec<String>) {
+        if item.is_root() {
+            let _ = ensure_item_tree_instantiated(item.item_tree());
+        }
+        let _ = item.geometry();
+        if let Some(label) = item.accessible_string_property(AccessibleStringProperty::Label)
+            && !label.is_empty()
+        {
+            labels.push(label.to_string());
+        }
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            visit(&node, labels);
+            child = node.next_sibling();
+        }
+    }
+    let mut buf = [Rgb8Pixel::default(); 1];
+    window.window().request_redraw();
+    let _ = platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buf, 1);
+    });
+    let inner = WindowInner::from_pub(window.window());
+    let mut labels = Vec::new();
+    let root = ItemRc::new_root(inner.component());
+    visit(&root, &mut labels);
+    for popup in inner.active_popups().iter() {
+        let popup_root = ItemRc::new_root(popup.component.clone());
+        visit(&popup_root, &mut labels);
+    }
+    for expected in required_labels {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "expected target subtree label {expected:?} during 0x0 geometry walk (found {} labels)",
+            labels.len()
+        );
+    }
+}
+
+fn check_zero_size_initial_layout_no_recursion(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let cmp = window.global::<Comparison>();
+    let pictures = window.global::<ComparePictures>();
+    let semantic = window.global::<Semantic>();
+    let metrics = window.global::<QualityMetrics>();
+
+    // Real desktop winit windows evaluate layout at 0x0 before the OS dispatches
+    // the initial map/resize event. Exercise Compare (ReferenceSetup + Ready with
+    // ComparePairBanner, ComparePicturesPanel, SemanticPanel, MetricsSection) and
+    // Analyze at 0x0 so wrapped Text inside FlexboxLayout cannot regress into a
+    // Slint property recursion panic.
+    window.window().set_size(PhysicalSize::new(0, 0));
+    window.set_workspace(WorkspaceView::Compare);
+    cmp.set_state(CompareState::Empty);
+    cmp.set_reference_setup(true);
+    walk_all_geometries(
+        platform,
+        window,
+        &[
+            "Reference file format",
+            "Reference producer treatment of signaled film grain",
+        ],
+    );
+
+    cmp.set_reference_setup(false);
+    cmp.set_state(CompareState::Ready);
+    cmp.set_alignment("4 aligned pairs by output order".into());
+    cmp.set_verdict("Sample values cannot be compared.".into());
+    cmp.set_verdict_problem(true);
+    pictures.set_available(true);
+    pictures.set_single(true);
+    pictures.set_difference(false);
+    semantic.set_scope_index(3);
+    semantic.set_view(SemanticView {
+        streams: true,
+        available: true,
+        matched: true,
+        ..SemanticView::default()
+    });
+    metrics.set_page("Rows 1 to 1 of 1".into());
+    metrics.set_frames(Rc::new(VecModel::from(vec![MetricFrame::default()])).into());
+    walk_all_geometries(
+        platform,
+        window,
+        &[
+            "Alignment: 4 aligned pairs by output order",
+            "Show side A",
+            "Sample only",
+            "Metric for the next measurement",
+            "Measured pairs. Rows 1 to 1 of 1. The arrow keys, Page Up, Page Down, Home and End select a pair.",
+        ],
+    );
+
+    pictures.set_single(false);
+    pictures.set_difference(true);
+    walk_all_geometries(platform, window, &["Signed"]);
+
+    window.set_workspace(WorkspaceView::Analyze);
+    walk_all_geometries(platform, window, &["Analyze"]);
+
+    // Restore clean defaults before subsequent tests.
+    metrics.set_frames(Rc::new(VecModel::<MetricFrame>::default()).into());
+    metrics.set_page(SharedString::new());
+    semantic.set_scope_index(0);
+    semantic.set_view(SemanticView::default());
+    pictures.set_difference(false);
+    pictures.set_single(false);
+    pictures.set_available(false);
+    cmp.set_verdict(SharedString::new());
+    cmp.set_verdict_problem(false);
+    cmp.set_alignment(SharedString::new());
+    cmp.set_state(CompareState::Empty);
+    window.set_workspace(WorkspaceView::Encode);
+}
+
 #[test]
 fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -973,6 +1096,7 @@ fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
         .set_color_scheme(slint::language::ColorScheme::Light);
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
 
+    check_zero_size_initial_layout_no_recursion(&platform, &window);
     check_ds01_009_above_the_fold_pair_and_incompatibility(&platform, &window);
     check_ds01_010_narrow_layout_and_resize_focus_stability(&platform, &window);
     check_ds01_015_notice_inline_rendering(&platform, &window);

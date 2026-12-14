@@ -151,6 +151,7 @@ export component MetricsSection inherits VerticalLayout {
         Caption {
             text: "Next measurement";
             vertical-alignment: center;
+            wrap: no-wrap;
             accessible-role: none;
         }
 
@@ -453,6 +454,8 @@ export component MetricsSection inherits VerticalLayout {
         Caption {
             text: QualityMetrics.page;
             vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
         }
 
         if QualityMetrics.can-select-lowest: ActionButton {
