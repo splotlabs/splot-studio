@@ -30,7 +30,7 @@
         "gallery"
       ],
       "sha256": "10f559ffdb0ff95e2f6c562de6dfe314d458c8104150817347e69f52fc6fe25d",
-      "bytes": 151909
+      "bytes": 151902
     },
     {
       "id": "gallery-dark",
@@ -45,7 +45,7 @@
         "gallery"
       ],
       "sha256": "d1c9dd3ac699d188e24c41830d320241eefcd233784ec64625e08c895d512093",
-      "bytes": 152210
+      "bytes": 152232
     },
     {
       "id": "unsupported-light",
@@ -60,7 +60,7 @@
         "unsupported"
       ],
       "sha256": "d193ae7861e2e05f3c79411e8c70edd69d758c43788903e2f6b169529019443b",
-      "bytes": 65327
+      "bytes": 65334
     },
     {
       "id": "unsupported-dark",
@@ -75,7 +75,7 @@
         "unsupported"
       ],
       "sha256": "335aeb9e45d70cec24b0c8a6f97dc6d178ed3c6394baccdacdb2ebd8c6e5c721",
-      "bytes": 65260
+      "bytes": 65257
     },
     {
       "id": "confirm-light",
@@ -90,7 +90,7 @@
         "confirm"
       ],
       "sha256": "198e08d1c4f0c0ada02aa440c4ac0c1e3d938a35ce978c67030af2193366e30b",
-      "bytes": 130618
+      "bytes": 130596
     },
     {
       "id": "confirm-dark",
@@ -105,7 +105,7 @@
         "confirm"
       ],
       "sha256": "b42809ec0b46b886297d31eae9099aab787f0de528e166ea574b388f2f9e7b36",
-      "bytes": 121655
+      "bytes": 121622
     },
     {
       "id": "analyze-blocks-8bit-light",
@@ -120,7 +120,7 @@
         "analyze-blocks-8bit"
       ],
       "sha256": "46a36a71747200c46c3669aff8eedf22c4588d9aded9829a1afed551fa1d6b4a",
-      "bytes": 108418
+      "bytes": 107183
     },
     {
       "id": "analyze-blocks-8bit-dark",
@@ -135,7 +135,7 @@
         "analyze-blocks-8bit"
       ],
       "sha256": "caf7289f6e3b153554c1515e5df1042ef932a83be54438a75a90f352b37f5d3f",
-      "bytes": 108624
+      "bytes": 107480
     }
   ]
 }
