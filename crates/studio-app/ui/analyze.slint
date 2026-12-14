@@ -433,14 +433,19 @@ component EvidenceList inherits PressFocus {
 }
 
 component EvidencePane inherits VerticalLayout {
+    in property <int> search-focus-seq: 0;
     callback copy(string);
     property <bool> findings: Analysis.evidence-tab == 2;
     spacing: Tokens.space-2;
 
+    changed search-focus-seq => {
+        evidence-search.focus-input();
+    }
+
     HorizontalLayout {
         spacing: Tokens.space-2;
 
-        TextField {
+        evidence-search := TextField {
             compact: true;
             horizontal-stretch: 1;
             text <=> Analysis.evidence-query;
@@ -852,6 +857,7 @@ export component AnalyzeView inherits VerticalLayout {
     in property <string> open-shortcut;
     in property <bool> timeline-active: true;
     in property <bool> modal-open;
+    in property <int> search-focus-seq: 0;
     in property <length> window-height: 840px;
     out property <length> min-content-width: 780px;
     property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
@@ -1633,6 +1639,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                     if Analysis.evidence-tab == 1: EvidencePane {
                         vertical-stretch: 1;
+                        search-focus-seq: root.search-focus-seq;
                         copy(text) => { root.copy(text); }
                     }
                 }
@@ -1759,6 +1766,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                 if Analysis.evidence-tab == 1: EvidencePane {
                     vertical-stretch: 1;
+                    search-focus-seq: root.search-focus-seq;
                     copy(text) => { root.copy(text); }
                 }
             }
@@ -1843,6 +1851,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                 EvidencePane {
                     vertical-stretch: 1;
+                    search-focus-seq: root.search-focus-seq;
                     copy(text) => { root.copy(text); }
                 }
             }
