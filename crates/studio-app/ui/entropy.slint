@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Icons, NumericText, SegmentedStepper, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, Icons, NumericText, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -129,13 +128,17 @@ component SymbolTable inherits PressFocus {
     }
 }
 
-export component EntropyPane inherits ScrollView {
+export component EntropyPane inherits ScrollContainer {
     callback copy(string);
     min-height: 120px;
-    content-width: self.visible-width;
+    pad-top: 0px;
+    pad-left: 0px;
+    pad-right: 0px;
+    pad-bottom: 0px;
+    content-spacing: 0px;
 
     VerticalLayout {
-        width: parent.content-width;
+        width: root.visible-width;
         spacing: Tokens.space-1 + 2px;
         padding-top: 4px;
         padding-left: 4px;

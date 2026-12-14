@@ -12,7 +12,6 @@ import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
-import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
@@ -25,6 +24,7 @@ import {
     NumericText,
     PanelCard,
     PrimaryButton,
+    ScrollContainer,
     SegmentedStepper,
     SelectField,
     TextField,
@@ -255,7 +255,13 @@ component Inspector inherits KeyboardFocus {
         radius: Tokens.radius-small;
     }
 
-    ScrollView {
+    ScrollContainer {
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
+
         VerticalLayout {
             alignment: start;
             spacing: 0px;
@@ -536,9 +542,14 @@ component EvidencePane inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
-    ScrollView {
+    ScrollContainer {
         vertical-stretch: 1;
         min-height: 96px;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
 
         VerticalLayout {
             alignment: start;
@@ -612,7 +623,13 @@ component EvidencePane inherits VerticalLayout {
         min-height: 54px;
         max-height: 112px;
 
-        ScrollView {
+        ScrollContainer {
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
+
             VerticalLayout {
                 alignment: start;
                 padding: Tokens.space-2;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, NumericText, SegmentedStepper } from "controls.slint";
+import { ActionButton, Caption, NumericText, ScrollContainer, SegmentedStepper } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -57,11 +56,16 @@ export component LayerPanel inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
-    if Layers.rows.length > 0: scroller := ScrollView {
+    if Layers.rows.length > 0: scroller := ScrollContainer {
         property <string> page-key: Layers.status + Layers.page;
         changed page-key => { self.content-y = 0px; }
         vertical-stretch: 1;
         min-height: 140px;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-right: 0px;
+        pad-bottom: 0px;
+        content-spacing: 0px;
         accessible-role: list;
         accessible-label: "Layer and metadata records";
 
@@ -73,7 +77,7 @@ export component LayerPanel inherits VerticalLayout {
             }
         }
         VerticalLayout {
-            width: parent.width;
+            width: scroller.visible-width;
             padding: Tokens.space-1;
             spacing: Tokens.space-2;
             for row[index] in Layers.rows: entry := Rectangle {

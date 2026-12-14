@@ -74,6 +74,8 @@ pub struct CanonicalCase {
     pub id: &'static str,
     /// Snapshot scenario name.
     pub scenario: &'static str,
+    /// Snapshot CLI tokens passed after the color scheme.
+    pub args: &'static [&'static str],
     /// Color scheme (`light` or `dark`).
     pub scheme_name: &'static str,
     /// Slint color scheme enum.
@@ -87,12 +89,14 @@ pub struct CanonicalCase {
 }
 
 /// The canonical DS04 visual regression suite covering the component gallery,
-/// Encode error/notice surface, modal confirmation dialog, and real-engine
-/// Analyze block inspector across Light and Dark themes.
+/// Encode error/notice/empty surfaces, modal confirmation dialog, real-engine
+/// Analyze block inspector, Compare view, drawers, and compact 460x540 viewport
+/// across Light and Dark themes.
 pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "gallery-light",
         scenario: "gallery",
+        args: &["gallery"],
         scheme_name: "light",
         scheme: ColorScheme::Light,
         width: 1180,
@@ -102,6 +106,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "gallery-dark",
         scenario: "gallery",
+        args: &["gallery"],
         scheme_name: "dark",
         scheme: ColorScheme::Dark,
         width: 1180,
@@ -111,6 +116,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "unsupported-light",
         scenario: "unsupported",
+        args: &["unsupported"],
         scheme_name: "light",
         scheme: ColorScheme::Light,
         width: 1320,
@@ -120,6 +126,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "unsupported-dark",
         scenario: "unsupported",
+        args: &["unsupported"],
         scheme_name: "dark",
         scheme: ColorScheme::Dark,
         width: 1320,
@@ -129,6 +136,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "confirm-light",
         scenario: "confirm",
+        args: &["confirm"],
         scheme_name: "light",
         scheme: ColorScheme::Light,
         width: 1320,
@@ -138,6 +146,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "confirm-dark",
         scenario: "confirm",
+        args: &["confirm"],
         scheme_name: "dark",
         scheme: ColorScheme::Dark,
         width: 1320,
@@ -147,6 +156,7 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "analyze-blocks-8bit-light",
         scenario: "analyze-blocks-8bit",
+        args: &["analyze-blocks-8bit"],
         scheme_name: "light",
         scheme: ColorScheme::Light,
         width: 1320,
@@ -156,11 +166,92 @@ pub const CANONICAL_CASES: &[CanonicalCase] = &[
     CanonicalCase {
         id: "analyze-blocks-8bit-dark",
         scenario: "analyze-blocks-8bit",
+        args: &["analyze-blocks-8bit"],
         scheme_name: "dark",
         scheme: ColorScheme::Dark,
         width: 1320,
         height: 840,
         fixture: Some(ANALYZE_BLOCKS_8BIT_FIXTURE),
+    },
+    CanonicalCase {
+        id: "compare-ready-light",
+        scenario: "compare-ready",
+        args: &["compare-ready"],
+        scheme_name: "light",
+        scheme: ColorScheme::Light,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "compare-ready-dark",
+        scenario: "compare-ready",
+        args: &["compare-ready"],
+        scheme_name: "dark",
+        scheme: ColorScheme::Dark,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "encode-empty-light",
+        scenario: "empty",
+        args: &["empty"],
+        scheme_name: "light",
+        scheme: ColorScheme::Light,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "encode-empty-dark",
+        scenario: "empty",
+        args: &["empty"],
+        scheme_name: "dark",
+        scheme: ColorScheme::Dark,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "drawer-jobs-light",
+        scenario: "jobs",
+        args: &["jobs"],
+        scheme_name: "light",
+        scheme: ColorScheme::Light,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "drawer-investigation-result-dark",
+        scenario: "investigation-result",
+        args: &["investigation-result"],
+        scheme_name: "dark",
+        scheme: ColorScheme::Dark,
+        width: 1320,
+        height: 840,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "compact-460x540-light",
+        scenario: "empty",
+        args: &["compact", "empty"],
+        scheme_name: "light",
+        scheme: ColorScheme::Light,
+        width: 460,
+        height: 540,
+        fixture: None,
+    },
+    CanonicalCase {
+        id: "compact-460x540-dark",
+        scenario: "empty",
+        args: &["compact", "empty"],
+        scheme_name: "dark",
+        scheme: ColorScheme::Dark,
+        width: 460,
+        height: 540,
+        fixture: None,
     },
 ];
 
@@ -230,6 +321,8 @@ pub struct ManifestCase {
     pub args: Vec<String>,
     /// Lowercase hex SHA-256 of the written PNG file.
     pub sha256: String,
+    /// Size in bytes of the written PNG file.
+    pub bytes: u64,
 }
 
 const AMBIENT_DESKTOP_VARS: &[&str] = &[

@@ -136,6 +136,128 @@
       ],
       "sha256": "caf7289f6e3b153554c1515e5df1042ef932a83be54438a75a90f352b37f5d3f",
       "bytes": 107480
+    },
+    {
+      "id": "compare-ready-light",
+      "file": "compare-ready-light.png",
+      "scenario": "compare-ready",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "compare-ready"
+      ],
+      "sha256": "5f647ada193f3192c6b71028db39a489332093484b3922a252e4125b5786b935",
+      "bytes": 75876
+    },
+    {
+      "id": "compare-ready-dark",
+      "file": "compare-ready-dark.png",
+      "scenario": "compare-ready",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "compare-ready"
+      ],
+      "sha256": "e477ae924c1c02afe5e0a90395685a2608bdd10681e2fb1a44f4e3313c0a5043",
+      "bytes": 75979
+    },
+    {
+      "id": "encode-empty-light",
+      "file": "encode-empty-light.png",
+      "scenario": "empty",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "empty"
+      ],
+      "sha256": "4fbcd3341172ef2a4e411d918669688564d25b7723edbb3d8edf034ff3b4b393",
+      "bytes": 58121
+    },
+    {
+      "id": "encode-empty-dark",
+      "file": "encode-empty-dark.png",
+      "scenario": "empty",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "empty"
+      ],
+      "sha256": "c14411719d9488f2bda0928fa98778638fc625feb83399c213a821e0f5c091f4",
+      "bytes": 58147
+    },
+    {
+      "id": "drawer-jobs-light",
+      "file": "drawer-jobs-light.png",
+      "scenario": "jobs",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "jobs"
+      ],
+      "sha256": "b408e2014ee4619c5618abf5153b6971b9a19ed1baf9268c21a3ed43a09f42ff",
+      "bytes": 65150
+    },
+    {
+      "id": "drawer-investigation-result-dark",
+      "file": "drawer-investigation-result-dark.png",
+      "scenario": "investigation-result",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "investigation-result"
+      ],
+      "sha256": "0923fb23e4c3fff32c3fa4ed1340ab12873931a5ee39dcb92d01b72967beffd5",
+      "bytes": 123231
+    },
+    {
+      "id": "compact-460x540-light",
+      "file": "compact-460x540-light.png",
+      "scenario": "empty",
+      "scheme": "light",
+      "width": 460,
+      "height": 540,
+      "fixture": null,
+      "args": [
+        "light",
+        "compact",
+        "empty"
+      ],
+      "sha256": "5bcc90c95b4e728b41a348e78a09bfe04c7ebd57074f6054b2d38c882ba27f0a",
+      "bytes": 37879
+    },
+    {
+      "id": "compact-460x540-dark",
+      "file": "compact-460x540-dark.png",
+      "scenario": "empty",
+      "scheme": "dark",
+      "width": 460,
+      "height": 540,
+      "fixture": null,
+      "args": [
+        "dark",
+        "compact",
+        "empty"
+      ],
+      "sha256": "94c62379e449639020a72dcb995262f4fa5c807a7ddc4a668bb7dec19594f1b9",
+      "bytes": 38058
     }
   ]
 }

@@ -2559,19 +2559,22 @@ export component MultilineTextField inherits Rectangle {
 // Standardized inset scroll container with >=4px top/left focus-ring clearance
 // and 16px bottom/right breathing room so bottom notices never half-clip.
 export component ScrollContainer inherits ScrollView {
+    in property <bool> horizontal: false;
     in property <length> pad-top: 4px;
     in property <length> pad-left: 4px;
     in property <length> pad-right: Tokens.space-4;
     in property <length> pad-bottom: Tokens.space-4;
     in property <length> content-spacing: Tokens.space-2;
+    in property <LayoutAlignment> content-alignment: LayoutAlignment.stretch;
     out property <length> content-preferred-height: inner.preferred-height;
 
-    content-width: self.visible-width;
+    content-width: root.horizontal ? max(self.visible-width, inner.preferred-width) : self.visible-width;
     content-height: inner.preferred-height;
 
     inner := VerticalLayout {
-        width: root.visible-width;
+        width: root.horizontal ? max(root.visible-width, self.preferred-width) : root.visible-width;
         height: self.preferred-height;
+        alignment: root.content-alignment;
         padding-top: root.pad-top;
         padding-left: root.pad-left;
         padding-right: root.pad-right;
@@ -2580,6 +2583,12 @@ export component ScrollContainer inherits ScrollView {
 
         @children
     }
+}
+
+// Unwrapped scroll container for virtualized lists that position rows explicitly
+// inside the viewport with a computed `content-height`.
+export component VirtualScrollContainer inherits ScrollView {
+    content-width: self.visible-width;
 }
 
 // Joined horizontal frame for related icon/toggle/zoom controls separated by

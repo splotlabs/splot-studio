@@ -1116,3 +1116,286 @@ fn raw_combobox_spinbox_and_textedit_are_blocked() {
         );
     }
 }
+
+#[test]
+fn motion_token_guards_reject_unguarded_and_missing_durations() {
+    let bad_cases = [
+        (
+            "crates/studio-app/ui/bad-motion-hardcoded.slint",
+            r#"
+                import { Tokens } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    opacity: root.active ? 1.0 : 0.5;
+                    animate opacity { duration: 120ms; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-transition.slint",
+            r#"
+                import { Tokens } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    background: Tokens.surface;
+                    states [
+                        on when root.active: {
+                            background: Tokens.raised;
+                            in { animate background { duration: 200ms; } }
+                        }
+                    ]
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-missing-duration.slint",
+            r"
+                export component Bad inherits Rectangle {
+                    in property <bool> active: false;
+                    opacity: root.active ? 1.0 : 0.5;
+                    animate opacity { easing: ease-out; }
+                }
+            ",
+        ),
+        (
+            "crates/studio-app/ui/bad-motion-partial-conditional.slint",
+            r#"
+                import { Tokens } from "tokens.slint";
+                export component Bad inherits Rectangle {
+                    in property <bool> fast: false;
+                    opacity: root.fast ? 1.0 : 0.5;
+                    animate opacity { duration: root.fast ? 120ms : Tokens.motion-short; }
+                }
+            "#,
+        ),
+    ];
+
+    for (file, src) in bad_cases {
+        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        assert!(
+            violations.iter().any(|v| v.contains(file)
+                && v.contains("motion-token")
+                && v.contains("Recommended fix:")),
+            "fixture {file} should fail motion-token with file + fix, got: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn motion_token_guards_allow_tokens_and_freeze_wrappers() {
+    let good_cases = [
+        (
+            "crates/studio-app/ui/good-motion-tokens.slint",
+            r#"
+                import { Tokens } from "tokens.slint";
+                export component GoodTokens inherits Rectangle {
+                    in property <bool> fast: false;
+                    opacity: root.fast ? 1.0 : 0.5;
+                    x: root.fast ? 0px : 8px;
+                    animate opacity { duration: Tokens.motion-short; }
+                    animate x { duration: root.fast ? Tokens.motion-short : Tokens.motion-medium; }
+                }
+            "#,
+        ),
+        (
+            "crates/studio-app/ui/good-motion-freeze-wrapper.slint",
+            r#"
+                import { Motion, Tokens } from "tokens.slint";
+                export component GoodFreezeWrapper inherits Rectangle {
+                    in property <bool> progress-known: false;
+                    in property <bool> freeze-motion: Motion.freeze;
+                    if !root.progress-known && !Motion.freeze: Rectangle {
+                        property <bool> started;
+                        x: self.started ? 10px : 0px;
+                        animate x { duration: 1100ms; easing: ease-in-out; }
+                    }
+                    if !root.progress-known && !root.freeze-motion: Rectangle {
+                        property <bool> started;
+                        x: self.started ? 10px : 0px;
+                        animate x { duration: 1100ms; easing: ease-in-out; }
+                    }
+                    Rectangle {
+                        in property <bool> active: false;
+                        opacity: active ? 1.0 : 0.0;
+                        animate opacity { duration: Motion.freeze ? 0ms : 200ms; }
+                    }
+                }
+            "#,
+        ),
+    ];
+
+    for (file, src) in good_cases {
+        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        assert!(
+            violations.is_empty(),
+            "fixture {file} should pass motion-token checks, got: {violations:#?}"
+        );
+    }
+}
+
+#[test]
+fn drawer_sheet_requires_root_and_inner_title_and_dismiss_semantics() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+
+    let missing_role =
+        replace_binding_in_component(&real_controls, "DrawerSheet", "accessible-role", 0, "");
+    assert!(
+        check_sources(&[(CONTROLS_FILE.to_owned(), missing_role)])
+            .iter()
+            .any(|v| v.contains("`DrawerSheet` root must declare non-`none`")),
+        "removing DrawerSheet root accessible-role must fail"
+    );
+
+    let blank_label = replace_binding_in_component(
+        &real_controls,
+        "DrawerSheet",
+        "accessible-label",
+        0,
+        "accessible-label: \"\";",
+    );
+    assert!(
+        check_sources(&[(CONTROLS_FILE.to_owned(), blank_label)])
+            .iter()
+            .any(|v| v.contains("`DrawerSheet` root must declare")),
+        "blank DrawerSheet root accessible-label must fail"
+    );
+
+    let drawer_fixture = |title_block: &str, close_btn_block: &str| {
+        replace_component_in_source(
+            &real_controls,
+            "DrawerSheet",
+            &format!(
+                r#"export component DrawerSheet inherits Rectangle {{
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge-text;
+    in property <string> close-label: "Close";
+    in property <bool> focus-close-on-init: false;
+    callback dismissed();
+    callback close-focused();
+    public function focus-close(from-keyboard: bool) {{ }}
+    accessible-role: groupbox;
+    accessible-label: root.title;
+    VerticalLayout {{
+        {title_block}
+        {close_btn_block}
+        @children
+    }}
+}}"#
+            ),
+        )
+    };
+
+    let good_title = "Text { text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; font-weight: Tokens.weight-semibold; }";
+    let good_close = "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; clicked => { root.dismissed(); } }";
+
+    let good_violations = check_sources(&[(
+        CONTROLS_FILE.to_owned(),
+        drawer_fixture(good_title, good_close),
+    )]);
+    assert!(
+        good_violations.is_empty(),
+        "controlled DrawerSheet fixture must pass, got: {good_violations:#?}"
+    );
+
+    let mutations = [
+        ("missing title text", drawer_fixture("", good_close)),
+        (
+            "hidden title text",
+            drawer_fixture(
+                "Text { visible: false; text: root.title; color: Tokens.text; font-size: Tokens.type-subtitle * 1rem; }",
+                good_close,
+            ),
+        ),
+        ("missing close button", drawer_fixture(good_title, "")),
+        (
+            "wrong close icon",
+            drawer_fixture(
+                good_title,
+                "close-btn := IconButton { label: root.close-label; description: \"Close \" + root.title; icon: Icons.chevron-left; }",
+            ),
+        ),
+        (
+            "missing close description",
+            drawer_fixture(
+                good_title,
+                "close-btn := IconButton { label: root.close-label; icon: Icons.close; }",
+            ),
+        ),
+        (
+            "hidden close button",
+            drawer_fixture(
+                good_title,
+                "close-btn := IconButton { visible: false; label: root.close-label; description: \"Close \" + root.title; icon: Icons.close; }",
+            ),
+        ),
+    ];
+
+    for (desc, mutated) in mutations {
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), mutated)])
+                .iter()
+                .any(|v| v.contains("`DrawerSheet` must render an unhidden `Text`")),
+            "DrawerSheet mutation ({desc}) must fail"
+        );
+    }
+}
+
+#[test]
+fn raw_scroll_view_is_allowed_in_controls_and_forbidden_in_app_views() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+    let controls_violations = check_sources(&[(CONTROLS_FILE.to_owned(), real_controls)]);
+    assert!(
+        controls_violations.is_empty(),
+        "ScrollView inside controls.slint must pass, got: {controls_violations:#?}"
+    );
+
+    let good_app_view = r#"
+        import { ScrollContainer } from "controls.slint";
+        export component GoodView inherits Rectangle {
+            ScrollContainer {
+                Rectangle { height: 20px; background: transparent; }
+            }
+        }
+    "#;
+    let good_violations = check_sources(&[(
+        "crates/studio-app/ui/good-scroll-view.slint".to_owned(),
+        good_app_view.to_owned(),
+    )]);
+    assert!(
+        good_violations.is_empty(),
+        "ScrollContainer in an app view must pass, got: {good_violations:#?}"
+    );
+
+    let bad_cases = [
+        (
+            "crates/studio-app/ui/bad-scroll-instance.slint",
+            "import { ScrollView } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { ScrollView {} }\n",
+        ),
+        (
+            "crates/studio-app/ui/bad-scroll-aliased.slint",
+            "import { ScrollView as RawScroll } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { RawScroll {} }\n",
+        ),
+        (
+            "crates/studio-app/ui/bad-scroll-inherit.slint",
+            "import { ScrollView } from \"std-widgets.slint\";\nexport component Bad inherits ScrollView {}\n",
+        ),
+        (
+            "crates/studio-app/ui/bad-scroll-reexport.slint",
+            "export * from \"std-widgets.slint\";\n",
+        ),
+    ];
+
+    for (file, src) in bad_cases {
+        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        assert!(
+            violations.iter().any(|v| v.contains(file)
+                && v.contains("raw-std-widget-import")
+                && v.contains("ScrollContainer")
+                && v.contains("Recommended fix:")),
+            "raw ScrollView in {file} must fail with ScrollContainer recommendation, got: {violations:#?}"
+        );
+    }
+}

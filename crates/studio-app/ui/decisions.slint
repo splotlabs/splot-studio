@@ -6,8 +6,7 @@
 // facts of the selection. Rust owns every value and string. Each list shows
 // the rows that Rust gives it, and says how many rows the list has.
 
-import { ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, CheckField, FactRow, IconButton, Icons, InlineNotice, Label, LinkButton, SectionTitle, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, FactRow, IconButton, Icons, InlineNotice, Label, LinkButton, ScrollContainer, SectionTitle, Tone } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -568,16 +567,19 @@ export component DecisionsPanel inherits Rectangle {
                 vertical-stretch: 1;
                 spacing: Tokens.space-4;
 
-                ScrollView {
+                wide-lists-scroll := ScrollContainer {
                     horizontal-stretch: 1;
                     min-width: 320px;
                     min-height: 0px;
-                    content-width: self.visible-width;
-                    content-height: lists-wide.preferred-height;
                     horizontal-scrollbar-policy: always-off;
+                    pad-top: 0px;
+                    pad-left: 0px;
+                    pad-right: 0px;
+                    pad-bottom: 0px;
+                    content-spacing: 0px;
 
                     lists-wide := DecisionListsPane {
-                        width: parent.visible-width;
+                        width: wide-lists-scroll.visible-width;
                         height: self.preferred-height;
                         padding-top: 4px;
                         padding-left: 4px;
@@ -591,16 +593,19 @@ export component DecisionsPanel inherits Rectangle {
                     }
                 }
 
-                ScrollView {
+                wide-details-scroll := ScrollContainer {
                     horizontal-stretch: 1;
                     min-width: 300px;
                     min-height: 0px;
-                    content-width: self.visible-width;
-                    content-height: details.preferred-height;
                     horizontal-scrollbar-policy: always-off;
+                    pad-top: 0px;
+                    pad-left: 0px;
+                    pad-right: 0px;
+                    pad-bottom: 0px;
+                    content-spacing: 0px;
 
                     details := DecisionDetailsPane {
-                        width: parent.visible-width;
+                        width: wide-details-scroll.visible-width;
                         height: self.preferred-height;
                         padding-top: 4px;
                         padding-left: 4px;
@@ -611,15 +616,18 @@ export component DecisionsPanel inherits Rectangle {
                 }
             }
 
-            if root.compact: ScrollView {
+            if root.compact: compact-scroll := ScrollContainer {
                 min-height: 0px;
                 vertical-stretch: 1;
-                content-width: self.visible-width;
-                content-height: stacked-body.preferred-height;
                 horizontal-scrollbar-policy: always-off;
+                pad-top: 0px;
+                pad-left: 0px;
+                pad-right: 0px;
+                pad-bottom: 0px;
+                content-spacing: 0px;
 
                 stacked-body := VerticalLayout {
-                    width: parent.visible-width;
+                    width: compact-scroll.visible-width;
                     height: self.preferred-height;
                     spacing: Tokens.space-3;
                     padding-top: 4px;
