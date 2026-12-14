@@ -225,7 +225,7 @@ mod tests {
             Event::AnalysisBlocksReady {
                 document: 2,
                 evidence: Box::new(BlockEvidence {
-                    prediction: None,
+                    operation: None,
                     entropy: None,
                     coefficients: None,
                     query,
@@ -262,6 +262,75 @@ mod tests {
                 }),
             },
         )
+    }
+
+    #[test]
+    fn full_dct_metadata_fits_the_header_and_only_the_sample_follows() -> Result<(), ProtocolError>
+    {
+        use crate::blocks::{BlockCoefficientQuantization, DctEvidence, SampleOperation};
+
+        let mut reply = stage_reply();
+        let Event::AnalysisBlocksReady { evidence, .. } = &mut reply.body else {
+            unreachable!()
+        };
+        let block = SampleRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        };
+        let region = SampleRect {
+            x: 15,
+            y: 9,
+            width: 1,
+            height: 1,
+        };
+        evidence.query.kind = BlockEvidenceKind::Explain(
+            StageScope {
+                plane: SamplePlane::Y,
+                include_grain: false,
+                region,
+            },
+            DecodeStage::Residual,
+        );
+        evidence.query.max_bytes = 8612;
+        evidence.stages.truncate(1);
+        let stage = &mut evidence.stages[0];
+        stage.region = Some(region);
+        stage.plane_extent = Some(block);
+        stage.samples = vec![-1024];
+        evidence.operation = Some(Box::new(SampleOperation::Dct(DctEvidence {
+            block,
+            quantization: BlockCoefficientQuantization {
+                bit_depth: 10,
+                qindex: 303,
+                dc_quant: 4992,
+                ac_quant: 4992,
+                denominator: 2,
+                matrix: None,
+            },
+            use_tcq: false,
+            eob: 1024,
+            scan: (0..1024).collect(),
+            coefficients: vec![[-131_072, -131_072]; 1024],
+            rescale: false,
+            horizontal: vec![-90; 32],
+            vertical: vec![[-131_072, -90]; 32],
+            shifts: [6, 13],
+        })));
+        let mut wire = Vec::new();
+        write_inspect_event(&mut wire, &reply)?;
+        let mut stream = wire.as_slice();
+        let _ = read_message::<Event>(&mut stream)?;
+        assert_eq!(stream, (-1024_i32).to_le_bytes());
+        assert_eq!(read_event(&mut wire.as_slice())?, Some((reply, None)));
+        let end = wire.len();
+        wire[end - 4..].copy_from_slice(&1024_i32.to_le_bytes());
+        assert!(matches!(
+            read_event(&mut wire.as_slice()),
+            Err(ProtocolError::InvalidStageSamples)
+        ));
+        Ok(())
     }
 
     #[test]

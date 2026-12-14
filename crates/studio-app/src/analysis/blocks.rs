@@ -68,7 +68,7 @@ impl Document {
             self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
         } else if matches!(
             query.kind,
-            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_)
+            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Explain(..)
         ) {
             self.stages.accept(id, evidence);
         } else {
@@ -85,7 +85,7 @@ impl Document {
     ) {
         if matches!(
             query.kind,
-            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Prediction(_)
+            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Explain(..)
         ) {
             self.stages.fail(id, code, message);
         } else {

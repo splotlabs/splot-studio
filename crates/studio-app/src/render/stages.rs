@@ -3,7 +3,7 @@
 
 //! Presents exact stage values and an independently scaled display image.
 
-mod prediction;
+mod operation;
 
 use std::fmt::Write;
 
@@ -20,6 +20,10 @@ use crate::ui::{AppWindow, StageInspector, StageValue};
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<StageInspector>();
     let submit = move |input| send(Input::Stage(input));
+    view.on_dct_row({
+        let submit = submit.clone();
+        move |i| submit(StageInput::DctRow(i))
+    });
     view.on_explain({
         let submit = submit.clone();
         move || submit(StageInput::Explain)
@@ -113,7 +117,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         return;
     };
     render_evidence(&view, stages, evidence);
-    prediction::render(&view, doc);
+    operation::render(&view, doc);
 }
 
 fn clear_evidence(view: &StageInspector<'_>) {

@@ -1403,7 +1403,7 @@ mod tests {
             records: vec![parent_rec, child_rec],
             coefficients: None,
             stages: Vec::new(),
-            prediction: None,
+            operation: None,
             entropy: None,
         };
         let mut overlay = Overlay {

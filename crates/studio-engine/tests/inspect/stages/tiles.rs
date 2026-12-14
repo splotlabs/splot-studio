@@ -10,6 +10,8 @@ use std::{error::Error, fmt::Write, fs};
 mod export;
 #[path = "tiles/prediction.rs"]
 mod prediction;
+#[path = "tiles/residual.rs"]
+mod residual;
 
 use sha2::{Digest, Sha256};
 use splot_core::stream_reader::TemporalUnitReader;
@@ -78,6 +80,49 @@ fn probe(
         extent,
         region: extent,
     })
+}
+
+fn observed(
+    bytes: &[u8],
+    offset: u64,
+    plane: SamplePlane,
+    (x, y): (u32, u32),
+    stage: DecodeStage,
+    expected: i32,
+) -> Result<studio_domain::blocks::BlockEvidence, Box<dyn Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.ivf");
+    fs::write(&path, bytes)?;
+    let mut engine = Inspect::spawn()?;
+    let capture = probe(&mut engine, &path, offset, plane)?;
+    let mut tile = StageTile {
+        capture: StageRegion {
+            stage,
+            region: rect(x, y, 1, 1),
+            ..capture
+        },
+        index: 0,
+        explain: false,
+    };
+    for explain in [false, true] {
+        tile.explain = explain;
+        let Event::AnalysisBlocksReady { evidence, .. } =
+            engine.ask(Command::AnalysisStageTile {
+                tile: Box::new(tile.clone()),
+            })?
+        else {
+            return Err("Missing stage sample".into());
+        };
+        let stage = tile.samples(&evidence)?;
+        assert_eq!(stage.sample(x, y), Some(expected));
+        assert_eq!(evidence.operation.is_some(), explain);
+        if explain {
+            tile.capture.frame.layers.temporal ^= 1;
+            assert_eq!(tile.samples(&evidence), Err(TileError::Mismatch));
+            return Ok(*evidence);
+        }
+    }
+    Err("No explanation".into())
 }
 
 fn decode(mut decoder: Decoder, bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {

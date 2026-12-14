@@ -12,7 +12,7 @@ use studio_domain::protocol::{
 
 use super::{
     AnalysisFailure, BlockCoverage, Command, DecodeStage, Event, Inspect, SamplePlane, StageRegion,
-    StageTile, TEN, TestResult, TileError, failure, probe, rect,
+    StageTile, TEN, TestResult, failure, probe, rect,
 };
 
 const LEFT: &[u8] = include_bytes!("../../fixtures/syn-2sb-intra-128x64-q80.ivf");
@@ -28,39 +28,14 @@ fn observed(
     y: u32,
     expected: i32,
 ) -> Result<BlockEvidence, Box<dyn Error>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("input.ivf");
-    fs::write(&path, bytes)?;
-    let mut engine = Inspect::spawn()?;
-    let capture = probe(&mut engine, &path, offset, plane)?;
-    let mut tile = StageTile {
-        capture: StageRegion {
-            stage: DecodeStage::Prediction,
-            region: rect(x, y, 1, 1),
-            ..capture
-        },
-        index: 0,
-        explain: false,
-    };
-    for explain in [false, true] {
-        tile.explain = explain;
-        let Event::AnalysisBlocksReady { evidence, .. } =
-            engine.ask(Command::AnalysisStageTile {
-                tile: Box::new(tile.clone()),
-            })?
-        else {
-            return Err("Missing prediction sample".into());
-        };
-        let stage = tile.samples(&evidence)?;
-        assert_eq!(stage.sample(x, y), Some(expected));
-        assert_eq!(evidence.prediction.is_some(), explain);
-        if explain {
-            tile.capture.frame.layers.temporal ^= 1;
-            assert_eq!(tile.samples(&evidence), Err(TileError::Mismatch));
-            return Ok(*evidence);
-        }
-    }
-    Err("No explanation".into())
+    super::observed(
+        bytes,
+        offset,
+        plane,
+        (x, y),
+        DecodeStage::Prediction,
+        expected,
+    )
 }
 
 #[test]
@@ -74,7 +49,7 @@ fn single_edge_dc_preserves_all_native_reads() -> TestResult {
     ] {
         let reply = observed(bytes, 60, plane, x, y, value)?;
         assert_eq!(reply.stages[0].bit_depth, depth);
-        let p = reply.prediction.ok_or("Missing edge")?;
+        let p = reply.prediction().ok_or("Missing edge")?;
         assert_eq!(
             p.operation,
             if y == 0 {
@@ -131,7 +106,7 @@ fn horizontal_filter_preserves_border_extension_and_422_precision() -> TestResul
         ),
     ] {
         let reply = observed(bytes, offset, plane, x, y, arithmetic[2])?;
-        let p = reply.prediction.ok_or("Missing reads")?;
+        let p = reply.prediction().ok_or("Missing reads")?;
         let chroma = plane == SamplePlane::U;
         assert_eq!(
             p.operation,
@@ -202,7 +177,7 @@ fn incomplete_operations_cannot_supply_a_derivation() -> TestResult {
         return Err("Missing coverage".into());
     };
     assert_eq!(evidence.coverage, BlockCoverage::Unavailable);
-    assert!(evidence.prediction.is_none() && evidence.stages.is_empty());
+    assert!(evidence.operation.is_none() && evidence.stages.is_empty());
 
     // Remove the access frame. Retain the delimiter, sequence and inter OBU.
     let mut data = SUBPEL[..69].to_vec();
@@ -245,7 +220,7 @@ fn protocol_bounds_binary_reads_and_rejects_malformed_operations() -> TestResult
     };
     assert!(
         evidence
-            .prediction
+            .prediction()
             .ok_or("Missing metadata")?
             .operands
             .iter()
@@ -265,7 +240,11 @@ fn protocol_bounds_binary_reads_and_rejects_malformed_operations() -> TestResult
     ));
     for case in 0..10 {
         let mut invalid = original.clone();
-        let p = invalid.prediction.as_mut().ok_or("Missing operation")?;
+        let Some(studio_domain::blocks::SampleOperation::Prediction(p)) =
+            invalid.operation.as_deref_mut()
+        else {
+            return Err("Missing operation".into());
+        };
         let PredictionOperation::Horizontal {
             phase,
             shifts,
@@ -283,7 +262,7 @@ fn protocol_bounds_binary_reads_and_rejects_malformed_operations() -> TestResult
             2 => *phase = 0,
             3 => shifts[0] = 32,
             4 => weights[0] = i32::MAX,
-            5 => invalid.prediction = None,
+            5 => invalid.operation = None,
             6 => invalid.coverage = BlockCoverage::Truncated,
             7 => invalid.query.max_bytes = 4,
             8 => invalid.stages[0].stage = DecodeStage::Reference,

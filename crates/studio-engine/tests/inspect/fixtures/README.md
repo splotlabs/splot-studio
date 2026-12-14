@@ -472,3 +472,39 @@ output with capture on and off at one and four threads.
 [c10-avm]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/tests/conformance/decoder-oracle.toml
 [c10-generator]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/tools/decoder-fixtures/generate.py
 [c10-checks]: https://github.com/splotlabs/splot/blob/5d43bb2aa65c514f6d0a546ff5afc1ef3c217641/crates/splot-decode/tests/block_evidence/prediction.rs
+
+## c10-transform-derivation
+
+The four synthetic streams use the project licence above. The
+[Splot manifest](https://github.com/splotlabs/splot/blob/v0.7.0/tests/conformance/manifest.toml)
+records the source recipes and encoder options. The
+[decoder oracle](https://github.com/splotlabs/splot/blob/v0.7.0/tests/conformance/decoder-oracle.toml)
+pins the AVM raw output hashes that the tests check with observation off and on.
+The monochrome stream uses the instrumented AVM producer at
+`457cd58681a747465661baccb1f32095bc5b7774`. Its two intra frames use Q index 255.
+The other streams are in [preview fixtures](../../preview/fixtures/README.md).
+The offsets below identify coded OBUs, in bytes from the start of the IVF file.
+
+| IVF stem and input SHA-256 | Native layout | Coded byte and Y sample | Expected signed residual |
+| --- | --- | --- | --- |
+| `syn-2frame-intra-only-mono-16x16-q255` · `74acd49de73519e0d80a4508e5dcaf7548f22669e0aafe2fa62c9f9610289776` | 8-bit monochrome | 66 (1, 2) | Skipped, 0 |
+| `syn-4frame-dct-adst-tools-off-200x104` · `cd633dec894cf0c14ea2e32112208894b3b069dddb17f464cdd10166b74dda81` | 8-bit I420 | 11269 (193, 98) and (193, 2), 15762 (193, 98) | 1, 12, 12 |
+| `syn-mrl-padded-444-67x67-10bit-q120` · `53ff44b12489cfc3e8209df5ab176598163ad553f77063f5d4e3879ff1734e42` | 10-bit I444 | 62 (65, 34) and (65, 58) | −14, 3 |
+| `syn-3frame-padded-filters-422-134x69-10bit-q150` · `81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad` | 10-bit I422 | 7835 (133, 2) | Skipped, 0 |
+
+AVM verifies completed pictures. The intermediate checks use the integer
+definitions in AV2 §§5.20.7.30, 7.14.4, 7.15.2.1, 7.15.4.1 and 9.6.
+All three DCT shapes use a first shift of 7. The dequantizer denominator is 1.
+
+- At (193, 98), the 8 × 8 scan starts 0, 8, 1, 16, 9, 2. Levels 1, −1, 1
+  at raster positions 0, 1, 2 give 156, −156, 156 at Q3 scale 1248.
+  The horizontal sum is 156 × (64 − 75 + 35) = 3744. The row gives 29.
+  Round2(29 × 64, 11) gives 1. In the later DC case, level 5 gives
+  780, then 390. Round2(390 × 64, 11) gives 12.
+- At (193, 2), the 8 × 16 block has levels 6 and 1 in column 0.
+  Rectangular scaling gives 662 and 110 from 936 and 156.
+  Round2(331 × 64 + 55 × 80, 11) gives 12.
+- At (65, 58), the 4 × 8 scan starts 0, 4. Q3 scale 4992 yields 624
+  and −624 in column 0. Scaling gives 441 and −441. The row results are
+  221 and −220. Round2(221 × 64 − 220 × 50, 10) gives 3.
+  The DC case at (65, 34) uses only −220 × 64. The result is −14.
