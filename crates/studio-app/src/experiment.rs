@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
-    Coverage, MAX_PICTURE_SIDE, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat,
-    Psnr, StructuralMetric, VmafRequest, VmafRuntimeIdentity,
+    Coverage, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat, Psnr,
+    StructuralMetric, VmafRequest, VmafRuntimeIdentity,
 };
 use studio_domain::compare::rd;
 use studio_domain::compare::{
@@ -308,19 +308,13 @@ impl Experiment {
     /// # Errors
     /// The reason, when a value is outside what Studio makes.
     pub fn validate(&self) -> Result<(), &'static str> {
-        let format = &self.format;
         if self
             .frame_rate
             .is_some_and(|rate| rate.num == 0 || rate.den == 0)
         {
             return Err("an experiment with an invalid source frame rate");
         }
-        if !matches!(format.bit_depth, 8 | 10)
-            || format.width == 0
-            || format.height == 0
-            || format.width > MAX_PICTURE_SIDE
-            || format.height > MAX_PICTURE_SIDE
-        {
+        if !self.format.is_supported() {
             return Err("an experiment with a picture format that Studio does not encode");
         }
         if self.trials.is_empty() || self.trials.len() > MAX_TRIALS {
