@@ -17,7 +17,7 @@ use crate::analysis::entropy::{
     Entropy, EntropyInput, PAGE_ROWS, coding_name as coding, operation,
 };
 use crate::analysis::{Analysis, Input};
-use crate::ui::{AppWindow, EntropyTableRow, EntropyView};
+use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<EntropyView>();
@@ -96,7 +96,9 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         }
         .into(),
     );
+    view.set_provenance(report.map_or_else(String::new, provenance).into());
     view.set_detail(symbol.map_or_else(String::new, symbol_detail).into());
+    view.set_transition(model(symbol.map_or_else(Vec::new, transition)));
     let digest = analysis
         .shown()
         .and_then(crate::analysis::Document::summary)
@@ -151,6 +153,26 @@ pub(crate) fn report_selection(analysis: &Analysis) -> Option<String> {
         text.push_str(&symbol_tsv(symbol));
     }
     Some(text)
+}
+
+fn provenance(report: &BlockEvidence) -> String {
+    let Some(evidence) = &report.entropy else {
+        return String::new();
+    };
+    let mut text = format!("Schema {}. AV2 {}.", evidence.schema, evidence.spec);
+    if let Some(frame) = report.frame {
+        let _ = write!(
+            text,
+            "\nCoded OBU at byte {}. Sequence at byte {}.\nLayers X/M/T {}/{}/{}.",
+            frame.coded_offset,
+            frame.sequence_offset,
+            frame.layers.extended,
+            frame.layers.embedded,
+            frame.layers.temporal
+        );
+    }
+    let _ = write!(text, "\nCodec {}", evidence.codec_revision);
+    text
 }
 
 fn report_status(report: &BlockEvidence, nothing_shown: bool) -> String {
@@ -246,6 +268,9 @@ fn format_bits(microbits: u64) -> String {
     format!("{}.{:06}", microbits / unit, microbits % unit)
 }
 
+const STATE_NOTE: &str = "Logical state at the operation boundaries. Negative bits left indicate padding. Implementation registers are unavailable.";
+const OVERHEAD: &str = "Other shared syntax, headers, termination and wrapper overhead have no cost allocation in this view.";
+
 fn totals(evidence: &EntropyEvidence, complete: bool) -> String {
     let symbols = &evidence.symbols;
     let mut kinds = BTreeMap::<&str, (usize, usize, u64)>::new();
@@ -315,7 +340,7 @@ fn totals(evidence: &EntropyEvidence, complete: bool) -> String {
     }
     let _ = write!(
         text,
-        "Tile payload {} bytes. This exact count covers the whole tile. Other shared syntax, headers, termination and wrapper overhead have no cost allocation in this view.",
+        "Tile payload {} bytes. This exact count covers the whole tile.\nLiteral span unavailable. The tile cursor does not identify symbol bytes.\n{OVERHEAD}",
         evidence.tile_payload_bytes,
     );
     for (kind, (count, known, cost)) in kinds {
@@ -345,7 +370,12 @@ fn totals(evidence: &EntropyEvidence, complete: bool) -> String {
 fn symbol_detail(symbol: &EntropySymbol) -> String {
     let kind = coding(symbol.coding);
     let syntax = symbol.syntax.as_deref().unwrap_or("Unavailable");
-    let mut detail = format!("{kind} symbol {}. Syntax {syntax}.", symbol.ordinal);
+    let mut detail = format!(
+        "{kind} symbol {}. Syntax {syntax}. Decoded value {}. Estimated bits {}.",
+        symbol.ordinal,
+        symbol.value,
+        cost_text(symbol.estimated_microbits)
+    );
     if let Some(id) = symbol.transform {
         let _ = write!(detail, " {:?} transform {}.", id.plane, rect(id.coded));
     } else if symbol.is_shared_between_transforms() {
@@ -360,30 +390,63 @@ fn symbol_detail(symbol: &EntropySymbol) -> String {
         detail.push_str(" The decoder supplied no context selectors for this read.");
     }
     if let Some(bits) = symbol.bypass_bits {
-        let _ = write!(detail, " {bits} equiprobable bits.");
+        let _ = write!(
+            detail,
+            " {bits} equiprobable bits. CDF and normalization do not apply."
+        );
     } else {
         let _ = write!(
             detail,
-            " Range {}. Chosen interval {} before renormalization. Cost is log₂(range / interval).",
-            symbol.range, symbol.interval
+            " Interval {} before normalization. Shift {} bits. Cost is log₂(range / interval).",
+            symbol.interval, symbol.normalization_bits
         );
     }
     if let Some(cdf) = &symbol.cdf {
-        let update = if cdf.updates { "updates" } else { "keeps" };
-        let _ = write!(
-            detail,
-            " CDF cutoffs before the read, in Q15 units. {:?}. Adaptation count {}. Rate index {}. This read {update} the CDF.",
-            cdf.cutoffs_q15, cdf.adaptation_count, cdf.rate_index,
-        );
+        detail.push_str(if cdf.updates {
+            " The decoder applied the CDF update. Cutoffs use Q15 units."
+        } else {
+            " The decoder kept the CDF unchanged. Cutoffs use Q15 units."
+        });
     } else if symbol.coding == EntropyCoding::Cdf {
         detail.push_str(" CDF before the read is unavailable.");
     }
+    let _ = write!(detail, "\n{STATE_NOTE}");
     detail
+}
+
+fn transition(symbol: &EntropySymbol) -> Vec<EntropyStateRow> {
+    fn row<T: Copy + ToString>(label: &str, before: T, after: T) -> EntropyStateRow {
+        EntropyStateRow {
+            label: label.into(),
+            before: before.to_string().into(),
+            after: after.to_string().into(),
+        }
+    }
+
+    let (a, b) = (symbol.before, symbol.after);
+    let mut rows = vec![
+        row("Range", a.range, b.range),
+        row("Window value", a.value, b.value),
+        row("Bits left", a.max_bits, b.max_bits),
+        row("Tile cursor (bits)", a.consumed_bits, b.consumed_bits),
+    ];
+    if let Some((a, b)) = symbol.cdf.as_ref().zip(symbol.cdf_after.as_ref()) {
+        for (index, (left, right)) in a.cutoffs_q15.iter().zip(&b.cutoffs_q15).enumerate() {
+            rows.push(row(&format!("CDF Q15 [{index}]"), left, right));
+        }
+        rows.push(row(
+            "Adaptation count",
+            a.adaptation_count,
+            b.adaptation_count,
+        ));
+        rows.push(row("Rate index", a.rate_index, b.rate_index));
+    }
+    rows
 }
 
 fn copy_header(report: &BlockEvidence, evidence: &EntropyEvidence, digest: Option<&str>) -> String {
     let mut text = format!(
-        "Entropy capture TSV 2\nSchema\t{}\nAV2 specification\t{}\nCodec revision\t{}\nScope\t{}\nStart ordinal\t{}\nCoverage\t{}\n",
+        "Entropy capture TSV 3\nSchema\t{}\nAV2 specification\t{}\nCodec revision\t{}\nScope\t{}\nStart ordinal\t{}\nCoverage\t{}\n",
         evidence.schema,
         evidence.spec,
         evidence.codec_revision,
@@ -411,7 +474,18 @@ fn copy_header(report: &BlockEvidence, evidence: &EntropyEvidence, digest: Optio
         "Tile payload bytes\t{}\nObserved end ordinal\t{}",
         evidence.tile_payload_bytes, evidence.end_ordinal
     );
-    text.push_str("Ordinal\tSyntax\tContext\tTransform\tCoding\tDecoded value\tEstimated bits\tBypass bits\tRange\tInterval\tCDF Q15 cutoffs\tAdaptation count\tRate index\tUpdates\n");
+    let _ = writeln!(
+        text,
+        "State\t{STATE_NOTE}\nLiteral span\tUnavailable\nOverhead\t{OVERHEAD}"
+    );
+    text.push_str(concat!(
+        "Ordinal\tSyntax\tContext\tTransform\tCoding\tDecoded value\tEstimated bits\tBypass bits",
+        "\tInterval before normalization\tNormalization bits",
+        "\tRange before\tRange after\tWindow value before\tWindow value after",
+        "\tBits left before\tBits left after\tTile cursor bits before\tTile cursor bits after",
+        "\tCDF Q15 cutoffs before\tCDF Q15 cutoffs after\tAdaptation count before\tAdaptation count after",
+        "\tRate index before\tRate index after\tUpdates\n"
+    ));
     text
 }
 
@@ -432,33 +506,43 @@ fn symbol_tsv(symbol: &EntropySymbol) -> String {
             format!("{:?} {}", id.plane, rect(id.coded))
         })
     };
-    let cdf = symbol.cdf.as_ref().map_or_else(
-        || "\t\t\t".to_owned(),
-        |cdf| {
-            format!(
-                "{:?}\t{}\t{}\t{}",
-                cdf.cutoffs_q15, cdf.adaptation_count, cdf.rate_index, cdf.updates
-            )
-        },
+    let (a, b) = (symbol.before, symbol.after);
+    let widths = symbol.bypass_bits.map_or_else(
+        || format!("N/A\t{}\t{}", symbol.interval, symbol.normalization_bits),
+        |bits| format!("{bits}\tN/A\tN/A"),
     );
-    let (bypass, range, interval) = symbol.bypass_bits.map_or_else(
-        || {
-            (
-                String::new(),
-                symbol.range.to_string(),
-                symbol.interval.to_string(),
-            )
-        },
-        |bits| (bits.to_string(), String::new(), String::new()),
-    );
-    format!(
-        "{}\t{}\t{context}\t{transform}\t{}\t{}\t{}\t{bypass}\t{range}\t{interval}\t{cdf}",
+    let mut text = format!(
+        "{}\t{}\t{context}\t{transform}\t{}\t{}\t{}\t{widths}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         symbol.ordinal,
         symbol.syntax.as_deref().unwrap_or_default(),
         coding(symbol.coding),
         symbol.value,
         cost_text(symbol.estimated_microbits),
-    )
+        a.range,
+        b.range,
+        a.value,
+        b.value,
+        a.max_bits,
+        b.max_bits,
+        a.consumed_bits,
+        b.consumed_bits,
+    );
+    if let Some((a, b)) = symbol.cdf.as_ref().zip(symbol.cdf_after.as_ref()) {
+        let _ = write!(
+            text,
+            "\t{:?}\t{:?}\t{}\t{}\t{}\t{}\t{}",
+            a.cutoffs_q15,
+            b.cutoffs_q15,
+            a.adaptation_count,
+            b.adaptation_count,
+            a.rate_index,
+            b.rate_index,
+            a.updates
+        );
+    } else {
+        text.push_str("\tN/A\tN/A\tN/A\tN/A\tN/A\tN/A\tN/A");
+    }
+    text
 }
 
 fn set_clipboard(
@@ -486,6 +570,7 @@ fn set_clipboard(
     for symbol in &evidence.symbols {
         let _ = writeln!(text, "{}", symbol_tsv(symbol));
     }
+    let _ = writeln!(text, "\nCapture accounting\n{}", view.get_accounting());
     let _ = writeln!(text, "\nCaptured tool statistics\n{statistics}");
     view.set_copied_capture(text.into());
 }
