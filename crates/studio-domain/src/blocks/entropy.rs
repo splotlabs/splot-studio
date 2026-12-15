@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{BlockId, BlockTransformId};
 
+mod trace;
+pub use trace::{EntropyComparison, EntropyTrace, TraceDifference};
+
 /// Supported Splot operation boundaries and syntax keys.
 pub const ENTROPY_SCHEMA: u16 = 2;
 

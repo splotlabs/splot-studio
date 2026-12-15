@@ -13,6 +13,10 @@ use studio_domain::protocol::{Command, Event};
 
 use super::{Analysis, Asked, Effect, block_overlay::Key, fail_or_notice};
 
+mod file;
+use file::Pending;
+pub use file::{EntropyFile, EntropyReply};
+
 pub(crate) const TAB: i32 = 7;
 pub(crate) const PAGE_ROWS: usize = 5;
 
@@ -45,6 +49,14 @@ pub enum EntropyInput {
     ReadTransform,
     /// Stop the active replay and retain any partial results.
     Stop,
+    /// Save this page as a path-free entropy trace.
+    SaveTrace,
+    /// Compare a trace file with this page.
+    CompareTrace,
+    /// Stop checking the selected trace and its source.
+    CancelTrace,
+    /// Return to the first differing operation.
+    ShowDifference,
     /// Search the captured symbols.
     Search(String),
     /// Filter by coding operation.
@@ -75,6 +87,10 @@ pub(crate) struct Entropy {
     pub(crate) search: String,
     pub(crate) kind: i32,
     pub(crate) selected: usize,
+    file: Option<Pending>,
+    pub(crate) file_notice: String,
+    pub(crate) comparison: String,
+    pub(crate) difference: Option<usize>,
 }
 
 impl Entropy {
@@ -208,6 +224,18 @@ impl Analysis {
             }
 
             EntropyInput::Stop => return self.stop_entropy(out),
+            EntropyInput::SaveTrace | EntropyInput::CompareTrace => {
+                self.begin_trace(input == EntropyInput::SaveTrace);
+                return;
+            }
+            EntropyInput::CancelTrace => {
+                self.entropy.cancel_trace();
+                return;
+            }
+            EntropyInput::ShowDifference => {
+                self.entropy.show_difference();
+                return;
+            }
             EntropyInput::Search(mut query) => {
                 if query.len() > 96 {
                     query.truncate(query.floor_char_boundary(96));
@@ -238,7 +266,7 @@ impl Analysis {
                 return;
             }
         };
-        if self.entropy.busy() {
+        if self.entropy.busy() || self.entropy.file.is_some() {
             return;
         }
         let query = BlockQuery {

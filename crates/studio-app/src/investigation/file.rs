@@ -354,7 +354,7 @@ fn regular_file_required() -> FileError {
     FileError::File(io::Error::other("Select a regular file."))
 }
 
-pub(super) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
+pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
     let file = open_regular(path)?;
     if file.metadata()?.len() > max {
         return Err(FileError::Size);
@@ -1123,7 +1123,7 @@ const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
 
 /// Whether `path` is an absolute path on a local disk with no `..` part.
 /// A network share path would make an open reach another machine.
-pub(super) fn plain_local(path: &Path) -> bool {
+pub(crate) fn plain_local(path: &Path) -> bool {
     path.is_absolute()
         && path.components().all(|part| match part {
             Component::Normal(_) | Component::RootDir => true,

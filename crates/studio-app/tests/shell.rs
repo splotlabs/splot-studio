@@ -452,15 +452,19 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
     reduce_motion_mode_persists_and_controls_motion_freeze(&platform);
-    notice_window_accepts_escape_return_and_space();
+    notice_window_accepts_escape_return_and_space(studio_app::ALREADY_OPEN);
+    notice_window_accepts_escape_return_and_space((
+        "Entropy trace",
+        "Studio saved the entropy trace.",
+    ));
     closing_studio_requests_event_loop_exit(&exit_requests);
 }
 
-fn notice_window_accepts_escape_return_and_space() {
+fn notice_window_accepts_escape_return_and_space((heading, message): (&str, &str)) {
     let notice = studio_app::NoticeWindow::new()
         .unwrap_or_else(|e| unreachable!("NoticeWindow with embedded icon did not build: {e}"));
-    notice.set_heading(studio_app::ALREADY_OPEN.0.into());
-    notice.set_message(studio_app::ALREADY_OPEN.1.into());
+    notice.set_heading(heading.into());
+    notice.set_message(message.into());
     let quits = Rc::new(Cell::new(0_usize));
     notice.on_quit_requested({
         let quits = quits.clone();
