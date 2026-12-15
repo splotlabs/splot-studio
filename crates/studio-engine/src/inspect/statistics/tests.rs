@@ -219,7 +219,7 @@ fn cancelled_replacement_preserves_the_previous_hit_index() -> Result<(), Refusa
             job,
             operation,
             answer,
-            index.map(|v| (&mut *doc, v)),
+            index.map(|v| (&mut *doc, crate::inspect::EvidenceIndex::Hits(v))),
         );
         let output = shared.out();
         let mut bytes = output.writer.as_slice();

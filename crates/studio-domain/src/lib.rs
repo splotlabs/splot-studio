@@ -15,6 +15,7 @@
 
 pub mod analysis;
 pub mod blocks;
+pub mod buffer;
 pub mod compare;
 pub mod export;
 pub mod file_key;

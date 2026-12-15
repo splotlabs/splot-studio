@@ -328,6 +328,7 @@ impl Activity {
             | Event::ExportPublishReady { .. }
             | Event::ExportPublished { .. }
             | Event::ExportFinished { .. }
+            | Event::AnalysisBufferReady { .. }
             | Event::AnalysisLayersReady { .. }
             | Event::AnalysisLayerPage { .. }
             | Event::CompareDescribed { .. }

@@ -8,6 +8,8 @@
 mod batch;
 #[path = "inspect/blocks.rs"]
 mod blocks;
+#[path = "inspect/buffer.rs"]
+mod buffer;
 #[path = "inspect/cli.rs"]
 mod cli;
 mod common;
