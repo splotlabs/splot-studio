@@ -234,6 +234,33 @@ fn strict_underflow_stops_and_low_delay_overflow_preserves_the_peak() -> TestRes
 }
 
 #[test]
+fn zero_is_a_valid_first_pass_and_cannot_replace_a_later_result() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let key = open(&mut inspect, &dir.path().join("first.obu"), EIGHT)?;
+    inspect.next_id = 0;
+    let original = read(&mut inspect, &key, None)?;
+    assert_eq!(original.pass, 0);
+    inspect.next_id = 0;
+    assert_eq!(
+        failure(&inspect.ask(query(&key))?),
+        Some(AnalysisFailure::InvalidRequest)
+    );
+    inspect.next_id = 3;
+    let latest = read(&mut inspect, &key, None)?;
+    assert_eq!(latest.result, original.result);
+    for id in [0, 3] {
+        inspect.next_id = id;
+        assert_eq!(
+            failure(&inspect.ask(query(&key))?),
+            Some(AnalysisFailure::InvalidRequest)
+        );
+    }
+    assert_eq!(read(&mut inspect, &key, Some((3, 0)))?, latest);
+    Ok(())
+}
+
+#[test]
 fn a_new_epoch_starts_its_own_page_and_policy_changes_expire_it() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;

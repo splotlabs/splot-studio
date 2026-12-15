@@ -25,7 +25,7 @@ use crate::output::FileId;
 
 #[derive(Debug, Default)]
 pub(super) struct Evidence {
-    buffer_request: u64,
+    buffer_request: Option<u64>,
     buffer: Option<Box<buffer::Index>>,
     layer_request: u64,
     layer_rows: Option<Vec<LayerRow>>,
@@ -42,10 +42,14 @@ pub(in crate::inspect) struct EvidencePage<T> {
 
 impl Document {
     pub(in crate::inspect) fn begin_buffer(&mut self, pass: u64) -> Result<(), Refusal> {
-        if pass <= self.evidence.buffer_request {
+        if self
+            .evidence
+            .buffer_request
+            .is_some_and(|last| pass <= last)
+        {
             return Err(invalid("Use a new buffer analysis request ID."));
         }
-        self.evidence.buffer_request = pass;
+        self.evidence.buffer_request = Some(pass);
         self.evidence.buffer = None;
         Ok(())
     }
