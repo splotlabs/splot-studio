@@ -320,15 +320,27 @@ struct ReplayProgress {
 }
 
 impl ReplayProgress {
-    fn observe(&mut self, picture: Picture) {
-        if self.capture_presentation {
-            let provenance = picture.provenance();
-            if provenance.display == provenance.coded
-                && absolute(provenance.coded) == Some(self.target)
-            {
-                self.presentation = Some(picture);
+    // Capture can finish before the decoder publishes a failure. Settle accepted
+    // input even when we already have the report and need no more pictures.
+    fn receive(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+        mut next: impl FnMut() -> Result<Option<Picture>, DecodeError>,
+    ) -> Result<(), Refusal> {
+        while !cancelled() {
+            let Some(picture) = next().map_err(|error| decode_failed(&error))? else {
+                break;
+            };
+            if self.capture_presentation {
+                let provenance = picture.provenance();
+                if provenance.display == provenance.coded
+                    && absolute(provenance.coded) == Some(self.target)
+                {
+                    self.presentation = Some(picture);
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -385,15 +397,7 @@ fn feed(
             return Err(unsupported("The decoder did not accept the replay unit."));
         }
         progress.replayed_through = end;
-        while (!capture.is_finished() || progress.capture_presentation) && !cancelled() {
-            let Some(picture) = decoder
-                .wait_picture()
-                .map_err(|error| decode_failed(&error))?
-            else {
-                break;
-            };
-            progress.observe(picture);
-        }
+        progress.receive(&cancelled, || decoder.wait_picture())?;
         collect()?;
         if progress.target < end {
             break;
@@ -401,15 +405,7 @@ fn feed(
     }
     if !capture.is_finished() && !cancelled() {
         decoder.drain();
-        while (!capture.is_finished() || progress.capture_presentation) && !cancelled() {
-            let Some(picture) = decoder
-                .get_picture()
-                .map_err(|error| decode_failed(&error))?
-            else {
-                break;
-            };
-            progress.observe(picture);
-        }
+        progress.receive(&cancelled, || decoder.get_picture())?;
     }
     collect()
 }
@@ -646,6 +642,51 @@ mod tests {
     use studio_domain::layers::LayerDecodeSelection;
 
     use super::*;
+
+    #[test]
+    fn a_finished_capture_still_has_a_pending_decoder_error() -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        // Keep only the delimiter, sequence header and dependent inter frame.
+        let ivf = include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+        let unit = [&ivf[44..69], &ivf[100..]].concat();
+        let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip);
+        let request = BlockEvidenceRequest::new(|_| true, None, 1, 2048);
+        let (mut decoder, capture) = Decoder::new_with_block_evidence(settings, request)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            decoder
+                .send_data(&unit, DataProps::default())
+                .map_err(|error| error.to_string())?,
+            SendStatus::Accepted
+        );
+        decoder.drain();
+        let start = Instant::now();
+        while !capture.is_finished() {
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err("The capture did not finish.".into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut progress = ReplayProgress {
+            target: 26,
+            limit: unit.len() as u64,
+            partial: false,
+            replayed_through: unit.len() as u64,
+            presentation: None,
+            capture_presentation: false,
+            chroma_sequence: None,
+            subsampling: None,
+        };
+        let Err(failure) = progress.receive(&|| false, || decoder.wait_picture()) else {
+            return Err("The missing access frame must stop replay.".into());
+        };
+        assert_eq!(failure.code, AnalysisFailure::Unsupported);
+        let report = capture.take().ok_or("Missing failure report.")?;
+        assert_eq!(report.status, BlockEvidenceStatus::DecodeFailed);
+        assert!(report.frame.is_none());
+        Ok(())
+    }
 
     struct Interrupt<'a> {
         source: &'a [u8],
