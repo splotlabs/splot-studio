@@ -723,7 +723,6 @@ impl Analysis {
                 }
             }
             Input::PlaybackByte { document, offset } => {
-                self.cancel_timeline_location(self.shown);
                 if let Some(doc) = self.documents.get_mut(self.shown)
                     && doc.id == document
                     && doc.len().is_some_and(|len| offset < len)
@@ -733,6 +732,7 @@ impl Analysis {
                     doc.bytes.shown = true;
                     self.workbench.inspect_bytes_open = true;
                     self.workbench.focus_viewer = false;
+                    self.cancel_pending_selection(self.shown);
                     self.select_byte_at(self.shown, offset, &mut out);
                 }
             }

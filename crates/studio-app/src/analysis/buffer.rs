@@ -80,6 +80,28 @@ impl View {
 }
 
 impl Document {
+    pub(crate) fn buffer_unavailable(&self) -> Option<studio_domain::buffer::Unavailable> {
+        use studio_domain::buffer::Unavailable;
+        use studio_domain::layers::LayerDecodeSelection;
+        if self.timeline.buffer.external {
+            return Some(Unavailable::External);
+        }
+        if self.layer_decode_selection() != LayerDecodeSelection::Default {
+            return Some(Unavailable::Layer);
+        }
+        let Some(summary) = self.summary() else {
+            return Some(Unavailable::Partial);
+        };
+        match &summary.outcome {
+            ScanOutcome::Complete if self.digest().is_some() && !self.changed_on_disk() => None,
+            ScanOutcome::Damaged { .. } => Some(Unavailable::Malformed),
+            ScanOutcome::Stopped { problem } if problem.kind == super::ProblemKind::Malformed => {
+                Some(Unavailable::Malformed)
+            }
+            _ => Some(Unavailable::Partial),
+        }
+    }
+
     fn buffer_key(&self, codec_revision: String) -> Option<BufferKey> {
         let view = &self.timeline.buffer;
         Some(BufferKey {
@@ -126,11 +148,7 @@ impl Analysis {
             }
             _ if view.pending.is_some() => {}
             BufferInput::Read => {
-                let Some(summary) = doc.summary() else { return };
-                if summary.digest.is_none() || doc.changed_on_disk() {
-                    doc.timeline
-                        .buffer
-                        .fail("The source identity is unavailable. Reopen the file.".into());
+                if doc.buffer_unavailable().is_some() {
                     return;
                 }
                 let document = doc.id;
@@ -317,7 +335,12 @@ impl Analysis {
             return;
         };
         let evidence = &mut doc.evidence;
-        if evidence.tab != 1 || evidence.syntax_loading || evidence.selected.is_some() {
+        if doc.bytes.cursor != header
+            || doc.locating.is_some()
+            || evidence.tab != 1
+            || evidence.syntax_loading
+            || evidence.selected.is_some()
+        {
             return;
         }
         let Some((element, _)) = evidence.syntax.as_ref() else {

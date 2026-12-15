@@ -288,6 +288,7 @@ impl Analysis {
 
     pub(super) fn invalidate_timeline_policy(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.clear_frame_evidence(at, out);
+        self.stop_buffer(at, out);
         self.discard_statistics(at, out);
         let shown = self.documents[at].timeline.shown();
         self.timeline_input(at, &Input::TimelineCancel, out);
@@ -314,7 +315,11 @@ impl Analysis {
                 let selection = doc.layer_decode_selection();
                 self.clear_frame_evidence(at, out);
                 self.discard_statistics(at, out);
-                self.documents[at].timeline = Timeline::default();
+                let timeline = &mut self.documents[at].timeline;
+                *timeline = Timeline {
+                    buffer: std::mem::take(&mut timeline.buffer),
+                    ..Timeline::default()
+                };
                 let id = self.send(
                     document,
                     Asked::Timeline(Request::Build(selection)),
@@ -409,16 +414,20 @@ impl Analysis {
         }
         if doc.locating.is_some()
             && let Some(jump) = &mut timeline.statistics.jump
-            && matches!(
-                jump.destination,
-                Some(
-                    super::statistics::History::Inspect(_) | super::statistics::History::Syntax(_)
-                )
-            )
         {
-            // A successful explicit jump will move the picture itself.
-            jump.deferred_output = Some(index);
-            return;
+            match jump.destination {
+                Some(super::statistics::History::Inspect(_)) => {
+                    // A successful explicit jump will move the picture itself.
+                    jump.deferred_output = Some(index);
+                    return;
+                }
+                Some(super::statistics::History::Syntax(_)) => {
+                    // A later preview step supersedes the pending byte link.
+                    timeline.statistics.retire_destination();
+                    doc.locating = None;
+                }
+                _ => {}
+            }
         }
         let target = TimelineTarget::Output { index };
         if !timeline.collecting || timeline.has_indexed_target(target) {

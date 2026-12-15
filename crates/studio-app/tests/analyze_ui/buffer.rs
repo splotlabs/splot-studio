@@ -44,28 +44,13 @@ pub(super) fn inspect(
     let window = viewer.window;
     let ui = window.global::<BufferUi>();
     let analysis = window.global::<Analysis>();
+    let size = window.window().size();
     window.window().set_size(PhysicalSize::new(1320, 840));
     open(viewer, scratch, "8bit");
     assert_eq!(ui.get_total(), 12, "{}", ui.get_status());
     assert_eq!(ui.get_peak(), 5);
     assert!(ui.get_status().contains("Peak 1688 bits at 5"));
-    let bars = ui.get_bars();
-    assert_eq!(
-        bars.row_data(1).map(|r| r.detail),
-        bars.row_data(2).map(|r| r.detail)
-    );
-    assert!(
-        bars.row_data(5)
-            .is_some_and(|r| (r.maximum - 1.0).abs() < f32::EPSILON && r.marker == "◆")
-    );
-    assert!(
-        bars.row_data(6)
-            .is_some_and(|r| r.detail == "1/2 s · 1688 → 440 bits")
-    );
-    assert!(
-        bars.row_data(7)
-            .is_some_and(|r| r.detail == "338/675 s · 440 → 440 bits")
-    );
+    check_rows(platform, viewer);
     render_once(platform, window);
     activate_button(platform, window, "Peak");
     viewer.settle();
@@ -79,6 +64,7 @@ pub(super) fn inspect(
     );
     assert_eq!(ui.get_content(), "37");
     assert_eq!(ui.get_sequence(), "3");
+    render_once(platform, window);
     activate_button(platform, window, "Timing 50");
     viewer.settle();
     assert_eq!(analysis.get_task(), 1);
@@ -119,6 +105,7 @@ pub(super) fn inspect(
     viewer.session.analysis_input(AnalysisInput::Back);
     viewer.settle();
     assert!(ui.get_shown() && ui.get_selected() == 6);
+    replace_link(viewer);
     ui.invoke_change_policy(1);
     viewer.settle();
     assert!(ui.get_status().contains("External timing") && ui.get_bars().row_count() == 0);
@@ -137,6 +124,10 @@ pub(super) fn inspect(
     paging(platform, viewer, scratch);
     stale(viewer);
     layer_and_partial(viewer, scratch);
+    viewer
+        .session
+        .analysis_input(AnalysisInput::SetInspectBytesOpen(false));
+    window.window().set_size(size);
 }
 
 fn extremes(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
@@ -352,7 +343,11 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
                 message: "Index stopped".into(),
             },
         };
-        summary.digest = None;
+        let prefix = summary
+            .digest
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("Missing digest"));
+        prefix.bytes = 208;
     }
     viewer.session.deliver(route, partial, Instant::now());
     viewer.settle();
@@ -360,7 +355,114 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     ui.invoke_toggle();
     viewer.settle();
+    ui.invoke_read();
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting());
     assert!(
         !ui.get_can_read() && ui.get_status().contains("part of the stream") && ui.get_total() == 0
     );
+}
+
+fn check_rows(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
+    let window = viewer.window;
+    let ui = window.global::<BufferUi>();
+    assert!(
+        ui.get_rows()
+            .row_data(1)
+            .is_some_and(|r| r.kind == "Last bit" && r.group == "0")
+    );
+    assert!(
+        ui.get_rows()
+            .row_data(2)
+            .is_some_and(|r| r.kind == "First bit" && r.group == "1")
+    );
+    assert!(
+        ui.get_rows()
+            .row_data(6)
+            .is_some_and(|r| r.time == "1/2" && r.before == "1688" && r.after == "440")
+    );
+    let bars = ui.get_bars();
+    assert_eq!(
+        bars.row_data(1).map(|r| r.detail),
+        bars.row_data(2).map(|r| r.detail)
+    );
+    assert!(
+        bars.row_data(5)
+            .is_some_and(|r| (r.maximum - 1.0).abs() < f32::EPSILON && r.marker == "◆")
+    );
+    assert!(
+        bars.row_data(6)
+            .is_some_and(|r| r.detail == "1/2 s · 1688 → 440 bits")
+    );
+    assert!(
+        bars.row_data(7)
+            .is_some_and(|r| r.detail == "338/675 s · 440 → 440 bits")
+    );
+    render_once(platform, window);
+    activate_button(platform, window, "1");
+    viewer.settle();
+    assert_eq!(ui.get_selected(), 1);
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    viewer.settle();
+    assert_eq!(ui.get_selected(), 2);
+}
+
+fn replace_link(viewer: &mut Viewer<'_>) {
+    let ui = viewer.window.global::<BufferUi>();
+    let document = viewer
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!())
+        .id();
+    ui.invoke_toggle();
+    viewer.flush();
+    viewer.session.analysis_input(AnalysisInput::TimelineBuild);
+    viewer.settle();
+    ui.invoke_toggle();
+    viewer.settle();
+    assert!(ui.get_shown() && ui.get_selected() == 6 && ui.get_total() == 12);
+    for (input, expected) in [
+        (
+            AnalysisInput::PlaybackByte {
+                document,
+                offset: 162,
+            },
+            162,
+        ),
+        (AnalysisInput::SyncTimelineOutput(2), 194),
+    ] {
+        ui.invoke_follow_timing();
+        let (route, late) = viewer.hold(|e| matches!(e, Event::AnalysisLocated { .. }));
+        viewer.session.analysis_input(input);
+        viewer.session.deliver(route, late, Instant::now());
+        viewer.settle();
+        let doc = viewer
+            .session
+            .analysis()
+            .shown()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(doc.bytes().cursor, expected, "{:?}", doc.notice());
+        viewer.session.analysis_input(AnalysisInput::Back);
+        viewer.settle();
+        assert!(ui.get_shown() && ui.get_selected() == 6);
+    }
+    ui.invoke_follow_timing();
+    let (route, late) = viewer.hold(|e| {
+        let Event::AnalysisSyntaxPage { events, .. } = e else { return false; };
+        events.iter().any(|event| matches!(event,studio_domain::syntax::SyntaxEvent::Signaled{name,..} if name=="br_time"))
+    });
+    viewer
+        .session
+        .analysis_input(AnalysisInput::Cursor(studio_app::analysis::Step::Home));
+    viewer.session.deliver(route, late, Instant::now());
+    viewer.settle();
+    assert_eq!(
+        viewer.session.analysis().shown().map(|d| d.bytes().cursor),
+        Some(0)
+    );
+    viewer.session.analysis_input(AnalysisInput::Back);
+    viewer.settle();
+    assert!(ui.get_shown() && ui.get_selected() == 6);
 }

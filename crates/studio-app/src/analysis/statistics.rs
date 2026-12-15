@@ -188,7 +188,6 @@ impl Analysis {
     }
 
     pub(super) fn discard_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
-        self.stop_buffer(at, out);
         self.stop_statistics(at, out);
         if let Some(request) = self.documents[at].timeline.statistics.pending {
             self.stop_request(request);

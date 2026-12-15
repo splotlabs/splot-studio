@@ -7,11 +7,10 @@ use slint::{ComponentHandle, SharedString};
 use studio_domain::buffer::{
     BUFFER_SPEC, BufferPage, EventKind, Observation, TimingSource, Unavailable,
 };
-use studio_domain::layers::LayerDecodeSelection;
 
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, BufferInput, BufferLink, Input};
-use crate::ui::{AppWindow, BufferUi, TimelineBar};
+use crate::ui::{AppWindow, BufferRow, BufferUi, TimelineBar};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let ui = window.global::<BufferUi>();
@@ -84,15 +83,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         "{BUFFER_SPEC} · {}. This model tracks coded bits in one whole extended layer. It assumes immediate output and a constant picture interval. It includes Annex B length prefixes and excludes IVF headers. It does not measure network traffic or reference storage.",
         selection_name(selection)
     ).into());
-    let unavailable = if view.external {
-        Some(Unavailable::External)
-    } else if selection != LayerDecodeSelection::Default {
-        Some(Unavailable::Layer)
-    } else if doc.summary().is_some_and(|s| s.digest.is_none()) {
-        Some(Unavailable::Partial)
-    } else {
-        None
-    };
+    let unavailable = doc.buffer_unavailable();
     ui.set_can_read(unavailable.is_none());
     if let Some(report) = view.report.as_deref().filter(|_| view.pending.is_none()) {
         match &report.result {
@@ -119,6 +110,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
 fn clear(ui: &BufferUi<'_>) {
     ui.set_total(0);
     ui.set_bars(slint::ModelRc::default());
+    ui.set_rows(slint::ModelRc::default());
     ui.set_detail(SharedString::new());
     ui.set_group(SharedString::new());
     ui.set_clock(SharedString::new());
@@ -150,7 +142,7 @@ fn label(row: &Observation) -> String {
         EventKind::Output => "Output",
     };
     let flag = if row.overflow { " · Overflow" } else { "" };
-    format!("{name}{flag} · Group {}", row.group)
+    format!("{name}{flag}")
 }
 
 // Only graph coordinates use floating point. The exact table also covers
@@ -160,7 +152,12 @@ fn height(value: u128, peak: u128) -> f32 {
     (value as f64 / peak.max(1) as f64) as f32
 }
 
-fn bar(page: &BufferPage, event: &Observation, position: u32, selected: u32) -> TimelineBar {
+fn bar(
+    page: &BufferPage,
+    event: &Observation,
+    position: u32,
+    selected: u32,
+) -> (TimelineBar, BufferRow) {
     let clock = page.clock;
     let before = exact(event.before, clock.units_per_bit);
     let after = exact(event.after, clock.units_per_bit);
@@ -173,18 +170,29 @@ fn bar(page: &BufferPage, event: &Observation, position: u32, selected: u32) -> 
         ""
     };
     let minimum = height(event.after, page.peak.fullness);
-    TimelineBar {
-        first: position.to_string().into(),
-        count: "1".into(),
-        label: label(event).into(),
-        detail: format!("{time} s · {before} → {after} bits").into(),
-        minimum,
-        maximum: height(event.before, page.peak.fullness),
-        mean: minimum,
-        known: true,
-        selected: position == selected,
-        marker: marker.into(),
-    }
+    let kind = label(event);
+    let row = BufferRow {
+        kind: kind.as_str().into(),
+        group: event.group.to_string().into(),
+        time: time.as_str().into(),
+        before: before.as_str().into(),
+        after: after.as_str().into(),
+    };
+    (
+        TimelineBar {
+            first: position.to_string().into(),
+            count: "1".into(),
+            label: format!("{kind} · Group {}", event.group).into(),
+            detail: format!("{time} s · {before} → {after} bits").into(),
+            minimum,
+            maximum: height(event.before, page.peak.fullness),
+            mean: minimum,
+            known: true,
+            selected: position == selected,
+            marker: marker.into(),
+        },
+        row,
+    )
 }
 
 fn render_page(ui: &BufferUi<'_>, page: &BufferPage, first: u32, total: u32, selected: u32) {
@@ -193,10 +201,10 @@ fn render_page(ui: &BufferUi<'_>, page: &BufferPage, first: u32, total: u32, sel
     let Some(&event) = page.events.get((selected - first) as usize) else {
         return;
     };
-    let rows: Vec<_> = (first..)
+    let (rows, table): (Vec<_>, Vec<_>) = (first..)
         .zip(&page.events)
         .map(|(i, event)| bar(page, event, i, selected))
-        .collect();
+        .unzip();
     let row = &rows[(selected - first) as usize];
     let last = page.start + page.count - 1;
     let stop = if page.stopped {
@@ -225,7 +233,12 @@ fn render_page(ui: &BufferUi<'_>, page: &BufferPage, first: u32, total: u32, sel
     } else {
         -1
     });
-    ui.set_bars(super::model(rows));
+    if let Some(bars) = super::refill(&ui.get_bars(), rows) {
+        ui.set_bars(bars);
+    }
+    if let Some(table) = super::refill(&ui.get_rows(), table) {
+        ui.set_rows(table);
+    }
     let g = event.source;
     ui.set_timing(g.timing.to_string().into());
     ui.set_frame(g.frame.to_string().into());
