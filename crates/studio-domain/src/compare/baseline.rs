@@ -111,7 +111,7 @@ impl ComparisonIdentity {
     }
 }
 
-fn lowercase_hex(value: &str, len: usize) -> bool {
+pub(super) fn lowercase_hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()

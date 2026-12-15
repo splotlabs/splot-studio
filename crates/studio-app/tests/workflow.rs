@@ -1375,6 +1375,16 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
     let before = rig.journal().unwrap_or_else(|| unreachable!());
     queue_matrix(rig, "35, 45", "10", 2);
     let done = settled(rig, "the measured trials");
+    assert_eq!(
+        done.frame_rate,
+        Some(studio_domain::job::Rational { num: 25, den: 1 })
+    );
+    let points = done.rd_points(10).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(points.len(), 2);
+    for point in points {
+        point.quality().unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(point.bits_per_second().is_ok());
+    }
     assert_eq!(fs::read(&taken).unwrap_or_default(), b"keep");
     let names: Vec<String> = done
         .trials

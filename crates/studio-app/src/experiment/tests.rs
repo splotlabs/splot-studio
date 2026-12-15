@@ -114,6 +114,7 @@ fn item(id: ItemId, job: &JobSpec, ending: Option<Ending>) -> Item {
 fn experiment(trials: &[(u8, u8)]) -> Experiment {
     Experiment {
         source: source(),
+        frame_rate: None,
         format: PictureFormat {
             width: 64,
             height: 64,
@@ -194,6 +195,22 @@ pub(crate) fn ssim_sample(root: &Path) -> Experiment {
         trial.metrics = trial.metrics.take().map(crate::metrics::tests::with_ssim);
     }
     experiment
+}
+
+#[test]
+fn legacy_experiments_open_without_inventing_a_clock() -> Result<(), Box<dyn std::error::Error>> {
+    let original = experiment(&[(20, 10)]);
+    let data = serde_json::to_value(&original)?;
+    assert!(data.get("frame_rate").is_none());
+    let mut legacy: Experiment = serde_json::from_value(data)?;
+    legacy.validate()?;
+    assert_eq!(legacy, original);
+    assert_eq!(legacy.rd_points(10), Err(rd::Refusal::Timing));
+    for (num, den) in [(0, 1), (1, 0)] {
+        legacy.frame_rate = Some(Rational { num, den });
+        assert!(legacy.validate().is_err());
+    }
+    Ok(())
 }
 
 #[test]
