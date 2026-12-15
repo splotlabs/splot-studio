@@ -55,6 +55,13 @@ struct Comparison {
 }
 
 impl EntropyReply {
+    pub(crate) fn publication(&self) -> Option<&str> {
+        match &self.result {
+            Ok(Completed::Publication(message)) => Some(message),
+            _ => None,
+        }
+    }
+
     pub(crate) fn failed(id: u64, message: &str) -> Self {
         Self {
             id,
@@ -64,6 +71,10 @@ impl EntropyReply {
 }
 
 impl Analysis {
+    pub(crate) fn stop_trace_check(&mut self) {
+        self.entropy.file = None;
+    }
+
     pub(crate) fn trace_available(&self) -> bool {
         self.shown().is_some_and(|doc| {
             !doc.source_changed() && !doc.changed_on_disk() && doc.digest().is_some()

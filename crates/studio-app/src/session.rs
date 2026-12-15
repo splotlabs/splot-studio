@@ -2020,6 +2020,7 @@ impl Session {
         if self.shut_down {
             return;
         }
+        self.analysis.stop_trace_check();
         self.close_advanced();
         self.state.interrupt_for_shutdown();
         self.interrupt_exports();

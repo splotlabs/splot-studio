@@ -295,9 +295,20 @@ pub(super) fn ten_bit(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {
         .to_owned();
     let mut replacement = TEN.to_vec();
     replacement[0] ^= 1;
-    fs::write(source, replacement)?;
+    fs::write(&source, replacement)?;
     run(viewer, false, &path);
     assert!(ui.get_comparison().is_empty());
     assert!(!ui.get_file_notice().is_empty());
+    fs::write(&source, TEN)?;
+    let path = scratch.0.join("quit.json");
+    let checking = task(viewer, true);
+    // This session has no journal. It still stops pending source checks.
+    assert_eq!(
+        viewer.session.shutdown().as_ref().err().map(String::as_str),
+        Some("The journal is unavailable.")
+    );
+    let late = checking.run(&path, None);
+    assert!(!viewer.session.entropy_file_finished(late).analysis);
+    assert!(!path.exists());
     Ok(())
 }

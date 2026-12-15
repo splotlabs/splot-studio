@@ -267,11 +267,19 @@ impl Studio {
     pub fn run(self) -> Result<(), slint::PlatformError> {
         let result = self.window.run();
         let save = self.ctl.shutdown();
+        let traces = self.ctl.trace_notices();
         drop(self);
         if let Err(message) = save {
             eprintln!("{APP_NAME}: cannot save the final session. {message}");
             if result.is_ok() {
                 show_notice("Splot Studio could not save the session", &message)?;
+            }
+        }
+        for notice in traces {
+            if result.is_ok() {
+                show_notice("Entropy trace", &notice)?;
+            } else {
+                eprintln!("{APP_NAME}: {notice}");
             }
         }
         result

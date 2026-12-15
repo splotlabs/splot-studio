@@ -3,7 +3,10 @@
 
 //! Native trace dialogs. All file reads and comparisons run off the UI thread.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
 
 use slint::ComponentHandle;
 
@@ -11,7 +14,35 @@ use super::{Controller, current, with};
 use crate::analysis::EntropyReply;
 use crate::ui::AppWindow;
 
+/// Keep publication notices until delivery, even if Quit stops the event loop.
+#[derive(Default)]
+pub(super) struct TraceSaves(RefCell<BTreeMap<u64, Arc<OnceLock<String>>>>);
+
+impl TraceSaves {
+    fn start(&self, id: u64) -> Arc<OnceLock<String>> {
+        let notice = Arc::default();
+        self.0.borrow_mut().insert(id, Arc::clone(&notice));
+        notice
+    }
+
+    fn delivered(&self, id: u64) {
+        self.0.borrow_mut().remove(&id);
+    }
+
+    fn remaining(&self) -> Vec<String> {
+        self.0
+            .take()
+            .into_values()
+            .filter_map(|notice| notice.get().cloned())
+            .collect()
+    }
+}
+
 impl Controller {
+    pub(crate) fn trace_notices(&self) -> Vec<String> {
+        self.trace_saves.remaining()
+    }
+
     pub(super) fn entropy_dialog(self: &Rc<Self>, window: &AppWindow, id: u64, save: bool) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(&window.window().window_handle())
@@ -42,6 +73,7 @@ impl Controller {
                 };
                 let staging = ctl.session.borrow().staging();
                 let path = file.path().to_path_buf();
+                let notice = save.then(|| ctl.trace_saves.start(id));
                 let started = crate::file_task::thread()
                     .name("studio-entropy-trace".into())
                     .spawn(move || {
@@ -51,14 +83,26 @@ impl Controller {
                         .unwrap_or_else(|_| {
                             EntropyReply::failed(id, "The trace task stopped unexpectedly.")
                         });
+                        if let (Some(notice), Some(message)) = (notice, result.publication()) {
+                            let _ = notice.set(message.to_owned());
+                        }
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ctl) = current() {
+                                ctl.trace_saves.delivered(id);
                                 ctl.finish_entropy(result);
                             }
                         });
                     });
-                if started.is_err() {
-                    ctl.finish_entropy(EntropyReply::failed(id, "Cannot start the trace task."));
+                match started {
+                    Ok(writer) if save => ctl.report_writers.track(writer),
+                    Ok(_) => {}
+                    Err(_) => {
+                        ctl.trace_saves.delivered(id);
+                        ctl.finish_entropy(EntropyReply::failed(
+                            id,
+                            "Cannot start the trace task.",
+                        ));
+                    }
                 }
             });
         });
@@ -70,5 +114,28 @@ impl Controller {
     fn finish_entropy(self: &Rc<Self>, reply: EntropyReply) {
         let outcome = self.session.borrow_mut().entropy_file_finished(reply);
         self.handle(outcome);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::timeline::ReportWriters;
+
+    #[test]
+    fn quit_drains_writers_and_keeps_only_undelivered_publications() {
+        let writers = ReportWriters::new(None);
+        let saves = TraceSaves::default();
+        let delivered = saves.start(1);
+        assert!(delivered.set("Saved".into()).is_ok());
+        saves.delivered(1);
+        let _checking = saves.start(2);
+        let notice = saves.start(3);
+        writers.track(std::thread::spawn(move || {
+            assert!(notice.set("Destination exists".into()).is_ok());
+        }));
+        writers.finish();
+        assert_eq!(saves.remaining(), ["Destination exists"]);
+        assert_eq!(saves.remaining(), Vec::<String>::new());
     }
 }

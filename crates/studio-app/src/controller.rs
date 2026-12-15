@@ -65,6 +65,7 @@ pub struct Controller {
     advanced_settle: Timer,
     preset_files: presets::PresetFiles,
     report_writers: Rc<timeline::ReportWriters>,
+    trace_saves: entropy::TraceSaves,
     batch_files: batch::BatchFiles,
     /// The Save, Open and Report tasks of the investigation.
     investigation_task: RefCell<investigation::FileTasks>,
@@ -189,6 +190,7 @@ impl Controller {
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
             report_writers,
+            trace_saves: entropy::TraceSaves::default(),
             batch_files: batch::BatchFiles::default(),
             investigation_task: RefCell::default(),
             export_draft: RefCell::default(),

@@ -27,6 +27,12 @@ impl ReportWriters {
         }
     }
 
+    pub(super) fn track(&self, task: JoinHandle<()>) {
+        let mut tasks = self.tasks.borrow_mut();
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
     pub(super) fn finish(&self) {
         for task in self.tasks.take() {
             let _ = task.join();
@@ -158,11 +164,7 @@ fn save_report(
                 });
             });
         match result {
-            Ok(task) => {
-                let mut tasks = writers.tasks.borrow_mut();
-                tasks.retain(|task| !task.is_finished());
-                tasks.push(task);
-            }
+            Ok(task) => writers.track(task),
             Err(error) => {
                 if let Some(window) = weak.upgrade() {
                     finish(&window, save_status(Err(error)));

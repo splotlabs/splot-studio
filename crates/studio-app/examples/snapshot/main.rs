@@ -1043,7 +1043,7 @@ fn apply_viewport<T: ComponentHandle>(component: &T, compact: bool, narrow: bool
 }
 
 fn viewport_dimensions(name: &str, compact: bool, narrow: bool) -> (u32, u32) {
-    if name == "already-open" {
+    if matches!(name, "already-open" | "entropy-saved") {
         return (420, 220);
     }
     if compact || name == "analyze-compact" {
@@ -1114,6 +1114,26 @@ fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
     }
 }
 
+fn notice_window(
+    name: &str,
+    resized: bool,
+    scheme: slint::language::ColorScheme,
+) -> Result<Option<NoticeWindow>, Box<dyn std::error::Error>> {
+    let (heading, message) = match name {
+        "already-open" => studio_app::ALREADY_OPEN,
+        "entropy-saved" => ("Entropy trace", "Studio saved the entropy trace."),
+        _ => return Ok(None),
+    };
+    if resized {
+        return Err(format!("{name} uses the fixed notice window size.").into());
+    }
+    let window = NoticeWindow::new()?;
+    window.set_heading(heading.into());
+    window.set_message(message.into());
+    window.global::<Palette>().set_color_scheme(scheme);
+    Ok(Some(window))
+}
+
 #[allow(clippy::too_many_lines)]
 fn render_headless_case(
     runtime: &HeadlessRuntime,
@@ -1124,17 +1144,7 @@ fn render_headless_case(
     let (width, height) = viewport_dimensions(name, compact, narrow);
     runtime.begin_case();
 
-    if name == "already-open" {
-        if compact || narrow {
-            return Err(
-                "already-open uses NoticeWindow's fixed size and does not accept compact or narrow"
-                    .into(),
-            );
-        }
-        let window = NoticeWindow::new()?;
-        window.set_heading(studio_app::ALREADY_OPEN.0.into());
-        window.set_message(studio_app::ALREADY_OPEN.1.into());
-        window.global::<Palette>().set_color_scheme(scheme);
+    if let Some(window) = notice_window(name, compact || narrow, scheme)? {
         let adapter = runtime.prepare_window(&window, width, height)?;
         return Ok(runtime.capture_rgb(&adapter, width, height)?);
     }
@@ -1421,17 +1431,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (long, compact, narrow, name) = parse_scenario_flags(rest)?;
-    if name == "already-open" {
-        if compact || narrow {
-            return Err(
-                "already-open uses NoticeWindow's fixed size and does not accept compact or narrow"
-                    .into(),
-            );
-        }
-        let window = NoticeWindow::new()?;
-        window.set_heading(studio_app::ALREADY_OPEN.0.into());
-        window.set_message(studio_app::ALREADY_OPEN.1.into());
-        window.global::<Palette>().set_color_scheme(scheme);
+    if let Some(window) = notice_window(name, compact || narrow, scheme)? {
         window.show()?;
         return capture(&window, out);
     }
