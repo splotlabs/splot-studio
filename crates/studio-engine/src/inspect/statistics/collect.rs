@@ -9,8 +9,8 @@ use std::io::{Read, Seek};
 use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
-    BlockRecord, BlockTransformId, BlockTree, EntropyEvidence, EntropyScope, EntropySymbol,
-    IntraPredictor, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
+    BlockRecord, BlockTransformId, BlockTree, EntropyBoundary, EntropyEvidence, EntropyScope,
+    EntropySymbol, IntraPredictor, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
@@ -261,7 +261,7 @@ fn count(t: &mut ToolCounts, has_chroma: bool, prediction: Option<&BlockPredicti
 #[derive(Default)]
 struct Cursor {
     next: u64,
-    end: Option<u64>,
+    boundary: Option<EntropyBoundary>,
 }
 
 impl Cursor {
@@ -274,10 +274,14 @@ impl Cursor {
         frame: &mut Costs,
         total: &mut Cost,
     ) -> Result<bool, Refusal> {
-        if page.start != self.next || self.end.is_some_and(|end| end != page.end_ordinal) {
+        if page.start != self.next
+            || self
+                .boundary
+                .as_ref()
+                .is_some_and(|boundary| !boundary.accepts(page))
+        {
             return Err(invalid("The entropy page repeats or skips observations."));
         }
-        self.end = Some(page.end_ordinal);
         let mut next = self.next;
         for symbol in &page.symbols {
             if symbol.ordinal != next {
@@ -294,6 +298,7 @@ impl Cursor {
             return Ok(false);
         }
         self.next = next;
+        self.boundary = page.boundary();
         for symbol in &page.symbols {
             for costs in [&mut *costs, &mut *frame] {
                 let group = match symbol.transform.map(|t| t.plane) {
@@ -400,7 +405,7 @@ mod tests {
         );
 
         let mut page = EntropyEvidence {
-            schema: 1,
+            schema: studio_domain::blocks::ENTROPY_SCHEMA,
             spec: "1.0.0".into(),
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             scope: EntropyScope::Block(BlockId {
@@ -424,6 +429,20 @@ mod tests {
                 coding: EntropyCoding::Bypass,
                 value: 0,
                 bypass_bits: Some(2),
+                before: studio_domain::blocks::EntropyState {
+                    range: 32768,
+                    value: 0,
+                    max_bits: 49,
+                    consumed_bits: 15,
+                },
+                after: studio_domain::blocks::EntropyState {
+                    range: 32768,
+                    value: 0,
+                    max_bits: 47,
+                    consumed_bits: 17,
+                },
+                normalization_bits: 0,
+                cdf_after: None,
                 cdf: None,
                 estimated_microbits: Some(2_000_000),
                 range: 0,
@@ -439,6 +458,7 @@ mod tests {
         assert!(cursor.accept(&page, costs, frame, total).is_err());
         let symbol = &mut page.symbols[0];
         symbol.ordinal = 2;
+        symbol.before = symbol.after;
         symbol.coding = EntropyCoding::Cdf;
         symbol.syntax = Some("cctx_type".into());
         symbol.bypass_bits = None;
