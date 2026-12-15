@@ -6,6 +6,7 @@
 
 use super::*;
 
+mod entropy;
 mod navigation;
 use slint::private_unstable_api::re_exports::AccessibleRole;
 use studio_app::StageInspector;
@@ -193,6 +194,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     residual(platform, &mut viewer, &scratch);
     intra_prediction(platform, &mut viewer, &scratch);
     navigation::inspect(platform, &mut viewer, &scratch);
+    entropy::inspect(platform, &mut viewer, &scratch);
 }
 
 fn intra_prediction(

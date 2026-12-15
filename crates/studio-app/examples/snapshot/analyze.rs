@@ -25,6 +25,7 @@
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
+//! `analyze-entropy-state` selects the first adaptive Y coefficient read.
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
 //! `analyze-reconstruction` and `analyze-ccso` show native sample calculations.
 //! `analyze-residual` shows a signed luma DCT sample at a padded edge.
@@ -85,7 +86,7 @@ const TRUNCATED: [u8; 11] = [
 
 fn overlay_mode(name: &str) -> Option<i32> {
     match name {
-        "analyze-overlay" | "analyze-entropy" => Some(1),
+        "analyze-overlay" | "analyze-entropy" | "analyze-entropy-state" => Some(1),
         "analyze-transforms" => Some(2),
         "analyze-quantizer" => Some(3),
         _ => None,
@@ -204,9 +205,14 @@ impl Scenario {
                 self.session
                     .block_overlay_input(BlockOverlayInput::Mode(mode));
                 self.settle()?;
+                let point = if name == "analyze-entropy-state" {
+                    2
+                } else {
+                    33
+                };
                 self.session.block_overlay_input(BlockOverlayInput::Pick {
-                    x: 33,
-                    y: 33,
+                    x: point,
+                    y: point,
                     width: 100,
                     height: 100,
                 });
@@ -219,17 +225,8 @@ impl Scenario {
                     );
                 }
             }
-            if name == "analyze-entropy" {
-                self.input(Input::EvidenceView(7));
-                self.input(Input::Entropy(EntropyInput::Read));
-                self.settle()?;
-                studio_app::render_analysis(window, self.session.analysis());
-                let entropy = window.global::<studio_app::EntropyView>();
-                if entropy.get_count() == 0 {
-                    return Err(
-                        format!("No captured entropy symbols. {}", entropy.get_status()).into(),
-                    );
-                }
+            if matches!(name, "analyze-entropy" | "analyze-entropy-state") {
+                self.entropy(window, name == "analyze-entropy-state")?;
             }
             if name == "analyze-focus-viewer" {
                 self.input(Input::SetFocusViewer(true));
@@ -265,8 +262,47 @@ impl Scenario {
         Ok(())
     }
 
+    fn entropy(
+        &mut self,
+        window: &studio_app::AppWindow,
+        adaptive: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.input(Input::EvidenceView(7));
+        self.input(Input::Entropy(EntropyInput::Read));
+        self.settle()?;
+        if adaptive {
+            self.input(Input::Entropy(EntropyInput::Pick(6)));
+        }
+        studio_app::render_analysis(window, self.session.analysis());
+        let entropy = window.global::<studio_app::EntropyView>();
+        if adaptive && !entropy.get_copied_symbol().contains("[31530]\t[31684]") {
+            return Err(format!(
+                "Missing CDF update. {} {}",
+                entropy.get_status(),
+                entropy.get_detail()
+            )
+            .into());
+        }
+        if entropy.get_count() == 0 {
+            return Err(format!("No captured entropy symbols. {}", entropy.get_status()).into());
+        }
+        if adaptive {
+            show_inspector(window);
+            match window.window().size().width {
+                460 => scroll_inspector(window, 220., 300., 257.),
+                760 => scroll_inspector(window, 650., 210., 325.),
+                _ => scroll_inspector(window, 1180., 300., 290.),
+            }
+        }
+        Ok(())
+    }
+
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
-        let path = if name == "analyze-residual" {
+        let path = if name == "analyze-entropy-state" {
+            self.file("adaptation.ivf", include_bytes!(
+                "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
+            ))?
+        } else if name == "analyze-residual" {
             self.file("transform.ivf",include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"))?
         } else if stage_scenario(name) {
             self.file("stage samples.ivf", include_bytes!(
@@ -618,6 +654,19 @@ fn stage_region(
             ui.get_sample_text()
         ));
     }
+    show_inspector(window);
+    // Reveal the native export controls below the pictures in shorter windows.
+    if !explain {
+        match window.window().size().width {
+            460 => scroll_inspector(window, 220., 300., 195.),
+            760 => scroll_inspector(window, 650., 210., 195.),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn show_inspector(window: &studio_app::AppWindow) {
     if window.window().size().width == 460 {
         use slint::platform::{PointerEventButton, WindowEvent};
         let position = slint::LogicalPosition::new(175., 197.);
@@ -632,23 +681,17 @@ fn stage_region(
             .window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
     }
-    // Reveal the native export controls below the pictures in shorter windows.
-    if explain {
-        return Ok(());
-    }
-    let position = match window.window().size().width {
-        460 => slint::LogicalPosition::new(220., 300.),
-        760 => slint::LogicalPosition::new(650., 210.),
-        _ => return Ok(()),
-    };
+}
+
+fn scroll_inspector(window: &studio_app::AppWindow, x: f32, y: f32, distance: f32) {
+    let position = slint::LogicalPosition::new(x, y);
     window
         .window()
         .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position,
             delta_x: 0.,
-            delta_y: -195.,
+            delta_y: -distance,
         });
-    Ok(())
 }
 
 fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
