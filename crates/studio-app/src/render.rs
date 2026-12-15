@@ -9,6 +9,7 @@ mod analysis;
 pub(crate) mod block_motion;
 mod block_overlay;
 pub(crate) mod blocks;
+pub(crate) mod buffer;
 mod coefficients;
 mod compare;
 mod compare_pictures;

@@ -43,6 +43,12 @@ pub(super) enum History {
         selected: u64,
         playback: bool,
     },
+    Buffer {
+        pass: u64,
+        selected: u32,
+        playback: bool,
+    },
+    Syntax(u64),
     Timeline(TimelineRange),
     Inspect(InspectDetail),
 }
@@ -118,7 +124,10 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let view = &mut doc.timeline.statistics;
         match input {
-            StatisticsInput::Toggle => view.visible = !view.visible,
+            StatisticsInput::Toggle => {
+                view.visible = !view.visible;
+                doc.timeline.buffer.visible = false;
+            }
             StatisticsInput::Cancel => self.stop_statistics(at, out),
             _ if view.pending.is_some() => {}
             StatisticsInput::Configure(tool, pages) => view.draft = Some((tool, pages)),
@@ -464,7 +473,9 @@ impl Analysis {
         history: Option<History>,
         out: &mut Vec<Effect>,
     ) {
-        let view = &mut self.documents[at].timeline.statistics;
+        let timeline = &mut self.documents[at].timeline;
+        timeline.buffer.visible = false;
+        let view = &mut timeline.statistics;
         view.jump = None;
         view.visible = false;
         match history {
@@ -494,6 +505,10 @@ impl Analysis {
                     self.set_timeline_range(at, range, out);
                 }
             }
+            Some(History::Buffer { pass, selected, .. }) => {
+                self.restore_buffer(at, pass, selected, out);
+            }
+            Some(History::Syntax(_)) => self.choose_task(AnalyzeTask::Bitstream, out),
             Some(History::Inspect(detail)) => self.choose_inspect_detail(detail, out),
             None => {}
         }

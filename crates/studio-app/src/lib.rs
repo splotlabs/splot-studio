@@ -96,7 +96,7 @@ pub use render::{
 };
 pub use ui::{
     AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BlockMotionView,
-    BlockOverlay, Blocks, ByteRegion, CheckRow, CoefficientView, CompareArrangement,
+    BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView, CompareArrangement,
     ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyTableRow,
     EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow,
     FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, JobAction, JobRow, JobView, Motion,
@@ -927,6 +927,7 @@ pub fn bind_decisions(window: &AppWindow, send: impl Fn(decisions::Input) + Clon
 #[allow(clippy::too_many_lines)]
 pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone + 'static) {
     use analysis::{Input, Step};
+    render::buffer::bind(window, send.clone());
     render::statistics::bind(window, send.clone());
     render::timeline::bind(window, send.clone());
     render::blocks::bind(window, send.clone());

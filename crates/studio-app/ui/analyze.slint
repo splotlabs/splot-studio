@@ -8,6 +8,7 @@
 
 import { FirstDifference } from "difference.slint";
 import { References } from "references.slint";
+import { BufferPane, BufferUi } from "buffer.slint";
 import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
@@ -1847,17 +1848,24 @@ export component AnalyzeView inherits Rectangle {
                 description: "Switch between the frame timeline and coding statistics.";
                 clicked => { StatisticsUi.toggle(); }
             }
-            if !StatisticsUi.shown: ActionButton {
+            ActionButton {
+                compact: true;
+                text: BufferUi.shown ? "Frame Timeline" : "Coded Buffer";
+                description: "Switch between the frame timeline and coded-data buffer events.";
+                clicked => { BufferUi.toggle(); }
+            }
+            if !StatisticsUi.shown && !BufferUi.shown: ActionButton {
                 compact: true;
                 primary: true;
-                text: "Inspect Selected Frame";
+                text: root.width < 600px ? "Inspect" : "Inspect Selected Frame";
                 description: "Jump back to the picture viewer on the selected frame.";
                 clicked => { Analysis.choose-task(0); }
             }
         }
 
         if TimelineUi.available && StatisticsUi.shown: StatisticsPane { vertical-stretch: 1; }
-        if TimelineUi.available && !StatisticsUi.shown: TimelinePane {
+        if TimelineUi.available && BufferUi.shown: BufferPane { vertical-stretch: 1; }
+        if TimelineUi.available && !StatisticsUi.shown && !BufferUi.shown: TimelinePane {
             vertical-stretch: 1;
             active: root.visible && root.timeline-active;
             full-view: true;
