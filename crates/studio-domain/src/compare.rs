@@ -36,6 +36,7 @@ pub mod metrics;
 mod pictures;
 pub mod playback;
 mod position;
+pub mod rd;
 mod reference;
 pub mod regions;
 pub mod scan;

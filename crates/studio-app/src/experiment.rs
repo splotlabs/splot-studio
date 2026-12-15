@@ -30,14 +30,15 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
-    Coverage, MAX_PICTURE_SIDE, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat,
-    Psnr, StructuralMetric, VmafRequest, VmafRuntimeIdentity,
+    Coverage, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat, Psnr,
+    StructuralMetric, VmafRequest, VmafRuntimeIdentity,
 };
+use studio_domain::compare::rd;
 use studio_domain::compare::{
     AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, SampleDomain,
     StreamInput,
 };
-use studio_domain::job::{JobPurpose, JobSpec, JobTiming};
+use studio_domain::job::{JobPurpose, JobSpec, JobTiming, Rational};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::OptionsIdentity;
@@ -147,6 +148,9 @@ pub struct Experiment {
     pub source: SourceRef,
     /// The visible picture format of the source.
     pub format: PictureFormat,
+    /// The exact rate from the checked source. Older experiments omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<Rational>,
     /// The option schema and codec revision that checked the source.
     pub codec: OptionsIdentity,
     /// The structural policy selected at queue time. Old experiments use MSE and PSNR.
@@ -304,13 +308,13 @@ impl Experiment {
     /// # Errors
     /// The reason, when a value is outside what Studio makes.
     pub fn validate(&self) -> Result<(), &'static str> {
-        let format = &self.format;
-        if !matches!(format.bit_depth, 8 | 10)
-            || format.width == 0
-            || format.height == 0
-            || format.width > MAX_PICTURE_SIDE
-            || format.height > MAX_PICTURE_SIDE
+        if self
+            .frame_rate
+            .is_some_and(|rate| rate.num == 0 || rate.den == 0)
         {
+            return Err("an experiment with an invalid source frame rate");
+        }
+        if !self.format.is_supported() {
             return Err("an experiment with a picture format that Studio does not encode");
         }
         if self.trials.is_empty() || self.trials.len() > MAX_TRIALS {
@@ -550,6 +554,51 @@ impl Experiment {
         } else {
             Ok(metrics)
         }
+    }
+
+    /// Retains every trial of one preset in experiment order for BD-rate.
+    ///
+    /// # Errors
+    /// Returns the reason the series lacks complete native trial evidence.
+    pub fn rd_points(&self, preset: u8) -> Result<Vec<rd::Point<'_>>, rd::Refusal> {
+        self.frame_rate.ok_or(rd::Refusal::Timing)?;
+        if self.structural.is_some() || self.vmaf.is_some() {
+            return Err(rd::Refusal::Metric);
+        }
+        self.trials
+            .iter()
+            .filter(|trial| trial.preset == preset)
+            .map(|trial| {
+                let metrics = trial.metrics.as_ref().ok_or(rd::Refusal::Coverage)?;
+                let encode = trial
+                    .result()
+                    .and_then(|stream| stream.encode.as_deref())
+                    .ok_or(rd::Refusal::Output)?;
+                if encode.codec.as_ref() != Some(&self.codec)
+                    || encode.requested.base.preset.get() != preset
+                    || encode.requested.base.crf.get() != trial.crf
+                {
+                    return Err(rd::Refusal::Configuration);
+                }
+                if encode.source != self.source {
+                    return Err(rd::Refusal::Source);
+                }
+                if metrics.request.format != self.format || metrics.validate().is_err() {
+                    return Err(rd::Refusal::Metric);
+                }
+                let point = rd::Point {
+                    encode,
+                    frame_rate: self.frame_rate,
+                    request: &metrics.request,
+                    measured: metrics.measured,
+                    end: &metrics.end,
+                    error: metrics.scores().all,
+                };
+                point.quality()?;
+                point.bits_per_second()?;
+                Ok(point)
+            })
+            .collect()
     }
 
     /// The trials in table order: the ranked trials sorted by `sort`, then
