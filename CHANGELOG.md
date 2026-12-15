@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(analyze)* compare verified entropy pages at operation boundaries ([#456](https://github.com/splotlabs/splot-studio/pull/456))
 - *(analyze)* show entropy state before and after each operation ([#455](https://github.com/splotlabs/splot-studio/pull/455))
 - *(inspect)* carry entropy decoder state across bounded pages ([#454](https://github.com/splotlabs/splot-studio/pull/454))
 - *(analyze)* follow and reopen observed sample operations ([#452](https://github.com/splotlabs/splot-studio/pull/452))

@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod decisions;
+mod entropy;
 mod experiment;
 mod export;
 mod investigation;
@@ -64,6 +65,7 @@ pub struct Controller {
     advanced_settle: Timer,
     preset_files: presets::PresetFiles,
     report_writers: Rc<timeline::ReportWriters>,
+    trace_saves: entropy::TraceSaves,
     batch_files: batch::BatchFiles,
     /// The Save, Open and Report tasks of the investigation.
     investigation_task: RefCell<investigation::FileTasks>,
@@ -188,6 +190,7 @@ impl Controller {
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
             report_writers,
+            trace_saves: entropy::TraceSaves::default(),
             batch_files: batch::BatchFiles::default(),
             investigation_task: RefCell::default(),
             export_draft: RefCell::default(),
@@ -802,6 +805,7 @@ impl Controller {
             match effect {
                 UiEffect::ShowOpenDialog => self.show_open_dialog(&window),
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
+                UiEffect::ShowEntropyDialog { id, save } => self.entropy_dialog(&window, id, save),
                 UiEffect::ShowLocateDialog => self.show_locate_dialog(&window),
                 UiEffect::ShowCompareDialog => self.show_compare_dialog(&window, false),
                 UiEffect::ShowReferenceDialog => self.show_compare_dialog(&window, true),

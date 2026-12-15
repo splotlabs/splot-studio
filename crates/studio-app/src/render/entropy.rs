@@ -30,6 +30,10 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     view.on_read_block(action(EntropyInput::ReadBlock));
     view.on_read_transform(action(EntropyInput::ReadTransform));
     view.on_stop(action(EntropyInput::Stop));
+    view.on_save_trace(action(EntropyInput::SaveTrace));
+    view.on_compare_trace(action(EntropyInput::CompareTrace));
+    view.on_cancel_trace(action(EntropyInput::CancelTrace));
+    view.on_show_difference(action(EntropyInput::ShowDifference));
     let integer = |input: fn(i32) -> EntropyInput| {
         let send = send.clone();
         move |value| send(Input::Entropy(input(value)))
@@ -101,15 +105,18 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_transition(model(symbol.map_or_else(Vec::new, transition)));
     let digest = analysis
         .shown()
-        .and_then(crate::analysis::Document::summary)
-        .and_then(|summary| summary.digest.as_deref())
+        .and_then(crate::analysis::Document::digest)
         .map(|digest| digest.sha256.as_str());
-    set_clipboard(&view, report, symbol, digest, &tool_stats);
+
     let showing_transform = matches!(scope, Some(EntropyScope::Transform(_)));
+    view.set_busy(busy);
+    let file_busy = trace_controls(&view, analysis, state);
+    let busy = busy || file_busy;
+    set_clipboard(&view, report, symbol, digest, &tool_stats);
     let selected_transform = matches!(selection_scope, Some(EntropyScope::Transform(_)));
     view.set_can_read(selection.is_some() && !busy && (!showing_transform || selected_transform));
     view.set_can_read_block((showing_transform || selected_transform) && !busy);
-    view.set_can_read_next(state.and_then(Entropy::next_start).is_some());
+    view.set_can_read_next(!busy && state.and_then(Entropy::next_start).is_some());
     view.set_read_label(
         if selected_transform {
             "Read Selected Transform"
@@ -123,7 +130,6 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
             && matches!(scope, Some(EntropyScope::Block(_)))
             && symbol.is_some_and(|symbol| symbol.transform.is_some()),
     );
-    view.set_busy(busy);
     view.set_stopping(stopping);
     view.set_query(state.map_or("", |state| state.search.as_str()).into());
     view.set_kind(state.map_or(0, |state| state.kind));
@@ -141,6 +147,18 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ));
 }
 
+fn trace_controls(view: &EntropyView<'_>, analysis: &Analysis, state: Option<&Entropy>) -> bool {
+    let busy = state.is_some_and(Entropy::file_busy);
+    let available = analysis.trace_available();
+    view.set_trace_busy(busy);
+    view.set_can_trace(!busy && available);
+    view.set_file_notice(state.map_or("", |state| state.file_notice.as_str()).into());
+    let current = state.filter(|_| available);
+    view.set_comparison(current.map_or("", |state| state.comparison.as_str()).into());
+    view.set_has_difference(current.is_some_and(|state| state.difference.is_some()));
+    busy
+}
+
 /// The same scope, coverage, units and selected symbol as the inspector.
 pub(crate) fn report_selection(analysis: &Analysis) -> Option<String> {
     let state = analysis.entropy_for(analysis.entropy_selection()?)?;
@@ -151,6 +169,19 @@ pub(crate) fn report_selection(analysis: &Analysis) -> Option<String> {
     let mut text = copy_header(report, capture, None);
     if let Some(symbol) = state.filtered().get(state.selected) {
         text.push_str(&symbol_tsv(symbol));
+    }
+    if !state.comparison.is_empty() && analysis.trace_available() {
+        let _ = write!(text, "\n\nEntropy trace comparison\n{}", state.comparison);
+        if let Some(read) = state
+            .difference
+            .and_then(|index| capture.symbols.get(index))
+        {
+            let _ = write!(
+                text,
+                "\nCurrent operation at the first difference\n{}",
+                symbol_tsv(read)
+            );
+        }
     }
     Some(text)
 }
@@ -569,6 +600,13 @@ fn set_clipboard(
     );
     for symbol in &evidence.symbols {
         let _ = writeln!(text, "{}", symbol_tsv(symbol));
+    }
+    if !view.get_comparison().is_empty() {
+        let _ = writeln!(
+            text,
+            "\nEntropy trace comparison\n{}",
+            view.get_comparison()
+        );
     }
     let _ = writeln!(text, "\nCapture accounting\n{}", view.get_accounting());
     let _ = writeln!(text, "\nCaptured tool statistics\n{statistics}");
