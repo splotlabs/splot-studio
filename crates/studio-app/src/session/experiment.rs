@@ -19,7 +19,7 @@ use std::time::Instant;
 use studio_domain::compare::metrics::{PictureFormat, StructuralMetric, VmafRequest};
 use studio_domain::compare::{ComparisonSetup, Reference, StreamInput};
 use studio_domain::file_key::file_key;
-use studio_domain::job::{JobPurpose, JobSpec, SourceFacts, WirePath};
+use studio_domain::job::{JobPurpose, JobSpec, Rational, SourceFacts, WirePath};
 use studio_domain::preview::SourceRef;
 use studio_domain::protocol::{Command, OptionsIdentity};
 use studio_domain::settings::{Crf, SpeedPreset};
@@ -77,6 +77,8 @@ pub struct Plan {
     pub source: SourceRef,
     /// Its picture format.
     pub format: PictureFormat,
+    /// Constant frame rate from the same probe as the source identity.
+    pub frame_rate: Rational,
     /// The codec that checks and encodes the trials.
     pub codec: OptionsIdentity,
     /// The structural policy that each trial will use, when selected.
@@ -206,6 +208,7 @@ impl Session {
         }
         Ok(Plan {
             estimate: estimate(&format, facts.frame_count, &jobs),
+            frame_rate: facts.frame_rate,
             source,
             format,
             codec,
@@ -324,6 +327,7 @@ impl Session {
         self.lab.experiment = Some(Experiment {
             source: plan.source,
             format: plan.format,
+            frame_rate: Some(plan.frame_rate),
             codec: plan.codec,
             structural: plan.structural,
             vmaf: plan.vmaf,

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(experiments)* compare four-point PSNR curves with verified timing ([#465](https://github.com/splotlabs/splot-studio/pull/465))
 - *(validation)* check the coded-data buffer in batch and CLI reports ([#464](https://github.com/splotlabs/splot-studio/pull/464))
 - *(shell)* fit the Full HD workbench to the available desktop ([#463](https://github.com/splotlabs/splot-studio/pull/463))
 - *(analyze)* link coded buffer events to syntax and pictures ([#462](https://github.com/splotlabs/splot-studio/pull/462))

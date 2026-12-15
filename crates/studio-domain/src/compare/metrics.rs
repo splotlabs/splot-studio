@@ -131,7 +131,9 @@ impl PictureFormat {
         }
     }
 
-    pub(super) fn is_supported(self) -> bool {
+    /// Whether native measurements support this depth and picture size.
+    #[must_use]
+    pub fn is_supported(self) -> bool {
         let side = 1..=MAX_PICTURE_SIDE;
         matches!(self.bit_depth, 8 | 10)
             && side.contains(&self.width)
