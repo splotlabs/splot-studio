@@ -18,7 +18,7 @@ impl Unavailable {
     #[must_use]
     pub fn description(self) -> &'static str {
         match self {
-            Self::Partial => "Source checks are incomplete. The schedule is unknown.",
+            Self::Partial => "Studio checked only part of the stream. The schedule is unknown.",
             Self::External => {
                 "External timing is unavailable. Select Stream timing to use signaled values."
             }
