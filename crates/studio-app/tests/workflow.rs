@@ -1385,6 +1385,19 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
         point.quality().unwrap_or_else(|e| unreachable!("{e}"));
         assert!(point.bits_per_second().is_ok());
     }
+    let mut partial = done.clone();
+    let stopped = partial.trials[0]
+        .metrics
+        .as_mut()
+        .unwrap_or_else(|| unreachable!());
+    stopped.end = studio_domain::compare::metrics::MetricEnd::Cancelled;
+    stopped.measured = 2;
+    stopped.sse = [1, 0, 0];
+    assert!(stopped.validate().is_ok());
+    assert_eq!(
+        partial.rd_points(10),
+        Err(studio_domain::compare::rd::Refusal::Coverage)
+    );
     assert_eq!(fs::read(&taken).unwrap_or_default(), b"keep");
     let names: Vec<String> = done
         .trials

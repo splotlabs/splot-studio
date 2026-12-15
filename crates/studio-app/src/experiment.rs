@@ -586,14 +586,17 @@ impl Experiment {
                 if metrics.request.format != self.format || metrics.validate().is_err() {
                     return Err(rd::Refusal::Metric);
                 }
-                Ok(rd::Point {
+                let point = rd::Point {
                     encode,
                     frame_rate: self.frame_rate,
                     request: &metrics.request,
                     measured: metrics.measured,
                     end: &metrics.end,
                     error: metrics.scores().all,
-                })
+                };
+                point.quality()?;
+                point.bits_per_second()?;
+                Ok(point)
             })
             .collect()
     }
