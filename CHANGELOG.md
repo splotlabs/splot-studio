@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(analyze)* verify the Windows source lock during trace comparison ([#457](https://github.com/splotlabs/splot-studio/pull/457))
 - *(ui)* track the validation checkbox outside the scroll viewport ([#451](https://github.com/splotlabs/splot-studio/pull/451))
 - *(compare)* verify side B buffering with controlled deadlines ([#438](https://github.com/splotlabs/splot-studio/pull/438))
 - Repair post-freeze compact layout overflow, button descriptions, and pointer focus-ring parity ([#432](https://github.com/splotlabs/splot-studio/pull/432)) ([#433](https://github.com/splotlabs/splot-studio/pull/433))
