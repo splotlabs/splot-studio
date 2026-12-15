@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
-//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
-//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -1034,62 +1034,63 @@ fn populate_decisions(window: &studio_app::AppWindow) {
     dec.set_shown(true);
 }
 
-fn apply_viewport<T: ComponentHandle>(component: &T, compact: bool, narrow: bool) {
-    if compact {
-        component.window().set_size(LogicalSize::new(460.0, 540.0));
-    } else if narrow {
-        component.window().set_size(LogicalSize::new(760.0, 600.0));
+type Viewport = (u16, u16);
+
+fn apply_viewport<T: ComponentHandle>(component: &T, viewport: Option<Viewport>) {
+    if let Some((width, height)) = viewport {
+        component
+            .window()
+            .set_size(LogicalSize::new(width.into(), height.into()));
     }
 }
 
-fn viewport_dimensions(name: &str, compact: bool, narrow: bool) -> (u32, u32) {
-    if matches!(name, "already-open" | "entropy-saved") {
-        return (420, 220);
-    }
-    if compact || name == "analyze-compact" {
-        return (460, 540);
-    }
-    if narrow {
-        return (760, 600);
-    }
-    if matches!(name, "gallery" | "gallery-dialog") {
-        (1180, 1080)
-    } else {
-        (1320, 840)
-    }
+fn viewport_dimensions(name: &str, viewport: Option<Viewport>) -> (u32, u32) {
+    let (width, height) = viewport.unwrap_or(match name {
+        "already-open" | "entropy-saved" => (420, 220),
+        "gallery" | "gallery-dialog" => (1180, 1080),
+        _ => (1320, 840),
+    });
+    (width.into(), height.into())
 }
 
 fn parse_scenario_flags(
     rest: &[String],
-) -> Result<(bool, bool, bool, &str), Box<dyn std::error::Error>> {
+) -> Result<(bool, Option<Viewport>, &str), Box<dyn std::error::Error>> {
     let long = rest.iter().any(|a| a == "long");
-    let compact = rest.iter().any(|a| a == "compact");
-    let narrow = rest.iter().any(|a| a == "narrow");
-    if compact && narrow {
-        return Err("choose at most one of compact or narrow".into());
-    }
+    let mut viewport = None;
     let mut name = "empty";
     for arg in rest {
-        if !matches!(
-            arg.as_str(),
+        let size = match arg.as_str() {
+            "compact" => (460, 540),
+            "narrow" => (760, 600),
+            // Representative content areas after desktop and window trim.
+            "hd" => (1216, 624),
+            "full-hd" => (1856, 984),
+            "large" => (1920, 1080),
             "about"
-                | "advanced"
-                | "jobs"
-                | "updates"
-                | "validation-setup"
-                | "investigation"
-                | "investigation-result"
-                | "experiment"
-                | "decisions"
-                | "file-drag"
-                | "compact"
-                | "narrow"
-                | "long"
-        ) {
-            name = arg;
+            | "advanced"
+            | "jobs"
+            | "updates"
+            | "validation-setup"
+            | "investigation"
+            | "investigation-result"
+            | "experiment"
+            | "decisions"
+            | "file-drag"
+            | "long" => continue,
+            _ => {
+                name = arg;
+                continue;
+            }
+        };
+        if viewport.replace(size).is_some() {
+            return Err("Choose one viewport size.".into());
         }
     }
-    Ok((long, compact, narrow, name))
+    if name == "analyze-compact" {
+        viewport = Some((460, 540));
+    }
+    Ok((long, viewport, name))
 }
 
 fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
@@ -1140,11 +1141,11 @@ fn render_headless_case(
     scheme: slint::language::ColorScheme,
     rest: &[String],
 ) -> Result<RgbImage, Box<dyn std::error::Error>> {
-    let (long, compact, narrow, name) = parse_scenario_flags(rest)?;
-    let (width, height) = viewport_dimensions(name, compact, narrow);
+    let (long, viewport, name) = parse_scenario_flags(rest)?;
+    let (width, height) = viewport_dimensions(name, viewport);
     runtime.begin_case();
 
-    if let Some(window) = notice_window(name, compact || narrow, scheme)? {
+    if let Some(window) = notice_window(name, viewport.is_some(), scheme)? {
         let adapter = runtime.prepare_window(&window, width, height)?;
         return Ok(runtime.capture_rgb(&adapter, width, height)?);
     }
@@ -1420,7 +1421,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]]"
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
                 .into(),
         );
     };
@@ -1430,8 +1431,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("unknown scheme {other:?}").into()),
     };
 
-    let (long, compact, narrow, name) = parse_scenario_flags(rest)?;
-    if let Some(window) = notice_window(name, compact || narrow, scheme)? {
+    let (long, viewport, name) = parse_scenario_flags(rest)?;
+    if let Some(window) = notice_window(name, viewport.is_some(), scheme)? {
         window.show()?;
         return capture(&window, out);
     }
@@ -1441,7 +1442,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .global::<gallery_ui::Palette>()
             .set_color_scheme(scheme);
         window.set_freeze_motion(true);
-        apply_viewport(&window, compact, narrow);
+        apply_viewport(&window, viewport);
         window.show()?;
         if name == "gallery-dialog" {
             window.invoke_open_dialog();
@@ -1453,7 +1454,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
     window.global::<studio_app::Motion>().set_freeze(true);
-    apply_viewport(&window, compact || name == "analyze-compact", narrow);
+    apply_viewport(&window, viewport);
     let now = Instant::now();
     for arg in rest {
         match arg.as_str() {

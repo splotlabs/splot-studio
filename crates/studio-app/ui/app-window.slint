@@ -662,12 +662,16 @@ export component AppWindow inherits Window {
     title: root.view-mode == ViewMode.list ? root.list-title + " — Splot Studio"
         : root.has-source ? root.source-name + " — Splot Studio" : "Splot Studio";
     background: Tokens.background;
-    // Fixed comfortable desktop start size; user-resizable in both axes, never
-    // jumping when switching workspaces, sub-tabs, or expanding panels.
-    preferred-width: 1320px;
-    preferred-height: 840px;
-    min-width: 460px;
-    min-height: 540px;
+    // Keep the window resizable until the desktop reports its bounds. Preview
+    // windows without a native controller can still exercise compact layouts.
+    in property <length> available-width: 460px;
+    in property <length> available-height: 540px;
+    out property <length> launch-width: 1920px;
+    out property <length> launch-height: 1080px;
+    preferred-width: root.launch-width;
+    preferred-height: root.launch-height;
+    min-width: min(1280px, root.available-width);
+    min-height: min(720px, root.available-height);
 
     MenuBar {
         Menu {
