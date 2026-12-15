@@ -3,7 +3,10 @@
 
 //! Size the workbench independently of its active workspace.
 
-use slint::winit_030::{WinitWindowAccessor, winit::event::WindowEvent};
+use slint::winit_030::{
+    WinitWindowAccessor,
+    winit::{event::WindowEvent, monitor::MonitorHandle},
+};
 use slint::{ComponentHandle, LogicalSize, PhysicalSize};
 
 use crate::ui::AppWindow;
@@ -26,11 +29,26 @@ fn fit(size: LogicalSize, bounds: LogicalSize) -> LogicalSize {
 #[derive(Default)]
 pub(super) struct Desktop {
     started: bool,
-    screen: Option<LogicalSize>,
+    screen: Option<(MonitorHandle, PhysicalSize, f32)>,
     scale_changed: bool,
+    measured: Option<LogicalSize>,
 }
 
 impl Desktop {
+    // Keep the measured work area on restore. An unusually large panel can
+    // leave less room than the frame and panel estimate on either axis.
+    fn available(
+        &mut self,
+        bounds: LogicalSize,
+        changed: bool,
+        maximized: Option<LogicalSize>,
+    ) -> LogicalSize {
+        if changed || maximized.is_some() {
+            self.measured = maximized;
+        }
+        self.measured.map_or(bounds, |area| fit(bounds, area))
+    }
+
     pub(super) fn update(&mut self, window: &AppWindow, event: &WindowEvent) {
         match event {
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -59,7 +77,7 @@ impl Desktop {
             self.scale_changed = false;
 
             let maximized = native.is_maximized();
-            let Some(screen) = native.current_monitor().map(|m| logical(m.size())) else {
+            let Some(monitor) = native.current_monitor() else {
                 // Retain the last bounds during a move. A compositor that never
                 // reports a monitor can still supply a maximized content area.
                 if maximized {
@@ -70,25 +88,26 @@ impl Desktop {
                 }
                 return;
             };
-            let changed = self.screen.replace(screen) != Some(screen);
+            let pixels = monitor.size();
+            let display = (
+                monitor,
+                PhysicalSize::new(pixels.width, pixels.height),
+                scale,
+            );
+            let changed = self.screen.as_ref() != Some(&display);
+            self.screen = Some(display);
             let outer = logical(native.outer_size());
             let frame =
                 LogicalSize::new(outer.width - current.width, outer.height - current.height);
-            let bounds = restored_bounds(screen, frame);
-            // The desktop knows the actual panel and Dock sizes. Respect a
-            // smaller client area even when our estimate would allow more.
-            let available = if maximized {
-                fit(bounds, current)
-            } else {
-                bounds
-            };
+            let bounds = restored_bounds(logical(pixels), frame);
+            let available = self.available(bounds, changed, maximized.then_some(current));
             window.set_available_width(available.width);
             window.set_available_height(available.height);
             if maximized || native.fullscreen().is_some() || !(launch || changed) {
                 return;
             }
             let preferred = LogicalSize::new(window.get_launch_width(), window.get_launch_height());
-            let size = fit(if launch { preferred } else { current }, bounds);
+            let size = fit(if launch { preferred } else { current }, available);
             if size != current {
                 window.window().set_size(size);
             }
@@ -102,6 +121,24 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_the_measured_work_area_on_restore_until_the_display_changes() {
+        let mut desktop = Desktop::default();
+        let bounds = restored_bounds(
+            LogicalSize::new(1280.0, 720.0),
+            LogicalSize::new(16.0, 40.0),
+        );
+        let small = LogicalSize::new(1180.0, 580.0);
+        assert_eq!(desktop.available(bounds, true, Some(small)), small);
+        assert_eq!(desktop.available(bounds, false, None), small);
+        let larger = LogicalSize::new(1200.0, 640.0);
+        assert_eq!(
+            desktop.available(bounds, false, Some(larger)),
+            LogicalSize::new(1200.0, 616.0)
+        );
+        assert_eq!(desktop.available(bounds, true, None), bounds);
+    }
 
     #[test]
     fn reserve_native_chrome_and_fit_each_axis_independently() {
