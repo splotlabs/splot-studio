@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(inspect)* carry entropy decoder state across bounded pages ([#454](https://github.com/splotlabs/splot-studio/pull/454))
 - *(analyze)* follow and reopen observed sample operations ([#452](https://github.com/splotlabs/splot-studio/pull/452))
 - *(guardrails)* harden ui_guard, migrate ScrollView to ScrollContainer, assert manifest bytes, and expand Linux baselines ([#449](https://github.com/splotlabs/splot-studio/pull/449))
 - *(analyze)* explain luma reconstruction and local CCSO decisions ([#450](https://github.com/splotlabs/splot-studio/pull/450))

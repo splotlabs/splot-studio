@@ -562,3 +562,47 @@ the class is 2. All other differences give 1. The index is
   boundary and the reference. Presentation grain gives 940.
 - Inactive frame fixture byte 770, Y (100,0) lacks the required reads.
   No calculation is available. Interrupted capture also returns no operation.
+
+## c11-state-trace
+
+Use the project-owned synthetic IVF streams from [Splot v0.8.0][c11-manifest]
+under PolyForm Noncommercial 1.0.0. Keep the 10-bit fixture in the preview
+fixtures directory. The [generator][c11-generator] specifies the inputs
+and encoder options. The [oracle manifest][c11-oracle] gives the decoded
+output hashes.
+
+| File | Layout | SHA-256 |
+| --- | --- | --- |
+| `syn-2tile-zone1-edge-128x64-q192.ivf` | 8-bit I420 | `c9fd016f591250511b12d9a28ce2608b28be98035794042b4f04468ab3507475` |
+| `syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` | 10-bit I422 | `81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad` |
+| `syn-segment-cdf-inheritance-96x96-q140.ivf` | 8-bit I420 | `03a99188da3b2d911b7b21f803a06e0c917c58f6dd7857ca7dcea6013d228cb9` |
+
+For the last file, use the five-frame variance-AQ recipe with QP 140
+and AVM `1cfda4fa4879ef2da411b02fe2f51597daab3451`. Its decoded I420
+SHA-256 is `7a15bb376f0277797ce267a49391486de1bdbde5e3e06a57387ddb57a8556090`.
+
+[Upstream qualification][c11-checks] used AVM 1.0.0-638-ga1ec4594d9.
+At each read boundary, record the range, the upper 16 bits of the
+difference register and the signed number of bits left in the tile
+(`8 × tile bytes − 14 − avm_od_ec_dec_tell`). Read the selected CDF row
+before the operation and after the update decision. Convert inverse
+cutoffs to ascending Q15. The [short sequence][c11-short] checks
+normalization, unary and literal reads through padding and tile reset.
+
+- At byte 60 in the two-tile stream, the first Y `all_zero` read starts
+  at (59488, 48833, 18) on the left and (52432, 16693, 56) on the right.
+  In the left transform, unary ordinal 10 reads 2 in three bypass bits.
+  The input cursor stays at 40 while the signed count goes from 0 to −3.
+- At byte 73 in the 10-bit stream, the first Y `all_zero` read changes
+  (45888, 45016, 61102) to (55808, 2, 61096). The cutoff stays at 604.
+- At byte 83 in the variance-AQ stream, select the 8 × 8 luma block at
+  (0, 0) in tile 0. Block ordinal 6 is the first Y `all_zero` read.
+  The cutoff changes from 31530 to 31684 and the count from 0 to 1.
+  The input cursor stays at bit 36. Stop after six operations and request
+  ordinal 6 to check the same operation across a page boundary.
+
+[c11-manifest]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/tests/conformance/manifest.toml
+[c11-generator]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/tools/decoder-fixtures/generate.py
+[c11-oracle]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/tests/conformance/decoder-oracle.toml
+[c11-checks]: https://github.com/splotlabs/splot/pull/2423
+[c11-short]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/crates/splot-core/src/symbol_observation.rs
