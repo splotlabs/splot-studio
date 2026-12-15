@@ -400,6 +400,7 @@ fn jobs_and_documents_survive_cancel_close_worker_death_and_restart() {
     export::shared_worker_and_restore(&mut rig).unwrap_or_else(|error| unreachable!("{error}"));
     export::stage_region(&mut rig).unwrap_or_else(|error| unreachable!("{error}"));
     batch_reports_in_jobs_and_analyze(&mut rig);
+    buffer_batch_in_jobs(&mut rig);
     partial_batch_reports_can_export_without_attaching(&mut rig);
     concurrent_encode_and_inspection(&mut rig, &scratch);
     cancel_and_close(&mut rig, &scratch);
@@ -730,6 +731,75 @@ fn batch_reports_in_jobs_and_analyze(rig: &mut Rig) {
     };
     let rest = [State::Completed, State::Failed, State::Failed];
     assert_eq!(rig.states(), [read, rest.to_vec()].concat());
+    rig.stop();
+}
+
+fn buffer_batch_in_jobs(rig: &mut Rig) {
+    let scratch = Scratch::new("batch-buffer");
+    let paths = ["8bit", "underflow", "overflow", "reset", "missing"].map(|name| {
+        let path = scratch.media(&format!("{name}.obu"));
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../studio-engine/tests/inspect/fixtures/c12-{name}.obu"
+        ));
+        fs::copy(fixture, &path).unwrap_or_else(|error| unreachable!("{error}"));
+        path
+    });
+    let settings = ValidationSettings {
+        buffer: true,
+        ..ValidationSettings::default()
+    };
+    rig.start(&scratch);
+    rig.session().batch_start(paths.to_vec(), settings.clone());
+    rig.settle("buffer validations ended", |session| {
+        !session.batch_active()
+    });
+    assert_eq!(
+        rig.states(),
+        [
+            State::Completed,
+            State::Stopped,
+            State::Completed,
+            State::Completed,
+            State::Stopped
+        ]
+    );
+    for (i, detail) in [
+        "12 events",
+        "Underflow at event 1",
+        "Overflow at event 2",
+        "16 events in 2 clock epochs",
+        "no usable buffer removal timing",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = rig
+            .window
+            .get_jobs()
+            .row_data(i)
+            .unwrap_or_else(|| unreachable!("missing batch result"));
+        assert!(row.detail.contains(*detail), "{}", row.detail);
+        assert_eq!(
+            row.detail.contains("pass the requested policy"),
+            matches!(i, 0 | 3)
+        );
+    }
+
+    rig.session().batch_start(paths.to_vec(), settings);
+    rig.session().batch_cancel_remaining();
+    assert_eq!(&rig.states()[5..], &[State::Cancelled; 5]);
+    assert!(rig.session().batch_export_target(3).is_some());
+    rig.window.invoke_job_show(1);
+    rig.settle("underflow is available in Analyze", |session| {
+        session.state().workspace() == Workspace::Analyze
+            && matches!(phase(session, 0), Some(Phase::Open(_)))
+    });
+    let status = rig
+        .window
+        .global::<studio_app::Analysis>()
+        .get_findings_status();
+    assert!(status.contains("Underflow at event 1"), "{status}");
+    assert!(!status.contains("No errors found"));
     rig.stop();
 }
 

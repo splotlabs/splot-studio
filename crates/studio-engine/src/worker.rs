@@ -260,6 +260,7 @@ fn serve<'scope>(
             | Command::BatchCheckSettings { .. }
             | Command::BatchValidate { .. }
             | Command::BatchCancel { .. }
+            | Command::BatchBufferPage { .. }
             | Command::BatchFindings { .. }
             | Command::BatchExport { .. }
             | Command::BatchForget { .. }

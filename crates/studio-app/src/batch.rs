@@ -331,6 +331,10 @@ impl Batch {
     }
 
     fn validation_event(&mut self, validation: u64, event: Event) -> Option<Effect> {
+        let settings = &self.run.as_ref()?.settings;
+        let requested = settings.buffer;
+        let strict = settings.strict;
+        let context = settings.external_hls.is_some();
         let file = self.file_mut(validation)?;
         match event {
             Event::BatchValidating {
@@ -344,9 +348,11 @@ impl Batch {
             Event::BatchValidated { outcome } => {
                 file.archived = true;
                 file.phase = if matches!(&*outcome, BatchOutcome::Validated { summary, .. }
-                    if summary.schema != VALIDATION_SCHEMA)
+                    if summary.schema != VALIDATION_SCHEMA || summary.buffer.is_some() != requested
+                        || summary.strict != strict || summary.context.is_some() != context
+                        || summary.buffer.as_ref().is_some_and(|check| !check.valid_summary()))
                 {
-                    Phase::Failed("The worker returned an unsupported validation schema.".into())
+                    Phase::Failed("The worker returned inconsistent validation evidence.".into())
                 } else {
                     Phase::Report(outcome)
                 };

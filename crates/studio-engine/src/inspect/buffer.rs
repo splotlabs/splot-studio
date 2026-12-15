@@ -9,8 +9,8 @@ use std::io::BufReader;
 use splot_validate::buffer::{self as native, ModelError, Schedule};
 use studio_domain::analysis::{AnalysisFailure, ProblemKind, ScanOutcome};
 use studio_domain::buffer::{
-    BUFFER_PAGE, BUFFER_SCHEMA, BUFFER_SPEC, BufferKey, BufferPage, BufferReport, Clock, EventKind,
-    Group, Observation, Peak, TimingSource, Unavailable,
+    BUFFER_PAGE, BUFFER_SCHEMA, BUFFER_SPEC, BufferCheck, BufferKey, BufferPage, BufferReport,
+    Clock, EventKind, Group, Observation, Peak, TimingSource, Unavailable,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::Event;
@@ -260,6 +260,32 @@ impl Epoch {
 }
 
 impl Index {
+    /// Retain the same pages and clock boundaries as the interactive request.
+    pub(super) fn batch(
+        &self,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(BufferCheck, Vec<BufferPage>), Refusal> {
+        let mut pages = Vec::new();
+        if let Ok(epochs) = &self.epochs {
+            for (i, epoch) in epochs.iter().enumerate() {
+                let number = u32::try_from(i).map_err(|_| invalid())?;
+                for offset in (0..epoch.count).step_by(BUFFER_PAGE) {
+                    if stop() {
+                        return Err(cancelled());
+                    }
+                    pages.push(epoch.page(number, epoch.start + offset)?);
+                }
+            }
+        }
+        let check = BufferCheck::collect(
+            &pages,
+            self.epochs.as_ref().err().copied(),
+            self.key.digest.bytes,
+        )
+        .ok_or_else(invalid)?;
+        Ok((check, pages))
+    }
+
     pub(super) fn answer(&self, doc: &Document, first: u32) -> Result<Event, Refusal> {
         if doc.summary().digest.as_deref() != Some(&self.key.digest) {
             return Err(invalid());

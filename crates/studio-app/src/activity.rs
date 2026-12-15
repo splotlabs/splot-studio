@@ -316,6 +316,7 @@ impl Activity {
             | Event::BatchSettingsChecked
             | Event::BatchValidating { .. }
             | Event::BatchValidated { .. }
+            | Event::BatchBufferPage { .. }
             | Event::BatchFindings { .. }
             | Event::BatchExportPrepared { .. }
             | Event::BatchExported { .. }

@@ -24,6 +24,7 @@ use thiserror::Error;
 
 use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
+    SourceDigest,
 };
 use crate::blocks::{BlockEvidence, BlockQuery, CcsoBranch, ResidualInput, SampleOperation};
 use crate::compare::metrics::{
@@ -58,7 +59,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 59;
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -693,6 +694,13 @@ pub enum Command {
         /// The request ID of the pending file validation.
         validation: u64,
     },
+    /// Inspect process only. Read a retained batch buffer page.
+    BatchBufferPage {
+        /// Batch validation request ID, also used as document and pass ID.
+        validation: u64,
+        /// Page number, starting at zero across epochs.
+        page: u32,
+    },
     /// Inspect process only. Reads findings from a retained batch report.
     BatchFindings {
         /// The request ID that identifies the report.
@@ -1278,6 +1286,17 @@ pub enum Event {
     BatchValidated {
         /// The execution evidence or the source failure. The request ID identifies the report.
         outcome: Box<BatchOutcome>,
+    },
+    /// One retained coded-buffer page from the original validation.
+    BatchBufferPage {
+        /// Batch validation request ID.
+        validation: u64,
+        /// Page number across epochs.
+        page: u32,
+        /// Identity of the source of the events.
+        digest: SourceDigest,
+        /// Observations with exact clock and source offsets.
+        data: Box<crate::buffer::BufferPage>,
     },
     /// Answers [`Command::BatchFindings`].
     BatchFindings {

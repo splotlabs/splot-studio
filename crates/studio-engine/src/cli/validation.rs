@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use studio_domain::analysis::{AnalysisFailure, DocumentSummary, MAX_PAGE_ELEMENTS};
+use studio_domain::buffer::BufferPage;
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::task::{
@@ -40,9 +41,10 @@ pub fn run(
             hit,
         } => statistics::run(source, output, policy, filter, hit),
         TaskCommand::Validate {
+            buffer,
             strict,
             external_hls,
-        } => run_validate(source, strict, external_hls.as_deref(), output),
+        } => run_validate(source, buffer, strict, external_hls.as_deref(), output),
     }
 }
 
@@ -72,48 +74,27 @@ fn run_analyze(source: &Path, output: &TaskOutput) -> Result<TaskStatus, OutputE
 
 fn run_validate(
     source: &Path,
+    buffer: bool,
     strict: bool,
     external_hls: Option<&Path>,
     output: &TaskOutput,
 ) -> Result<TaskStatus, OutputError> {
-    let source_name = task::display_name(source);
-    let (result, cancelled, context) = match settings(strict, external_hls) {
+    let (result, cancelled) = match settings(buffer, strict, external_hls) {
         Ok((settings, context)) => {
-            let (result, cancelled) =
-                with_worker(output, |worker| validate(worker, source, settings));
-            (result, cancelled, context)
+            let (result, cancelled) = with_worker(output, |worker| {
+                validate(worker, source, settings, context.as_ref())
+            });
+            (
+                result.unwrap_or_else(|failure| {
+                    declined_validation(source, failure, strict, buffer, context)
+                }),
+                cancelled,
+            )
         }
-        Err(failure) => (Err(failure), Cancellation::default(), None),
-    };
-    let (outcome, findings) = match result {
-        Ok((
-            BatchOutcome::Validated {
-                fingerprint,
-                digest,
-                summary,
-                total,
-            },
-            findings,
-        )) => (
-            ValidateOutcome::Validated {
-                fingerprint,
-                digest,
-                policy_failed: summary.policy_failed(),
-                validation: summary,
-                retained: total,
-            },
-            findings,
+        Err(failure) => (
+            declined_validation(source, failure, strict, buffer, None),
+            Cancellation::default(),
         ),
-        Ok((BatchOutcome::Failed { code, message }, _)) => {
-            note(&message);
-            declined_validation(failure(code), strict, context)
-        }
-        Err(failure) => declined_validation(failure, strict, context),
-    };
-    let result = ValidateResult {
-        source: source_name,
-        outcome,
-        findings,
     };
     let status = result.status();
     let sources = [source, external_hls.unwrap_or(source)];
@@ -130,19 +111,24 @@ fn run_validate(
 }
 
 fn declined_validation(
+    source: &Path,
     failure: TaskFailure,
     strict: bool,
+    buffer_requested: bool,
     context: Option<ContextIdentity>,
-) -> (ValidateOutcome, Vec<Finding>) {
-    (
-        ValidateOutcome::Failed {
+) -> ValidateResult {
+    ValidateResult {
+        source: task::display_name(source),
+        outcome: ValidateOutcome::Failed {
             code: failure.code,
             reason: failure.reason,
+            buffer_requested,
             strict,
             context,
         },
-        Vec::new(),
-    )
+        findings: Vec::new(),
+        buffer_pages: Vec::new(),
+    }
 }
 
 fn with_worker<T>(
@@ -214,6 +200,7 @@ fn analyze(
 }
 
 fn settings(
+    buffer: bool,
     strict: bool,
     external_hls: Option<&Path>,
 ) -> Result<(ValidationSettings, Option<ContextIdentity>), TaskFailure> {
@@ -228,6 +215,7 @@ fn settings(
             }
         })?;
     let settings = ValidationSettings {
+        buffer,
         strict,
         external_hls,
     };
@@ -264,7 +252,10 @@ fn validate(
     worker: &mut Worker,
     source: &Path,
     settings: ValidationSettings,
-) -> Result<(BatchOutcome, Vec<Finding>), WorkerError> {
+    context: Option<&ContextIdentity>,
+) -> Result<ValidateResult, WorkerError> {
+    let requested = settings.buffer;
+    let strict = settings.strict;
     let validation = worker.send(
         Command::BatchValidate {
             source: WirePath::from_path(source),
@@ -279,19 +270,111 @@ fn validate(
             _ => return Err(WorkerError::Unexpected("validation reply")),
         }
     };
-    let findings = match &outcome {
-        BatchOutcome::Validated { total, .. } => findings(worker, validation, *total)?,
-        BatchOutcome::Failed { .. } => Vec::new(),
+    let (fingerprint, digest, summary, total) = match outcome {
+        BatchOutcome::Failed { code, message } => {
+            note(&message);
+            return Ok(declined_validation(
+                source,
+                failure(code),
+                strict,
+                requested,
+                context.cloned(),
+            ));
+        }
+        BatchOutcome::Validated {
+            fingerprint,
+            digest,
+            summary,
+            total,
+        } => (fingerprint, digest, summary, total),
     };
-    Ok((outcome, findings))
+    if requested != summary.buffer.is_some()
+        || summary.strict != strict
+        || summary.context.as_ref() != context
+        || summary.schema != studio_domain::validation::VALIDATION_SCHEMA
+        || summary.codec_revision != env!("SPLOT_CODEC_REVISION")
+    {
+        return Err(WorkerError::Unexpected("validation identity"));
+    }
+    let mut budget = MAX_TASK_REPORT_BYTES;
+    let buffer_pages = if let Some(check) = &summary.buffer {
+        if !check.valid_summary() || (check.events != 0 && digest.bytes != fingerprint.len) {
+            return Err(WorkerError::Unexpected("buffer coverage"));
+        }
+        let pages = buffer_pages(worker, validation, &digest, check.events, &mut budget)?;
+        if !summary.matches_buffer(&pages, digest.bytes) {
+            return Err(WorkerError::Unexpected("buffer evidence"));
+        }
+        pages
+    } else {
+        Vec::new()
+    };
+    Ok(ValidateResult {
+        source: task::display_name(source),
+        outcome: ValidateOutcome::Validated {
+            fingerprint,
+            digest,
+            policy_failed: summary.policy_failed(),
+            validation: summary,
+            retained: total,
+        },
+        findings: findings(worker, validation, total, budget)?,
+        buffer_pages,
+    })
 }
 
-fn findings(worker: &mut Worker, validation: u64, total: u64) -> Result<Vec<Finding>, WorkerError> {
+fn buffer_pages(
+    worker: &mut Worker,
+    validation: u64,
+    digest: &studio_domain::analysis::SourceDigest,
+    events: u32,
+    budget: &mut usize,
+) -> Result<Vec<BufferPage>, WorkerError> {
+    let mut pages = Vec::new();
+    let mut first = 0;
+    while first < events {
+        let page = u32::try_from(pages.len())
+            .map_err(|_| WorkerError::Unexpected("buffer page number"))?;
+        let request = worker.send(Command::BatchBufferPage { validation, page }, |_| None)?;
+        let Event::BatchBufferPage {
+            validation: id,
+            page: number,
+            digest: source,
+            data,
+        } = worker.next(request)?
+        else {
+            return Err(WorkerError::Unexpected("buffer reply"));
+        };
+        if id != validation
+            || page != number
+            || source != *digest
+            || data.events.is_empty()
+            || data.events.len() > studio_domain::buffer::BUFFER_PAGE
+        {
+            return Err(WorkerError::Unexpected("buffer identity"));
+        }
+        let bytes =
+            serde_json::to_vec(&data).map_err(studio_domain::protocol::ProtocolError::from)?;
+        *budget = budget
+            .checked_sub(bytes.len())
+            .ok_or(WorkerError::Unexpected("buffer report size"))?;
+        first += u32::try_from(data.events.len())
+            .map_err(|_| WorkerError::Unexpected("buffer event count"))?;
+        pages.push(*data);
+    }
+    Ok(pages)
+}
+
+fn findings(
+    worker: &mut Worker,
+    validation: u64,
+    total: u64,
+    mut budget: usize,
+) -> Result<Vec<Finding>, WorkerError> {
     if total > u64::from(MAX_VALIDATION_FINDINGS) {
         return Err(WorkerError::Unexpected("finding count"));
     }
     let mut all = Vec::new();
-    let mut budget = MAX_TASK_REPORT_BYTES;
     let mut first = 0;
     while first < total {
         let request = worker.send(
@@ -395,6 +478,21 @@ fn write_validate(
                 "Errors {}. Warnings {}. Info {}. Omitted {}.",
                 validation.errors, validation.warnings, validation.info, validation.omitted
             )?;
+            if let Some(check) = &validation.buffer {
+                writeln!(
+                    writer,
+                    "Codec {}. Validation schema {}. Strict {}. Policy failed {}.",
+                    validation.codec_revision,
+                    validation.schema,
+                    validation.strict,
+                    validation.policy_failed()
+                )?;
+                report::write_buffer_header(writer, check)?;
+                let mut position = 0;
+                for page in &result.buffer_pages {
+                    position = report::write_buffer_page(writer, page, position)?;
+                }
+            }
             for item in &result.findings {
                 writeln!(
                     writer,
@@ -403,8 +501,15 @@ fn write_validate(
                 )?;
             }
         }
-        ValidateOutcome::Failed { reason, .. } => {
+        ValidateOutcome::Failed {
+            reason,
+            buffer_requested,
+            ..
+        } => {
             writeln!(writer, "{reason}")?;
+            if *buffer_requested {
+                writeln!(writer, "Buffer check unavailable.")?;
+            }
         }
     }
     Ok(())

@@ -163,6 +163,9 @@ pub struct ValidateResult {
     pub outcome: ValidateOutcome,
     /// Retained findings in native emission order.
     pub findings: Vec<Finding>,
+    /// Complete pages of the optional buffer check, in epoch and event order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buffer_pages: Vec<crate::buffer::BufferPage>,
 }
 
 /// What a validation command returned.
@@ -190,6 +193,9 @@ pub enum ValidateOutcome {
         reason: String,
         /// Whether warnings fail the requested policy.
         strict: bool,
+        /// Whether the failed invocation requested an in-band buffer check.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        buffer_requested: bool,
         /// Identity of the supplied context, if the engine accepted it.
         context: Option<ContextIdentity>,
     },
@@ -210,10 +216,7 @@ impl ValidateResult {
         };
         match validation.completion {
             ValidationCompletion::EndOfInput
-                if validation.finalized
-                    && validation.checked_obus > 0
-                    && validation.malformed_units == 0
-                    && digest.bytes == fingerprint.len =>
+                if validation.complete() && digest.bytes == fingerprint.len =>
             {
                 if validation.policy_failed() {
                     TaskStatus::PolicyFailed

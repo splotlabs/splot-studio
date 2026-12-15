@@ -125,7 +125,11 @@ fn mixed_inputs_retain_independent_evidence_and_export() -> TestResult {
     Ok(())
 }
 
-fn check_export(inspect: &mut Inspect, destination: &Path, validation: u64) -> TestResult {
+pub(super) fn check_export(
+    inspect: &mut Inspect,
+    destination: &Path,
+    validation: u64,
+) -> TestResult {
     let export = || Command::BatchExport {
         validation,
         destination: WirePath::from_path(destination),
@@ -315,6 +319,7 @@ fn preflight_rejects_invalid_context() -> TestResult {
     assert!(matches!(
         inspect.ask(Command::BatchCheckSettings {
             settings: ValidationSettings {
+                buffer: false,
                 strict: true,
                 external_hls: Some(Vec::new())
             },
@@ -407,11 +412,12 @@ fn strict_policy_keeps_warning_evidence() -> TestResult {
 
     let mut inspect = Inspect::spawn()?;
     let mut findings_by_policy = Vec::new();
-    for strict in [false, true] {
+    for (buffer, strict) in [(false, false), (false, true), (true, false), (true, true)] {
         let id = inspect.next_id;
         inspect.send(vec![Command::BatchValidate {
             source: WirePath::from_path(&path),
             settings: ValidationSettings {
+                buffer,
                 strict,
                 external_hls: None,
             },
@@ -422,6 +428,11 @@ fn strict_policy_keeps_warning_evidence() -> TestResult {
         assert_eq!(summary.errors, 0);
         assert!(summary.warnings > 0);
         assert_eq!(summary.policy_failed(), strict);
+        assert_eq!(summary.buffer.is_some(), buffer);
+        if let Some(check) = &summary.buffer {
+            assert!(check.unavailable.is_some() && !check.violation());
+            assert!(!summary.complete());
+        }
         let mut retained = Vec::new();
         while (retained.len() as u64) < total {
             let Event::BatchFindings { findings, .. } =
@@ -439,7 +450,7 @@ fn strict_policy_keeps_warning_evidence() -> TestResult {
         );
         findings_by_policy.push(retained);
     }
-    assert_eq!(findings_by_policy[0], findings_by_policy[1]);
+    assert!(findings_by_policy.windows(2).all(|pair| pair[0] == pair[1]));
     Ok(())
 }
 

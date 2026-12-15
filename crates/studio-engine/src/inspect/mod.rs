@@ -271,6 +271,12 @@ impl EvidenceRequest {
             }
             Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
+                if settings.buffer {
+                    return Err(Refusal::new(
+                        AnalysisFailure::InvalidRequest,
+                        "Use the buffer analysis command for an open document.",
+                    ));
+                }
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
             }
             Self::Layers { element, selection } => {

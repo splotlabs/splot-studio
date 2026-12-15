@@ -103,6 +103,8 @@ pub enum TaskCommand {
     Validate {
         /// Treat warnings as a policy failure.
         strict: bool,
+        /// Include in-band coded-data buffer evidence.
+        buffer: bool,
         /// File with external Annex B sequence headers or operating point sets.
         external_hls: Option<PathBuf>,
     },
@@ -218,6 +220,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
     let mut filter = None;
     let mut hit = None;
     let mut strict = false;
+    let mut buffer = false;
     let mut external_hls = None;
     while let Some(flag) = args.next() {
         let (name, present) = match flag.to_str() {
@@ -229,6 +232,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
             Some("--cost-pages") if !validate => ("--cost-pages", pages.is_some()),
             Some("--filter") if !validate => ("--filter", filter.is_some()),
             Some("--hit") if !validate => ("--hit", hit.is_some()),
+            Some("--buffer") if validate => ("--buffer", buffer),
             Some("--strict") if validate => ("--strict", strict),
             Some("--external-hls") if validate => ("--external-hls", external_hls.is_some()),
             _ => return Err(UsageError::Unknown(flag)),
@@ -247,11 +251,13 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
             "--filter" => filter = Some(statistic_value(name, value()?)?),
             "--hit" => hit = Some(statistic_value(name, value()?)?),
             "--strict" => strict = true,
+            "--buffer" => buffer = true,
             _ => external_hls = Some(task_path(name, value()?)?),
         }
     }
     let command = if validate {
         TaskCommand::Validate {
+            buffer,
             strict,
             external_hls,
         }
@@ -417,7 +423,7 @@ USAGE:
     {ENGINE_NAME} analyze <source> [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} analyze <source> --statistics [--first N] [--filter JSON]
                        [--cost-pages N] [--hit N] [--json] [--report FILE] [--cancel-stdin]
-    {ENGINE_NAME} validate <source> [--strict] [--external-hls FILE]
+    {ENGINE_NAME} validate <source> [--buffer] [--strict] [--external-hls FILE]
                        [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} encode <source> <destination> [--output ivf|obu] [--preset 0-10] [--crf 1-63]
                        [--option KEY JSON]... [--stream N] [--acknowledge-omissions]
@@ -437,6 +443,7 @@ USAGE:
     {ENGINE_NAME} --help       print this help
 
 Analyze scans AV2 IVF or Annex B framing. Validate runs native AV2 checks.
+--buffer checks the default layer with in-band Annex E timing. Missing timing leaves partial coverage.
 --strict treats warnings as policy failures and keeps their original severity.
 --external-hls accepts 1 to 8192 bytes of Annex B validation context.
 --json prints one JSON result. --report saves JSON at a new path.
