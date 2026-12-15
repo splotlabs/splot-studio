@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(shell)* fit the Full HD workbench to the available desktop ([#463](https://github.com/splotlabs/splot-studio/pull/463))
 - *(analyze)* link coded buffer events to syntax and pictures ([#462](https://github.com/splotlabs/splot-studio/pull/462))
 - *(analyze)* expose bounded AV2 buffer events and exact occupancy ([#458](https://github.com/splotlabs/splot-studio/pull/458))
 - *(analyze)* compare verified entropy pages at operation boundaries ([#456](https://github.com/splotlabs/splot-studio/pull/456))
