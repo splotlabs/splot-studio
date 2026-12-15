@@ -448,6 +448,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     compact_long_path_and_nondefault_dpi(&platform, &window);
     analyze_file_drag_drop_target_feedback(&platform, &window);
     delayed_non_focus_stealing_toolbar_tooltips(&platform, &window, &clock);
+    desktop_sizing(&platform, &window);
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
@@ -458,6 +459,60 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
         "Studio saved the entropy trace.",
     ));
     closing_studio_requests_event_loop_exit(&exit_requests);
+}
+
+fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    use slint::private_unstable_api::re_exports::{ItemTreeRc, Orientation};
+
+    let component = WindowInner::from_pub(window.window()).component();
+    let root = ItemTreeRc::borrow_pin(&component);
+    let mut state = AppState::default();
+    for (width, height, scale, minimum) in [
+        (1920, 1080, 1.0, (1280.0, 720.0)),
+        (1856, 984, 1.0, (1280.0, 720.0)),
+        (1280, 720, 1.0, (1280.0, 720.0)),
+        (1216, 624, 1.0, (1216.0, 624.0)),
+        (1824, 936, 1.5, (1216.0, 624.0)),
+    ] {
+        let size = PhysicalSize::new(width, height);
+        let area = size.to_logical(scale);
+        window
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        window.set_available_width(area.width);
+        window.set_available_height(area.height);
+        window.window().set_size(size);
+        for target in [Workspace::Encode, Workspace::Analyze, Workspace::Compare] {
+            workspace(&mut state, target);
+            studio_app::render(window, &state, Instant::now());
+            window.invoke_set_appearance(1);
+            pixels_sized(platform, window, width, height);
+            let h = root.as_ref().layout_info(Orientation::Horizontal);
+            let v = root.as_ref().layout_info(Orientation::Vertical);
+            assert_eq!((h.min, v.min), minimum);
+            assert_eq!(
+                (h.preferred_bounded(), v.preferred_bounded()),
+                (1920.0, 1080.0)
+            );
+            assert_eq!(window.window().size(), size);
+            let (left, top, right, bottom) = find_item_rect(
+                window,
+                "Appearance: Light",
+                false,
+                Some(AccessibleRole::Button),
+            )
+            .unwrap_or_else(|| unreachable!("missing Appearance: Light in {target:?}"));
+            assert!(
+                left >= 0.0 && top >= 0.0 && right <= area.width && bottom <= area.height,
+                "{target:?} at {area:?}: {left}, {top}, {right}, {bottom}"
+            );
+        }
+    }
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
 }
 
 fn notice_window_accepts_escape_return_and_space((heading, message): (&str, &str)) {
@@ -1300,7 +1355,7 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         move || clicks.set(clicks.get() + 1)
     });
 
-    // Compact minimum logical dimensions (460x540) at non-default 1.5x DPI -> 690x810 physical.
+    // Compact stress case (460x540) at non-default 1.5x DPI -> 690x810 physical.
     // Note: at 460px logical width (< 760px), Wordmark is hidden so DARK_RING (#5EE7FF)
     // appears exclusively on FocusRing.
     let (phys_w, phys_h) = (690_u32, 810_u32);

@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod decisions;
+mod desktop;
 mod entropy;
 mod experiment;
 mod export;
@@ -267,7 +268,7 @@ impl Controller {
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
         ctl.wire_reduce_motion(window);
-        ctl.wire_file_drop(window);
+        ctl.wire_desktop(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -407,7 +408,7 @@ impl Controller {
         }
     }
 
-    fn wire_file_drop(self: &Rc<Self>, window: &AppWindow) {
+    fn wire_desktop(self: &Rc<Self>, window: &AppWindow) {
         // Seed live OS dark-mode tracking for System appearance (`ColorScheme::Unknown`)
         // before the first paint; ignored cleanly on headless non-winit test windows.
         let _ = window.window().with_winit_window(|win| {
@@ -422,10 +423,12 @@ impl Controller {
         // Headless test platforms are not backed by winit; this callback is a
         // no-op there while live desktop windows receive native OS file drops,
         // runtime OS light/dark theme changes, and focus-triggered motion probes.
+        let mut desktop = desktop::Desktop::default();
         window.window().on_winit_window_event(move |_win, event| {
             let Some(w) = weak_win.upgrade() else {
                 return EventResult::Propagate;
             };
+            desktop.update(&w, event);
             if let WinitWindowEvent::ThemeChanged(theme) = event {
                 w.global::<Appearance>()
                     .set_system_dark(*theme == WinitTheme::Dark);

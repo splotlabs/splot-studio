@@ -163,13 +163,16 @@ Every property in `export global Tokens` (`crates/studio-app/ui/tokens.slint`) i
 
 ### Responsive Viewport Tiers
 
-Every workspace and transient must remain usable across all three tested desktop viewport tiers:
+Use a 1280 × 720 screen as the desktop minimum. Prefer a 1920 × 1080 workbench on larger displays. Use logical pixels after display scaling. Allow space for the title bar, window borders, taskbar, Dock and menu bar. If the preferred size does not fit, maximize the window with the native controls available. Reduce the 1280 × 720 resize minimum on each axis as necessary. Keep the user’s window size when the workspace or panel changes.
+
+Check every workspace and transient at these content sizes. The space that the desktop reserves can vary.
 
 | Tier | Reference Size | Layout Contract |
 | --- | --- | --- |
-| **Standard workbench** | `>= 1100×720` (default `1320×840`) | Multi-pane split (queue/stage + inspector), full chrome bar, no clipped labels. |
-| **Narrow desktop** | `760×600` | Secondary sidebars narrow or stack cleanly; headers wrap or elide without hiding primary actions. |
-| **Compact minimum** | `460×540` | Single-column flow or scroll container; `DialogCard` clamps to `parent.width - 2 * Tokens.space-6`; `Analyze` preserves a minimum visible picture stage height (`>= 180px`); `Compare` removes rigid `min-width` traps so controls and verdicts never clip off the right edge; close and primary actions remain reachable by pointer and keyboard. |
+| **Standard workbench** | `1920×1080` on large displays, `1856×984` on a Full HD screen, `1320×840` for regression tests | Show the queue or stage and the inspector together. Keep the full toolbar and labels visible. |
+| **720p desktop** | `1216×624` | Keep primary actions, the picture stage and the inspector usable after the desktop takes its space. |
+| **Narrow stress test** | `760×600` | Secondary sidebars narrow or stack cleanly; headers wrap or elide without hiding primary actions. |
+| **Compact stress test** | `460×540` | Single-column flow or scroll container; `DialogCard` clamps to `parent.width - 2 * Tokens.space-6`; `Analyze` preserves a minimum visible picture stage height (`>= 180px`); `Compare` removes rigid `min-width` traps so controls and verdicts never clip off the right edge; close and primary actions remain reachable by pointer and keyboard. |
 
 ---
 
