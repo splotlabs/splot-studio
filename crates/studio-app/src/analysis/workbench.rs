@@ -7,7 +7,10 @@
 use studio_domain::analysis::LocateTarget;
 use studio_domain::layers::LayerDecodeSelection;
 
-use super::{Analysis, Effect, Input, Purpose, blocks, references, stages};
+use super::{
+    Analysis, Effect, Input, Pick, Position, Purpose, Selected, blocks, references, stages,
+    statistics,
+};
 use crate::preview::BlockPicture;
 
 /// The panels of Analyze that the user shows or hides. The tab of the
@@ -250,6 +253,104 @@ impl Analysis {
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn travel(&mut self, at: usize, forward: bool, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        let to = if !forward && let Some(jump) = doc.timeline.statistics.jump.take() {
+            doc.restore_query_origin(jump.origin);
+            doc.at
+        } else {
+            let Some(to) = doc.at.checked_add_signed(if forward { 1 } else { -1 }) else {
+                return;
+            };
+            to
+        };
+        let Some(place) = doc.history.get(to).cloned() else {
+            return;
+        };
+        self.clear_frame_evidence(at, out);
+        self.restore_block_selection(place.block, out);
+        let doc = &mut self.documents[at];
+        doc.at = to;
+        doc.wanted = None;
+        doc.locating = None;
+        if doc.bytes.offset != place.window {
+            doc.bytes.offset = place.window;
+            doc.bytes.data = None;
+        }
+        doc.bytes.cursor = place.cursor;
+        doc.selected = place.row.map(|row| Selected {
+            row,
+            position: Position::Unknown,
+        });
+        doc.evidence.selected = place.evidence.filter(|pick| {
+            !matches!(pick, Pick::Finding { .. }) || doc.evidence.has_finding(*pick)
+        });
+        doc.evidence.tab = place.evidence_tab;
+        doc.bytes.shown = place.bytes_shown;
+        let mut filter = None;
+        let mut policy_changed = false;
+        if let Some(reference) = place.reference {
+            doc.layers.shown = false;
+            if doc.layer_decode_selection() != reference.selection {
+                doc.layers.selection = reference.selection;
+                doc.layers.decode = None;
+                policy_changed = true;
+            }
+            self.reference_view = reference.view.map(|view| (doc.id, view));
+            filter = Some(reference.filter).filter(|filter| *filter != doc.filter);
+        }
+        if let Some(block) = place.block {
+            doc.layers.shown = false;
+            if doc.layer_decode_selection() != block.policy {
+                doc.layers.selection = block.policy;
+                doc.layers.decode = None;
+                policy_changed = true;
+            }
+        }
+        if policy_changed {
+            self.invalidate_timeline_policy(at, out);
+        }
+        let doc = &mut self.documents[at];
+        let timeline = place
+            .timeline
+            .filter(|(scan, _)| Some(*scan) == doc.timeline.scan());
+        doc.timeline.restore_selection(timeline);
+        if let Some(
+            statistics::History::Query { playback, .. }
+            | statistics::History::Buffer { playback, .. },
+        ) = place.statistics
+        {
+            self.restore_query_picture(at, playback, place.view);
+        } else if let Some(block) = place.block {
+            self.timeline_picture = Some((doc.id, Some(block.output)));
+            self.reference_view = block.view.or(place.view).map(|view| (doc.id, view));
+        } else if let Some((_, selection)) = timeline {
+            self.timeline_picture = Some((doc.id, selection.output_ordinal));
+            if self.reference_view.is_none() {
+                self.reference_view = place.view.map(|view| (doc.id, view));
+            }
+        } else if let Some(reference) = place.reference {
+            self.timeline_picture = Some((
+                doc.id,
+                reference.view.and_then(crate::preview::HistoryView::output),
+            ));
+            if self.reference_view.is_none() {
+                self.reference_view = reference.view.or(place.view).map(|view| (doc.id, view));
+            }
+        } else if let Some(view) = place.view {
+            self.reference_view = Some((doc.id, view));
+        }
+        self.documents[at].evidence.reveal_selection();
+        self.restore_statistics(at, place.statistics, out);
+        if let Some(filter) = filter {
+            self.refilter(at, filter, out);
+        } else {
+            self.position_selection(at, out);
+        }
+        self.fetch_bytes(at, out);
+        self.ensure_syntax(at, out);
     }
 
     pub(super) fn choose_task(&mut self, task: AnalyzeTask, out: &mut Vec<Effect>) {

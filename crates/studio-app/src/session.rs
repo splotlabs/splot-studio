@@ -1018,7 +1018,7 @@ impl Session {
             input,
             analysis::Input::Statistics(
                 analysis::StatisticsInput::Timeline | analysis::StatisticsInput::Inspect(_)
-            )
+            ) | analysis::Input::Buffer(analysis::BufferInput::Follow(_))
         );
         if follows_hit
             || matches!(

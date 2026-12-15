@@ -6,6 +6,7 @@
 
 use super::*;
 
+mod buffer;
 mod entropy;
 mod navigation;
 use slint::private_unstable_api::re_exports::AccessibleRole;
@@ -194,6 +195,7 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     residual(platform, &mut viewer, &scratch);
     intra_prediction(platform, &mut viewer, &scratch);
     navigation::inspect(platform, &mut viewer, &scratch);
+    buffer::inspect(platform, &mut viewer, &scratch);
     entropy::inspect(platform, &mut viewer, &scratch);
 }
 
