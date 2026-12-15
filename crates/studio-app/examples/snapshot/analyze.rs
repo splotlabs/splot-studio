@@ -32,6 +32,7 @@
 //! `analyze-residual` shows a signed luma DCT sample at a padded edge.
 //! `analyze-read` follows the first horizontal reference operand.
 //! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
+//! `analyze-buffer` shows the first removal in the coded-data buffer.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
 //! (and with `long` exercises active range buttons and long wrapping match rows).
 
@@ -544,6 +545,19 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
         "analyze-layers" => layer_evidence(&mut scenario)?,
+        "analyze-buffer" => {
+            use studio_app::analysis::BufferInput;
+            let bytes =
+                include_bytes!("../../../studio-engine/tests/inspect/fixtures/c12-8bit.obu");
+            let path = scenario.file("buffer.obu", bytes)?;
+            scenario.input(Input::Open(vec![path]));
+            scenario.settle()?;
+            scenario.input(Input::ChooseTask(2));
+            scenario.settle()?;
+            scenario.input(Input::Buffer(BufferInput::Read));
+            scenario.settle()?;
+            scenario.input(Input::Buffer(BufferInput::Select(6)));
+        }
         "analyze-coding-tools" => coding_tools(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
         "analyze-opening" => {

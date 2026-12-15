@@ -365,6 +365,7 @@ impl Analysis {
                     self.syntax_page(at, trace, next, out);
                 } else {
                     evidence.reveal_selection();
+                    self.reveal_buffer_time(at, out);
                 }
             }
             (Request::Validate, Event::AnalysisValidated { summary, total, .. })

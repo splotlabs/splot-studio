@@ -54,6 +54,7 @@ struct ScanOutcome {
 /// The timeline state of one open source generation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Timeline {
+    pub(crate) buffer: super::buffer::View,
     pub(crate) statistics: super::statistics::View,
     scan: Option<u64>,
     decode_selection: Option<LayerDecodeSelection>,
@@ -410,7 +411,9 @@ impl Analysis {
             && let Some(jump) = &mut timeline.statistics.jump
             && matches!(
                 jump.destination,
-                Some(super::statistics::History::Inspect(_))
+                Some(
+                    super::statistics::History::Inspect(_) | super::statistics::History::Syntax(_)
+                )
             )
         {
             // A successful explicit jump will move the picture itself.
@@ -751,7 +754,12 @@ impl Analysis {
         }
         let jump = doc.timeline.statistics.jump.as_ref();
         let destination = jump.and_then(|jump| jump.destination).filter(|target| {
-            !from_preview && matches!(target, super::statistics::History::Timeline(_))
+            !from_preview
+                && matches!(
+                    target,
+                    super::statistics::History::Timeline(_)
+                        | super::statistics::History::Inspect(_)
+                )
         });
         let changed = destination.is_some()
             || doc.timeline.selection != Some(selection)

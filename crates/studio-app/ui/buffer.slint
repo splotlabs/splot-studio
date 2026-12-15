@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+
+import { ActionButton, Caption, Label, PanelCard, ScrollContainer, SelectField } from "controls.slint";
+import { EventGraph, TimelineBar } from "timeline.slint";
+import { Tokens } from "tokens.slint";
+
+export global BufferUi {
+    in property <bool> shown;
+    in property <bool> busy;
+    in property <bool> paging;
+    in property <bool> can-read;
+    in property <bool> can-show-picture;
+    in-out property <int> policy;
+    in property <string> status;
+    in property <string> scope;
+    in property <string> clock;
+    in property <string> detail;
+    in property <string> group;
+    in property <string> timing;
+    in property <string> frame;
+    in property <string> sequence;
+    in property <string> content;
+    in property <int> first;
+    in property <int> selected;
+    in property <int> total;
+    in property <int> peak;
+    in property <int> underflow;
+    in property <[TimelineBar]> bars;
+    callback toggle();
+    callback read();
+    callback cancel();
+    callback change-policy(int);
+    callback select-event(int);
+    callback follow-timing();
+    callback follow-frame();
+    callback follow-sequence();
+    callback follow-content();
+    callback show-picture();
+}
+
+export component BufferPane inherits PanelCard {
+    private property <bool> inputs;
+    private property <bool> ready: BufferUi.bars.length > 0;
+    private property <int> end: BufferUi.first + BufferUi.bars.length;
+
+    VerticalLayout {
+        padding: root.width < 600px ? Tokens.space-2 : Tokens.space-3;
+        spacing: Tokens.space-2;
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            if root.width >= 600px: Label {
+                text: "Coded-data buffer";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            SelectField {
+                compact: true;
+                label: "Timing source";
+                model: ["Stream timing", "External timing"];
+                current-index <=> BufferUi.policy;
+                selected => { BufferUi.change-policy(BufferUi.policy); }
+            }
+            if !BufferUi.busy: ActionButton {
+                text: "Run";
+                compact: true;
+                primary: true;
+                enabled: BufferUi.can-read;
+                description: "Read the schedule from this stream.";
+                clicked => { BufferUi.read(); }
+            }
+            if BufferUi.busy: ActionButton {
+                text: "Stop";
+                compact: true;
+                description: "Stop reading the buffer schedule.";
+                clicked => { BufferUi.cancel(); }
+            }
+            if root.ready: ActionButton {
+                text: "Inputs";
+                compact: true;
+                active: root.inputs;
+                description: "Show the signaled clock, model assumptions and byte counts.";
+                clicked => { root.inputs = !root.inputs; }
+            }
+        }
+        Caption {
+            text: BufferUi.status;
+            accessible-live-region: polite;
+        }
+        if root.ready || BufferUi.paging: EventGraph {
+            bars: BufferUi.bars;
+            height: root.width < 600px ? 76px : root.width < 900px ? 112px : 164px;
+            accessible-label: "Buffer fullness in bits. Use Left and Right for events and Page Up and Page Down for pages.";
+            accessible-description: BufferUi.detail;
+            step(delta) => { BufferUi.select-event(BufferUi.selected + delta); }
+            pan(delta) => { BufferUi.select-event(delta < 0 ? max(0, BufferUi.first - 64) : root.end); }
+            pick(index) => { BufferUi.select-event(BufferUi.first + index); }
+        }
+        if root.ready: HorizontalLayout {
+            spacing: Tokens.space-1;
+            ActionButton {
+                text: "Previous";
+                compact: true;
+                description: "Show the previous event.";
+                enabled: BufferUi.selected > 0;
+                clicked => { BufferUi.select-event(BufferUi.selected - 1); }
+            }
+            ActionButton {
+                text: "Next";
+                compact: true;
+                description: "Show the next event.";
+                enabled: BufferUi.selected + 1 < BufferUi.total;
+                clicked => { BufferUi.select-event(BufferUi.selected + 1); }
+            }
+            ActionButton {
+                text: "Peak";
+                compact: true;
+                description: "Show the first maximum in this clock epoch.";
+                clicked => { BufferUi.select-event(BufferUi.peak); }
+            }
+            if BufferUi.underflow >= 0: ActionButton {
+                text: "Underflow";
+                compact: true;
+                description: "Show the failed removal.";
+                clicked => { BufferUi.select-event(BufferUi.underflow); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.width >= 640px: Caption {
+                text: "Event order  ·  Bars before  ·  Lines after";
+                vertical-alignment: center;
+            }
+        }
+        ScrollContainer {
+            vertical-stretch: 1;
+            min-height: Tokens.dense-row-height;
+            horizontal-scrollbar-policy: always-off;
+            if root.ready: Label {
+                text: BufferUi.detail;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if root.ready: FlexboxLayout {
+                alignment: start;
+                cross-axis-alignment: center;
+                spacing-horizontal: Tokens.space-1;
+                spacing-vertical: Tokens.space-1;
+                ActionButton {
+                    text: "Timing " + BufferUi.timing;
+                    compact: true;
+                    description: "Show br_time in the buffer removal timing OBU at byte " + BufferUi.timing;
+                    clicked => { BufferUi.follow-timing(); }
+                }
+                ActionButton {
+                    text: "Frame " + BufferUi.frame;
+                    compact: true;
+                    description: "Show the frame OBU at byte " + BufferUi.frame;
+                    clicked => { BufferUi.follow-frame(); }
+                }
+                ActionButton {
+                    text: "Sequence " + BufferUi.sequence;
+                    compact: true;
+                    description: "Show the sequence header at byte " + BufferUi.sequence;
+                    clicked => { BufferUi.follow-sequence(); }
+                }
+                ActionButton {
+                    text: "Clock " + BufferUi.content;
+                    compact: true;
+                    description: "Show content interpretation at byte " + BufferUi.content;
+                    clicked => { BufferUi.follow-content(); }
+                }
+                ActionButton {
+                    text: "Picture";
+                    compact: true;
+                    enabled: BufferUi.can-show-picture;
+                    description: "Inspect the output linked to this frame in the verified timeline.";
+                    clicked => { BufferUi.show-picture(); }
+                }
+            }
+            if root.ready: Caption { text: BufferUi.group; }
+            if !root.ready || root.inputs: Caption { text: BufferUi.scope; }
+            if root.ready && root.inputs: Caption { text: BufferUi.clock; }
+            if root.ready: Label { text: "Event   ·   Group   ·   Time   ·   Bits before → after"; wrap: word-wrap; }
+            for row[index] in BufferUi.bars: HorizontalLayout {
+                spacing: Tokens.space-2;
+                ActionButton {
+                    compact: true;
+                    text: row.first;
+                    active: row.selected;
+                    description: row.label + " · " + row.detail;
+                    clicked => { BufferUi.select-event(BufferUi.first + index); }
+                }
+                Caption {
+                    text: row.label + "   ·   " + row.detail;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

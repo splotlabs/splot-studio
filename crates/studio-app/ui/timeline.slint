@@ -62,20 +62,22 @@ export global TimelineUi {
     callback save-statistics();
 }
 
-export component TimelineGraph inherits PressFocus {
+export component EventGraph inherits PressFocus {
+    in property <[TimelineBar]> bars;
+    callback step(int);
+    callback pan(int);
+    callback pick(int);
     min-height: 64px;
     accessible-role: image;
-    accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
-    accessible-description: TimelineUi.scope;
     key-pressed(event) => {
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
             self.keyboard-used();
-            TimelineUi.step(event.text == Key.LeftArrow ? -1 : 1);
+            root.step(event.text == Key.LeftArrow ? -1 : 1);
             return accept;
         }
         if event.text == Key.PageUp || event.text == Key.PageDown {
             self.keyboard-used();
-            TimelineUi.pan(event.text == Key.PageUp ? -1 : 1);
+            root.pan(event.text == Key.PageUp ? -1 : 1);
             return accept;
         }
         reject
@@ -116,7 +118,7 @@ export component TimelineGraph inherits PressFocus {
         HorizontalLayout {
             padding: Tokens.space-2;
             spacing: 2px;
-            for bucket[index] in TimelineUi.bars: Rectangle {
+            for bucket[index] in root.bars: Rectangle {
                 horizontal-stretch: 1;
                 border-radius: 2px;
                 background: bucket.selected ? Tokens.accent.transparentize(0.75) : transparent;
@@ -163,7 +165,7 @@ export component TimelineGraph inherits PressFocus {
                     clicked => {
                         root.pointer-used();
                         root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        TimelineUi.pick(index);
+                        root.pick(index);
                     }
                 }
             }
@@ -179,6 +181,16 @@ export component TimelineGraph inherits PressFocus {
         radius: Tokens.radius-small;
     }
 }
+
+export component TimelineGraph inherits EventGraph {
+    bars: TimelineUi.bars;
+    step(delta) => { TimelineUi.step(delta); }
+    pan(delta) => { TimelineUi.pan(delta); }
+    pick(index) => { TimelineUi.pick(index); }
+    accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
+    accessible-description: TimelineUi.scope;
+}
+
 
 export component TimelinePane inherits VerticalLayout {
     in property <bool> active;

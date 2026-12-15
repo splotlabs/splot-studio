@@ -55,10 +55,23 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Validation** | Native Splot conformance checks (`Validate` or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
+| **Coded Buffer** | [Arrival, removal and output events](#inspect-the-coded-data-buffer) with exact times, bit counts and links to the source |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
 | **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
+
+### Inspect the coded-data buffer
+
+1. Select **Analyze → Statistics → Coded Buffer → Run**. Select **Inputs** to check the clock, delays and model assumptions.
+2. Select the graph. Use Left and Right to select events. Use Page Up and Page Down to change pages.
+3. Select **Peak** to find the first maximum in the current clock epoch. Check the table for overflow or underflow.
+4. Select **Timing** to inspect `br_time`. The button gives the OBU header byte. Studio selects the field when the syntax trace includes its location.
+5. Select **Back** to return to the event. **Picture** uses the verified frame timeline.
+
+Each bar shows the bits before an event. The line shows the bits after it. The horizontal axis follows event order. Events at the same time have separate rows. A new clock epoch starts at zero.
+
+The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the epoch. Missing timing and unsupported operating points have no graph. The schedule alone cannot establish conformance.
 
 ### Compare entropy traces
 
