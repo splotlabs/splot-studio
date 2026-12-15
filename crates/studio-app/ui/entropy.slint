@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ActionButton, Caption, Icons, NumericText, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
-import { FocusRing, PressFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct EntropyTableRow {
@@ -14,7 +14,15 @@ export struct EntropyTableRow {
     selected: bool,
 }
 
+export struct EntropyStateRow {
+    label: string,
+    before: string,
+    after: string,
+}
+
 export global EntropyView {
+    in property <[EntropyStateRow]> transition;
+    in property <string> provenance;
     in property <string> status;
     in property <string> scope;
     in property <string> accounting;
@@ -124,6 +132,34 @@ component SymbolTable inherits PressFocus {
                 root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 EntropyView.pick(EntropyView.first + index);
             }
+        }
+    }
+}
+
+component StateLine inherits Rectangle {
+    in property <EntropyStateRow> field;
+    in property <bool> heading;
+    min-height: Tokens.dense-row-height;
+    accessible-role: text;
+    accessible-label: root.heading ? root.field.label : root.field.label + ". Before " + root.field.before + ". After " + root.field.after + ".";
+    HorizontalLayout {
+        spacing: Tokens.space-1;
+        Caption {
+            width: 46%;
+            vertical-alignment: center;
+            font-weight: root.heading ? Tokens.weight-semibold : Tokens.weight-regular;
+            accessible-role: none;
+            text: root.field.label;
+        }
+        for value in [root.field.before, root.field.after]: NumericText {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-alignment: right;
+            font-weight: root.heading ? Tokens.weight-semibold : Tokens.weight-regular;
+            accessible-role: none;
+            wrap: char-wrap;
+            text: value;
         }
     }
 }
@@ -255,20 +291,63 @@ export component EntropyPane inherits ScrollContainer {
             }
         }
 
-        if EntropyView.detail != "": Rectangle {
-            border-radius: Tokens.radius-small;
-            background: Tokens.raised;
-            border-width: 1px;
-            border-color: Tokens.border-subtle;
-
-            VerticalLayout {
-                padding: Tokens.space-2;
-                Caption {
-                    text: EntropyView.detail;
-                    color: Tokens.text;
-                    wrap: word-wrap;
-                    accessible-live-region: polite;
+        if EntropyView.detail != "": details := KeyboardFocus {
+            height: readout.preferred-height;
+            accessible-role: groupbox;
+            accessible-label: "Entropy operation state";
+            accessible-description: "Use the arrow keys or Page Up and Page Down to scroll. Use the Copy shortcut to copy the symbol.";
+            key-pressed(event) => {
+                if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") {
+                    root.copy(EntropyView.copied-symbol);
+                    return accept;
                 }
+                let step = event.text == Key.UpArrow ? Tokens.dense-row-height
+                    : event.text == Key.DownArrow ? -Tokens.dense-row-height
+                    : event.text == Key.PageUp ? root.visible-height
+                    : event.text == Key.PageDown ? -root.visible-height
+                    : event.text == Key.Home ? self.height
+                    : event.text == Key.End ? -self.height : 0px;
+                if step == 0px { return reject; }
+                self.keyboard-used();
+                let top = Tokens.space-1 - details.y;
+                root.content-y = clamp(root.content-y + step, min(top, root.visible-height - details.y - self.height - Tokens.space-1), top);
+                accept
+            }
+            readout := Rectangle {
+                width: parent.width;
+                border-radius: Tokens.radius-small;
+                background: Tokens.raised;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
+                VerticalLayout {
+                    padding: Tokens.space-2;
+                    StateLine {
+                        heading: true;
+                        field: {label: "Logical state", before: "Before", after: "After"};
+                    }
+                    for row[index] in EntropyView.transition: StateLine {
+                        field: row;
+                        background: Math.mod(index, 2) == 0 ? Tokens.zebra : transparent;
+                    }
+                    Caption {
+                        text: EntropyView.detail;
+                        color: Tokens.text;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+                    Caption {
+                        text: EntropyView.provenance;
+                        wrap: char-wrap;
+                    }
+                }
+            }
+            FocusRing {
+                shown: details.ring;
+                x: -3px;
+                width: parent.width + 6px;
+                y: max(-3px, Tokens.space-1 - root.content-y - details.y);
+                height: max(0px, min(parent.height + 3px - self.y, root.visible-height - root.content-y - details.y - self.y - Tokens.space-1));
+                radius: Tokens.radius-small;
             }
         }
 
@@ -288,7 +367,7 @@ export component EntropyPane inherits ScrollContainer {
                 icon: Icons.copy;
                 icon-stroked: true;
                 text: "Copy Symbol";
-                description: "Copy the selected entropy symbol and its estimated cost.";
+                description: "Copy the selected symbol, its decoder state and its estimated cost.";
                 clicked => { root.copy(EntropyView.copied-symbol); }
             }
             ActionButton {

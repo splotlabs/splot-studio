@@ -44,7 +44,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     assert!(
         view(rig)
             .get_copied_capture()
-            .starts_with("Entropy capture TSV 2\n")
+            .starts_with("Entropy capture TSV 3\n")
     );
     assert!(view(rig).get_copied_capture().contains("Coverage\t"));
 
@@ -191,6 +191,10 @@ fn evidence_report(
         &format!("Y (0, 0) = {sample}"),
         &format!("Partial capture. A limit stopped capture after {limit} symbols."),
         "Tile payload bytes",
+        "CDF Q15 cutoffs after",
+        "Tile cursor bits before",
+        "Implementation registers are unavailable",
+        "Literal span",
         "Estimated bits",
         "default-src 'none'",
     ] {
@@ -270,6 +274,10 @@ fn read_next_part(rig: &mut Rig) {
         .row_data(0)
         .unwrap_or_else(|| unreachable!("symbol"));
     assert_eq!(row.ordinal, next.to_string());
+    let transition = view(rig).get_transition();
+    for (state, previous) in transition.iter().take(4).zip([11, 13, 15, 17]) {
+        assert_eq!(state.before, fields[previous], "{}", state.label);
+    }
     let status = view(rig).get_status();
     assert!(
         status.starts_with(&format!("Symbols from ordinal {next}. ")),
@@ -396,19 +404,17 @@ fn read_and_stop(rig: &mut Rig) -> bool {
     stopped
 }
 
-/// Tabs to the symbol table, proven when Control+C copies the selected symbol.
+/// Probe the list with Home. The details also support the Copy shortcut.
 fn copy_with_keyboard(rig: &mut Rig, clipboard: &RefCell<String>) {
-    clipboard.borrow_mut().clear();
     let expected = view(rig).get_copied_symbol();
     assert!(expected.contains("CDF Q15 cutoffs"));
     assert!(expected.contains("Source SHA-256"));
-    for _ in 0..60 {
-        rig.press(Key::Tab);
-        rig.chord(Key::Control, "c");
-        if clipboard.borrow().as_str() == expected.as_str() {
-            return;
-        }
-    }
+    rig.tab_to(Key::Home, |input| {
+        matches!(input, Input::Entropy(EntropyInput::Move(_)))
+    });
+    rig.idle("the first symbol in the focused table");
+    clipboard.borrow_mut().clear();
+    rig.chord(Key::Control, "c");
     assert_eq!(clipboard.borrow().as_str(), expected.as_str());
 }
 
