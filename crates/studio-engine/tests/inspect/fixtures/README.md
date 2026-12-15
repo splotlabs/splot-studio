@@ -626,3 +626,91 @@ changes test comparison. They do not describe AVM output.
   discontinuous trace. A changed syntax key stops alignment at that
   operation. A truncated prefix with the original observed end and
   `coverage` set to `truncated` establishes only a partial match.
+
+## c12-buffer-events
+
+These original I420 vectors use the licence at the top of this file.
+Generate three 64 × 64 frames, numbered 0 to 2. At (x, y) in frame i,
+set Y to `16 + (x + y + 3*i) % 200` and both chroma samples to 128.
+For 10-bit, multiply each sample by four and add one. Store each sample
+as a little-endian 16-bit word. Use the Y4M header
+`YUV4MPEG2 W64 H64 F25:1 Ip A1:1 C420jpeg` or change the last token to
+`C420p10`. Use a line feed after the header and each `FRAME` marker.
+Run [Splot v0.8.0](https://github.com/splotlabs/splot/releases/tag/v0.8.0).
+
+```sh
+splot encode in.y4m -o out.obu --output-format annexb --timing-info --decoder-model --level 2.0 --rc cbr --bitrate 200 --initial-buffer 500 --preset 9 --threads 1 --low-delay
+```
+
+[Upstream checks](https://github.com/splotlabs/splot/pull/2427) compared
+the raw output of both original streams against AVM 1.0.0-638-ga1ec4594d9.
+The timing oracle is the following hand calculation for AV2 v1.0.0,
+Annexes A.2, A.4, B.2, E.2–5 and E.7.3–4. Include each OBU length prefix.
+Exclude IVF headers and timestamps. Use the in-band extended layer 0.
+The encoder option selects immediate output. The original model has
+`low_delay_mode_flag = 0`.
+
+| File | SHA-256 |
+| --- | --- |
+| c12-8bit.obu | `1d7574234de1a77cf6c8d08b59405797778aad7b5949718dca2b304bec6fe3d5` |
+| c12-10bit.obu | `298078d79fda933cd3141477487e15ca2a9d54c15eb5fd8724f2d47fd2abe0cc` |
+| c12-underflow.obu | `f1b92a10aa359bf03ef9de65d707c3d8bd3301cd4eaa0d1d160cf421903ccc10` |
+| c12-overflow.obu | `f0b21105ae2d1337f1053bf21723564f8389e39443029c8aed44a5614d9a685c` |
+| c12-reset.obu | `71e6934caf671d0103b70406e367066352aa191c6e073e094a9a54592b75c5ff` |
+| c12-missing.obu | `abd1de319b04e892a00bf04990e083c313d39a4b2ef78707b35533eeb4c3a03d` |
+
+The rate R is 1,500,000 bits/s. The capacity is 1,500,000 bits.
+For groups A, B and C, the total byte counts are 156, 32, 23 at 8 bits
+and 269, 21, 21 at 10 bits. Let a, b and c be these counts times eight.
+The prefix bytes are 5, 3, 3 and 6, 3, 3. Let S = a + b + c.
+The initial removal delay is 45,000 / 90,000 seconds.
+The decode time D is 4,096 / 5,529,600 = 1/1,350 seconds.
+
+| Group and event | Seconds | Bits before | Bits after |
+| --- | --- | --- | --- |
+| A first bit | 0 | 0 | 0 |
+| A last bit | a/R | a | a |
+| B first bit | a/R | a | a |
+| B last bit | (a+b)/R | a+b | a+b |
+| C first bit | (a+b)/R | a+b | a+b |
+| C last bit | S/R | S | S |
+| A removal | 0.50 | S | b+c |
+| A output | 0.50+D | b+c | b+c |
+| B removal | 0.54 | b+c | c |
+| B output | 0.54+D | c | c |
+| C removal | 0.58 | c | 0 |
+| C output | 0.58+D | 0 | 0 |
+
+For the variants, start with the first 156 bytes at 8 bits. Use the
+[upstream fixture generator](https://github.com/splotlabs/splot/blob/2327025d20d57f11e28f4db987600d40e952940c/crates/splot-validate/src/buffer/tests.rs)
+to replace the decoder delay and set the encoder delay to 90,000 minus
+the decoder delay. Keep the low-delay flag clear except for overflow.
+
+- Underflow uses a decoder delay of 1. The group has 152 bytes. Arrival
+  starts empty at zero. At 1/90,000 s only 50/3 bits have arrived.
+  Removal fails and the buffer retains these bits. The schedule stops.
+- Overflow uses 45,000 and the low-delay flag. Insert the 187,500-byte
+  padding OBU and its three-byte prefix at offset 52. The group has
+  187,659 bytes. Arrival starts empty at zero. At 0.50 s the decoder
+  defers removal with 750,000 bits. At 1,501,272/R s the last bit arrives.
+  Fullness is 1,501,272 bits until removal at 1.04 s. Removal empties
+  the buffer. Output at 1.04+D s leaves it empty.
+- Reset appends a first group with delay 30,000 to the complete 8-bit
+  stream. Its sequence header starts at byte 214. Its clock restarts at
+  zero with an empty buffer. All 155 bytes arrive by 1,240/R s. Removal
+  at 1/3 s empties the buffer. Output at 1/3+D s leaves it empty.
+- Missing timing removes bytes 49 through 51 from the complete 8-bit
+  stream. No schedule is available.
+
+For `c12-dense.obu`, use the 8-bit recipe above with 24 frames and
+Splot v0.9.0. SHA-256 is
+`abe0fc86ea68891ae4a1ad9fb3dbd46845f02aaf3ecfb63d027cc344cf778cce`.
+AVM and Splot produced the same raw output with SHA-256
+`755d3561e3bd4a500d89caff54b23a6352fe79861dc6cff1f0d14ac65a74c910`.
+All 649 bytes arrive before the first removal. The last arrival starts
+at 0.42 s and takes 160/R s. Event 47 has the peak of 5,192 bits.
+Event 64 removes group 8 at 0.82 s. Its timing header starts at byte
+324. The buffer drops from 328 to 307 bytes. Event 95 ends empty.
+
+For the group limit, concatenate 1,025 copies of `c12-reset.obu`. The
+4,100 groups exceed the 4,096-group limit. Expect no numeric schedule.

@@ -18,11 +18,15 @@ use studio_domain::validation::{
 };
 
 use super::{Document, Item, PAGE_BUDGET, Refusal, Seek, SeekFrom, read_file_range};
-use crate::inspect::{ValidationResult, identity::IdentityIndex, layers, syntax, validation};
+use crate::inspect::{
+    ValidationResult, buffer, identity::IdentityIndex, layers, syntax, validation,
+};
 use crate::output::FileId;
 
 #[derive(Debug, Default)]
 pub(super) struct Evidence {
+    buffer_request: Option<u64>,
+    buffer: Option<Box<buffer::Index>>,
     layer_request: u64,
     layer_rows: Option<Vec<LayerRow>>,
     trace: Option<(u64, u64, Vec<SyntaxEvent>)>,
@@ -37,6 +41,37 @@ pub(in crate::inspect) struct EvidencePage<T> {
 }
 
 impl Document {
+    pub(in crate::inspect) fn begin_buffer(&mut self, pass: u64) -> Result<(), Refusal> {
+        if self
+            .evidence
+            .buffer_request
+            .is_some_and(|last| pass <= last)
+        {
+            return Err(invalid("Use a new buffer analysis request ID."));
+        }
+        self.evidence.buffer_request = Some(pass);
+        self.evidence.buffer = None;
+        Ok(())
+    }
+
+    pub(in crate::inspect) fn keep_buffer(&mut self, index: Box<buffer::Index>) {
+        self.evidence.buffer = Some(index);
+    }
+
+    pub(in crate::inspect) fn buffer_page(
+        &self,
+        pass: u64,
+        first: u32,
+    ) -> Result<studio_domain::protocol::Event, Refusal> {
+        self.check()?;
+        self.evidence
+            .buffer
+            .as_ref()
+            .filter(|index| index.pass == pass)
+            .ok_or_else(|| invalid("The buffer analysis is no longer available."))?
+            .answer(self, first)
+    }
+
     pub(in crate::inspect) fn prepare_layers(
         &mut self,
         request: u64,

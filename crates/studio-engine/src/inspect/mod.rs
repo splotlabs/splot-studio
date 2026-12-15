@@ -18,6 +18,7 @@
 
 mod batch;
 pub(crate) mod blocks;
+mod buffer;
 pub(crate) mod compare;
 pub mod document;
 mod headers;
@@ -46,6 +47,7 @@ use studio_domain::analysis::{
     AnalysisFailure, ExpectedFile, LocateTarget, RowFilter, ScanOutcome, SourceDigest,
 };
 use studio_domain::blocks::{BlockEvidence, BlockEvidenceKind, BlockQuery};
+use studio_domain::buffer::BufferKey;
 use studio_domain::compare::DescribeInput;
 use studio_domain::identity::IdentityKind;
 use studio_domain::job::{SourceFingerprint, WirePath};
@@ -152,6 +154,10 @@ enum Request {
 /// Reads the selected document on the work thread.
 #[derive(Debug, Clone, Copy)]
 enum Query {
+    Buffer {
+        pass: u64,
+        first: u32,
+    },
     Hits {
         job: u64,
         first: u64,
@@ -217,6 +223,7 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 
 #[derive(Debug)]
 enum EvidenceRequest {
+    Buffer(Box<BufferKey>),
     Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
     Blocks(BlockQuery),
@@ -235,6 +242,7 @@ enum EvidenceRequest {
 impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
+            Self::Buffer(_) => Pending::Buffer { document, pass: id },
             Self::Statistics(_) => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
@@ -258,6 +266,9 @@ impl EvidenceRequest {
 
     fn prepare(self, doc: &mut Document, id: u64) -> Result<EvidenceTask, Refusal> {
         Ok(match self {
+            Self::Buffer(key) => {
+                EvidenceTask::Buffer(Box::new(buffer::Task::prepare(doc, key, id)?))
+            }
             Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
             Self::Validate(settings) => {
                 EvidenceTask::Validate(doc.prepare_validation(id)?, settings)
@@ -317,6 +328,7 @@ impl EvidenceRequest {
 }
 
 enum EvidenceTask {
+    Buffer(Box<buffer::Task>),
     Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
@@ -365,6 +377,7 @@ impl EvidenceTask {
     fn run(self, cancellation: Cancellation, progress: impl FnMut(Event)) -> EvidenceResult {
         let cancelled = &|| cancellation.is_set();
         match self {
+            Self::Buffer(task) => EvidenceResult::Buffer(task.run(cancelled).map(Box::new)),
             Self::Statistics(task) => EvidenceResult::Statistics(task.run(&cancellation, progress)),
             Self::Validate(mut file, settings) => EvidenceResult::Validation(Box::new(
                 validation::validate(&mut file, &settings, cancelled),
@@ -404,6 +417,7 @@ impl EvidenceTask {
 
 #[derive(Debug)]
 enum EvidenceResult {
+    Buffer(Result<Box<buffer::Index>, Refusal>),
     Statistics(statistics::Outcome),
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
@@ -413,15 +427,29 @@ enum EvidenceResult {
     Aborted(Pending),
 }
 
+enum EvidenceIndex {
+    Buffer(Box<buffer::Index>),
+    Hits(statistics::Index),
+}
+
 impl EvidenceResult {
     fn finish(
         self,
         doc: &mut Document,
         document: u64,
         id: u64,
-    ) -> Result<(Event, Option<statistics::Index>), Refusal> {
+    ) -> Result<(Event, Option<EvidenceIndex>), Refusal> {
         let event = match self {
-            Self::Statistics(outcome) => return outcome.finish(doc, id),
+            Self::Buffer(result) => {
+                doc.verify_replay()?;
+                let index = result?;
+                let answer = index.answer(doc, 0)?;
+                return Ok((answer, Some(EvidenceIndex::Buffer(index))));
+            }
+            Self::Statistics(outcome) => {
+                let (event, index) = outcome.finish(doc, id)?;
+                return Ok((event, index.map(EvidenceIndex::Hits)));
+            }
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
                 Ok(Event::AnalysisValidated {
@@ -497,6 +525,7 @@ enum Pending {
     Metrics(u64),
     CompareScan(u64),
     Headers(u64),
+    Buffer { document: u64, pass: u64 },
     Statistics { document: u64, job: u64 },
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
@@ -508,7 +537,8 @@ enum Pending {
 impl Pending {
     fn belongs_to(self, member: u64) -> bool {
         match self {
-            Self::Statistics { document, .. }
+            Self::Buffer { document, .. }
+            | Self::Statistics { document, .. }
             | Self::Validation { document, .. }
             | Self::Identity { document, .. }
             | Self::Layers { document, .. }
@@ -794,6 +824,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
             document,
             validation,
         },
+        Command::AnalysisCancelBuffer { document, pass } => Pending::Buffer { document, pass },
         Command::AnalysisCancelLayers {
             document,
             inspection,
@@ -865,6 +896,7 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         } => {
             evidence(document, EvidenceRequest::Identity { grain, selection });
         }
+        Command::AnalysisBuffer { key } => evidence(key.document, EvidenceRequest::Buffer(key)),
         Command::AnalysisLayers {
             document,
             element,
@@ -1006,6 +1038,11 @@ fn queue_query<W: Write>(
 
 fn queued_request(command: &Command) -> Option<(u64, Request)> {
     Some(match *command {
+        Command::AnalysisBufferPage {
+            document,
+            pass,
+            first,
+        } => (document, Request::Inspect(Query::Buffer { pass, first })),
         Command::StatisticsPage {
             document,
             job,
@@ -1667,21 +1704,26 @@ fn settle_evidence<W: Write>(
     id: u64,
     operation: Pending,
     mut answer: Event,
-    pending: Option<(&mut Document, statistics::Index)>,
+    pending: Option<(&mut Document, EvidenceIndex)>,
 ) {
     let mut ledger = shared.ledger();
     // Publish the index and settle the job under the same lock as cancellation.
-    // A late stop preserves the observations and the previously selected index.
+    // Only statistics retain partial observations after a late stop.
     if let Some((doc, index)) = pending {
         if ledger.is_cancelled(operation) {
-            if let Event::StatisticsReady { report } = &mut answer
+            if let Pending::Buffer { document, .. } = operation {
+                answer = failed(document, buffer::cancelled(), None);
+            } else if let Event::StatisticsReady { report } = &mut answer
                 && let Some(hits) = &mut report.hits
             {
                 hits.retained = 0;
                 hits.indexed = false;
             }
         } else {
-            doc.keep_hits(index);
+            match index {
+                EvidenceIndex::Buffer(buffer) => doc.keep_buffer(buffer),
+                EvidenceIndex::Hits(hits) => doc.keep_hits(hits),
+            }
         }
     }
     ledger.settle(operation);
@@ -1696,6 +1738,7 @@ fn serve_document(
     query: Query,
 ) -> Result<Event, Refusal> {
     Ok(match query {
+        Query::Buffer { pass, first } => doc.buffer_page(pass, first)?,
         Query::Hits { job, first, count } => Event::StatisticsPage {
             page: Box::new(doc.hit_page(job, first, count)?),
         },

@@ -208,7 +208,7 @@ pub struct TimelinePage {
 }
 
 // Serde's tagged enums buffer values. Use a decimal string for the full precision of u128.
-mod numerator {
+pub(crate) mod numerator {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
 
     pub fn serialize<S: Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {

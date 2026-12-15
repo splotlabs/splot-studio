@@ -232,6 +232,9 @@ fn serve<'scope>(
             Command::AnalysisOpen { .. }
             | Command::AnalysisOpenProgressive { .. }
             | Command::AnalysisClearCache
+            | Command::AnalysisBuffer { .. }
+            | Command::AnalysisBufferPage { .. }
+            | Command::AnalysisCancelBuffer { .. }
             | Command::AnalysisLayers { .. }
             | Command::AnalysisCancelLayers { .. }
             | Command::AnalysisLayerPage { .. }

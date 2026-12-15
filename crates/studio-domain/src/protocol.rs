@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -594,6 +594,27 @@ pub enum Command {
         scan: u64,
         /// The row or time to resolve.
         target: TimelineTarget,
+    },
+    /// Inspect process only. Analyze the coded-data smoothing buffer.
+    AnalysisBuffer {
+        /// Generation, digest, codec and timing policy.
+        key: Box<crate::buffer::BufferKey>,
+    },
+    /// Read one retained page starting at a global event index.
+    AnalysisBufferPage {
+        /// Open document generation.
+        document: u64,
+        /// Original simulation request.
+        pass: u64,
+        /// Absolute event index.
+        first: u32,
+    },
+    /// Stop a queued or active simulation.
+    AnalysisCancelBuffer {
+        /// Open document generation.
+        document: u64,
+        /// Original simulation request.
+        pass: u64,
     },
     /// Inspect process only. Replay native AV2 layer evidence at an indexed OBU.
     AnalysisLayers {
@@ -1204,6 +1225,11 @@ pub enum Event {
         scan: u64,
         /// Linked identities and clock evidence.
         selection: Box<TimelineSelection>,
+    },
+    /// First or requested page of an AV2 buffer simulation.
+    AnalysisBufferReady {
+        /// Input identity, coverage and observations.
+        report: Box<crate::buffer::BufferReport>,
     },
     /// Terminal answer to [`Command::AnalysisLayers`].
     AnalysisLayersReady {
