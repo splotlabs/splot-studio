@@ -34,6 +34,7 @@ impl Fixture {
             },
             summary: Box::new(ValidationSummary {
                 schema: VALIDATION_SCHEMA,
+                buffer: None,
                 spec_revision: "AV2 v1.0.0".into(),
                 codec_revision: "codec revision".into(),
                 engine_version: "engine version".into(),
@@ -78,8 +79,10 @@ impl Fixture {
             source_id: Some(&self.id),
             outcome: &self.outcome,
             strict: true,
+            buffer_requested: false,
             context: None,
             findings: std::slice::from_ref(&self.finding),
+            pages: &[],
         }
     }
 }
@@ -139,6 +142,7 @@ fn redacts_paths_from_failed_reports() -> TestResult {
     };
     let report = Report {
         source_id: None,
+        buffer_requested: true,
         outcome: &outcome,
         findings: &[],
         ..fixture.report()
@@ -155,6 +159,7 @@ fn redacts_paths_from_failed_reports() -> TestResult {
     let data: Value = serde_json::from_str(&text)?;
     assert_eq!(data["metadata"]["outcome"]["code"], "io");
     assert_eq!(data["metadata"]["outcome"]["strict"], true);
+    assert_eq!(data["metadata"]["outcome"]["buffer_requested"], true);
     assert_eq!(data["metadata"]["outcome"]["spec_revision"], "AV2 v1.0.0");
     assert_eq!(data["metadata"]["outcome"]["scope"], NO_VALIDATION_SCOPE);
     assert_eq!(data["findings"], serde_json::json!([]));
@@ -228,6 +233,7 @@ fn refuses_the_source_path_after_removal() -> TestResult {
     };
     let failed = Report {
         source_id: None,
+        buffer_requested: true,
         outcome: &outcome,
         findings: &[],
         ..fixture.report()
@@ -266,8 +272,8 @@ fn disk_write_failure_stops_both_renderers() -> TestResult {
     let report = fixture.report();
     let metadata = Metadata::new(&report)?;
     for result in [
-        json(&mut Full, &metadata, report.findings, &|| false),
-        readable(&mut Full, &metadata, report.findings, &|| false),
+        json(&mut Full, &metadata, &report, &|| false),
+        readable(&mut Full, &metadata, &report, &|| false),
     ] {
         assert!(matches!(
             result,
@@ -288,6 +294,7 @@ fn refuses_win32_report_aliases_of_an_absent_source() -> TestResult {
     };
     let failed = Report {
         source_id: None,
+        buffer_requested: true,
         outcome: &outcome,
         findings: &[],
         ..fixture.report()

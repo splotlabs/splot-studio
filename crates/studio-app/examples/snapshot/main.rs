@@ -766,6 +766,7 @@ fn populate_updates(window: &studio_app::AppWindow, long: bool) {
 
 fn populate_validation_setup(window: &studio_app::AppWindow, long: bool) {
     window.set_validation_strict(true);
+    window.set_validation_buffer(true);
     window.set_validation_busy(false);
     window.set_validation_context(
         if long {

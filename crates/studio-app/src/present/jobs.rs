@@ -356,7 +356,12 @@ fn validation(file: &ValidationFile) -> String {
 fn validation_result(report: &BatchOutcome) -> String {
     match report {
         BatchOutcome::Failed { message, .. } => message.clone(),
-        BatchOutcome::Validated { summary, .. } => {
+        BatchOutcome::Validated {
+            summary,
+            fingerprint,
+            digest,
+            ..
+        } => {
             let scope = match &summary.completion {
                 ValidationCompletion::EndOfInput if summary.malformed_units > 0 => {
                     "Reached the end of input with incomplete framing coverage."
@@ -375,15 +380,17 @@ fn validation_result(report: &BatchOutcome) -> String {
             };
             let policy = if summary.policy_failed() {
                 "Findings fail the requested policy."
-            } else if matches!(summary.completion, ValidationCompletion::EndOfInput)
-                && summary.malformed_units == 0
-            {
+            } else if summary.complete() && fingerprint.len == digest.bytes {
                 "Completed checks pass the requested policy."
             } else {
                 "Checks are incomplete."
             };
+            let model = summary
+                .buffer
+                .as_ref()
+                .map_or_else(String::new, |check| format!("{} ", check.description()));
             format!(
-                "{scope} {policy} {}, {}.",
+                "{model}{scope} {policy} {}, {}.",
                 plural(summary.errors, "error", "errors"),
                 plural(summary.warnings, "warning", "warnings"),
             )

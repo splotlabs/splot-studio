@@ -6,6 +6,7 @@ import { Tokens } from "tokens.slint";
 
 export component ValidationSetup inherits Rectangle {
     in-out property <bool> strict;
+    in-out property <bool> buffer;
     in property <bool> busy;
     in property <string> context;
     in property <string> notice;
@@ -50,6 +51,18 @@ export component ValidationSetup inherits Rectangle {
                     description: "Strict policy changes the result and preserves the severity of each finding.";
                     checked <=> root.strict;
                     enabled: !root.busy;
+                }
+
+                CheckField {
+                    text: "Check the coded-data buffer";
+                    description: "Use stream timing for the default layer. Missing timing leaves the check incomplete.";
+                    checked <=> root.buffer;
+                    enabled: !root.busy;
+                }
+
+                if root.buffer: Caption {
+                    text: "The buffer check uses stream timing and the default layer selection. External context applies only to syntax checks.";
+                    wrap: word-wrap;
                 }
 
                 Caption {

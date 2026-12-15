@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
+use studio_domain::buffer::{BufferCheck, BufferPage, exact};
 use studio_domain::job::{FailureCode, SourceFingerprint};
 use studio_domain::validation::{
     BatchOutcome, ContextIdentity, Finding, ReportFormat, Severity, VALIDATION_SCHEMA,
@@ -27,8 +28,10 @@ pub(super) struct Report<'a> {
     pub source_id: Option<&'a FileId>,
     pub outcome: &'a BatchOutcome,
     pub strict: bool,
+    pub buffer_requested: bool,
     pub context: Option<&'a ContextIdentity>,
     pub findings: &'a [Finding],
+    pub pages: &'a [BufferPage],
 }
 
 #[derive(Serialize)]
@@ -58,6 +61,8 @@ enum Outcome<'a> {
         spec_revision: &'static str,
         scope: &'static str,
         strict: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        buffer_requested: bool,
         context: Option<&'a ContextIdentity>,
     },
 }
@@ -70,28 +75,39 @@ impl<'a> Metadata<'a> {
                 digest,
                 summary,
                 total,
-            } if *total == report.findings.len() as u64 => Outcome::Validated {
-                fingerprint: *fingerprint,
-                digest,
-                validation: summary,
-                policy_failed: summary.policy_failed(),
-                retained: *total,
-            },
-            BatchOutcome::Failed { code, .. } if report.findings.is_empty() => Outcome::Failed {
-                code: *code,
-                // Names and paths from native I/O errors stay in the app.
-                reason: failure_reason(*code),
-                engine_version: env!("CARGO_PKG_VERSION"),
-                codec_revision: env!("SPLOT_CODEC_REVISION"),
-                validation_schema: VALIDATION_SCHEMA,
-                spec_revision: "AV2 v1.0.0",
-                scope: NO_VALIDATION_SCOPE,
-                strict: report.strict,
-                context: report.context,
-            },
+            } if *total == report.findings.len() as u64
+                && summary.buffer.is_some() == report.buffer_requested
+                && summary.matches_buffer(report.pages, digest.bytes)
+                && (report.pages.is_empty() || digest.bytes == fingerprint.len) =>
+            {
+                Outcome::Validated {
+                    fingerprint: *fingerprint,
+                    digest,
+                    validation: summary,
+                    policy_failed: summary.policy_failed(),
+                    retained: *total,
+                }
+            }
+            BatchOutcome::Failed { code, .. }
+                if report.findings.is_empty() && report.pages.is_empty() =>
+            {
+                Outcome::Failed {
+                    code: *code,
+                    // Names and paths from native I/O errors stay in the app.
+                    reason: failure_reason(*code),
+                    engine_version: env!("CARGO_PKG_VERSION"),
+                    codec_revision: env!("SPLOT_CODEC_REVISION"),
+                    validation_schema: VALIDATION_SCHEMA,
+                    spec_revision: "AV2 v1.0.0",
+                    scope: NO_VALIDATION_SCOPE,
+                    strict: report.strict,
+                    buffer_requested: report.buffer_requested,
+                    context: report.context,
+                }
+            }
             _ => {
                 return Err(output::output(
-                    "The validation report has inconsistent findings.",
+                    "The validation report has inconsistent evidence.",
                 ));
             }
         };
@@ -139,8 +155,8 @@ pub(super) fn export(
     {
         let mut writer = BufWriter::new(temp.as_file_mut());
         match format {
-            ReportFormat::Json => json(&mut writer, &metadata, report.findings, cancelled)?,
-            ReportFormat::Text => readable(&mut writer, &metadata, report.findings, cancelled)?,
+            ReportFormat::Json => json(&mut writer, &metadata, report, cancelled)?,
+            ReportFormat::Text => readable(&mut writer, &metadata, report, cancelled)?,
         }
         writer.flush().map_err(write_failed)?;
     }
@@ -194,18 +210,30 @@ fn write_failed(error: io::Error) -> Stop {
 fn json(
     writer: &mut impl Write,
     metadata: &Metadata<'_>,
-    findings: &[Finding],
+    report: &Report<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Stop> {
     writer.write_all(b"{\"metadata\":").map_err(write_failed)?;
     serialize(writer, metadata)?;
     writer.write_all(b",\"findings\":[").map_err(write_failed)?;
-    for (index, finding) in findings.iter().enumerate() {
+    for (index, finding) in report.findings.iter().enumerate() {
         check_cancelled(cancelled)?;
         if index > 0 {
             writer.write_all(b",").map_err(write_failed)?;
         }
         serialize(writer, finding)?;
+    }
+    if !report.pages.is_empty() {
+        writer
+            .write_all(b"],\"buffer_pages\":[")
+            .map_err(write_failed)?;
+        for (index, page) in report.pages.iter().enumerate() {
+            check_cancelled(cancelled)?;
+            if index != 0 {
+                writer.write_all(b",").map_err(write_failed)?;
+            }
+            serialize(writer, page)?;
+        }
     }
     writer.write_all(b"]}\n").map_err(write_failed)
 }
@@ -218,15 +246,96 @@ fn serialize(writer: &mut impl Write, value: &impl Serialize) -> Result<(), Stop
 fn readable(
     writer: &mut impl Write,
     metadata: &Metadata<'_>,
-    findings: &[Finding],
+    report: &Report<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Stop> {
     write_metadata(writer, metadata).map_err(write_failed)?;
-    for finding in findings {
+    if let BatchOutcome::Validated { summary, .. } = report.outcome
+        && let Some(check) = &summary.buffer
+    {
+        write_buffer_header(writer, check).map_err(write_failed)?;
+        let mut position = 0;
+        for page in report.pages {
+            check_cancelled(cancelled)?;
+            position = write_buffer_page(writer, page, position).map_err(write_failed)?;
+        }
+    }
+    for finding in report.findings {
         check_cancelled(cancelled)?;
         write_finding(writer, finding).map_err(write_failed)?;
     }
     Ok(())
+}
+
+pub(crate) fn write_buffer_header(writer: &mut dyn Write, check: &BufferCheck) -> io::Result<()> {
+    writeln!(
+        writer,
+        "{}. Buffer schema {}. {:?}, {:?}. {}",
+        check.spec_revision, check.schema, check.selection, check.timing, check.scope
+    )?;
+    writeln!(writer, "{}", check.description())
+}
+
+pub(crate) fn write_buffer_page(
+    writer: &mut dyn Write,
+    page: &BufferPage,
+    mut position: u32,
+) -> io::Result<u32> {
+    let c = page.clock;
+    if position == page.start {
+        writeln!(
+            writer,
+            "Epoch {}. {} events. Stopped {}. Peak {} bits at event {}.",
+            page.epoch,
+            page.count,
+            yes_no(page.stopped),
+            exact(page.peak.fullness, c.units_per_bit),
+            page.peak.position
+        )?;
+        writeln!(
+            writer,
+            "Layer {}. Rate {} bit/s. Capacity {} bits. Decode rate {} samples/s. Clock {} Hz. Decode tick {}. Picture interval {}. Decoder and encoder delays {} and {} at 90000 Hz. Low delay {}. Initial display delay minus one {}. {} ticks/s. {} units/bit.",
+            c.layer,
+            c.bit_rate,
+            c.bit_rate,
+            c.decode_rate,
+            c.time_scale,
+            c.decode_tick,
+            c.display_interval,
+            c.decoder_delay,
+            c.encoder_delay,
+            yes_no(c.low_delay),
+            c.initial_display_delay_minus_1,
+            c.ticks_per_second,
+            c.units_per_bit
+        )?;
+    }
+    for event in &page.events {
+        let g = event.source;
+        writeln!(
+            writer,
+            "Event {position}. {:?}. Group {}. {} s. {} to {} bits. Overflow {}. OBU bytes for frame {}, timing {}, sequence {}, content {}. Temporal {}, embedded {}. {} coded bits including {} prefix bits. Removal {} ticks. Random access {}. {} luma samples.",
+            event.kind,
+            event.group,
+            exact(event.time, c.ticks_per_second),
+            exact(event.before, c.units_per_bit),
+            exact(event.after, c.units_per_bit),
+            yes_no(event.overflow),
+            g.frame,
+            g.timing,
+            g.sequence,
+            g.content,
+            g.temporal,
+            g.embedded,
+            g.coded_bits,
+            g.prefix_bits,
+            g.removal_time,
+            yes_no(g.random_access),
+            g.luma_samples
+        )?;
+        position += 1;
+    }
+    Ok(position)
 }
 
 fn write_metadata(writer: &mut impl Write, metadata: &Metadata<'_>) -> io::Result<()> {
@@ -255,8 +364,12 @@ fn write_metadata(writer: &mut impl Write, metadata: &Metadata<'_>) -> io::Resul
             spec_revision,
             scope,
             strict,
+            buffer_requested,
             context,
         } => {
+            if *buffer_requested {
+                writeln!(writer, "Buffer check unavailable.")?;
+            }
             writeln!(writer, "Studio engine version      {engine_version}")?;
             writeln!(writer, "Splot revision             {codec_revision}")?;
             writeln!(writer, "Validation schema          {validation_schema}")?;

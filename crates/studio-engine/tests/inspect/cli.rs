@@ -27,7 +27,7 @@ fn write_fixture(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_hours(262_968)))
 }
 
-fn run(command: &str, path: &Path, flags: &[&str]) -> io::Result<Output> {
+pub(super) fn run(command: &str, path: &Path, flags: &[&str]) -> io::Result<Output> {
     Process::new(BIN)
         .arg(command)
         .arg(path)
@@ -46,7 +46,7 @@ fn exit(output: &Output, code: i32) {
     );
 }
 
-fn evidence(
+pub(super) fn evidence(
     output: &Output,
     command: &str,
     code: i32,
@@ -371,6 +371,7 @@ fn cli_cancellation_keeps_json_and_skips_report_publication() -> TestResult {
         ("analyze", &[][..], Stdio::null()),
         ("statistics", &["--statistics"][..], Stdio::null()),
         ("validate", &[][..], Stdio::from(reader)),
+        ("validate", &["--buffer"][..], Stdio::null()),
     ] {
         let output = Process::new(BIN)
             .arg(if command == "statistics" {
@@ -407,11 +408,16 @@ fn cli_interrupt_and_worker_death_leave_no_report() -> TestResult {
     unit[102] = 0x80;
     write_fixture(&source, &unit.repeat(130_000))?;
 
-    for disruption in [Disruption::Interrupt, Disruption::WorkerDeath] {
+    for (disruption, flags) in [
+        (Disruption::Interrupt, &[][..]),
+        (Disruption::WorkerDeath, &[][..]),
+        (Disruption::WorkerDeath, &["--buffer"][..]),
+    ] {
         let output = disrupt(
             Process::new(BIN)
                 .arg("validate")
                 .arg(&source)
+                .args(flags)
                 .args(["--json", "--report"])
                 .arg(&report),
             disruption,

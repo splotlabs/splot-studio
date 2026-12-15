@@ -435,7 +435,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     update_controls_use_the_keyboard(&window);
     transients_dismiss_on_escape_and_restore_invoker(&platform, &window);
     modal_mutual_exclusion_scrim_blocking_and_update_guard(&platform, &window);
-    setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&window);
+    setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&platform, &window);
     modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
     jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
     bookmark_notes_at_the_scroll_boundary(&window);
@@ -1676,7 +1676,10 @@ fn assert_modal_scrim_blocks_workspace_switch(
     assert!(!window.get_modal_open());
 }
 
-fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(window: &AppWindow) {
+fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
     let val_cancel = Rc::new(Cell::new(0_usize));
     let val_choose = Rc::new(Cell::new(0_usize));
     window.on_validation_cancel({
@@ -1730,6 +1733,27 @@ fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(window: &AppWindow) 
             (3, 1),
             "ValidationSetup Tab+Enter must reach Choose Files… (confirm_first={confirm_first})"
         );
+        window.invoke_close_validation_setup();
+        window.set_validation_buffer(false);
+        window.invoke_show_validation_setup();
+        animate(platform, window);
+        assert!(!window.get_validation_buffer());
+        // From Cancel, tab through Choose Files and the strict policy.
+        for _ in 0..3 {
+            press(window, Key::Tab);
+        }
+        press(window, " ");
+        assert!(window.get_validation_buffer());
+        animate(platform, window);
+        let (x, y, right, bottom) = find_item_rect(
+            window,
+            "Check the coded-data buffer",
+            true,
+            Some(AccessibleRole::Checkbox),
+        )
+        .unwrap_or_else(|| unreachable!("missing checked buffer control"));
+        click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+        assert!(!window.get_validation_buffer());
         window.invoke_close_validation_setup();
 
         // ExportSetup: Cancel owns safe initial focus; Tab reaches Choose Destination…

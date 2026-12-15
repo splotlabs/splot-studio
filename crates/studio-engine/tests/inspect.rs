@@ -390,6 +390,7 @@ fn external_sequence_header_changes_validation_through_inspect() -> TestResult {
         let event = inspect.ask(Command::AnalysisValidate {
             document: 2,
             settings: ValidationSettings {
+                buffer: false,
                 strict: false,
                 external_hls,
             },

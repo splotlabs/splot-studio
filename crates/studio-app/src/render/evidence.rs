@@ -173,6 +173,14 @@ fn findings_status(evidence: &Evidence) -> String {
         );
     };
     let status = match &report.completion {
+        ValidationCompletion::EndOfInput if report.buffer.is_some() => if report.policy_failed() {
+            "The checks failed the requested policy."
+        } else if report.complete() {
+            "The requested checks finished."
+        } else {
+            "The requested checks are incomplete."
+        }
+        .to_owned(),
         ValidationCompletion::EndOfInput if report.malformed_units != 0 => {
             "Validation finished with incomplete framing coverage.".to_owned()
         }
@@ -218,6 +226,9 @@ fn findings_status(evidence: &Evidence) -> String {
         plural(report.checked_obus, "OBU", "OBUs"),
         report.scope
     );
+    if let Some(check) = &report.buffer {
+        let _ = write!(text, " {}", check.description());
+    }
     if report.strict && report.warnings > 0 {
         text.push_str(" Strict policy treats warnings as a failure.");
     }

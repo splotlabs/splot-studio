@@ -253,6 +253,7 @@ export component AppWindow inherits Window {
 
     out property <bool> validation-open;
     in-out property <bool> validation-strict;
+    in-out property <bool> validation-buffer;
     in property <bool> validation-busy;
     in property <string> validation-context;
     in property <string> validation-notice;
@@ -1349,6 +1350,7 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             strict <=> root.validation-strict;
+            buffer <=> root.validation-buffer;
             busy: root.validation-busy;
             context: root.validation-context;
             notice: root.validation-notice;

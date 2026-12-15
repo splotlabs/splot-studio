@@ -222,6 +222,26 @@ pub enum EventKind {
     Output,
 }
 
+mod check;
+pub use check::{BufferCheck, MAX_BUFFER_EVENTS};
+
+/// Render a timestamp or occupancy without rounding, in the supplied clock units.
+#[must_use]
+pub fn exact(n: u128, d: u128) -> String {
+    if d == 0 {
+        return "Unavailable".into();
+    }
+    let (mut a, mut b) = (n, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    if a == d {
+        (n / d).to_string()
+    } else {
+        format!("{}/{}", n / a, d / a)
+    }
+}
+
 impl BufferReport {
     /// Check page identity, bounds, clock units and event locations before display or export.
     #[must_use]
@@ -237,34 +257,40 @@ impl BufferReport {
         let Ok(page) = &self.result else {
             return self.total == 0 && first == 0;
         };
-        let Some(end) = page.start.checked_add(page.count) else {
-            return false;
-        };
-        let range = page.start..end;
         key.selection == LayerDecodeSelection::Default
             && key.timing == TimingSource::InBand
-            && end <= self.total
+            && page.valid_at(first, self.total, key.digest.bytes)
+    }
+}
+
+impl BufferPage {
+    fn valid_at(&self, first: u32, total: u32, bytes: u64) -> bool {
+        let Some(end) = self.start.checked_add(self.count) else {
+            return false;
+        };
+        let range = self.start..end;
+        end <= total
             && range.contains(&first)
-            && range.contains(&page.peak.position)
-            && page.clock.ticks_per_second > 0
-            && page.clock.units_per_bit > 0
-            && page.clock.bit_rate > 0
-            && page.clock.time_scale > 0
-            && page.events.len() == BUFFER_PAGE.min((end - first) as usize)
-            && page
+            && range.contains(&self.peak.position)
+            && self.clock.ticks_per_second > 0
+            && self.clock.units_per_bit > 0
+            && self.clock.bit_rate > 0
+            && self.clock.time_scale > 0
+            && self.events.len() == BUFFER_PAGE.min((end - first) as usize)
+            && self
                 .events
                 .windows(2)
                 .all(|pair| pair[0].time <= pair[1].time)
-            && (first..end).zip(&page.events).all(|(position, event)| {
+            && (first..end).zip(&self.events).all(|(position, event)| {
                 let g = event.source;
                 [g.frame, g.timing, g.sequence, g.content]
                     .into_iter()
-                    .all(|offset| offset < key.digest.bytes)
+                    .all(|offset| offset < bytes)
                     && g.prefix_bits <= g.coded_bits
-                    && event.before <= page.peak.fullness
+                    && event.before <= self.peak.fullness
                     && event.after <= event.before
-                    && (position != page.peak.position || event.before == page.peak.fullness)
-                    && (event.kind == EventKind::Underflow) == (position == end - 1 && page.stopped)
+                    && (position != self.peak.position || event.before == self.peak.fullness)
+                    && (event.kind == EventKind::Underflow) == (position == end - 1 && self.stopped)
             })
     }
 }

@@ -110,6 +110,7 @@ impl Controller {
         }
         *self.batch_files.draft.borrow_mut() = Some(Arc::new(()));
         window.set_validation_strict(false);
+        window.set_validation_buffer(false);
         window.set_validation_busy(false);
         window.set_validation_notice("".into());
         window.set_validation_context("".into());
@@ -165,6 +166,7 @@ impl Controller {
                     let paths = files.iter().map(|file| file.path().to_path_buf()).collect();
                     let settings = ValidationSettings {
                         strict: window.get_validation_strict(),
+                        buffer: window.get_validation_buffer(),
                         external_hls: ctl.batch_files.context.borrow_mut().take(),
                     };
                     ctl.close_batch_setup();

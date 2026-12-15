@@ -8,14 +8,16 @@ use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 
 use studio_domain::analysis::AnalysisFailure;
+use studio_domain::buffer::{BufferCheck, BufferPage, Unavailable};
 use studio_domain::job::{FailureCode, WirePath};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::validation::{
-    BatchOutcome, ContextIdentity, Finding, MAX_BATCH_FILES, ReportFormat, ValidationSettings,
+    BatchOutcome, ContextIdentity, Finding, MAX_BATCH_FILES, ReportFormat, ValidationCompletion,
+    ValidationSettings,
 };
 
 use super::document::{Document, Refusal, evidence::page};
-use super::{Pending, Queued, Shared, refusal, report, validation};
+use super::{Pending, Queued, Shared, buffer, refusal, report, validation};
 use crate::output::FileId;
 
 #[derive(Debug)]
@@ -24,6 +26,10 @@ pub(super) enum Request {
     Validate {
         source: WirePath,
         settings: ValidationSettings,
+    },
+    BufferPage {
+        validation: u64,
+        page: u32,
     },
     Findings {
         validation: u64,
@@ -45,6 +51,10 @@ impl Request {
             Command::BatchValidate { source, settings } => Self::Validate {
                 source: source.clone(),
                 settings: settings.clone(),
+            },
+            Command::BatchBufferPage { validation, page } => Self::BufferPage {
+                validation: *validation,
+                page: *page,
             },
             Command::BatchFindings {
                 validation,
@@ -109,9 +119,11 @@ struct Entry {
     source: PathBuf,
     source_id: Option<FileId>,
     strict: bool,
+    buffer_requested: bool,
     context: Option<ContextIdentity>,
     outcome: BatchOutcome,
     findings: Vec<Finding>,
+    pages: Vec<BufferPage>,
 }
 
 impl Archive {
@@ -130,6 +142,7 @@ impl Archive {
                 drop(ledger);
                 return;
             }
+            Request::BufferPage { validation, page } => self.buffer_page(validation, page),
             Request::Findings {
                 validation,
                 first,
@@ -181,16 +194,18 @@ impl Archive {
             source: source_path,
             source_id: None,
             strict: settings.strict,
+            buffer_requested: settings.buffer,
             context,
             outcome: BatchOutcome::Failed {
                 code: AnalysisFailure::Cancelled,
                 message: "Validation was cancelled before the source opened.".into(),
             },
             findings: Vec::new(),
+            pages: Vec::new(),
         };
         let cancelled = || shared.cancelled(operation);
         if !cancelled() {
-            entry.collect(source, settings, &cancelled, &|| {
+            entry.collect(id, source, settings, &cancelled, &|| {
                 shared.send(id, Event::BatchValidating { validation: id });
             });
         }
@@ -207,10 +222,8 @@ impl Archive {
             .map(|(_, entry)| entry)
     }
 
-    fn findings(&self, validation: u64, first: u64, count: u32) -> Event {
-        let Some(entry) = self.find(validation) else {
-            return missing();
-        };
+    fn checked(&self, validation: u64) -> Result<&Entry, String> {
+        let entry = self.find(validation).ok_or(NO_REPORT)?;
         if let BatchOutcome::Validated { fingerprint, .. } = &entry.outcome {
             let checked = entry.source_id.as_ref().map(|identity| {
                 crate::source::still_the_same(&entry.source, identity, *fingerprint)
@@ -221,16 +234,42 @@ impl Archive {
                 Some(Err(crate::job::Stop::Failed(failure)))
                     if failure.code == FailureCode::InvalidSource =>
                 {
-                    return refusal(ErrorCode::WrongState, failure.message);
+                    return Err(failure.message);
                 }
                 _ => {
-                    return refusal(
-                        ErrorCode::WrongState,
-                        "The source changed. Validate it again to inspect its findings.",
+                    return Err(
+                        "The source changed. Validate it again to inspect its findings.".into(),
                     );
                 }
             }
         }
+        Ok(entry)
+    }
+
+    fn buffer_page(&self, validation: u64, page: u32) -> Event {
+        let entry = match self.checked(validation) {
+            Ok(entry) => entry,
+            Err(error) => return refusal(ErrorCode::WrongState, error),
+        };
+        let BatchOutcome::Validated { digest, .. } = &entry.outcome else {
+            return missing();
+        };
+        let Some(data) = entry.pages.get(page as usize) else {
+            return refusal(ErrorCode::Malformed, "The buffer page is unavailable.");
+        };
+        Event::BatchBufferPage {
+            validation,
+            page,
+            digest: digest.clone(),
+            data: Box::new(data.clone()),
+        }
+    }
+
+    fn findings(&self, validation: u64, first: u64, count: u32) -> Event {
+        let entry = match self.checked(validation) {
+            Ok(entry) => entry,
+            Err(error) => return refusal(ErrorCode::WrongState, error),
+        };
         match page(&entry.findings, first, count) {
             Ok(page) => Event::BatchFindings {
                 validation,
@@ -261,9 +300,11 @@ impl Archive {
             source: &entry.source,
             source_id: entry.source_id.as_ref(),
             strict: entry.strict,
+            buffer_requested: entry.buffer_requested,
             context: entry.context.as_ref(),
             outcome: &entry.outcome,
             findings: &entry.findings,
+            pages: &entry.pages,
         };
         let prepared = |partial: &std::path::Path| {
             let event = Event::BatchExportPrepared {
@@ -284,6 +325,7 @@ impl Archive {
 impl Entry {
     fn collect(
         &mut self,
+        id: u64,
         source: &WirePath,
         settings: &ValidationSettings,
         cancelled: &dyn Fn() -> bool,
@@ -294,7 +336,38 @@ impl Entry {
             self.source_id = Some(document.identity().clone());
             validating();
             let fingerprint = document.summary().fingerprint;
-            let (evidence, digest) = document.collect_validation(settings, cancelled)?;
+            let (mut evidence, digest) = document.collect_validation(settings, cancelled)?;
+            if settings.buffer {
+                let summary = &mut evidence.summary;
+                let check = if summary.complete()
+                    && digest.bytes == fingerprint.len
+                    && document.summary().digest.as_deref() == Some(&digest)
+                {
+                    let key = BufferCheck::key(id, digest.clone(), summary.codec_revision.clone());
+                    let index =
+                        buffer::Task::prepare(&mut document, Box::new(key), id)?.run(cancelled)?;
+                    let (check, pages) = index.batch(cancelled)?;
+                    document.verified_path()?;
+                    self.pages = pages;
+                    check
+                } else {
+                    let reason = if summary.malformed_units > 0
+                        || summary.completion == ValidationCompletion::MalformedInput
+                    {
+                        Unavailable::Malformed
+                    } else {
+                        Unavailable::Partial
+                    };
+                    BufferCheck::collect(&[], Some(reason), digest.bytes).ok_or_else(|| {
+                        Refusal::new(AnalysisFailure::InvalidRequest, "Invalid buffer coverage.")
+                    })?
+                };
+                if cancelled() {
+                    self.pages.clear();
+                    return Err(buffer::cancelled());
+                }
+                summary.buffer = Some(Box::new(check));
+            }
             let total = evidence.findings.len() as u64;
             self.findings = evidence.findings;
             Ok(BatchOutcome::Validated {
@@ -316,8 +389,10 @@ fn duplicate() -> Event {
     )
 }
 
+const NO_REPORT: &str = "The batch report is unavailable.";
+
 fn missing() -> Event {
-    refusal(ErrorCode::WrongState, "The batch report is unavailable.")
+    refusal(ErrorCode::WrongState, NO_REPORT)
 }
 
 fn busy() -> Event {

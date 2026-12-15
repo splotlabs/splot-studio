@@ -260,8 +260,15 @@ pub(crate) fn validation(file: &ValidationFile) -> Job<'_> {
                 ..
             } => State::Cancelled,
             BatchOutcome::Failed { .. } => State::Failed,
-            BatchOutcome::Validated { summary, .. } => match summary.completion {
-                ValidationCompletion::EndOfInput if summary.malformed_units == 0 => {
+            BatchOutcome::Validated {
+                summary,
+                fingerprint,
+                digest,
+                ..
+            } => match summary.completion {
+                ValidationCompletion::EndOfInput
+                    if summary.complete() && fingerprint.len == digest.bytes =>
+                {
                     State::Completed
                 }
                 ValidationCompletion::Cancelled => State::Cancelled,
