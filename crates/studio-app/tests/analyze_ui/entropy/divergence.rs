@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use studio_app::analysis::EntropyFile;
+use studio_app::investigation::{RelinkError, verify_source};
 use studio_app::session::UiEffect;
 use studio_domain::blocks::{BlockCoverage, EntropyComparison, EntropyTrace};
 
@@ -295,11 +296,27 @@ pub(super) fn ten_bit(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {
         .to_owned();
     let mut replacement = TEN.to_vec();
     replacement[0] ^= 1;
-    fs::write(&source, replacement)?;
-    run(viewer, false, &path);
-    assert!(ui.get_comparison().is_empty());
-    assert!(!ui.get_file_notice().is_empty());
-    fs::write(&source, TEN)?;
+    let copy = scratch.0.join("replacement.ivf");
+    fs::write(&copy, &replacement)?;
+    assert!(matches!(
+        verify_source(&copy, &trace.source, &|| false),
+        Err(RelinkError::Changed)
+    ));
+    let write = fs::write(&source, replacement);
+    if cfg!(windows) {
+        // The verified reader shares the source only with other readers.
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        assert!(matches!(write, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)));
+        assert_eq!(fs::read(&source)?, TEN);
+        run(viewer, false, &path);
+        assert!(ui.get_comparison().contains("ordinal 0 (all_zero)"));
+    } else {
+        write?;
+        run(viewer, false, &path);
+        assert!(ui.get_comparison().is_empty());
+        assert!(!ui.get_file_notice().is_empty());
+        fs::write(&source, TEN)?;
+    }
     let path = scratch.0.join("quit.json");
     let checking = task(viewer, true);
     // This session has no journal. It still stops pending source checks.
