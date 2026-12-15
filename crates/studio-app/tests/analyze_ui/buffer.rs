@@ -197,12 +197,24 @@ fn paging(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
     render_once(platform, window);
     focus_control(platform, window, GRAPH, AccessibleRole::Image);
     press(window, Key::PageDown);
+    let (route, next) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
+    viewer.flush();
+    assert!(ui.get_paging());
+    render_once(platform, window);
+    press(window, Key::PageDown);
+    press(window, Key::RightArrow);
+    ui.invoke_select_event(0);
+    viewer.flush();
+    viewer.session.deliver(route, next, Instant::now());
     viewer.settle();
     assert_eq!(ui.get_selected(), 64);
     assert!(ui.get_detail().contains("41/50 s · 2624 → 2456 bits"));
     assert_eq!(ui.get_timing(), "324");
     assert_eq!(ui.get_peak(), 47);
     assert!(ui.get_status().contains("Peak 5192 bits"));
+    press(window, Key::RightArrow);
+    viewer.settle();
+    assert_eq!(ui.get_selected(), 65);
     ui.invoke_select_event(47);
     viewer.settle();
     assert!(
