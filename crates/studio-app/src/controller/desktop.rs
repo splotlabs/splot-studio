@@ -30,7 +30,7 @@ fn fit(size: LogicalSize, bounds: LogicalSize) -> LogicalSize {
 pub(super) struct Desktop {
     started: bool,
     screen: Option<(MonitorHandle, PhysicalSize, f32)>,
-    scale_changed: bool,
+    refresh_pending: bool,
     measured: Option<LogicalSize>,
 }
 
@@ -49,17 +49,26 @@ impl Desktop {
         self.measured.map_or(bounds, |area| fit(bounds, area))
     }
 
-    pub(super) fn update(&mut self, window: &AppWindow, event: &WindowEvent) {
+    fn refresh_due(&mut self, event: &WindowEvent, redraw: impl FnOnce()) -> bool {
         match event {
-            WindowEvent::ScaleFactorChanged { .. } => {
-                // Slint applies the new scale after this event filter returns.
-                self.scale_changed = true;
-                window.window().request_redraw();
-                return;
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                // X11 updates the monitor after Moved returns. Slint also
+                // applies a new scale after this event filter returns.
+                self.refresh_pending = true;
+                redraw();
+                false
             }
-            WindowEvent::RedrawRequested if !self.started || self.scale_changed => {}
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::Focused(true) => {}
-            _ => return,
+            WindowEvent::RedrawRequested => {
+                std::mem::take(&mut self.refresh_pending) || !self.started
+            }
+            WindowEvent::Resized(_) | WindowEvent::Focused(true) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn update(&mut self, window: &AppWindow, event: &WindowEvent) {
+        if !self.refresh_due(event, || window.window().request_redraw()) {
+            return;
         }
 
         let _ = window.window().with_winit_window(|native| {
@@ -74,7 +83,6 @@ impl Desktop {
             let current = logical(inner);
             let launch = !self.started;
             self.started = true;
-            self.scale_changed = false;
 
             let maximized = native.is_maximized();
             let Some(monitor) = native.current_monitor() else {
@@ -121,6 +129,20 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_without_resize_refreshes_on_the_next_redraw() {
+        let mut desktop = Desktop {
+            started: true,
+            ..Desktop::default()
+        };
+        let mut requested = false;
+        let moved = WindowEvent::Moved((1200, 0).into());
+        assert!(!desktop.refresh_due(&moved, || requested = true));
+        assert!(requested);
+        assert!(desktop.refresh_due(&WindowEvent::RedrawRequested, || {}));
+        assert!(!desktop.refresh_due(&WindowEvent::RedrawRequested, || {}));
+    }
 
     #[test]
     fn keep_the_measured_work_area_on_restore_until_the_display_changes() {
