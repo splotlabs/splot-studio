@@ -1510,6 +1510,7 @@ fn load_fixture_findings(analysis: &mut Analysis) {
             document: 1,
             summary: Box::new(ValidationSummary {
                 schema: VALIDATION_SCHEMA,
+                buffer: None,
                 spec_revision: "AV2 v1.0.0".into(),
                 codec_revision: "fixture".into(),
                 engine_version: "fixture".into(),

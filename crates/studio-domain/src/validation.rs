@@ -59,6 +59,9 @@ pub struct ValidationSettings {
     pub strict: bool,
     /// Explicitly supplied sequence header and operating point set OBUs.
     pub external_hls: Option<Vec<u8>>,
+    /// Batch only. Include the Annex E in-band coded-data buffer schedule.
+    #[serde(default)]
+    pub buffer: bool,
 }
 
 /// Identity and availability keys of the supplied external high-level syntax.
@@ -175,13 +178,45 @@ pub struct ValidationSummary {
     pub finding_limit: u32,
     /// Number of findings omitted by the retention limit.
     pub omitted: u64,
+    /// Optional separately versioned Annex E check. The enclosing source
+    /// digest, codec and validation policy also apply to this evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer: Option<Box<crate::buffer::BufferCheck>>,
 }
 
 impl ValidationSummary {
+    /// Verify that the optional check accounts for all recorded pages.
+    #[must_use]
+    pub fn matches_buffer(&self, pages: &[crate::buffer::BufferPage], bytes: u64) -> bool {
+        match self.buffer.as_deref() {
+            None => pages.is_empty(),
+            Some(check) => {
+                crate::buffer::BufferCheck::collect(pages, check.unavailable, bytes).as_ref()
+                    == Some(check)
+                    && (pages.is_empty() || self.syntax_complete())
+            }
+        }
+    }
+
     /// Whether the observed findings fail the requested severity policy.
     #[must_use]
     pub fn policy_failed(&self) -> bool {
-        self.errors > 0 || (self.strict && self.warnings > 0)
+        self.errors > 0
+            || (self.strict && self.warnings > 0)
+            || self.buffer.as_ref().is_some_and(|check| check.violation())
+    }
+
+    fn syntax_complete(&self) -> bool {
+        self.completion == ValidationCompletion::EndOfInput
+            && self.finalized
+            && self.checked_obus > 0
+            && self.malformed_units == 0
+    }
+
+    /// Whether all requested checks reached the end of their supported scope.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.syntax_complete() && self.buffer.as_ref().is_none_or(|check| check.complete())
     }
 }
 

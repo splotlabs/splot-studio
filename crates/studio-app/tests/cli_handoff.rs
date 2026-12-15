@@ -174,6 +174,35 @@ fn check_relink(session: &mut Session, window: &AppWindow, input: &Path) {
     );
 }
 
+fn buffer_results(session: &mut Session, window: &AppWindow, work: &Path, engine: &Path) {
+    let source = work.join("buffer.obu");
+    let report = work.join("buffer.json");
+    ok(fs::write(
+        &source,
+        include_bytes!("../../studio-engine/tests/inspect/fixtures/c12-reset.obu"),
+    ));
+    run(
+        Command::new(engine)
+            .arg("validate")
+            .arg(&source)
+            .args(["--buffer", "--json", "--report"])
+            .arg(&report),
+        0,
+    );
+    open(session, window, &report);
+    let summary = window.global::<Investigation>().get_result_summary();
+    assert!(summary.contains("16 events in 2 clock epochs"), "{summary}");
+    let saved = json(&report);
+    let mut broken = saved.clone();
+    broken["result"]["buffer_pages"][1]["epoch"] = 0.into();
+    write_json(&report, &broken);
+    assert!(read_open(&report).is_err());
+    let mut partial = saved;
+    partial["result"]["buffer_pages"][1]["events"] = serde_json::json!([]);
+    write_json(&report, &partial);
+    assert!(read_open(&report).is_err());
+}
+
 fn validation_panel(
     session: &mut Session,
     window: &AppWindow,
@@ -345,6 +374,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &truncated,
         &reports.join("validation.json"),
     );
+    buffer_results(&mut session, &window, work, &engine);
     structural_panels(&mut session, &window, &platform, work, &engine);
     check_publication_failures(&mut session, &window, &redirected);
     regression_panel(

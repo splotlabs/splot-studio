@@ -73,6 +73,12 @@ Each bar shows the bits before an event. The line shows the bits after it. The h
 
 The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the epoch. Missing timing and unsupported operating points have no graph. The schedule alone cannot establish conformance.
 
+For a batch, select **File → Validate Files… → Check the coded-data buffer**.
+Choose the files. In **Jobs**, check each file for the first underflow or
+overflow and any missing coverage. Export the JSON or text report for the
+ordered events, source offsets and clock inputs. The [terminal check](docs/CLI.md#check-the-coded-data-buffer)
+uses the same model.
+
 ### Compare entropy traces
 
 1. In **Analyze**, pause the picture. Select a coding block or a transform in the picture overlay.

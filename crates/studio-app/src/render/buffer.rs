@@ -5,7 +5,7 @@
 
 use slint::{ComponentHandle, SharedString};
 use studio_domain::buffer::{
-    BUFFER_SPEC, BufferPage, EventKind, Observation, TimingSource, Unavailable,
+    BUFFER_SPEC, BufferPage, EventKind, Observation, TimingSource, Unavailable, exact,
 };
 
 use crate::analysis::layers::selection_name;
@@ -42,27 +42,6 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     });
 }
 
-fn reason(why: Unavailable) -> &'static str {
-    match why {
-        Unavailable::Partial => "Only part of the stream is indexed. The schedule is unknown.",
-        Unavailable::External => {
-            "External timing is unavailable. Select Stream timing to use signaled values."
-        }
-        Unavailable::MissingTiming => "The stream has no usable buffer removal timing.",
-        Unavailable::MissingPresentation => "The presentation origin or interval is missing.",
-        Unavailable::NoRate => "The signaled level has no available rate.",
-        Unavailable::Layer => "This layer or operating point has no supported schedule.",
-        Unavailable::OutputOrder => "This output order is unsupported.",
-        Unavailable::Frame => "The frame header is incomplete.",
-        Unavailable::Malformed => "The stream has damaged syntax or framing.",
-        Unavailable::InvalidDelay => "The decoder delay is invalid.",
-        Unavailable::InvalidOrder => "The removal order is invalid.",
-        Unavailable::Arithmetic => "The calculation exceeds the available precision.",
-        Unavailable::Limit => "The schedule exceeds the analysis limit.",
-        Unavailable::Unsupported => "This decoder model is unsupported.",
-    }
-}
-
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<BufferUi>();
     let doc = analysis.shown().filter(|d| d.timeline().buffer.visible);
@@ -91,13 +70,13 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
                 render_page(&ui, page, report.first, report.total, view.selected);
                 return;
             }
-            Err(why) => ui.set_status(reason(*why).into()),
+            Err(why) => ui.set_status(why.description().into()),
         }
     } else {
         let message = if view.notice.is_empty() {
             unavailable.map_or(
                 "Select Run to inspect coded-data arrivals, removals and output times.",
-                reason,
+                Unavailable::description,
             )
         } else {
             &view.notice
@@ -118,18 +97,6 @@ fn clear(ui: &BufferUi<'_>) {
     ui.set_sequence(SharedString::new());
     ui.set_frame(SharedString::new());
     ui.set_content(SharedString::new());
-}
-
-fn exact(n: u128, d: u128) -> String {
-    let (mut a, mut b) = (n, d);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    if a == d {
-        (n / d).to_string()
-    } else {
-        format!("{}/{}", n / a, d / a)
-    }
 }
 
 fn label(row: &Observation) -> String {

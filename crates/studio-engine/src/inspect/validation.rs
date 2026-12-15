@@ -97,6 +97,7 @@ pub(super) fn validate(
     let evidence = ValidationEvidence {
         summary: ValidationSummary {
             schema: VALIDATION_SCHEMA,
+            buffer: None,
             spec_revision: "AV2 v1.0.0".into(),
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             engine_version: env!("CARGO_PKG_VERSION").into(),
@@ -129,6 +130,7 @@ mod tests {
     fn validate_fixture(file: &mut File, strict: bool) -> std::io::Result<ValidationEvidence> {
         file.rewind()?;
         let settings = ValidationSettings {
+            buffer: false,
             strict,
             external_hls: None,
         };

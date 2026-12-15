@@ -21,7 +21,6 @@ use studio_domain::compare::metrics::{MetricEnd, MetricRange, Scores};
 use studio_domain::compare::scan::{ScanOutcome as DifferenceOutcome, ScanRequest, ScanResult};
 use studio_domain::compare::{AlignmentBasis, ComparisonSession};
 use studio_domain::preview::GrainPolicy;
-use studio_domain::validation::ValidationCompletion;
 
 use super::offline::{redact, redact_notes};
 use super::{
@@ -82,12 +81,14 @@ fn validation(doc: &Document) -> String {
         _ if evidence.running.is_some() => "in progress.".to_owned(),
         None => "not computed.".to_owned(),
         Some((_, report)) => {
-            let complete = report.completion == ValidationCompletion::EndOfInput
-                && report.malformed_units == 0
-                && report.finalized;
+            let complete = report.complete();
+            let model = report
+                .buffer
+                .as_ref()
+                .map_or_else(String::new, |c| format!(" {}", c.description()));
             format!(
                 "{} {} errors, {} warnings, {} notes in {} checked OBUs. Specification {}, \
-                 codec {}.",
+                 codec {}.{model}",
                 if complete {
                     "complete."
                 } else {

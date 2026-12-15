@@ -45,6 +45,29 @@ place. If standard output blocks, drain or close the pipe. To end the process
 while standard output is blocked, terminate the CLI. A terminal interrupt can
 end the process before it writes a result.
 
+## Check the coded-data buffer
+
+Run `splot-studio-engine validate clip.obu --buffer --json --report buffer.json`.
+Use a file with in-band AV2 timing. The default layer selection and timing
+assumptions match [Coded Buffer](../README.md#inspect-the-coded-data-buffer).
+External context supplies syntax to the validator only. The model includes
+Annex B length prefixes and excludes IVF headers.
+
+Read `result.outcome.validation.buffer` for the model schema, specification,
+selection, scope, coverage and first violation positions. The source digest
+and codec revision apply to all pages. Read `result.buffer_pages` in order.
+Each page contains up to 64 events. Start a new clock at each epoch. Divide
+`time` by `ticks_per_second` for seconds and `before` and `after` by
+`units_per_bit` for bits. Keep the integer strings exact. Use the group
+number inside its epoch and the absolute OBU offsets to find the source.
+
+Missing timing, an unsupported layer or an incomplete check gives partial
+coverage (exit 4). An underflow stops the epoch. It gives partial coverage
+and sets `policy_failed`. Overflow also sets `policy_failed` (exit 3 with
+complete coverage). These observations are separate from native syntax
+counts. The `--strict` option changes only the policy for warnings. A run
+without `--buffer` omits this check. No result certifies full AV2 conformance.
+
 ## Query coding decisions
 
 In **Analyze → Statistics**, select **Coding Tools**. Choose a tool and a cost

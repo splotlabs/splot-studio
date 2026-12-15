@@ -714,3 +714,27 @@ Event 64 removes group 8 at 0.82 s. Its timing header starts at byte
 
 For the group limit, concatenate 1,025 copies of `c12-reset.obu`. The
 4,100 groups exceed the 4,096-group limit. Expect no numeric schedule.
+
+## c12-batch
+
+Use the [c12-buffer-events](#c12-buffer-events) files and the existing
+`tests/preview/fixtures/syn-mlayer2-crossref-10bit.obu` cross-layer vector.
+Run `cargo test -p studio-engine --test inspect -- buffer::`. The process
+tests compare each interactive page with the batch JSON and CLI evidence.
+The expected times and occupancy are the hand calculations above.
+
+| Input | Ordered events | Coverage and expected CLI result |
+| --- | --- | --- |
+| 8-bit and 10-bit | Six arrivals, then removal and output for A, B and C | 12 events each, complete, exit 0 |
+| Underflow | First bit, failed removal at 1/90,000 s | Partial, policy failure at event 1, exit 4 |
+| Overflow | First bit, deferral, last bit, removal, output | Complete, first overflow at event 2, exit 3 |
+| Reset | 8-bit schedule, then first bit, last bit, removal and output on the new clock | 12 + 4 events, complete, exit 0 |
+| Dense | 48 arrivals, then 24 removal and output pairs | 64 + 32 events across two pages, complete, exit 0 |
+| First 210 bytes of the 8-bit file | The final frame lacks one byte | Malformed input, no events, partial, exit 4 |
+| Missing timing | No supported schedule | Missing timing, partial, exit 4 |
+| Cross-layer | No whole-layer schedule for the default selection | Unsupported layer, partial, exit 4 |
+
+In Validate Files, select the buffer check. Verify the same coverage in Jobs.
+Export the reset report as text. Event 12 starts empty at zero. A missing
+page or a swap across the reset must invalidate the evidence. Replacing the
+source must prevent a new page read. Cancellation must keep previous jobs.

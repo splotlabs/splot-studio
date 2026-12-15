@@ -622,6 +622,8 @@ fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
                 if validation.engine_version != engine
                     || validation.codec_revision != codec
                     || validation.schema != VALIDATION_SCHEMA
+                    || !validation.matches_buffer(&result.buffer_pages, digest.bytes)
+                    || (!result.buffer_pages.is_empty() && digest.bytes != fingerprint.len)
                     || retained != findings.len() as u64
                     || policy_failed != validation.policy_failed()
                     || !valid_findings(&findings, &validation, fingerprint.len, digest.bytes)
@@ -647,12 +649,16 @@ fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
                     }
                     ValidationCompletion::Unsupported => "Unsupported completion.".into(),
                 };
+                let model = validation
+                    .buffer
+                    .as_ref()
+                    .map_or_else(String::new, |c| format!("{}\n", c.description()));
                 let policy = validation_policy(validation.strict, validation.context)?;
                 let checked_end = validation
                     .last_checked_obu_end
                     .map_or_else(|| "Unavailable".into(), |byte| byte.to_string());
                 let summary = format!(
-                    "{policy}\n{coverage} Checked {} OBUs. Last checked OBU end {checked_end}. \
+                    "{policy}\n{model}{coverage} Checked {} OBUs. Last checked OBU end {checked_end}. \
                      Malformed units {}. Finalized {}.\n{} errors, {} warnings, {} info. \
                      {retained} retained, {} omitted.\n{}",
                     validation.checked_obus,
@@ -670,9 +676,13 @@ fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
                 reason,
                 strict,
                 context,
+                buffer_requested,
                 ..
-            } if findings.is_empty() => {
-                let policy = validation_policy(strict, context)?;
+            } if findings.is_empty() && result.buffer_pages.is_empty() => {
+                let mut policy = validation_policy(strict, context)?;
+                if buffer_requested {
+                    policy.push_str(" Buffer check unavailable.");
+                }
                 let source = Source::new(&result.source, None, None)?;
                 Ok((
                     format!("{policy}\n{}", clean(&reason, MAX_NOTES, true)),
