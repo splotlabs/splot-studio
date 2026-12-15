@@ -19,6 +19,11 @@ fn task(viewer: &mut Viewer<'_>, save: bool) -> EntropyFile {
     } else {
         ui.invoke_compare_trace();
     }
+    requested(viewer, save)
+}
+
+fn requested(viewer: &mut Viewer<'_>, save: bool) -> EntropyFile {
+    let ui = viewer.window.global::<EntropyView>();
     let input = viewer
         .inputs
         .borrow_mut()
@@ -45,6 +50,37 @@ fn run(viewer: &mut Viewer<'_>, save: bool, path: &Path) {
     assert!(!viewer.window.global::<EntropyView>().get_trace_busy());
 }
 
+fn keyboard_request(
+    platform: &MinimalSoftwareWindow,
+    viewer: &mut Viewer<'_>,
+    save: bool,
+    path: &Path,
+) {
+    let window = viewer.window;
+    let label = if save { "Save Trace" } else { "Compare Trace" };
+    assert!(
+        (0..96).any(|_| {
+            press(window, Key::Tab);
+            accessibility::focused(window, label)
+        }),
+        "Cannot focus {label}"
+    );
+    press(window, Key::Return);
+    let work = requested(viewer, save);
+    render_once(platform, window);
+    assert!(
+        accessibility::focused(window, label),
+        "Lost {label} while checking"
+    );
+    viewer.session.entropy_file_finished(work.run(path, None));
+    viewer.flush();
+    render_once(platform, window);
+    assert!(
+        accessibility::focused(window, label),
+        "Lost {label} after checking"
+    );
+}
+
 pub(super) fn adaptive(
     platform: &MinimalSoftwareWindow,
     viewer: &mut Viewer<'_>,
@@ -53,13 +89,13 @@ pub(super) fn adaptive(
     let window = viewer.window;
     let ui = window.global::<EntropyView>();
     let path = scratch.0.join("adaptive.json");
-    run(viewer, true, &path);
+    keyboard_request(platform, viewer, true, &path);
     let saved = fs::read(&path)?;
     assert!(!std::str::from_utf8(&saved)?.contains(".ivf"));
     run(viewer, true, &path);
     assert!(ui.get_file_notice().contains("Cannot save"));
     assert_eq!(fs::read(&path)?, saved);
-    run(viewer, false, &path);
+    keyboard_request(platform, viewer, false, &path);
     assert!(
         ui.get_comparison().starts_with("All 35 operations match"),
         "{}",
@@ -195,6 +231,33 @@ fn incompatible(original: &EntropyTrace) {
             complete: false
         })
     );
+}
+
+pub(super) fn save_across_tiles(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {
+    let path = scratch.0.join("earlier.json");
+    let ui = viewer.window.global::<EntropyView>();
+    for (x, expected) in [(2, "Studio saved"), (52, "Cannot save")] {
+        let reply = task(viewer, true).run(&path, None);
+        ui.invoke_cancel_trace();
+        viewer.settle();
+        assert!(ui.get_trace_busy());
+        pick(viewer, x);
+        ui.invoke_read();
+        viewer.settle();
+        assert!(viewer.session.entropy_file_finished(reply).analysis);
+        viewer.flush();
+        assert!(ui.get_file_notice().is_empty() && ui.get_comparison().is_empty());
+        assert!(
+            viewer
+                .window
+                .global::<Analysis>()
+                .get_notice()
+                .contains(expected)
+        );
+        let trace: EntropyTrace = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(trace.page.scope.block().tile, 1);
+    }
+    Ok(())
 }
 
 pub(super) fn ten_bit(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {

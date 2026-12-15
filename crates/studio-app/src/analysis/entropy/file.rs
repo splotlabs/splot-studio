@@ -45,7 +45,7 @@ pub struct EntropyReply {
 }
 
 enum Completed {
-    Saved(String),
+    Publication(String),
     Compared(Comparison),
 }
 
@@ -136,28 +136,33 @@ impl Analysis {
     }
 
     pub(crate) fn finish_trace(&mut self, reply: EntropyReply) -> bool {
-        if self
+        let current = self
             .entropy
             .file
             .take_if(|pending| pending.id == reply.id)
-            .is_none()
-        {
-            return false;
-        }
-        let available = self.trace_available();
+            .is_some();
+        let available = current && self.trace_available();
         let state = &mut self.entropy;
-        state.file_notice.clear();
-        if available {
-            match reply.result {
-                Err(message) | Ok(Completed::Saved(message)) => state.file_notice = message,
-                Ok(Completed::Compared(result)) => {
-                    state.comparison = result.text;
-                    state.difference = result.difference;
-                    state.show_difference();
+        match reply.result {
+            // Once publication starts, selection changes cannot withdraw the
+            // write. Keep its outcome and any journal warning off the new page.
+            Ok(Completed::Publication(message)) if !available => {
+                if current {
+                    state.file_notice.clear();
                 }
+                self.notice = Some(format!("Earlier entropy capture. {message}"));
             }
-        } else {
-            state.file_notice = "The source changed. Read the symbols again.".into();
+            _ if !current => return false,
+            _ if !available => {
+                state.file_notice = "The source changed. Read the symbols again.".into();
+            }
+            Err(message) | Ok(Completed::Publication(message)) => state.file_notice = message,
+            Ok(Completed::Compared(result)) => {
+                state.file_notice.clear();
+                state.comparison = result.text;
+                state.difference = result.difference;
+                state.show_difference();
+            }
         }
         true
     }
@@ -233,11 +238,11 @@ impl EntropyFile {
         if self.cancel.swap(true, Ordering::Relaxed) {
             return Err("Studio stopped the trace check.".into());
         }
-        let saved = crate::publish::new_file(path, &bytes, staging)
-            .map_err(|error| format!("Cannot save the trace. Select a new file. {error}"))?;
-        Ok(Completed::Saved(
-            saved.say("Studio saved the entropy trace."),
-        ))
+        let message = crate::publish::new_file(path, &bytes, staging).map_or_else(
+            |error| format!("Cannot save the trace. Select a new file. {error}"),
+            |saved| saved.say("Studio saved the entropy trace."),
+        );
+        Ok(Completed::Publication(message))
     }
 
     fn compare(&self, bytes: &[u8]) -> Result<Comparison, String> {

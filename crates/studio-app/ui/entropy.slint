@@ -261,13 +261,15 @@ export component EntropyPane inherits ScrollContainer {
             alignment: start;
             spacing-horizontal: Tokens.space-2;
             spacing-vertical: Tokens.space-1;
-            if EntropyView.can-trace: ActionButton {
+            ActionButton {
+                enabled: EntropyView.can-trace;
                 compact: true;
                 text: "Save Trace";
                 description: "Save this capture page as a new JSON file without media paths.";
                 clicked => { EntropyView.save-trace(); }
             }
-            if EntropyView.can-trace: ActionButton {
+            ActionButton {
+                enabled: EntropyView.can-trace;
                 compact: true;
                 text: "Compare Trace";
                 description: "Check a saved trace against this page and select the first observed difference.";

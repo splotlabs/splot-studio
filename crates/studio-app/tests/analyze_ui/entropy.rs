@@ -182,6 +182,7 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
         ],
     );
 
+    divergence::save_across_tiles(viewer, scratch).unwrap_or_else(|error| unreachable!("{error}"));
     open(viewer, scratch, TEN, 2);
     state(
         &ui,
