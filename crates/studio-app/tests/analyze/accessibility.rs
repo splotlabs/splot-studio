@@ -43,3 +43,14 @@ pub(super) fn contains_focus(item: &ItemRc, focus: &ItemRc, label: Option<&str>)
     }
     false
 }
+
+/// Check the label on the focus item or its delegating control, including
+/// controls that only scroll into view during Tab navigation.
+pub(super) fn focused(window: &studio_app::AppWindow, label: &str) -> bool {
+    use slint::ComponentHandle;
+    use slint::private_unstable_api::re_exports::WindowInner;
+    let inner = WindowInner::from_pub(window.window());
+    inner.focus_item.borrow().upgrade().is_some_and(|focus| {
+        contains_focus(&ItemRc::new_root(inner.component()), &focus, Some(label))
+    })
+}

@@ -60,6 +60,28 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 
+### Compare entropy traces
+
+1. In **Analyze**, pause the picture. Select a coding block or a transform in the picture overlay.
+2. Open **Entropy**. Select **Read Symbols** or **Read Selected Transform**.
+3. Select **Save Trace**. Choose a new local JSON file. Studio checks the source and saves the captured page, including rows hidden by filters.
+4. To check a second observation, select **Compare Trace** and choose its JSON file. Use **Show Difference** to return to the first differing operation after you inspect other rows.
+5. Use **Copy Capture** or **Investigation → Report** to share the result. Keep the trace file to repeat the comparison.
+
+The trace holds up to 96 operations and 128 KiB. It includes a whole-source
+SHA-256 digest and no media path. Studio checks the source again before it
+accepts a comparison. The digest cannot establish who recorded the trace.
+Use the same codec, schema, operating point, coded frame, tile, owner and
+capture boundary. For a later page, use **Read Next Symbols** to reach the
+same starting ordinal and state.
+
+Studio pairs operations in order by ordinal, transform, coding kind, syntax,
+context, bypass width and CDF size. It stops at a different path. The first
+observed difference applies only to the common part of the two captures.
+It does not establish a cause. The comparison excludes implementation
+registers and estimated costs. The tile cursor cannot identify the bytes of
+an individual operation.
+
 ### Explain this sample
 
 1. Pause the picture in **Analyze**. Read a native sample. You can also open a first difference or a selected comparison region in Analyze.

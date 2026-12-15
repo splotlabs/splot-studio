@@ -455,7 +455,7 @@ fn checksum(body: &str, notes: &str, locator: Option<&Locator>) -> Result<String
     Ok(sha256(&serde_json::to_vec(&(body, notes, locator))?))
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(64);
     for byte in digest::digest(&digest::SHA256, bytes).as_ref() {
         let _ = write!(text, "{byte:02x}");

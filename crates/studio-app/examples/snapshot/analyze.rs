@@ -26,6 +26,7 @@
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
 //! `analyze-entropy-state` selects the first adaptive Y coefficient read.
+//! Add `long` to compare a trace with one altered Q15 cutoff.
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
 //! `analyze-reconstruction` and `analyze-ccso` show native sample calculations.
 //! `analyze-residual` shows a signed luma DCT sample at a padded edge.
@@ -226,7 +227,7 @@ impl Scenario {
                 }
             }
             if matches!(name, "analyze-entropy" | "analyze-entropy-state") {
-                self.entropy(window, name == "analyze-entropy-state")?;
+                self.entropy(window, name == "analyze-entropy-state", long)?;
             }
             if name == "analyze-focus-viewer" {
                 self.input(Input::SetFocusViewer(true));
@@ -266,15 +267,21 @@ impl Scenario {
         &mut self,
         window: &studio_app::AppWindow,
         adaptive: bool,
+        compare: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         self.input(Input::EvidenceView(7));
         self.input(Input::Entropy(EntropyInput::Read));
         self.settle()?;
-        if adaptive {
+        if adaptive && compare {
+            self.divergence()?;
+        } else if adaptive {
             self.input(Input::Entropy(EntropyInput::Pick(6)));
         }
         studio_app::render_analysis(window, self.session.analysis());
         let entropy = window.global::<studio_app::EntropyView>();
+        if adaptive && compare && !entropy.get_comparison().contains("ordinal 6 (all_zero)") {
+            return Err("Missing entropy difference at ordinal 6.".into());
+        }
         if adaptive && !entropy.get_copied_symbol().contains("[31530]\t[31684]") {
             return Err(format!(
                 "Missing CDF update. {} {}",
@@ -289,9 +296,41 @@ impl Scenario {
         if adaptive {
             show_inspector(window);
             match window.window().size().width {
-                460 => scroll_inspector(window, 220., 300., 257.),
-                760 => scroll_inspector(window, 650., 210., 325.),
-                _ => scroll_inspector(window, 1180., 300., 290.),
+                460 if compare => scroll_inspector(window, 220., 300., 101.),
+                760 if compare => scroll_inspector(window, 650., 210., 158.),
+                _ if compare => scroll_inspector(window, 1180., 300., 104.),
+                460 => scroll_inspector(window, 220., 300., 289.),
+                760 => scroll_inspector(window, 650., 210., 357.),
+                _ => scroll_inspector(window, 1180., 300., 322.),
+            }
+        }
+        Ok(())
+    }
+
+    fn divergence(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        use studio_app::session::UiEffect;
+        use studio_domain::blocks::EntropyTrace;
+        let path = self.folder.path().join("evidence.json");
+        for input in [EntropyInput::SaveTrace, EntropyInput::CompareTrace] {
+            let outcome = self.session.analysis_input(Input::Entropy(input));
+            let [UiEffect::ShowEntropyDialog { id, save }] = outcome.ui.as_slice() else {
+                return Err("Missing entropy file request.".into());
+            };
+            let task = self
+                .session
+                .analysis()
+                .entropy_file(*id)
+                .ok_or("Missing entropy page.")?;
+            let reply = task.run(&path, None);
+            self.session.entropy_file_finished(reply);
+            if *save {
+                let mut trace: EntropyTrace = serde_json::from_slice(&std::fs::read(&path)?)?;
+                trace.page.symbols[6]
+                    .cdf_after
+                    .as_mut()
+                    .ok_or("Missing CDF.")?
+                    .cutoffs_q15[0] = 31685;
+                std::fs::write(&path, serde_json::to_vec(&trace)?)?;
             }
         }
         Ok(())

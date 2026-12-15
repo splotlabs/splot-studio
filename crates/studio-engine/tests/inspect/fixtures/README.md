@@ -606,3 +606,23 @@ normalization, unary and literal reads through padding and tile reset.
 [c11-oracle]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/tests/conformance/decoder-oracle.toml
 [c11-checks]: https://github.com/splotlabs/splot/pull/2423
 [c11-short]: https://github.com/splotlabs/splot/blob/2bd9496395670fa52c22cb78d733eb122f689627/crates/splot-core/src/symbol_observation.rs
+
+## c11-divergence
+
+Use the [c11-state-trace](#c11-state-trace) sources and oracle above.
+Save the indicated page with **Save Trace**. Keep the original file and
+make the following changes only in a separate copy. These deliberate
+changes test comparison. They do not describe AVM output.
+
+- At byte 83, save the first page for the top-left 8 × 8 luma block.
+  Change `page.symbols[6].cdf_after.q15[0]` from 31684 to 31685. Compare
+  the copy with the captured page. Six operations match. The first
+  difference is the Q15 cutoff after ordinal 6 (`all_zero`).
+- At byte 73, save the first Y transform at (0, 0) in the 10-bit stream.
+  Change cutoff 604 to 605 in both `cdf` and `cdf_after` at index 0.
+  The first difference is the Q15 cutoff before ordinal 0. The capture
+  remains partial.
+- Delete or duplicate the fourth operation. Studio must refuse the
+  discontinuous trace. A changed syntax key stops alignment at that
+  operation. A truncated prefix with the original observed end and
+  `coverage` set to `truncated` establishes only a partial match.

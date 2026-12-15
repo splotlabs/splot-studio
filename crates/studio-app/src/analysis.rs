@@ -92,7 +92,7 @@ pub use document::{
     parse_offset, same_file, whole_digest,
 };
 use document::{in_window, line_of};
-pub use entropy::EntropyInput;
+pub use entropy::{EntropyFile, EntropyInput, EntropyReply};
 use evidence::{Pick, Request as EvidenceRequest, VIEW_ROWS};
 pub use layers::LayerInput;
 

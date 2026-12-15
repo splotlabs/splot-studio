@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod decisions;
+mod entropy;
 mod experiment;
 mod export;
 mod investigation;
@@ -802,6 +803,7 @@ impl Controller {
             match effect {
                 UiEffect::ShowOpenDialog => self.show_open_dialog(&window),
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
+                UiEffect::ShowEntropyDialog { id, save } => self.entropy_dialog(&window, id, save),
                 UiEffect::ShowLocateDialog => self.show_locate_dialog(&window),
                 UiEffect::ShowCompareDialog => self.show_compare_dialog(&window, false),
                 UiEffect::ShowReferenceDialog => self.show_compare_dialog(&window, true),

@@ -404,15 +404,15 @@ fn read_and_stop(rig: &mut Rig) -> bool {
     stopped
 }
 
-/// Probe the list with Home. The details also support the Copy shortcut.
+/// The list and the details support Copy. Page keys must go to the list.
 fn copy_with_keyboard(rig: &mut Rig, clipboard: &RefCell<String>) {
     let expected = view(rig).get_copied_symbol();
     assert!(expected.contains("CDF Q15 cutoffs"));
     assert!(expected.contains("Source SHA-256"));
-    rig.tab_to(Key::Home, |input| {
-        matches!(input, Input::Entropy(EntropyInput::Move(_)))
-    });
-    rig.idle("the first symbol in the focused table");
+    assert!((0..96).any(|_| {
+        rig.press(Key::Tab);
+        super::accessibility::focused(&rig.window, "Captured entropy symbols")
+    }));
     clipboard.borrow_mut().clear();
     rig.chord(Key::Control, "c");
     assert_eq!(clipboard.borrow().as_str(), expected.as_str());

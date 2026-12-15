@@ -6,6 +6,8 @@ use super::*;
 use slint::Model;
 use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
 
+mod divergence;
+
 const ADAPTIVE: &[u8] = include_bytes!(
     "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
 );
@@ -116,6 +118,7 @@ pub(super) fn inspect(
     assert!(copied.contains("Literal span\tUnavailable\n"));
     assert!(copied.contains("\t58416\t56256\t45211\t43051\t2884\t2884\t36\t36\t[31530]\t[31684]\t0\t1\t30\t30\ttrue\n"), "{copied}");
     keyboard_details(platform, window);
+    divergence::adaptive(platform, viewer, scratch).unwrap_or_else(|error| unreachable!("{error}"));
     ui.invoke_search("all_zero".into());
     viewer.settle();
     assert_eq!(ui.get_copied_symbol(), copied);
@@ -195,6 +198,7 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     assert!(ui.get_status().starts_with("Partial capture."));
     assert!(ui.get_accounting().contains("lower bound"));
     assert!(ui.get_can_read_next());
+    divergence::ten_bit(viewer, scratch).unwrap_or_else(|error| unreachable!("{error}"));
 }
 
 fn keyboard_details(platform: &MinimalSoftwareWindow, window: &AppWindow) {

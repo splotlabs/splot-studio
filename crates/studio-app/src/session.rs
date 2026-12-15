@@ -152,6 +152,13 @@ pub enum UiEffect {
         /// The file format.
         format: studio_domain::compare::metrics::MetricReportFormat,
     },
+    /// Choose an entropy trace for the current capture.
+    ShowEntropyDialog {
+        /// Ties the dialog to one page of one document.
+        id: u64,
+        /// Save the current page or compare a selected file.
+        save: bool,
+    },
     /// Show the native Open dialog for one file: where the shown missing
     /// document is now. Answer with [`Session::locate_picked`].
     ShowLocateDialog,
@@ -1054,6 +1061,9 @@ impl Session {
             self.mismatch_navigated();
         }
         let effects = self.analysis.input_with_view(input, view);
+        if let Some((id, save)) = self.analysis.take_entropy_dialog() {
+            outcome.ui.push(UiEffect::ShowEntropyDialog { id, save });
+        }
         self.send_inspect(effects);
         // A document shown now, or relinked, may not be read yet.
         self.read_if_shown();
@@ -1062,6 +1072,13 @@ impl Session {
         self.sync_block_overlay();
         outcome.analysis = self.analysis.take_dirty();
         outcome.preview = self.preview.take_dirty();
+        outcome
+    }
+
+    /// Apply a completed file task only to the same entropy capture.
+    pub fn entropy_file_finished(&mut self, reply: analysis::EntropyReply) -> Outcome {
+        let mut outcome = Outcome::nothing();
+        outcome.analysis = !self.shut_down && self.analysis.finish_trace(reply);
         outcome
     }
 

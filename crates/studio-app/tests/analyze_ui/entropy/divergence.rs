@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! c11-divergence. File dialogs return paths in the test's private directory.
+
+use std::path::Path;
+use studio_app::analysis::EntropyFile;
+use studio_app::session::UiEffect;
+use studio_domain::blocks::{BlockCoverage, EntropyComparison, EntropyTrace};
+
+use super::*;
+
+type Check = Result<(), Box<dyn std::error::Error>>;
+
+fn task(viewer: &mut Viewer<'_>, save: bool) -> EntropyFile {
+    let ui = viewer.window.global::<EntropyView>();
+    if save {
+        ui.invoke_save_trace();
+    } else {
+        ui.invoke_compare_trace();
+    }
+    let input = viewer
+        .inputs
+        .borrow_mut()
+        .pop()
+        .unwrap_or_else(|| unreachable!("File action"));
+    let outcome = viewer.session.analysis_input(input);
+    let [UiEffect::ShowEntropyDialog { id, save: dialog }] = outcome.ui.as_slice() else {
+        unreachable!("Expected the entropy dialog. {}", ui.get_file_notice());
+    };
+    assert_eq!(*dialog, save);
+    viewer.flush();
+    assert!(ui.get_trace_busy() && !ui.get_can_trace());
+    viewer
+        .session
+        .analysis()
+        .entropy_file(*id)
+        .unwrap_or_else(|| unreachable!("Missing entropy snapshot"))
+}
+
+fn run(viewer: &mut Viewer<'_>, save: bool, path: &Path) {
+    let reply = task(viewer, save).run(path, None);
+    assert!(viewer.session.entropy_file_finished(reply).analysis);
+    viewer.flush();
+    assert!(!viewer.window.global::<EntropyView>().get_trace_busy());
+}
+
+pub(super) fn adaptive(
+    platform: &MinimalSoftwareWindow,
+    viewer: &mut Viewer<'_>,
+    scratch: &ScratchDir,
+) -> Check {
+    let window = viewer.window;
+    let ui = window.global::<EntropyView>();
+    let path = scratch.0.join("adaptive.json");
+    run(viewer, true, &path);
+    let saved = fs::read(&path)?;
+    assert!(!std::str::from_utf8(&saved)?.contains(".ivf"));
+    run(viewer, true, &path);
+    assert!(ui.get_file_notice().contains("Cannot save"));
+    assert_eq!(fs::read(&path)?, saved);
+    run(viewer, false, &path);
+    assert!(
+        ui.get_comparison().starts_with("All 35 operations match"),
+        "{}",
+        ui.get_file_notice()
+    );
+
+    let mut trace: EntropyTrace = serde_json::from_slice(&saved)?;
+    assert_eq!(trace.frame.coded_offset, 83);
+    incompatible(&trace);
+    let cutoff = &mut trace.page.symbols[6]
+        .cdf_after
+        .as_mut()
+        .ok_or("Missing CDF")?
+        .cutoffs_q15[0];
+    assert_eq!(*cutoff, 31684);
+    *cutoff = 31685;
+    fs::write(&path, serde_json::to_vec(&trace)?)?;
+    ui.invoke_search("hidden".into());
+    viewer.settle();
+    run(viewer, false, &path);
+    let message = ui.get_comparison();
+    assert!(
+        message.contains("ordinal 6 (all_zero). 6 preceding operations match."),
+        "{message}"
+    );
+    assert!(message.contains("CDF Q15 after. Current [31684]. Imported [31685]."));
+    assert!(message.contains("Trace SHA-256"));
+    assert!(ui.get_query().is_empty() && ui.get_detail().contains("symbol 6."));
+    assert!(ui.get_copied_capture().contains(message.as_str()));
+    assert!(
+        viewer
+            .session
+            .offline_report()?
+            .text()
+            .contains(message.as_str())
+    );
+    ui.invoke_pick(0);
+    viewer.settle();
+    assert!(!ui.get_detail().contains("symbol 6."));
+    assert!(
+        viewer
+            .session
+            .offline_report()?
+            .text()
+            .contains("Current operation at the first difference\n6\tall_zero")
+    );
+    render_once(platform, window);
+    assert!((0..96).any(|_| {
+        press(window, Key::Tab);
+        accessibility::focused(window, "Show Difference")
+    }));
+    press(window, Key::Return);
+    viewer.settle();
+    assert!(ui.get_detail().contains("symbol 6."));
+
+    let stale = task(viewer, false).run(&path, None);
+    ui.invoke_cancel_trace();
+    viewer.settle();
+    let pending = task(viewer, false);
+    assert!(!viewer.session.entropy_file_finished(stale).analysis);
+    ui.invoke_cancel_trace();
+    viewer.settle();
+    assert!(
+        !viewer
+            .session
+            .entropy_file_finished(pending.run(&path, None))
+            .analysis
+    );
+    assert!(ui.get_comparison().is_empty() && ui.get_file_notice().contains("stopped"));
+
+    for bytes in [
+        b"{}".as_slice(),
+        &saved[..saved.len() - 1],
+        &vec![b' '; 131_073],
+    ] {
+        fs::write(&path, bytes)?;
+        run(viewer, false, &path);
+        assert!(ui.get_comparison().is_empty() && !ui.get_file_notice().is_empty());
+    }
+    let mut extra: serde_json::Value = serde_json::from_slice(&saved)?;
+    extra["page"]["symbols"][0]["command"] = serde_json::json!("open /private/example");
+    fs::write(&path, serde_json::to_vec(&extra)?)?;
+    run(viewer, false, &path);
+    assert!(ui.get_comparison().is_empty());
+    assert!(!ui.get_file_notice().contains("/private"));
+    Ok(())
+}
+
+fn incompatible(original: &EntropyTrace) {
+    let rejected = |change: fn(&mut EntropyTrace)| {
+        let mut other = original.clone();
+        change(&mut other);
+        assert!(original.compare(&other).is_err());
+    };
+    rejected(|t| t.source.sha256 = "0".repeat(64));
+    rejected(|t| t.page.schema += 1);
+    rejected(|t| t.page.codec_revision = "0".repeat(40));
+    rejected(|t| t.frame.layers.temporal += 1);
+    rejected(|t| t.page.end_ordinal += 1);
+    rejected(|t| {
+        let mut block = t.page.scope.block();
+        block.tile += 1;
+        t.page.scope = studio_domain::blocks::EntropyScope::Block(block);
+    });
+    rejected(|t| t.page.symbols.insert(3, t.page.symbols[3].clone()));
+    rejected(|t| {
+        t.page.symbols.remove(3);
+    });
+    rejected(|t| {
+        t.page.symbols.drain(..6);
+        t.page.start = 6;
+    });
+    rejected(|t| {
+        t.page.symbols[6].before.value += 1;
+    });
+    let mut altered = original.clone();
+    altered.page.symbols[6].value = 1;
+    assert!(
+        matches!(original.compare(&altered), Ok(EntropyComparison::Different { matched: 6, difference }) if difference.field == "Decoded value")
+    );
+    let mut other = original.clone();
+    other.page.symbols[6].syntax = Some("different".into());
+    assert_eq!(
+        original.compare(&other),
+        Ok(EntropyComparison::Unaligned { matched: 6 })
+    );
+    other.page.symbols.truncate(6);
+    other.coverage = BlockCoverage::Truncated;
+    assert_eq!(
+        original.compare(&other),
+        Ok(EntropyComparison::Equal {
+            matched: 6,
+            complete: false
+        })
+    );
+}
+
+pub(super) fn ten_bit(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {
+    let ui = viewer.window.global::<EntropyView>();
+    let path = scratch.0.join("ten.json");
+    run(viewer, true, &path);
+    run(viewer, false, &path);
+    assert!(ui.get_comparison().starts_with("Partial comparison."));
+    let mut trace: EntropyTrace = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(trace.frame.coded_offset, 73);
+    let first = &mut trace.page.symbols[0];
+    first.cdf.as_mut().ok_or("Missing CDF")?.cutoffs_q15[0] = 605;
+    first.cdf_after.clone_from(&first.cdf);
+    fs::write(&path, serde_json::to_vec(&trace)?)?;
+    run(viewer, false, &path);
+    assert!(ui.get_comparison().contains("ordinal 0 (all_zero)"));
+    assert!(
+        ui.get_comparison()
+            .contains("CDF Q15 before. Current [604]. Imported [605].")
+    );
+    assert!(ui.get_comparison().contains("Truncated"));
+    assert!(
+        viewer
+            .session
+            .offline_report()?
+            .text()
+            .contains(ui.get_comparison().as_str())
+    );
+    let source = viewer
+        .session
+        .analysis()
+        .shown()
+        .ok_or("Missing document")?
+        .path()
+        .to_owned();
+    let mut replacement = TEN.to_vec();
+    replacement[0] ^= 1;
+    fs::write(source, replacement)?;
+    run(viewer, false, &path);
+    assert!(ui.get_comparison().is_empty());
+    assert!(!ui.get_file_notice().is_empty());
+    Ok(())
+}

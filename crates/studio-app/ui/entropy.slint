@@ -43,6 +43,15 @@ export global EntropyView {
     in property <int> first;
     in property <int> count;
     in property <int> page-size;
+    in property <bool> can-trace;
+    in property <bool> trace-busy;
+    in property <string> comparison;
+    in property <string> file-notice;
+    in property <bool> has-difference;
+    callback save-trace();
+    callback compare-trace();
+    callback cancel-trace();
+    callback show-difference();
     callback read();
     callback read-block();
     callback read-next();
@@ -246,6 +255,47 @@ export component EntropyPane inherits ScrollContainer {
                 label: "Symbol coding kind";
                 selected => { EntropyView.filter(self.current-index); }
             }
+        }
+
+        if EntropyView.copied-capture != "": FlexboxLayout {
+            alignment: start;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+            if EntropyView.can-trace: ActionButton {
+                compact: true;
+                text: "Save Trace";
+                description: "Save this capture page as a new JSON file without media paths.";
+                clicked => { EntropyView.save-trace(); }
+            }
+            if EntropyView.can-trace: ActionButton {
+                compact: true;
+                text: "Compare Trace";
+                description: "Check a saved trace against this page and select the first observed difference.";
+                clicked => { EntropyView.compare-trace(); }
+            }
+            if EntropyView.trace-busy: ActionButton {
+                compact: true;
+                text: "Stop Check";
+                description: "Stop verification of the trace source.";
+                clicked => { EntropyView.cancel-trace(); }
+            }
+            if EntropyView.has-difference: ActionButton {
+                compact: true;
+                text: "Show Difference";
+                description: "Clear the filters and select the first differing operation on this page.";
+                clicked => { EntropyView.show-difference(); }
+            }
+        }
+
+        if EntropyView.file-notice != "": Caption {
+            text: EntropyView.file-notice;
+            accessible-live-region: polite;
+        }
+        if EntropyView.comparison != "": Caption {
+            text: EntropyView.comparison;
+            color: Tokens.text;
+            wrap: word-wrap;
+            accessible-live-region: polite;
         }
 
         if EntropyView.rows.length > 0: Rectangle {
