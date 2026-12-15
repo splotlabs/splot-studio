@@ -602,6 +602,20 @@ mod tests {
             coding: EntropyCoding::Cdf,
             value: 0,
             bypass_bits: None,
+            before: studio_domain::blocks::EntropyState {
+                range: 32768,
+                value: 0,
+                max_bits: 601,
+                consumed_bits: 15,
+            },
+            after: studio_domain::blocks::EntropyState {
+                range: 32768,
+                value: 0,
+                max_bits: 599,
+                consumed_bits: 17,
+            },
+            normalization_bits: 2,
+            cdf_after: None,
             cdf: None,
             estimated_microbits,
             range: 32768,
@@ -611,7 +625,7 @@ mod tests {
 
     fn evidence(symbols: Vec<EntropySymbol>) -> EntropyEvidence {
         EntropyEvidence {
-            schema: 1,
+            schema: studio_domain::blocks::ENTROPY_SCHEMA,
             spec: "1.0.0".to_owned(),
             codec_revision: "test".to_owned(),
             scope: EntropyScope::Block(BlockId {

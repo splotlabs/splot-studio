@@ -5,11 +5,12 @@
 
 use splot_decode::block_evidence::{
     BlockEntropyEvidence, BlockEntropyScope, ENTROPY_SCHEMA_VERSION, ENTROPY_SPEC_VERSION,
-    EntropyCoding as NativeCoding, EntropySymbol as NativeSymbol,
+    EntropyCdf as NativeCdf, EntropyCoding as NativeCoding, EntropyState as NativeState,
+    EntropySymbol as NativeSymbol,
 };
 use studio_domain::blocks::{
     BlockEvidenceKind, BlockTransformId, EntropyCdf, EntropyCoding, EntropyContext,
-    EntropyEvidence, EntropyScope, EntropySymbol, MICROBITS_PER_BIT,
+    EntropyEvidence, EntropyScope, EntropyState, EntropySymbol, MICROBITS_PER_BIT,
 };
 
 use super::{Refusal, block_id, native_block, native_transform, transform_id, unsupported};
@@ -82,23 +83,6 @@ fn wire_symbol(
             ));
         }
     };
-    let cdf = native
-        .cdf
-        .map(|cdf| {
-            let cutoffs_q15 = cdf
-                .arity
-                .checked_sub(1)
-                .and_then(|len| cdf.cutoffs.get(..usize::from(len)))
-                .ok_or_else(|| unsupported("The decoder returned an invalid CDF size."))?
-                .to_vec();
-            Ok(EntropyCdf {
-                cutoffs_q15,
-                adaptation_count: cdf.adaptation_count,
-                rate_index: cdf.rate_index,
-                updates: cdf.updates,
-            })
-        })
-        .transpose()?;
     let estimated_microbits = native
         .estimated_bits()
         .map(|bits| (bits * f64::from(MICROBITS_PER_BIT)).round() as u32);
@@ -116,9 +100,37 @@ fn wire_symbol(
         coding,
         value: native.value,
         bypass_bits: (coding != EntropyCoding::Cdf).then_some(native.bypass_bits),
-        cdf,
+        before: state(native.before),
+        after: state(native.after),
+        normalization_bits: native.normalization_bits,
+        cdf: native.cdf.map(wire_cdf).transpose()?,
+        cdf_after: native.cdf_after.map(wire_cdf).transpose()?,
         estimated_microbits,
         range: native.range,
         interval: native.interval,
+    })
+}
+
+fn state(native: NativeState) -> EntropyState {
+    EntropyState {
+        range: native.range,
+        value: native.value,
+        max_bits: native.max_bits,
+        consumed_bits: native.consumed_bits,
+    }
+}
+
+fn wire_cdf(cdf: NativeCdf) -> Result<EntropyCdf, Refusal> {
+    let cutoffs_q15 = cdf
+        .arity
+        .checked_sub(1)
+        .and_then(|len| cdf.cutoffs.get(..usize::from(len)))
+        .ok_or_else(|| unsupported("The decoder returned an invalid CDF size."))?
+        .to_vec();
+    Ok(EntropyCdf {
+        cutoffs_q15,
+        adaptation_count: cdf.adaptation_count,
+        rate_index: cdf.rate_index,
+        updates: cdf.updates,
     })
 }

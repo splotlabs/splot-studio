@@ -5,7 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BlockId, BlockTransformId, valid_label};
+use super::{BlockId, BlockTransformId};
+
+/// Supported Splot operation boundaries and syntax keys.
+pub const ENTROPY_SCHEMA: u16 = 2;
 
 /// Maximum number of entropy events in one replay and protocol reply.
 pub const MAX_ENTROPY_EVENTS: u32 = 96;
@@ -55,17 +58,44 @@ pub enum EntropyCoding {
     Unary,
 }
 
-/// Probability state immediately before the symbol read.
+/// Probability state at an operation boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntropyCdf {
     /// Ascending cumulative cutoffs in Q15 units.
+    #[serde(rename = "q15")]
     pub cutoffs_q15: Vec<u16>,
-    /// Adaptation count before the read.
+    /// Adaptation count at this boundary.
+    #[serde(rename = "count")]
     pub adaptation_count: u8,
     /// Index in the AV2 adaptation rate table.
+    #[serde(rename = "rate")]
     pub rate_index: u8,
     /// The read updates the row.
     pub updates: bool,
+}
+
+/// Logical decoder state. The cursor excludes implementation lookahead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntropyState {
+    /// Normalized range.
+    pub range: u16,
+    /// Value in the active window.
+    pub value: u16,
+    /// Signed `SymbolMaxBits`. Padding makes this negative.
+    #[serde(rename = "left")]
+    pub max_bits: i64,
+    /// Tile input position. Arithmetic reads do not own separate byte spans.
+    #[serde(rename = "pos")]
+    pub consumed_bits: u64,
+}
+
+impl EntropyState {
+    fn valid(self, tile_bits: u64) -> bool {
+        self.range >= 32768
+            && self.value < self.range
+            && self.consumed_bits <= tile_bits
+            && u64::try_from(self.max_bits.max(0)) == Ok(tile_bits - self.consumed_bits)
+    }
 }
 
 /// One ordered entropy observation from the selected owner.
@@ -74,20 +104,36 @@ pub struct EntropySymbol {
     /// Zero-based ordinal in the scope. A bypass read advances by its bit count.
     pub ordinal: u64,
     /// Transform whose coefficient parse owns this operation, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transform: Option<BlockTransformId>,
     /// Stable syntax name, when the decoder tags this read.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub syntax: Option<String>,
     /// Names and values for the decoder's CDF selector.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<EntropyContext>,
     /// Coding operation.
     pub coding: EntropyCoding,
     /// Value produced by the decoder.
     pub value: u32,
     /// Width of a bypass or unary read. Adaptive symbols have no bypass width.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bypass_bits: Option<u8>,
-    /// Probability state for this adaptive read, when available.
+    /// Registers before the operation.
+    pub before: EntropyState,
+    /// Registers after the operation.
+    pub after: EntropyState,
+    /// Normalization shift. Zero for bypass and unary reads.
+    #[serde(rename = "shift")]
+    pub normalization_bits: u8,
+    /// Probability row before a CDF read.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cdf: Option<EntropyCdf>,
+    /// Same row after the decoder's update decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cdf_after: Option<EntropyCdf>,
     /// Estimated cost rounded once to one millionth of a bit, when available.
+    #[serde(rename = "ubits")]
     pub estimated_microbits: Option<u32>,
     /// Range width before an adaptive read.
     pub range: u16,
@@ -109,9 +155,16 @@ impl EntropySymbol {
         self.transform.is_none() && self.syntax.as_deref() == Some("cctx_type")
     }
 
-    fn matches(&self, scope: EntropyScope) -> bool {
-        self.transform
-            .is_none_or(|id| id.block == scope.block() && id.coded.is_valid())
+    fn matches(&self, scope: EntropyScope, tile_bits: u64) -> bool {
+        self.before.valid(tile_bits)
+            && self.after.valid(tile_bits)
+            && self.before.max_bits.checked_sub(self.after.max_bits)
+                == Some(i64::from(
+                    self.bypass_bits.unwrap_or(self.normalization_bits),
+                ))
+            && self
+                .transform
+                .is_none_or(|id| id.block == scope.block() && id.coded.is_valid())
             && match scope {
                 EntropyScope::Transform(id) => {
                     self.transform == Some(id)
@@ -131,11 +184,18 @@ impl EntropySymbol {
                 EntropyCoding::Cdf => self.valid_cdf(),
                 EntropyCoding::Bypass | EntropyCoding::Unary => {
                     self.cdf.is_none()
+                        && self.cdf_after.is_none()
+                        && self.normalization_bits == 0
+                        && self.range == 0
+                        && self.interval == 0
+                        && self.before.range == self.after.range
                         && self.bypass_bits.is_some_and(|bits| {
-                            bits <= 32
-                                && (self.coding == EntropyCoding::Unary
-                                    || bits == 32
-                                    || self.value < (1 << bits))
+                            (1..=32).contains(&bits)
+                                && if self.coding == EntropyCoding::Unary {
+                                    (u32::from(bits - 1)..=u32::from(bits)).contains(&self.value)
+                                } else {
+                                    bits == 32 || self.value < (1 << bits)
+                                }
                                 && self.estimated_microbits
                                     == Some(u32::from(bits) * MICROBITS_PER_BIT)
                         })
@@ -144,8 +204,22 @@ impl EntropySymbol {
     }
 
     fn valid_cdf(&self) -> bool {
+        let (Some(before), Some(after)) = (&self.cdf, &self.cdf_after) else {
+            return false;
+        };
         self.bypass_bits.is_none()
-            && self.cdf.as_ref().is_none_or(|cdf| {
+            && self.before.range == self.range
+            && self.normalization_bits <= 15
+            && u32::from(self.interval) << self.normalization_bits == u32::from(self.after.range)
+            && before.updates == after.updates
+            && before.rate_index == after.rate_index
+            && before.cutoffs_q15.len() == after.cutoffs_q15.len()
+            && (if before.updates {
+                after.adaptation_count == before.adaptation_count.saturating_add(1).min(32)
+            } else {
+                before == after
+            })
+            && [before, after].iter().all(|cdf| {
                 (1..=7).contains(&cdf.cutoffs_q15.len())
                     && cdf.cutoffs_q15.iter().all(|&cutoff| cutoff <= 32768)
                     && cdf.cutoffs_q15.windows(2).all(|pair| pair[0] <= pair[1])
@@ -202,7 +276,49 @@ pub struct EntropyEvidence {
     pub symbols: Vec<EntropySymbol>,
 }
 
+/// The boundary between adjacent pages in one coded frame. The caller
+/// checks the source, frame and layer selection before joining pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntropyBoundary {
+    scope: EntropyScope,
+    codec_revision: String,
+    tile_payload_bytes: u64,
+    end_ordinal: u64,
+    next: u64,
+    state: EntropyState,
+}
+
+impl EntropyBoundary {
+    /// Checks an already validated page against the previous page's last read.
+    #[must_use]
+    pub fn accepts(&self, page: &EntropyEvidence) -> bool {
+        page.scope == self.scope
+            && page.codec_revision == self.codec_revision
+            && page.tile_payload_bytes == self.tile_payload_bytes
+            && page.end_ordinal == self.end_ordinal
+            && page.start == self.next
+            && page
+                .symbols
+                .first()
+                .is_some_and(|first| first.ordinal == self.next && first.before == self.state)
+    }
+}
+
 impl EntropyEvidence {
+    /// Retains only the last operation's boundary for a continuation request.
+    #[must_use]
+    pub fn boundary(&self) -> Option<EntropyBoundary> {
+        let last = self.symbols.last()?;
+        Some(EntropyBoundary {
+            scope: self.scope,
+            codec_revision: self.codec_revision.clone(),
+            tile_payload_bytes: self.tile_payload_bytes,
+            end_ordinal: self.end_ordinal,
+            next: last.end_ordinal()?,
+            state: last.after,
+        })
+    }
+
     /// Checks that the first read at or after the start can begin at `ordinal`.
     /// A scope's first read begins at 0. An earlier read can cover at most 32
     /// units, so it ends fewer than 32 units after a later start.
@@ -218,10 +334,13 @@ impl EntropyEvidence {
         limit: u32,
         complete: bool,
     ) -> bool {
+        let Some(tile_bits) = self.tile_payload_bytes.checked_mul(8) else {
+            return false;
+        };
         self.scope == scope
             && self.start == start
-            && self.schema > 0
-            && valid_label(&self.spec)
+            && self.schema == ENTROPY_SCHEMA
+            && self.spec == "1.0.0"
             && self.codec_revision.len() == 40
             && self
                 .codec_revision
@@ -238,16 +357,18 @@ impl EntropyEvidence {
                     .end_ordinal()
                     .is_some_and(|end| end <= self.end_ordinal)
             })
-            && self
-                .symbols
-                .windows(2)
-                .all(|pair| pair[0].end_ordinal() == Some(pair[1].ordinal))
+            && self.symbols.windows(2).all(|pair| {
+                pair[0].end_ordinal() == Some(pair[1].ordinal) && pair[0].after == pair[1].before
+            })
             && (!complete
                 || match self.symbols.last() {
                     Some(symbol) => symbol.end_ordinal() == Some(self.end_ordinal),
                     None => self.end_ordinal < self.start || self.begins_at_start(self.end_ordinal),
                 })
-            && self.symbols.iter().all(|symbol| symbol.matches(scope))
+            && self
+                .symbols
+                .iter()
+                .all(|symbol| symbol.matches(scope, tile_bits))
     }
 }
 
@@ -261,7 +382,9 @@ mod tests {
     use crate::identity::DecodeLayers;
     use crate::layers::LayerDecodeSelection;
     use crate::preview::SamplePlane;
-    use crate::protocol::{Envelope, Event, ProtocolError, read_message, write_message};
+    use crate::protocol::{
+        Envelope, Event, ProtocolError, read_message, write_inspect_event, write_message,
+    };
 
     // The longest ordinals that leave room for a full capture before `u64::MAX`.
     const START: u64 = u64::MAX - 2 * MAX_ENTROPY_EVENTS as u64;
@@ -294,6 +417,18 @@ mod tests {
             max_events: MAX_ENTROPY_EVENTS,
             max_bytes: MAX_ENTROPY_BYTES,
         };
+        let row = EntropyCdf {
+            cutoffs_q15: vec![11111, 12222, 13333, 14444, 15555, 16666, 17777],
+            adaptation_count: 32,
+            rate_index: 7,
+            updates: true,
+        };
+        let state = |index: u32| EntropyState {
+            range: 32768,
+            value: 32767,
+            max_bits: 984 - 15 - 2 * i64::from(index),
+            consumed_bits: 15 + 2 * u64::from(index),
+        };
         let evidence = BlockEvidence {
             query,
             frame: Some(BlockFrame {
@@ -312,7 +447,7 @@ mod tests {
             stages: Vec::new(),
             operation: None,
             entropy: Some(EntropyEvidence {
-                schema: 1,
+                schema: ENTROPY_SCHEMA,
                 spec: "1.0.0".to_owned(),
                 codec_revision: "f".repeat(40),
                 scope,
@@ -334,12 +469,11 @@ mod tests {
                         coding: EntropyCoding::Cdf,
                         value: 7,
                         bypass_bits: None,
-                        cdf: Some(EntropyCdf {
-                            cutoffs_q15: vec![3333, 6666, 9999, 13333, 16666, 19999, 23333],
-                            adaptation_count: 32,
-                            rate_index: 7,
-                            updates: true,
-                        }),
+                        before: state(index),
+                        after: state(index + 1),
+                        normalization_bits: 2,
+                        cdf: Some(row.clone()),
+                        cdf_after: Some(row.clone()),
                         estimated_microbits: Some(2 * MICROBITS_PER_BIT),
                         range: 32768,
                         interval: 8192,
@@ -363,21 +497,59 @@ mod tests {
             payload.symbols[0].syntax = Some("cctx_type".to_owned());
         }
         assert!(wrong_owner.matches(query));
+        evidence.coverage = BlockCoverage::Complete;
+        if let Some(page) = &mut evidence.entropy {
+            page.end_ordinal = START + u64::from(MAX_ENTROPY_EVENTS);
+        }
+        assert!(evidence.matches(query));
         let mut wire = Vec::new();
-        write_message(
-            &mut wire,
-            &Envelope::new(
-                u64::MAX,
-                Event::AnalysisBlocksReady {
-                    document: u64::MAX,
-                    evidence: Box::new(evidence.clone()),
-                },
-            ),
-        )?;
-        let reply = read_message::<Event>(&mut wire.as_slice())?;
-        assert!(
-            matches!(reply, Some(Envelope { body: Event::AnalysisBlocksReady { evidence: actual, .. }, .. }) if *actual == evidence)
+        let full = Envelope::new(
+            u64::MAX,
+            Event::AnalysisBlocksReady {
+                document: u64::MAX,
+                evidence: Box::new(evidence.clone()),
+            },
         );
+        assert!(matches!(
+            write_message(&mut wire, &full),
+            Err(ProtocolError::InvalidLength { .. })
+        ));
+        assert_eq!(wire, [] as [u8; 0]);
+        write_inspect_event(&mut wire, &full)?;
+        let Some(Envelope {
+            body: Event::AnalysisBlocksReady {
+                evidence: actual, ..
+            },
+            ..
+        }) = read_message::<Event>(&mut wire.as_slice())?
+        else {
+            unreachable!()
+        };
+        assert!(actual.matches(query));
+        assert_eq!(actual.coverage, BlockCoverage::Truncated);
+        let count = actual.entropy.as_ref().map_or(0, |e| e.symbols.len());
+        assert!((1..MAX_ENTROPY_EVENTS as usize).contains(&count));
+        let mut prefix = evidence.clone();
+        prefix.coverage = BlockCoverage::Truncated;
+        if let Some(kept) = &mut prefix.entropy {
+            kept.symbols.truncate(count);
+        }
+        assert_eq!(*actual, prefix);
+        let mut rest = evidence.clone();
+        let start = START + count as u64;
+        rest.query.kind = BlockEvidenceKind::Entropy { scope, start };
+        if let Some(suffix) = &mut rest.entropy {
+            suffix.start = start;
+            suffix.symbols.drain(..count);
+            assert!(
+                actual
+                    .entropy
+                    .as_ref()
+                    .and_then(EntropyEvidence::boundary)
+                    .is_some_and(|boundary| boundary.accepts(suffix))
+            );
+        }
+        assert!(rest.matches(rest.query));
         if let Some(kept) = &mut evidence.entropy {
             kept.scope = EntropyScope::Block(scope.block());
         }
@@ -388,6 +560,50 @@ mod tests {
         }
         assert!(!evidence.matches(query));
         Ok(())
+    }
+
+    #[test]
+    fn invalid_operation_states_and_replay_boundaries_are_rejected() {
+        let (query, _, evidence) = largest_case();
+        let rejected = |change: fn(&mut EntropyEvidence)| {
+            let mut bad = evidence.clone();
+            if let Some(page) = &mut bad.entropy {
+                change(page);
+            }
+            assert!(!bad.matches(query));
+        };
+        rejected(|page| page.schema += 1);
+        rejected(|page| page.spec = "0.9".to_owned());
+        rejected(|page| page.tile_payload_bytes = u64::MAX);
+        rejected(|page| page.symbols[1].before.value -= 1);
+        rejected(|page| page.symbols[0].before.max_bits = i64::MIN);
+        rejected(|page| page.symbols[0].after.consumed_bits += 1);
+        rejected(|page| page.symbols[0].normalization_bits = 32);
+        rejected(|page| page.symbols[0].cdf_after = None);
+        rejected(|page| {
+            if let Some(after) = &mut page.symbols[0].cdf_after {
+                after.adaptation_count = 0;
+            }
+        });
+        let Some(mut page) = evidence.entropy else {
+            unreachable!()
+        };
+        let mut next = page.clone();
+        next.symbols.remove(0);
+        next.start += 1;
+        page.symbols.truncate(1);
+        let Some(boundary) = page.boundary() else {
+            unreachable!()
+        };
+        assert!(boundary.accepts(&next));
+        next.end_ordinal -= 1;
+        assert!(!boundary.accepts(&next));
+        next.end_ordinal += 1;
+        next.codec_revision = "a".repeat(40);
+        assert!(!boundary.accepts(&next));
+        next.codec_revision = page.codec_revision;
+        next.symbols[0].before.value -= 1;
+        assert!(!boundary.accepts(&next));
     }
 
     #[test]

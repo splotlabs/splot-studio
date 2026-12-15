@@ -366,6 +366,7 @@ fn entropy_replay_keeps_the_coded_frame_and_exact_transform_scope() -> TestResul
     // Expected ascending Q15 CDF cutoffs of the Splot entropy schema before
     // the first coefficient read.
     for (name, bytes, offset, x, skip_context, skip_cutoff) in [
+        ("left.ivf", MULTI_TILE, 60, 0, 0, 32683),
         ("eight.ivf", MULTI_TILE, 60, 64, 0, 32683),
         // The first packet starts after the 32-byte IVF and 12-byte packet headers.
         ("eight.obu", &MULTI_TILE[44..], 16, 64, 0, 32683),
@@ -417,23 +418,7 @@ fn entropy_replay_keeps_the_coded_frame_and_exact_transform_scope() -> TestResul
             .ok_or("Expected entropy for the selected transform.")?;
         assert_eq!(entropy.scope, EntropyScope::Transform(transform));
         assert!(entropy.tile_payload_bytes < bytes.len() as u64);
-        let first = entropy
-            .symbols
-            .first()
-            .ok_or("Expected a transform symbol.")?;
-        assert_eq!(first.ordinal, 0);
-        assert_eq!(first.syntax.as_deref(), Some("all_zero"));
-        assert_eq!(first.value, 0);
-        assert_eq!(
-            first.context.as_ref().map(|context| context.values[2]),
-            Some(skip_context)
-        );
-        assert_eq!(
-            first.cdf.as_ref().map(|cdf| cdf.cutoffs_q15.as_slice()),
-            Some([skip_cutoff].as_slice())
-        );
-        assert_cost_unit(first);
-
+        assert_transform_states(&entropy, transform, offset, skip_context, skip_cutoff);
         let partial = capture(
             &mut inspect,
             BlockQuery {
@@ -463,6 +448,139 @@ fn entropy_replay_keeps_the_coded_frame_and_exact_transform_scope() -> TestResul
             .ok_or("Expected entropy for the parent block.")?;
         assert_eq!(block.scope, EntropyScope::Block(transform.block));
         assert_eq!(block.tile_payload_bytes, entropy.tile_payload_bytes);
+    }
+    Ok(())
+}
+
+fn assert_transform_states(
+    entropy: &studio_domain::blocks::EntropyEvidence,
+    transform: studio_domain::blocks::BlockTransformId,
+    offset: u64,
+    skip_context: u16,
+    skip_cutoff: u16,
+) {
+    assert_eq!(entropy.schema, 2);
+    assert_eq!(entropy.codec_revision, env!("SPLOT_CODEC_REVISION"));
+    let first = &entropy.symbols[0];
+    assert_eq!(first.ordinal, 0);
+    assert_eq!(first.syntax.as_deref(), Some("all_zero"));
+    assert_eq!(first.value, 0);
+    assert_eq!(
+        first.context.as_ref().map(|context| context.values[2]),
+        Some(skip_context)
+    );
+    assert_eq!(
+        first.cdf.as_ref().map(|cdf| cdf.cutoffs_q15.as_slice()),
+        Some([skip_cutoff].as_slice())
+    );
+    assert_cost_unit(first);
+
+    let state =
+        |s: studio_domain::blocks::EntropyState| (s.range, s.value, s.max_bits, s.consumed_bits);
+    assert_eq!(first.transform, Some(transform));
+    assert_eq!(first.cdf_after, first.cdf);
+    let (before, after) = match (transform.coded.x, offset) {
+        (64, _) => ((52432, 16693, 56, 24), (52336, 16597, 56, 24)),
+        (_, 73) => ((45888, 45016, 61102, 146), (55808, 2, 61096, 152)),
+        _ => ((59488, 48833, 18, 22), (59376, 48721, 18, 22)),
+    };
+    assert_eq!(state(first.before), before);
+    assert_eq!(state(first.after), after);
+    assert_eq!(first.normalization_bits, if offset == 73 { 6 } else { 0 });
+    if offset == 60 && transform.coded.x == 0 {
+        let unary = &entropy.symbols[6];
+        assert_eq!(unary.coding, studio_domain::blocks::EntropyCoding::Unary);
+        assert_eq!(
+            (unary.ordinal, unary.value, unary.bypass_bits),
+            (10, 2, Some(3))
+        );
+        assert_eq!(state(unary.before), (45744, 36911, 0, 40));
+        assert_eq!(state(unary.after), (45744, 20831, -3, 40));
+    }
+}
+
+#[test]
+fn entropy_records_cdf_adaptation_and_rejects_replaced_input() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("adaptive.ivf");
+    fs::write(
+        &path,
+        include_bytes!("fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"),
+    )?;
+    let mut inspect = Inspect::spawn()?;
+    inspect.open(1, &path)?;
+    let offset = coded_offsets(&mut inspect, 1)?[0];
+    let block = top_left_block(&mut inspect, offset)?;
+    let evidence = entropy_capture(&mut inspect, offset, block)?;
+    let page = evidence.entropy.ok_or("Missing entropy page.")?;
+    assert_eq!(offset, 83);
+    assert_eq!(block.tile, 0);
+    assert_eq!(block.tree, studio_domain::blocks::BlockTree::Luma);
+    assert_eq!(
+        block.coded,
+        BlockRect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8
+        }
+    );
+    assert_eq!(page.tile_payload_bytes, 365);
+    let read = &page.symbols[6];
+    assert_eq!(read.ordinal, 6);
+    assert_eq!(read.syntax.as_deref(), Some("all_zero"));
+    assert_eq!(read.value, 0);
+    let transform = read.transform.ok_or("Missing transform owner.")?;
+    assert_eq!(transform.block, block);
+    assert_eq!(transform.plane, SamplePlane::Y);
+    assert_eq!(transform.coded, block.coded);
+    let before = read.cdf.as_ref().ok_or("Missing initial CDF.")?;
+    let after = read.cdf_after.as_ref().ok_or("Missing final CDF.")?;
+    assert!(before.updates);
+    assert_eq!(before.cutoffs_q15, [31530]);
+    assert_eq!(after.cutoffs_q15, [31684]);
+    assert_eq!((before.adaptation_count, after.adaptation_count), (0, 1));
+    assert_eq!((read.before.range, read.before.value), (58416, 45211));
+    assert_eq!((read.after.range, read.after.value), (56256, 43051));
+    assert_eq!(
+        (read.before.consumed_bits, read.after.consumed_bits),
+        (36, 36)
+    );
+    let cut = BlockQuery {
+        max_events: 6,
+        ..evidence.query
+    };
+    let prefix = capture(&mut inspect, cut)?;
+    assert_eq!(prefix.coverage, BlockCoverage::Truncated);
+    let boundary = prefix
+        .entropy
+        .and_then(|page| page.boundary())
+        .ok_or("Missing page boundary.")?;
+    let next = BlockQuery {
+        kind: BlockEvidenceKind::Entropy {
+            scope: page.scope,
+            start: 6,
+        },
+        ..cut
+    };
+    let suffix = capture(&mut inspect, next)?
+        .entropy
+        .ok_or("Missing next page.")?;
+    assert!(boundary.accepts(&suffix));
+    assert_eq!(suffix.symbols[0], *read);
+    let replaced = fs::write(&path, MULTI_TILE);
+    #[cfg(windows)]
+    {
+        assert_eq!(replaced.err().and_then(|e| e.raw_os_error()), Some(32));
+        assert_eq!(capture(&mut inspect, next)?.entropy, Some(suffix));
+    }
+    #[cfg(not(windows))]
+    {
+        replaced?;
+        assert_eq!(
+            failure(&inspect.ask(request(next))?),
+            Some(AnalysisFailure::SourceChanged)
+        );
     }
     Ok(())
 }
@@ -573,6 +691,7 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         .ok_or("Expected the end of the first part.")?;
     assert!(start < first.end_ordinal);
     let mut parts = 1;
+    let mut boundary = first.boundary().ok_or("Missing initial boundary.")?;
     loop {
         let (coverage, next) = part(start)?;
         assert_eq!(next.end_ordinal, first.end_ordinal);
@@ -583,6 +702,8 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         };
         // Parts continue each other without a gap or an overlap.
         assert_eq!(next.symbols[0].ordinal, start);
+        assert!(boundary.accepts(&next));
+        boundary = next.boundary().ok_or("Missing next boundary.")?;
         assert!(
             next.symbols
                 .windows(2)

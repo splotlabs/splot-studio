@@ -5,8 +5,8 @@
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
-    BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockQuery, EntropyCoding,
-    EntropyScope, EntropySymbol, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
+    BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockQuery, EntropyBoundary,
+    EntropyCoding, EntropyScope, EntropySymbol, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::{Command, Event};
@@ -67,6 +67,7 @@ pub(crate) struct Selection {
 pub(crate) struct Entropy {
     selection: Option<Selection>,
     pending: Option<u64>,
+    boundary: Option<EntropyBoundary>,
     pub(crate) stopping: bool,
     pub(crate) evidence: Option<Box<BlockEvidence>>,
     pub(crate) scope: Option<EntropyScope>,
@@ -112,10 +113,7 @@ impl Entropy {
     pub(crate) fn next_start(&self) -> Option<u64> {
         let report = self.evidence.as_deref()?;
         let entropy = report.entropy.as_ref()?;
-        let next = entropy
-            .symbols
-            .last()
-            .map_or(Some(entropy.start), EntropySymbol::end_ordinal)?;
+        let next = entropy.symbols.last()?.end_ordinal()?;
         (report.coverage != BlockCoverage::Complete && next < entropy.end_ordinal).then_some(next)
     }
 
@@ -258,6 +256,15 @@ impl Analysis {
         self.entropy = Entropy {
             selection: Some(selection),
             pending: Some(request),
+            boundary: if start == 0 {
+                None
+            } else {
+                self.entropy
+                    .evidence
+                    .as_ref()
+                    .and_then(|previous| previous.entropy.as_ref())
+                    .and_then(studio_domain::blocks::EntropyEvidence::boundary)
+            },
             scope: Some(scope),
             ..Entropy::default()
         };
@@ -296,6 +303,12 @@ impl Analysis {
             return;
         }
         if evidence.matches(query)
+            && self.entropy.boundary.as_ref().is_none_or(|boundary| {
+                match evidence.entropy.as_ref() {
+                    Some(page) if !page.symbols.is_empty() => boundary.accepts(page),
+                    _ => evidence.coverage != BlockCoverage::Complete,
+                }
+            })
             && evidence.frame.is_none_or(|frame| {
                 self.entropy
                     .selection
@@ -308,7 +321,7 @@ impl Analysis {
         } else {
             self.entropy.fail(
                 request,
-                "The engine returned entropy evidence for a different scope.".to_owned(),
+                "The entropy scope or decoder state changed. Read the selection again.".to_owned(),
             );
         }
     }

@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 57;
+pub const PROTOCOL_VERSION: u32 = 58;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1537,7 +1537,41 @@ pub fn write_inspect_event(
         writer.flush()?;
         return Ok(());
     }
-    write_message(writer, envelope)
+    let result = write_message(writer, envelope);
+    if let Err(ProtocolError::InvalidLength { len }) = result
+        && let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
+        && evidence.entropy.is_some()
+        && evidence.matches(evidence.query)
+    {
+        // A length refusal writes no bytes. Keep whole operations and the
+        // original end ordinal so Read Next can resume at the same boundary.
+        let mut page = evidence.clone();
+        if let Some(entropy) = &mut page.entropy {
+            let mut size = len as usize;
+            if page.coverage == crate::blocks::BlockCoverage::Complete {
+                size -= serde_json::to_vec(&page.coverage)?.len();
+                page.coverage = crate::blocks::BlockCoverage::Truncated;
+                size += serde_json::to_vec(&page.coverage)?.len();
+            }
+            while size > MAX_MESSAGE_BYTES as usize && entropy.symbols.len() > 1 {
+                let Some(last) = entropy.symbols.pop() else {
+                    break;
+                };
+                size -= serde_json::to_vec(&last)?.len() + 1;
+            }
+        }
+        return write_message(
+            writer,
+            &Envelope::new(
+                envelope.request_id,
+                Event::AnalysisBlocksReady {
+                    document: *document,
+                    evidence: page,
+                },
+            ),
+        );
+    }
+    result
 }
 
 fn append_inputs(bytes: &mut Vec<u8>, operation: &SampleOperation) {
