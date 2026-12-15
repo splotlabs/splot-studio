@@ -57,6 +57,14 @@ export global StageInspector {
     in property <[StageValue]> operands;
     in property <string> provenance;
     callback explain();
+    callback explain-sample();
+    callback step(bool);
+    callback follow(int);
+    in property <[string]> links;
+    in-out property <int> link-index;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <string> comparison;
     callback use-block();
     callback capture(int, string, string, bool);
     callback browse(string, string, string, string);
@@ -269,6 +277,7 @@ component OperationDetails inherits VerticalLayout {
         }
     }
     if StageInspector.arithmetic != "": Caption { text: StageInspector.arithmetic; color: Tokens.text; wrap: word-wrap; }
+    if StageInspector.comparison != "": Caption { text: StageInspector.comparison; wrap: word-wrap; color: Tokens.text; }
     Caption { text: StageInspector.provenance; wrap: char-wrap; }
 }
 
@@ -336,6 +345,36 @@ export component StageControls inherits ScrollContainer {
                 text: "Pan with W, A, S or D.";
                 wrap: word-wrap;
                 vertical-alignment: center;
+            }
+        }
+        if root.explaining && (StageInspector.can-back || StageInspector.can-forward): HorizontalLayout {
+            spacing: Tokens.space-2;
+            for direction in ["Back", "Forward"]: ActionButton {
+                compact: true;
+                text: direction;
+                accessible-label: direction + " in sample history";
+                enabled: direction == "Back" ? StageInspector.can-back : StageInspector.can-forward;
+                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
+                clicked => { StageInspector.step(direction == "Forward"); }
+            }
+        }
+        if root.explaining && StageInspector.links.length > 0: HorizontalLayout {
+            spacing: Tokens.space-2;
+            destination := SelectField {
+                compact: true;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                label: "Sample destination";
+                model: StageInspector.links;
+                current-index <=> StageInspector.link-index;
+                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
+            }
+            ActionButton {
+                compact: true;
+                text: "Follow";
+                description: "Follow the selected read or inspect the same coordinate at another stage.";
+                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
+                clicked => { StageInspector.follow(destination.current-index); }
             }
         }
         if root.explaining && StageInspector.dct-rows.length > 0: SelectField {

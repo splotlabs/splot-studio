@@ -368,6 +368,8 @@ impl Analysis {
         });
         let stages = &mut self.documents[at].stages;
         stages.pending = Some(id);
+        stages.trail = super::navigation::Trail::default();
+        stages.replay = None;
         stages.explanation = None;
         stages.failure = None;
         stages.zoom = 0;
@@ -393,6 +395,17 @@ impl Analysis {
                 Some("The engine did not report its codec revision. Reopen the source.".into());
             return;
         };
+        if stages
+            .replay
+            .as_ref()
+            .and_then(|r| r.saved.as_ref())
+            .is_some_and(|s| !s.compatible(Some(&codec)))
+        {
+            stages.replay = None;
+            stages.failure =
+                Some("The engine or Studio build changed. Select the sample again.".into());
+            return;
+        }
         if let Some(browser) = &mut stages.browser {
             browser.scope.codec_revision = codec;
             self.next_stage_tile(at, out);
@@ -406,12 +419,16 @@ impl Analysis {
             return;
         }
         let Some(browser) = &mut doc.stages.browser else {
+            if doc.stages.replay.is_some() && doc.stages.evidence.is_some() {
+                self.prepare_operation(at, out);
+            }
             return;
         };
         if browser.scope.codec_revision.is_empty() {
             return;
         }
         let Some(key) = browser.next(selected, doc.stages.sample) else {
+            self.finish_operation(at, out);
             return;
         };
         let tile = browser.tile(key);

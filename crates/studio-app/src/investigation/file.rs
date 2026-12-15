@@ -77,8 +77,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// reference inputs. Format 11 adds first-difference results and bookmarks.
 /// Format 12 adds VMAF quality policies, runtime identities and pooled scores.
 /// Format 13 adds a semantic selection with the saved pair.
+/// Format 14 adds a sample operation to stream bookmarks.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -281,8 +282,10 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if semantic.is_some() {
+        version: if view.investigation.has_operation() {
             VERSION
+        } else if semantic.is_some() {
+            13
         } else if view.has_vmaf_metrics() {
             VMAF_METRICS_VERSION
         } else if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
@@ -649,6 +652,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a first-difference result or bookmark in a format that has none",
         ));
     }
+    if version < 14 && file.view.investigation.has_operation() {
+        return Err(FileError::Limit(
+            "a sample operation in a format that has none",
+        ));
+    }
     if version < 13 && file.semantic.is_some() {
         return Err(FileError::Limit(
             "a semantic selection in a format that has none",
@@ -939,6 +947,19 @@ fn check_target(target: &Target) -> Result<(), FileError> {
             Err(FileError::Limit(
                 "a decision bookmark with a value outside its limits",
             ))
+        }
+        Target::Stream {
+            operation: Some(op),
+            block,
+            offset,
+            digest,
+            ..
+        } if block.is_some()
+            || *offset >= digest.bytes
+            || !op.valid(*offset)
+            || !super::task_result::valid_revision(&op.codec) =>
+        {
+            Err(FileError::Limit("an invalid sample operation bookmark"))
         }
         Target::Stream {
             block: Some(block), ..

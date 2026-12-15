@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-14
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-15
 
 ### Added
 
+- *(analyze)* follow and reopen observed sample operations ([#452](https://github.com/splotlabs/splot-studio/pull/452))
 - *(guardrails)* harden ui_guard, migrate ScrollView to ScrollContainer, assert manifest bytes, and expand Linux baselines ([#449](https://github.com/splotlabs/splot-studio/pull/449))
 - *(analyze)* explain luma reconstruction and local CCSO decisions ([#450](https://github.com/splotlabs/splot-studio/pull/450))
 - *(ui)* compare drag-and-drop, OS reduce motion, unified modal/sheet headers, and toolbar tooltips ([#446](https://github.com/splotlabs/splot-studio/pull/446))

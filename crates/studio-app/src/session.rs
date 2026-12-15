@@ -945,6 +945,33 @@ impl Session {
         Outcome::nothing()
     }
 
+    fn explain_sample(&mut self) -> Outcome {
+        let mut outcome = Outcome::nothing();
+        if let Some(doc) = self.analysis.shown()
+            && let Some((ordinal, point, grain, depth, _)) = self.preview.report_sample(doc)
+            && let Some(picture) = self.preview.block_picture()
+            && picture.document == doc.id()
+            && picture.output.ordinal == ordinal
+            && let (Some(offset), Some(sequence)) =
+                (picture.output.coded_offset, picture.output.sequence_offset)
+        {
+            let effects = self.analysis.go_to_operation(analysis::stages::Replay {
+                offset,
+                sequence,
+                selection: picture.selection,
+                point,
+                depth,
+                grain: grain == studio_domain::preview::GrainPolicy::Apply,
+                saved: None,
+            });
+            self.send_inspect(effects);
+        } else {
+            self.analysis.explain_unavailable();
+        }
+        outcome.analysis = self.analysis.take_dirty();
+        outcome
+    }
+
     /// The user did something in the Analyze workspace.
     pub fn analysis_input(&mut self, input: analysis::Input) -> Outcome {
         let mut outcome = Outcome::nothing();
@@ -961,6 +988,9 @@ impl Session {
             self.send_inspect(effects);
             outcome.analysis = self.analysis.take_dirty();
             return outcome;
+        }
+        if input == analysis::Input::Stage(analysis::StageInput::ExplainSample) {
+            return self.explain_sample();
         }
         if input == analysis::Input::TogglePlayback {
             self.analysis.toggle_shown_playback();

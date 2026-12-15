@@ -28,6 +28,7 @@
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
 //! `analyze-reconstruction` and `analyze-ccso` show native sample calculations.
 //! `analyze-residual` shows a signed luma DCT sample at a padded edge.
+//! `analyze-read` follows the first horizontal reference operand.
 //! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
 //! (and with `long` exercises active range buttons and long wrapping match rows).
@@ -543,6 +544,7 @@ fn stage_scenario(name: &str) -> bool {
         name,
         "analyze-stage-region"
             | "analyze-prediction"
+            | "analyze-read"
             | "analyze-ccso"
             | "analyze-reconstruction"
             | "analyze-residual"
@@ -559,6 +561,7 @@ fn stage_region(
         "analyze-residual" => (0, 1, "65", "58", "signed residual = 3"),
         "analyze-reconstruction" => (0, 2, "65", "56", "659 − 658 = 1"),
         "analyze-ccso" => (0, 5, "127", "50", "CCSO = 895"),
+        "analyze-read" => (1, 0, "0", "64", "425 × -2"),
         "analyze-prediction" => (1, 0, "0", "64", "prediction = 455"),
         _ => (1, 1, "32", "32", "A -184"),
     };
@@ -590,6 +593,10 @@ fn stage_region(
     if explain {
         scenario.input(Input::Stage(StageInput::Explain));
         scenario.settle()?;
+        if name == "analyze-read" {
+            scenario.input(Input::Stage(StageInput::Follow(0)));
+            scenario.settle()?;
+        }
     }
     studio_app::bind_analysis(window, |_| {});
     studio_app::render_analysis(window, scenario.session.analysis());

@@ -21,6 +21,10 @@ impl Stages {
     pub(crate) fn operation_stage(&self) -> Option<DecodeStage> {
         let browser = self.browser.as_ref()?;
         let (x, y) = self.sample?;
+        if let Some(stage) = self.trail.stage {
+            return (studio_domain::blocks::operation_budget(stage, browser.scope.plane) != 0)
+                .then_some(stage);
+        }
         self.selected().into_iter().find(|&stage| {
             studio_domain::blocks::operation_budget(stage, browser.scope.plane) != 0
                 && browser
@@ -30,11 +34,11 @@ impl Stages {
         })
     }
 
-    fn operation_tile(&self) -> Option<(StageTile, i32)> {
+    fn operation_tile(&self) -> Option<(StageTile, Option<i32>)> {
         let browser = self.browser.as_ref()?;
         let (x, y) = self.sample?;
         let stage = self.operation_stage()?;
-        let expected = browser.at(stage, (x, y))?.sample(x, y)?;
+        let expected = browser.at(stage, (x, y)).and_then(|s| s.sample(x, y));
         Some((
             StageTile {
                 capture: StageRegion {
@@ -67,13 +71,20 @@ impl Stages {
             Err(TileError::Incomplete(BlockCoverage::Cancelled))
         } else {
             tile.samples(&evidence).and_then(|stage| {
-                (stage.samples == [expected])
-                    .then_some(())
-                    .ok_or(TileError::Mismatch)
+                (expected.is_none_or(|value| stage.samples == [value])
+                    && self
+                        .trail
+                        .expected
+                        .is_none_or(|value| stage.samples == [value]))
+                .then_some(())
+                .ok_or(TileError::Mismatch)
             })
         };
+        if result.is_err() {
+            self.replay = None;
+        }
         self.explanation = Some(match result {
-            Ok(()) => Explanation::Ready(evidence, 0),
+            Ok(()) => self.verified_operation(evidence),
             Err(error) => Explanation::Failed(match error {
                 TileError::Incomplete(BlockCoverage::Unavailable) => match tile.capture.stage {
                     DecodeStage::Prediction => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.",

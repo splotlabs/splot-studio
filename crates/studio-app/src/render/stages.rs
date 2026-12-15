@@ -4,6 +4,7 @@
 //! Presents exact stage values and an independently scaled display image.
 
 mod operation;
+pub(crate) use operation::report_selection;
 
 use std::fmt::Write;
 
@@ -23,6 +24,18 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     view.on_dct_row({
         let submit = submit.clone();
         move |i| submit(StageInput::DctRow(i))
+    });
+    view.on_follow({
+        let submit = submit.clone();
+        move |i| submit(StageInput::Follow(i))
+    });
+    view.on_step({
+        let submit = submit.clone();
+        move |forward| submit(StageInput::Step(forward))
+    });
+    view.on_explain_sample({
+        let submit = submit.clone();
+        move || submit(StageInput::ExplainSample)
     });
     view.on_explain({
         let submit = submit.clone();
