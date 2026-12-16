@@ -13,8 +13,8 @@ use studio_domain::blocks::BlockRect;
 use studio_domain::job::SourceFingerprint;
 use studio_domain::protocol::Event;
 use studio_domain::trace::{
-    MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION, TraceOutcome, TraceRefusal,
-    TraceRequest, TraceStatus, TraceStop, TraceSummary,
+    LEGACY_TRACE_SCHEMA, MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION, TraceOutcome,
+    TraceRefusal, TraceRequest, TraceStatus, TraceStop, TraceSummary,
 };
 
 use crate::present::{bytes_exact, count};
@@ -394,6 +394,18 @@ fn events(summary: &TraceSummary) -> String {
     format!("{}: {}", count(counts.events()), parts.join(", "))
 }
 
+/// The schema identity shown for a current, legacy or unsupported capture.
+#[must_use]
+pub fn schema_label(schema: u32) -> String {
+    if matches!(schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
+        format!("Trace schema {schema}")
+    } else {
+        format!(
+            "Trace schema {schema}. Studio reads schemas {LEGACY_TRACE_SCHEMA} and {TRACE_SCHEMA_VERSION}."
+        )
+    }
+}
+
 fn facts(summary: &TraceSummary) -> Vec<(&'static str, String)> {
     let request = &summary.request;
     let dropped = match (summary.status, summary.dropped_events) {
@@ -412,14 +424,7 @@ fn facts(summary: &TraceSummary) -> Vec<(&'static str, String)> {
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_default();
-    let schema = if summary.schema == TRACE_SCHEMA_VERSION {
-        format!("Trace schema {}", summary.schema)
-    } else {
-        format!(
-            "Trace schema {}. This Studio reads schema {TRACE_SCHEMA_VERSION}.",
-            summary.schema
-        )
-    };
+    let schema = schema_label(summary.schema);
     vec![
         ("Scope", scope(request)),
         (
@@ -457,7 +462,7 @@ pub fn refusal_text(refusal: &TraceRefusal) -> String {
     match refusal {
         TraceRefusal::Unreadable { message } | TraceRefusal::Corrupt { message } => message.clone(),
         TraceRefusal::UnknownSchema { found } => format!(
-            "The trace file has schema {found}. This Studio reads schema {TRACE_SCHEMA_VERSION}."
+            "The trace file has schema {found}. Studio reads schemas {LEGACY_TRACE_SCHEMA} and {TRACE_SCHEMA_VERSION}."
         ),
         TraceRefusal::WrongOutput => {
             "The trace file names an output with other bytes than this file.".into()

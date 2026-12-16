@@ -248,19 +248,6 @@ fn pair(a: &BlockRecord, b: &BlockRecord, plane: SamplePlane) -> Correspondence 
     }
 }
 
-fn clip(a: BlockRect, b: BlockRect) -> Option<BlockRect> {
-    let x = a.x.max(b.x);
-    let y = a.y.max(b.y);
-    let width = (a.x + a.width).min(b.x + b.width).checked_sub(x)?;
-    let height = (a.y + a.height).min(b.y + b.height).checked_sub(y)?;
-    (width != 0 && height != 0).then_some(BlockRect {
-        x,
-        y,
-        width,
-        height,
-    })
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     // Match partition decisions by the complete node, never by overlap with a child.
@@ -309,7 +296,7 @@ pub(super) fn map(
     for (side, capture) in captures.iter().enumerate() {
         for (index, record) in capture.records.iter().enumerate() {
             if let Some(group) = group(record, request.plane)
-                && let Some(rect) = record.visible.and_then(|v| clip(v, request.region))
+                && let Some(rect) = record.visible.and_then(|v| v.intersection(request.region))
             {
                 if !groups.contains(&group) {
                     groups.push(group);
@@ -329,7 +316,9 @@ pub(super) fn map(
     let mut regions = Vec::new();
     for group in groups {
         let bounds = match group {
-            Group::Node(coded) => clip(coded, request.region).ok_or(RegionError::Geometry)?,
+            Group::Node(coded) => coded
+                .intersection(request.region)
+                .ok_or(RegionError::Geometry)?,
             _ => request.region,
         };
         let members: Vec<_> = hits.iter().filter(|h| h.group == group).collect();

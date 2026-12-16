@@ -4,6 +4,9 @@
 //! The decision trace check, answered by the real inspect process for an
 //! encode that the job path made here.
 
+#[path = "trace/pair.rs"]
+mod pair;
+
 use std::fs;
 
 use studio_domain::protocol::{Command, ErrorCode, Event};

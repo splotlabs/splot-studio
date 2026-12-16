@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Match a local record against one committed coding in the other trace.
+//! The trace bounds the scan. The result retains only one page of hits.
+
+use std::collections::BTreeMap;
+
+use studio_domain::blocks::BlockRect;
+use studio_domain::trace::pair::{
+    Correspondence, MAX_MATCHES, MatchPage, PairQuery, Read, counterpart,
+};
+use studio_domain::trace::query::{TraceCoding, TraceEventRow};
+use studio_domain::trace::record::{FrameEntry, TraceEvent, TraceFrameOutcome};
+use studio_domain::trace::{TraceManifest, TraceRefusal, TraceRequest};
+
+use super::{Decisions, outside};
+
+fn requested(scope: TraceRequest, event: TraceEvent) -> bool {
+    match event {
+        TraceEvent::Frame(_) => true,
+        TraceEvent::Superblock(_) => {
+            scope.kinds.partition_trials || scope.kinds.mode_trials || scope.kinds.committed_blocks
+        }
+        TraceEvent::Partition(_) => scope.kinds.partition_trials,
+        TraceEvent::Mode(_) => scope.kinds.mode_trials,
+        TraceEvent::Committed(_) => scope.kinds.committed_blocks,
+    }
+}
+
+fn captured(scope: TraceRequest, event: TraceEvent, picture: BlockRect) -> bool {
+    if matches!(event, TraceEvent::Frame(_)) {
+        return true;
+    }
+    requested(scope, event)
+        && scope.region.is_none_or(|region| {
+            event
+                .block()
+                .and_then(|b| b.coded.intersection(picture))
+                .is_some_and(|visible| region.intersection(visible) == Some(visible))
+        })
+}
+
+impl Decisions {
+    /// A complete capture must account for each selected display frame.
+    /// Only actual records allocate space, even with a huge requested range.
+    pub(crate) fn validate_scope(
+        &self,
+        manifest: &TraceManifest,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(), TraceRefusal> {
+        let invalid =
+            || TraceRefusal::corrupt("The trace records disagree with the capture scope.");
+        let scope = manifest.request;
+        let depth = manifest
+            .pairing
+            .as_ref()
+            .ok_or_else(invalid)?
+            .format
+            .bit_depth;
+        let end = (scope.first_frame + scope.frame_count).min(manifest.identity.output_frames);
+        let mut frames = BTreeMap::new();
+        for (index, entry) in self.records.frames.iter().enumerate() {
+            if stopped() {
+                return Err(TraceRefusal::corrupt("Studio stopped the trace check."));
+            }
+            let coding = self.coding(index as u64).map_err(TraceRefusal::corrupt)?;
+            let frame = coding.frame;
+            let state = frames
+                .entry(frame.display_index)
+                .or_insert((frame.coding_index, 0, false));
+            if !(scope.first_frame..end).contains(&frame.display_index)
+                || frame.pts != frame.display_index
+                || frame.bit_depth != depth
+                || *state != (frame.coding_index, frame.attempt, false)
+                || entry.committed != coding.bytes.is_some()
+                || (!entry.committed && entry.events != 1)
+            {
+                return Err(invalid());
+            }
+            state.1 += 1;
+            state.2 = entry.committed;
+        }
+        if frames.len() as u64 != end.saturating_sub(scope.first_frame)
+            || frames.values().any(|state| !state.2)
+        {
+            return Err(invalid());
+        }
+        for event in &self.records.events {
+            if stopped() {
+                return Err(TraceRefusal::corrupt("Studio stopped the trace check."));
+            }
+            if !requested(scope, *event)
+                || event.block().is_some_and(|block| {
+                    !block.coded.is_valid()
+                        || scope
+                            .region
+                            .is_some_and(|r| r.intersection(block.coded).is_none())
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn owner(&self, event: u64) -> Result<TraceCoding, String> {
+        let coding = self
+            .records
+            .frames
+            .partition_point(|entry| entry.first_event <= event)
+            .checked_sub(1)
+            .ok_or_else(outside)?;
+        self.coding(coding as u64)
+    }
+
+    fn committed(
+        &self,
+        display: u64,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<(TraceCoding, FrameEntry)>, String> {
+        let mut found = None;
+        for (i, entry) in self.records.frames.iter().enumerate() {
+            if stopped() {
+                return Err("Studio stopped the trace query.".into());
+            }
+            if entry.display_index == display && entry.committed {
+                if found.is_some() {
+                    return Err(
+                        "The trace has more than one committed coding for this frame.".into(),
+                    );
+                }
+                found = Some((self.coding(i as u64)?, *entry));
+            }
+        }
+        Ok(found)
+    }
+
+    pub(crate) fn match_record(
+        &self,
+        other: &Self,
+        query: PairQuery,
+        picture: BlockRect,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<MatchPage, String> {
+        let Read::Match {
+            event,
+            first,
+            count,
+        } = query.read
+        else {
+            return Err(outside());
+        };
+        if !(1..=MAX_MATCHES).contains(&count) {
+            return Err(format!("Request 1 to {MAX_MATCHES} trace matches."));
+        }
+        let selected = TraceEventRow {
+            index: event,
+            event: *self.event(event)?,
+        };
+        let coding = self.owner(event)?;
+        let mut page = MatchPage {
+            query,
+            coding,
+            selected,
+            other: None,
+            correspondence: Correspondence::NotCaptured,
+            total: 0,
+            matches: Vec::new(),
+        };
+        if coding.frame.outcome == TraceFrameOutcome::Recoded {
+            page.correspondence = Correspondence::Recoded;
+            return Ok(page);
+        }
+        let Some((target, entry)) = other.committed(coding.frame.display_index, stopped)? else {
+            return Ok(page);
+        };
+        if target.frame.pts != coding.frame.pts || target.frame.bit_depth != coding.frame.bit_depth
+        {
+            return Err("The source frame identities differ.".into());
+        }
+        page.other = Some(target);
+        if !captured(other.summary.request, selected.event, picture) {
+            return Ok(page);
+        }
+        let end = entry
+            .first_event
+            .checked_add(entry.events)
+            .ok_or_else(outside)?;
+        for index in entry.first_event..end {
+            if stopped() {
+                return Err("Studio stopped the trace query.".into());
+            }
+            let candidate = TraceEventRow {
+                index,
+                event: *other.event(index)?,
+            };
+            if let Some(hit) = counterpart(&selected.event, candidate, picture) {
+                if page.total >= first && page.total - first < u64::from(count) {
+                    page.matches.push(hit);
+                }
+                page.total += 1;
+            }
+        }
+        page.correspondence = if page.total == 0 {
+            Correspondence::Unmatched
+        } else {
+            Correspondence::Matched
+        };
+        Ok(page)
+    }
+}

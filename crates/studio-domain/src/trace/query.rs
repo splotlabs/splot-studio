@@ -349,6 +349,7 @@ mod tests {
                 })
                 .collect(),
         };
+        check_matches(frame)?;
         for page in [page, codings] {
             let envelope = Envelope::new(
                 u64::MAX,
@@ -359,6 +360,62 @@ mod tests {
             let bytes = serde_json::to_vec(&envelope)?.len();
             assert!(bytes < MAX_MESSAGE_BYTES as usize, "{bytes}");
         }
+        Ok(())
+    }
+
+    fn check_matches(frame: TraceFrame) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::trace::pair::{
+            Correspondence, MAX_MATCHES, Match, MatchPage, PairId, PairQuery, Read, Side,
+        };
+        let coding = TraceCoding {
+            index: u64::MAX,
+            frame,
+            events: u64::MAX,
+            first_superblock: u64::MAX,
+            superblocks: u32::MAX,
+            bytes: Some(FileRange {
+                offset: u64::MAX,
+                len: u64::MAX,
+            }),
+        };
+        let row = TraceEventRow {
+            index: u64::MAX,
+            event: widest(),
+        };
+        let page = MatchPage {
+            query: PairQuery {
+                id: PairId {
+                    a: [255; 32],
+                    b: [255; 32],
+                },
+                side: Side::A,
+                read: Read::Match {
+                    event: u64::MAX,
+                    first: u64::MAX,
+                    count: MAX_MATCHES,
+                },
+            },
+            selected: row,
+            coding,
+            other: Some(coding),
+            correspondence: Correspondence::Matched,
+            total: u64::MAX,
+            matches: vec![
+                Match {
+                    row,
+                    overlap: Some(block(u32::MAX - 128).coded)
+                };
+                MAX_MATCHES as usize
+            ],
+        };
+        let envelope = Envelope::new(
+            u64::MAX,
+            Event::TraceMatches {
+                page: Box::new(page),
+            },
+        );
+        let encoded = serde_json::to_vec(&envelope)?;
+        assert!(encoded.len() < MAX_MESSAGE_BYTES as usize);
         Ok(())
     }
 

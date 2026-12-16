@@ -20,17 +20,20 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
 use splot_encode::trace::{
     DecisionKind, DecisionTrace, DecisionTraceRequest, DecisionTraceStatus, DecisionTraceStop,
 };
 use splot_encode::{Encoder, PlaneRect};
+use studio_domain::compare::metrics::PictureFormat;
 use studio_domain::job::WirePath;
-use studio_domain::options::EffectiveOption;
+use studio_domain::options::{EffectiveOption, OptionValue};
 use studio_domain::protocol::Event;
+use studio_domain::trace::pair::{Binding, COST_SCHEMA};
 use studio_domain::trace::{
-    MAX_MANIFEST_BYTES, PREPROCESSING_KEYS, TRACE_SCHEMA_VERSION, TraceIdentity, TraceManifest,
-    TraceOutcome, TraceRequest, TraceStatus, TraceStop, TraceSummary, TruncationPolicy,
-    sidecar_path,
+    FileDigest, MAX_MANIFEST_BYTES, PREPROCESSING_KEYS, TRACE_SCHEMA_VERSION, TraceIdentity,
+    TraceManifest, TraceOutcome, TraceRequest, TraceStatus, TraceStop, TraceSummary,
+    TruncationPolicy, sidecar_path,
 };
 use tempfile::NamedTempFile;
 
@@ -42,6 +45,7 @@ mod events;
 mod sidecar;
 
 pub use decisions::Decisions;
+pub(crate) use sidecar::Pair;
 pub use sidecar::{Sidecar, associate, attach, digest};
 
 /// Starts the capture of `request` on an encoder that has no frame yet.
@@ -126,14 +130,46 @@ const fn status(status: DecisionTraceStatus) -> Option<TraceStatus> {
     }
 }
 
+fn preprocessing(options: &[EffectiveOption]) -> BTreeMap<String, OptionValue> {
+    options
+        .iter()
+        .filter(|option| PREPROCESSING_KEYS.contains(&option.key.as_str()))
+        .map(|option| (option.key.clone(), option.value.clone()))
+        .collect()
+}
+
 /// A sidecar in a temporary file beside the output.
 pub(crate) struct Pending {
     temp: NamedTempFile,
     summary: TraceSummary,
 }
 
+/// Retain the source content and conversion identity without recording paths.
+pub(crate) fn binding(identity: &crate::artifact::SourceIdentity) -> Binding {
+    let facts = &identity.facts;
+    Binding {
+        source: FileDigest {
+            sha256: identity.sha256.clone(),
+            bytes: facts.fingerprint.len,
+        },
+        format: PictureFormat {
+            width: facts.width,
+            height: facts.height,
+            bit_depth: facts.bit_depth,
+            chroma: facts.chroma,
+        },
+        frame_rate: facts.frame_rate,
+        adapter: identity
+            .adapter
+            .as_ref()
+            .map(|value| Sha256::digest(value.as_bytes()).into()),
+        cost_schema: COST_SCHEMA,
+    }
+}
+
 /// What the job knows of its encode when it writes the sidecar.
 pub(crate) struct Capture {
+    pub(crate) pairing: Binding,
     pub(crate) request: TraceRequest,
     pub(crate) identity: TraceIdentity,
     pub(crate) effective: Vec<EffectiveOption>,
@@ -177,14 +213,10 @@ pub(crate) fn prepare(
         .collect::<Option<Vec<_>>>()
         .ok_or(UNKNOWN)?;
     let records = sidecar::Records::index(events, capture.request.max_events)?;
-    let preprocessing: BTreeMap<_, _> = capture
-        .effective
-        .iter()
-        .filter(|option| PREPROCESSING_KEYS.contains(&option.key.as_str()))
-        .map(|option| (option.key.clone(), option.value.clone()))
-        .collect();
+    let preprocessing = preprocessing(&capture.effective);
     let manifest = TraceManifest {
         schema: TRACE_SCHEMA_VERSION,
+        pairing: Some(capture.pairing),
         engine: crate::build_identity(),
         identity: capture.identity,
         effective: capture.effective,
@@ -201,12 +233,17 @@ pub(crate) fn prepare(
     }
     let path = sidecar_path(destination);
     let write = |error: std::io::Error| format!("cannot write the trace file: {error}");
-    let bytes =
-        sidecar::write(std::io::BufWriter::new(temp.as_file()), &json, &records).map_err(write)?;
+    let (bytes, digest) = sidecar::write(
+        std::io::BufWriter::new(temp.as_file()),
+        manifest.schema,
+        &json,
+        &records,
+    )
+    .map_err(write)?;
     temp.as_file().sync_all().map_err(write)?;
     Ok(Pending {
         temp,
-        summary: TraceSummary::new(WirePath::from_path(&path), bytes, &manifest),
+        summary: TraceSummary::new(WirePath::from_path(&path), bytes, &manifest, digest),
     })
 }
 
@@ -259,11 +296,13 @@ mod tests {
         let manifest = br#"{"schema":1}"#;
         let complete = 40 + manifest.len() + 32;
         assert_eq!(
-            write(Full { room: complete }, manifest, &records).ok(),
+            write(Full { room: complete }, 1, manifest, &records)
+                .ok()
+                .map(|(bytes, _)| bytes),
             Some(complete as u64)
         );
         for room in [0, 39, 40, complete - 33, complete - 1] {
-            let error = write(Full { room }, manifest, &records).err();
+            let error = write(Full { room }, 1, manifest, &records).err();
             assert_eq!(
                 error.map(|error| error.kind()),
                 Some(io::ErrorKind::StorageFull),
@@ -272,7 +311,7 @@ mod tests {
         }
         // A manifest over the reader's limit is not written.
         let huge = vec![b' '; 1024 * 1024 + 1];
-        assert!(write(Full { room: usize::MAX }, &huge, &records).is_err());
+        assert!(write(Full { room: usize::MAX }, 1, &huge, &records).is_err());
         Ok(())
     }
 

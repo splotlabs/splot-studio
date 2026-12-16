@@ -40,7 +40,7 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 | Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; preview exact diffs before importing |
 | Reduce output dimensions | Search for **Output resize** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
-| Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a `.splot-trace` sidecar of partition/mode trials and RDO costs without changing a single output byte |
+| Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
 | Fast A/B iteration | **Clone settings** or **Re-encode** from any completed job while leaving previous files untouched |
 
 Non-video tracks (audio, subtitles, chapters) are inventoried upfront for explicit confirmation rather than dropped silently.

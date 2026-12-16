@@ -282,6 +282,7 @@ fn table_entries_round_trip_and_refuse_invalid_values() {
 #[test]
 fn the_header_bounds_each_count_before_a_reader_allocates() {
     let header = SidecarHeader {
+        schema: TRACE_SCHEMA_VERSION,
         manifest_bytes: 100,
         frames: 2,
         superblocks: 3,
@@ -315,10 +316,10 @@ fn the_header_bounds_each_count_before_a_reader_allocates() {
         Err(TraceRefusal::Corrupt { .. })
     ));
     let mut version = bytes;
-    version[8] = 2;
+    version[8] = 3;
     assert_eq!(
         SidecarHeader::decode(&version),
-        Err(TraceRefusal::UnknownSchema { found: 2 })
+        Err(TraceRefusal::UnknownSchema { found: 3 })
     );
 
     // Manifest counts are untrusted: their sum saturates and does not panic.
@@ -409,7 +410,8 @@ fn a_sidecar_attaches_only_to_the_encode_that_it_names() -> TestResult {
         options: options.clone(),
     };
     let manifest = TraceManifest {
-        schema: TRACE_SCHEMA_VERSION,
+        schema: LEGACY_TRACE_SCHEMA,
+        pairing: None,
         engine: BuildIdentity {
             name: "engine".into(),
             version: "0.1.0".into(),
@@ -544,6 +546,7 @@ fn the_sidecar_bound_holds_for_a_header_whose_tables_fit_its_events() {
         ..TraceRequest::default()
     };
     let largest = |frames: u64, superblocks: u64| SidecarHeader {
+        schema: TRACE_SCHEMA_VERSION,
         manifest_bytes: MAX_MANIFEST_BYTES,
         frames,
         superblocks,
