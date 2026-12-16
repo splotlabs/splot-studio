@@ -642,6 +642,64 @@ fn a_legacy_view_cannot_restore_an_unverified_trial_by_time_and_size() {
     assert_eq!(restored.selected, Some(250));
 }
 
+fn batch_report(path: PathBuf) -> crate::batch::Report {
+    let (mut source, _) = opened(40);
+    load_fixture_findings(&mut source);
+    crate::batch::Report {
+        path,
+        fingerprint: summary(200).fingerprint,
+        digest: digest("cd", 1800),
+        summary: doc(&source)
+            .evidence
+            .validation
+            .as_ref()
+            .unwrap_or_else(|| unreachable!())
+            .1
+            .clone(),
+        findings: Vec::new(),
+    }
+}
+
+#[test]
+fn a_plain_compare_link_replaces_a_pending_batch_read_even_with_matching_metadata() {
+    let path = PathBuf::from("/media/clip.obu");
+    for count in [200, 201] {
+        let mut analysis = Analysis::new();
+        let first = analysis.open_batch_result(batch_report(path.clone()));
+        let previous = doc(&analysis).id();
+        let target = compared(summary(count).fingerprint);
+        let fresh = analysis.open_output(&path, Origin::File, target);
+        let current = doc(&analysis).id();
+        assert_ne!(previous, current);
+        let _ = analysis.event(
+            first[0].request_id,
+            Event::AnalysisOpened {
+                document: previous,
+                file: None,
+                summary: Box::new(read(200, digest("cd", 1800))),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        let open = fresh
+            .iter()
+            .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+            .unwrap_or_else(|| unreachable!("{fresh:?}"));
+        let expected = digest("ab", count * 9);
+        let next = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document: current,
+                file: None,
+                summary: Box::new(read(count, expected.clone())),
+            },
+        );
+        assert_eq!(doc(&analysis).digest(), Some(&expected));
+        assert_eq!(scans(&next), 1);
+        assert!(doc(&analysis).evidence.validation.is_none());
+        assert!(doc(&analysis).notice().is_none());
+    }
+}
+
 #[test]
 fn a_batch_read_keeps_a_held_trial_check() {
     let mut analysis = restored(moved());
@@ -656,21 +714,7 @@ fn a_batch_read_keeps_a_held_trial_check() {
             .iter()
             .any(|e| matches!(e.command, Command::AnalysisBytes { .. }))
     );
-    let (mut source, _) = opened(40);
-    load_fixture_findings(&mut source);
-    let mut report = crate::batch::Report {
-        path,
-        fingerprint: summary(200).fingerprint,
-        digest: digest("cd", 1800),
-        summary: doc(&source)
-            .evidence
-            .validation
-            .as_ref()
-            .unwrap_or_else(|| unreachable!())
-            .1
-            .clone(),
-        findings: Vec::new(),
-    };
+    let mut report = batch_report(path);
     let held = doc(&analysis).id();
     assert_eq!(analysis.open_batch_result(report.clone()), []);
     assert_eq!(doc(&analysis).id(), held);

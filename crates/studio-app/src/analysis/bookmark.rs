@@ -206,17 +206,26 @@ impl Analysis {
                 if !target.read_in(summary)
                     && (summary.outcome != ScanOutcome::Scanning
                         || !same_file(target.fingerprint, summary.fingerprint)));
-            // An explicit content-bound link supersedes a pending check.
-            // A plain refresh still needs the digest of the original request.
-            let supersedes = doc.relinking.is_some()
+            // A fingerprint cannot prove that a pending report belongs to
+            // this link. Resolve the path again, even if the metadata matches.
+            let replace_report = doc
+                .pending_batch
+                .as_ref()
+                .is_some_and(|report| target.digest.as_ref() != Some(&report.digest));
+            let replace_check = doc.relinking.is_some()
                 && target.digest.is_some()
                 && doc.relinking != target.digest;
-            if supersedes {
+            if replace_check || replace_report {
                 doc.origin = origin;
-                doc.relinking.clone_from(&target.digest);
+                if target.digest.is_some() {
+                    doc.relinking.clone_from(&target.digest);
+                } else {
+                    // A plain link cannot remove a required trial digest.
+                    doc.restore = None;
+                }
             }
             doc.output_target = Some(target);
-            if older || refresh || supersedes {
+            if older || refresh || replace_check || replace_report {
                 doc.notice = None;
                 let verified_target = doc
                     .output_target
