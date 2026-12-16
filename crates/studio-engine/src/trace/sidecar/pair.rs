@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::PathBuf;
 
 use studio_domain::blocks::BlockRect;
-use studio_domain::job::{SourceFingerprint, WirePath};
+use studio_domain::job::{SourceFingerprint, SourceReader, WirePath};
 use studio_domain::options::OptionValue;
 use studio_domain::trace::pair::{Binding, COST_SCHEMA, PairId, PairRequest, PairSummary, Side};
 use studio_domain::trace::{TraceAssociation, TraceManifest, TraceRefusal, TraceStatus};
@@ -60,6 +60,43 @@ impl Held {
     }
 }
 
+fn incompatible(message: &str) -> TraceRefusal {
+    TraceRefusal::Incompatible {
+        message: message.into(),
+    }
+}
+
+fn verified_source(
+    job: &TraceAssociation,
+    binding: &Binding,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Held, TraceRefusal> {
+    // FFmpeg opens a pathname independently. Its decoded input cannot
+    // be bound to the file descriptor used to compute the source digest.
+    if binding.reader != SourceReader::Y4m {
+        return Err(incompatible(
+            "Verified pairing requires native Y4M captures.",
+        ));
+    }
+    let source = Held::open(&job.source, "the source")?;
+    if source.fingerprint != job.fingerprint {
+        return Err(TraceRefusal::WrongSource);
+    }
+    let native = source::open_held(
+        &source.path,
+        job.fingerprint,
+        job.video_stream,
+        &source.file,
+        source.stamp,
+    )
+    .map_err(|_| TraceRefusal::WrongSource)?;
+    let actual = digest(&source.file, cancelled).map_err(|e| unreadable("the source", &e))?;
+    if crate::trace::binding(&native.facts, actual) != *binding {
+        return Err(TraceRefusal::WrongSource);
+    }
+    Ok(source)
+}
+
 struct Run {
     source: Held,
     output: Held,
@@ -76,31 +113,24 @@ impl Run {
         let trace = Held::open(&job.sidecar, "the trace file")?;
         let sidecar = Sidecar::read(&trace.file, cancelled)?;
         let manifest = sidecar.manifest();
-        let binding = manifest.pairing.as_ref().ok_or_else(|| {
-            TraceRefusal::corrupt("Pairing needs two new captures with source digests.")
-        })?;
+        let binding = manifest
+            .pairing
+            .as_ref()
+            .ok_or_else(|| incompatible("Pairing needs two new captures with source digests."))?;
         if sidecar.digest != expected {
             return Err(TraceRefusal::corrupt(
                 "The trace differs from the job record.",
             ));
         }
         if manifest.engine != crate::build_identity() || binding.cost_schema != COST_SCHEMA {
-            return Err(TraceRefusal::corrupt(
+            return Err(incompatible(
                 "The engine build or cost schema is incompatible.",
             ));
         }
         if manifest.status != TraceStatus::Complete || manifest.dropped_events != 0 {
-            return Err(TraceRefusal::corrupt(
-                "Pairing needs two complete captures.",
-            ));
+            return Err(incompatible("Pairing needs two complete captures."));
         }
-        let source = Held::open(&job.source, "the source")?;
-        if source.fingerprint != job.fingerprint
-            || digest(&source.file, cancelled).map_err(|e| unreadable("the source", &e))?
-                != binding.source
-        {
-            return Err(TraceRefusal::WrongSource);
-        }
+        let source = verified_source(job, binding, cancelled)?;
         let output = Held::open(&job.output, "the output")?;
         let (decisions, manifest) = sidecar.check(
             job,
@@ -196,7 +226,8 @@ fn compatible(
         return Err(TraceRefusal::WrongSource);
     }
     // With resize, a coded sample has no direct source coordinate.
-    if a.preprocessing != b.preprocessing
+    if a.preprocessing.len() != studio_domain::trace::PREPROCESSING_KEYS.len()
+        || a.preprocessing != b.preprocessing
         || [a, b]
             .iter()
             .any(|m| m.preprocessing != crate::trace::preprocessing(&m.effective))
@@ -224,9 +255,7 @@ fn compatible(
             .and_then(|rect| rect.intersection(picture))
             .is_none()
     {
-        return Err(TraceRefusal::corrupt(
-            "The captures have no common source region.",
-        ));
+        return Err(incompatible("The captures have no common source region."));
     }
     Ok(PairSummary {
         id,

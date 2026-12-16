@@ -460,7 +460,9 @@ fn facts(summary: &TraceSummary) -> Vec<(&'static str, String)> {
 #[must_use]
 pub fn refusal_text(refusal: &TraceRefusal) -> String {
     match refusal {
-        TraceRefusal::Unreadable { message } | TraceRefusal::Corrupt { message } => message.clone(),
+        TraceRefusal::Unreadable { message }
+        | TraceRefusal::Incompatible { message }
+        | TraceRefusal::Corrupt { message } => message.clone(),
         TraceRefusal::UnknownSchema { found } => format!(
             "The trace file has schema {found}. Studio reads schemas {LEGACY_TRACE_SCHEMA} and {TRACE_SCHEMA_VERSION}."
         ),

@@ -73,9 +73,13 @@ pub const MAX_TRACE_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_TRACE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The effective options that [`TraceManifest::preprocessing`] copies.
-pub const PREPROCESSING_KEYS: [&str; 5] = [
+pub const PREPROCESSING_KEYS: [&str; 9] = [
     "crop",
+    "denoise_noise_level",
     "film_grain",
+    "film_grain_block_size",
+    "film_grain_overlap",
+    "film_grain_update",
     "preset.tf_frames",
     "preset.tf_strength",
     "resize_denominator",
@@ -405,6 +409,11 @@ pub enum TraceRefusal {
     /// The sidecar is not a complete, unchanged sidecar.
     Corrupt {
         /// What is wrong.
+        message: String,
+    },
+    /// The capture can be read individually but cannot be paired.
+    Incompatible {
+        /// The requirement for paired inspection.
         message: String,
     },
     /// The sidecar has a schema that this build does not read.

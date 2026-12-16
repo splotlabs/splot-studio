@@ -22,9 +22,13 @@ use super::*;
 fn captures(dir: &Path, tag: &'static str) -> Result<PairRequest, Box<dyn Error>> {
     let source = dir.join("clip.y4m");
     Clip::new(64, 64, tag, 1).write(&source)?;
+    encode_pair(dir, &source)
+}
+
+fn encode_pair(dir: &Path, source: &Path) -> Result<PairRequest, Box<dyn Error>> {
     let encode = |crf| -> Result<_, Box<dyn Error>> {
         let output = dir.join(format!("crf-{crf}.ivf"));
-        let mut job = spec(&source, &output, OutputKind::Ivf);
+        let mut job = spec(source, &output, OutputKind::Ivf);
         job.settings.base.preset = SpeedPreset::new(9)?;
         job.settings.base.crf = Crf::new(crf)?;
         job.trace = Some(Box::new(TraceRequest {
@@ -403,5 +407,29 @@ fn a_search_node_that_only_one_run_tried_has_no_counterpart() -> TestResult {
             assert_eq!(page.matches, []);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn ffmpeg_captures_open_individually_but_do_not_establish_a_common_source() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("clip.mp4");
+    super::super::common::make(
+        &Clip::new(64, 64, "420", 1),
+        dir.path(),
+        &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        &source,
+    )?;
+    let pair = encode_pair(dir.path(), &source)?;
+    let mut inspect = Inspect::spawn()?;
+    for job in [&pair.a, &pair.b] {
+        assert!(
+            matches!(inspect.ask(Command::TraceAssociate{job:Box::new(job.clone())})?,
+            Event::TraceAssociated{summary} if summary.schema==2 && summary.record_digest.is_some())
+        );
+    }
+    assert!(
+        matches!(attach(&mut inspect,&pair)?,Event::TraceRefused{refusal:TraceRefusal::Incompatible{message}} if message.contains("native Y4M"))
+    );
     Ok(())
 }

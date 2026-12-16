@@ -28,19 +28,6 @@ fn requested(scope: TraceRequest, event: TraceEvent) -> bool {
     }
 }
 
-fn captured(scope: TraceRequest, event: TraceEvent, picture: BlockRect) -> bool {
-    if matches!(event, TraceEvent::Frame(_)) {
-        return true;
-    }
-    requested(scope, event)
-        && scope.region.is_none_or(|region| {
-            event
-                .block()
-                .and_then(|b| b.coded.intersection(picture))
-                .is_some_and(|visible| region.intersection(visible) == Some(visible))
-        })
-}
-
 impl Decisions {
     /// A complete capture must account for each selected display frame.
     /// Only actual records allocate space, even with a huge requested range.
@@ -62,7 +49,9 @@ impl Decisions {
         let mut frames = BTreeMap::new();
         for (index, entry) in self.records.frames.iter().enumerate() {
             if stopped() {
-                return Err(TraceRefusal::corrupt("Studio stopped the trace check."));
+                return Err(TraceRefusal::Unreadable {
+                    message: "Studio stopped the trace check.".into(),
+                });
             }
             let coding = self.coding(index as u64).map_err(TraceRefusal::corrupt)?;
             let frame = coding.frame;
@@ -88,7 +77,9 @@ impl Decisions {
         }
         for event in &self.records.events {
             if stopped() {
-                return Err(TraceRefusal::corrupt("Studio stopped the trace check."));
+                return Err(TraceRefusal::Unreadable {
+                    message: "Studio stopped the trace check.".into(),
+                });
             }
             if !requested(scope, *event)
                 || event.block().is_some_and(|block| {
@@ -180,7 +171,23 @@ impl Decisions {
             return Err("The source frame identities differ.".into());
         }
         page.other = Some(target);
-        if !captured(other.summary.request, selected.event, picture) {
+        let scope = other.summary.request;
+        if !requested(scope, selected.event) {
+            return Ok(page);
+        }
+        // Capture admits any block that overlaps the region. Restrict
+        // overlap to samples covered by both captures, even for a split.
+        let Some(common) = picture
+            .intersection(self.summary.request.region.unwrap_or(picture))
+            .and_then(|area| area.intersection(scope.region.unwrap_or(picture)))
+        else {
+            return Ok(page);
+        };
+        if selected
+            .event
+            .block()
+            .is_some_and(|b| b.coded.intersection(common).is_none())
+        {
             return Ok(page);
         }
         let end = entry
@@ -195,7 +202,7 @@ impl Decisions {
                 index,
                 event: *other.event(index)?,
             };
-            if let Some(hit) = counterpart(&selected.event, candidate, picture) {
+            if let Some(hit) = counterpart(&selected.event, candidate, common) {
                 if page.total >= first && page.total - first < u64::from(count) {
                     page.matches.push(hit);
                 }

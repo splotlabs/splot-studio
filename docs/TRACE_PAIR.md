@@ -8,6 +8,10 @@ the digest it already verified. Tracing does not change the encoded bytes.
 Older versions of Studio that read only schema 1 cannot open a schema 2
 trace. Studio still opens schema 1 files for single-trace inspection.
 The single-trace source check uses size and modification time when available.
+Verified pairing requires native Y4M. This reader decodes the same open file
+that Studio hashes. FFmpeg opens a path independently. Its captures remain
+available for individual inspection.
+
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
@@ -22,7 +26,7 @@ It cannot authenticate a replacement of both the job record and its files.
 The engine verifies each output digest and each source digest. It checks the
 job settings, stream, effective preprocessing, engine name and version,
 codec revision, option schema, trace schema and cost schema. The source format,
-clock, conversion identity and output frame count must agree. Pairing requires
+clock, reader and output frame count must agree. Pairing requires
 two complete captures with overlapping frame and luma regions. Resized
 encodes lack a direct mapping to source samples and are excluded. Both runs
 must use the current engine and codec. Cost schema 1 records estimated rates
@@ -45,7 +49,7 @@ or sidecar invalidates the pair. Windows prevents writes to the open files.
   also require the same stage and plane set. Multiple candidates at a node
   are separate observations. Event numbers and tile numbers are local.
 - Match committed leaves by tree and positive overlap on the source grid.
-  Keep both coded rectangles. Clip the intersection to the picture edges.
+  Keep both coded rectangles. Clip the intersection to the picture and both capture regions.
 - A missing observation within scope is unmatched. A frame, kind or region
   outside capture coverage is unavailable. Neither result identifies the
   reason for an encoder decision.

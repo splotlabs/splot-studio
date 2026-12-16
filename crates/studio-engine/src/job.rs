@@ -435,21 +435,29 @@ fn write_trace(
         Ok(temp) => temp,
         Err(reason) => return Ok(Err(reason)),
     };
-    source.check_verified()?;
     // A final pass already verified its source digest after encoding.
-    let pairing = if let Some(identity) = verified {
-        trace::binding(identity)
-    } else {
-        let identity = source.pass_identity(control.cancel_flag());
+    let digest = if let Some(identity) = verified {
         source.check_verified()?;
-        match identity {
-            Ok(identity) => trace::binding(&identity),
-            Err(Stop::Cancelled) => return Err(Stop::Cancelled),
+        FileDigest {
+            sha256: identity.sha256.clone(),
+            bytes: identity.facts.fingerprint.len,
+        }
+    } else {
+        let cancelled = || control.cancel_flag().load(Ordering::Relaxed);
+        match source.read_verified(|file| trace::digest(file, &cancelled)) {
+            Ok(digest) => digest,
+            Err(
+                error @ Stop::Failed(Failure {
+                    code: FailureCode::SourceChanged,
+                    ..
+                }),
+            ) => return Err(error),
+            Err(_) if cancelled() => return Err(Stop::Cancelled),
             Err(error) => return Ok(Err(error.to_string())),
         }
     };
     let capture = trace::Capture {
-        pairing,
+        pairing: trace::binding(&source.facts, digest),
         request,
         identity: TraceIdentity {
             output,

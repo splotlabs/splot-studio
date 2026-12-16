@@ -25,8 +25,8 @@ pub struct Binding {
     pub format: crate::compare::metrics::PictureFormat,
     /// Frame clock of the input.
     pub frame_rate: crate::job::Rational,
-    /// Hash of the media adapter and conversion identity. Absent for Y4M.
-    pub adapter: Option<[u8; 32]>,
+    /// Only the native Y4M reader decodes the same handle that Studio hashes.
+    pub reader: crate::job::SourceReader,
     /// Recorded units and stage semantics.
     pub cost_schema: u32,
 }
@@ -166,7 +166,7 @@ pub struct MatchPage {
 pub fn counterpart(
     selected: &TraceEvent,
     candidate: TraceEventRow,
-    picture: BlockRect,
+    common: BlockRect,
 ) -> Option<Match> {
     use TraceEvent::{Committed, Frame, Mode, Partition, Superblock};
     let exact = match (selected, &candidate.event) {
@@ -190,7 +190,7 @@ pub fn counterpart(
     if a.tree != b.tree || (exact && a.coded != b.coded) {
         return None;
     }
-    let overlap = a.coded.intersection(b.coded)?.intersection(picture)?;
+    let overlap = a.coded.intersection(b.coded)?.intersection(common)?;
     Some(Match {
         row: candidate,
         overlap: Some(overlap),

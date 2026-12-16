@@ -20,7 +20,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
 use splot_encode::trace::{
     DecisionKind, DecisionTrace, DecisionTraceRequest, DecisionTraceStatus, DecisionTraceStop,
 };
@@ -144,14 +143,10 @@ pub(crate) struct Pending {
     summary: TraceSummary,
 }
 
-/// Retain the source content and conversion identity without recording paths.
-pub(crate) fn binding(identity: &crate::artifact::SourceIdentity) -> Binding {
-    let facts = &identity.facts;
+/// Retain the source content and reader identity without recording paths.
+pub(crate) fn binding(facts: &studio_domain::job::SourceFacts, source: FileDigest) -> Binding {
     Binding {
-        source: FileDigest {
-            sha256: identity.sha256.clone(),
-            bytes: facts.fingerprint.len,
-        },
+        source,
         format: PictureFormat {
             width: facts.width,
             height: facts.height,
@@ -159,10 +154,7 @@ pub(crate) fn binding(identity: &crate::artifact::SourceIdentity) -> Binding {
             chroma: facts.chroma,
         },
         frame_rate: facts.frame_rate,
-        adapter: identity
-            .adapter
-            .as_ref()
-            .map(|value| Sha256::digest(value.as_bytes()).into()),
+        reader: facts.reader,
         cost_schema: COST_SCHEMA,
     }
 }
