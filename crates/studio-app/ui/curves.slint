@@ -44,6 +44,11 @@ export global Curves {
     in property <string> method;
     in property <bool> can-open;
     in property <bool> can-keep;
+    in property <bool> can-export;
+    in property <bool> exporting;
+    in property <string> export-status;
+    callback export-json();
+    callback export-csv();
     in property <string> reference;
     callback keep-anchor();
     callback clear-reference();
@@ -334,9 +339,11 @@ export component CurvePanel inherits ScrollContainer {
         wrap: char-wrap;
         accessible-live-region: polite;
     }
-    HorizontalLayout {
-        spacing: Tokens.space-2;
+    FlexboxLayout {
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
         alignment: start;
+        cross-axis-alignment: center;
         ActionButton {
             text: "Open in Compare";
             enabled: Curves.can-open;
@@ -347,6 +354,24 @@ export component CurvePanel inherits ScrollContainer {
             enabled: Curves.can-open;
             clicked => { Curves.analyze(); }
         }
+        ActionButton {
+            text: "Export JSON…";
+            description: "Save both series and the method. Reopen the report in Investigation.";
+            enabled: Curves.can-export && !Curves.exporting;
+            clicked => { Curves.export-json(); }
+        }
+        ActionButton {
+            text: "Export CSV…";
+            description: "Save one row for each trial, including excluded trials.";
+            enabled: Curves.can-export && !Curves.exporting;
+            clicked => { Curves.export-csv(); }
+        }
+    }
+    if Curves.export-status != "": Caption {
+        text: Curves.export-status;
+        color: Tokens.text;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
     Caption {
         text: Curves.method;

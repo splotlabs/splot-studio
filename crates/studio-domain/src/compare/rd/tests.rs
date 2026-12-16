@@ -25,7 +25,8 @@ type Samples = [(f64, f64); POINTS];
 const BASE: Samples = [(30., 100.), (32., 200.), (34., 400.), (36., 800.)];
 
 fn compare_samples(a: Samples, b: Samples) -> Result<(Interval, f64), Refusal> {
-    calculate(&Curve::fit(a)?, &Curve::fit(b)?)
+    let (interval, _, percent) = calculate(&Curve::fit(a)?, &Curve::fit(b)?)?;
+    Ok((interval, percent))
 }
 
 fn close(actual: f64, expected: f64) {
@@ -372,5 +373,193 @@ fn incompatible_trials_do_not_produce_a_percentage() -> TestResult {
         compare(&anchor, &ten.each_ref().map(Trial::point)),
         Err(Refusal::Metric)
     );
+    Ok(())
+}
+
+// c13-rd-report. All digests in this vector are synthetic.
+fn report_pair(
+    source: char,
+    unit: u64,
+    scale: u128,
+) -> Result<report::Pair, Box<dyn std::error::Error>> {
+    let series = |mut points: [Trial; POINTS],
+                  factor,
+                  preset|
+     -> Result<report::Series, Box<dyn std::error::Error>> {
+        for t in &mut points {
+            t.request
+                .identity
+                .a
+                .digest
+                .as_mut()
+                .ok_or("no digest")?
+                .sha256 = source.to_string().repeat(64);
+            t.encode.requested.base.preset = SpeedPreset::new(preset)?;
+            t.error.sse *= factor;
+        }
+        let first = points[0].point();
+        Ok(report::Series {
+            track: 0,
+            frame_rate: first.frame_rate,
+            format: first.request.format,
+            encoder: first.encode.codec.clone().ok_or("no codec")?,
+            structural: None,
+            vmaf: None,
+            trials: points
+                .iter()
+                .map(|t| report::Trial::measured(t.point(), false))
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    Ok(report::Pair::new(
+        series(trials(100, 8)?, 1_u128, 10)?,
+        series(trials(unit, 8)?, scale, 9)?,
+        false,
+    )?)
+}
+
+fn task(result: report::Report) -> crate::task::TaskReport<report::Report> {
+    crate::task::TaskReport {
+        schema: crate::task::TASK_REPORT_SCHEMA,
+        command: report::COMMAND.into(),
+        engine_version: "0.2.0".into(),
+        studio_build_commit: None,
+        codec_revision: "a".repeat(40),
+        status: result.status(),
+        publication_failure: None,
+        result,
+    }
+}
+
+#[test]
+fn report_retains_the_analytic_sources_and_the_exclusion() -> TestResult {
+    use report::Report;
+    let pairs = vec![
+        report_pair('a', 100, 1)?,
+        report_pair('b', 80, 1)?,
+        report_pair('c', 80, 16)?,
+    ];
+    close(pairs[0].score()?.percent, 0.);
+    close(pairs[1].score()?.percent, -20.);
+    assert_eq!(pairs[2].score(), Err(Refusal::NoOverlap));
+    let file = task(Report::new(pairs)?);
+    assert_eq!(file.status, crate::task::TaskStatus::Partial);
+    let bytes = serde_json::to_vec(&file)?;
+    let checked = Report::read(&bytes)?;
+    assert_eq!(checked, file);
+    let value = serde_json::to_value(&checked)?;
+    let group = &value["result"]["groups"][0];
+    assert_eq!(group["sources"], serde_json::json!([1, 2]));
+    close(
+        group["percent"].as_f64().ok_or("no corpus result")?,
+        -10.557_280_900_008_41,
+    );
+    for field in ["sources", "percent"] {
+        let mut bad = value.clone();
+        bad["result"]["groups"][0][field] = if field == "sources" {
+            serde_json::json!([1, 3])
+        } else {
+            serde_json::json!(-10.0)
+        };
+        assert!(Report::read(&serde_json::to_vec(&bad)?).is_err());
+    }
+    assert_eq!(serde_json::to_vec(&checked)?, bytes);
+    assert!(!std::str::from_utf8(&bytes)?.contains("input.y4m"));
+    let csv = String::from_utf8(checked.result.csv()?)?;
+    assert_eq!(csv.lines().count(), 25);
+    for (i, row) in csv.lines().skip(1).enumerate() {
+        let percent = row.split(',').nth(9).ok_or("no score column")?;
+        match i / 8 {
+            0 => close(percent.parse()?, 0.),
+            1 => close(percent.parse()?, -20.),
+            _ => {
+                assert_eq!(percent, "");
+                assert!(row.contains(&Refusal::NoOverlap.to_string()));
+            }
+        }
+    }
+    assert!(checked.result.summary().contains("2 of 3"));
+    assert_eq!(checked.result.details().count(), 24);
+    Ok(())
+}
+
+#[test]
+fn reject_unsupported_methods_and_inconsistent_points_intervals_or_scores() -> TestResult {
+    use report::Report;
+    use serde_json::json;
+    let file = task(Report::new(vec![report_pair('a', 80, 1)?])?);
+    let original = serde_json::to_value(&file)?;
+    let point = "/result/pairs/0/test/trials/0";
+    for (path, value) in [
+        ("/schema", json!(2)),
+        ("/status", json!("partial")),
+        ("/result/schema", json!(2)),
+        ("/result/method", json!("other")),
+        ("/result/pairs/0/result/Ok/low_db", json!(1)),
+        ("/result/pairs/0/result/Ok/percent", json!(1)),
+        ("/result/pairs/0/source_changed", json!(true)),
+        (&format!("{point}/bits_per_second"), json!(1)),
+        (&format!("{point}/psnr_db"), json!(null)),
+        (&format!("{point}/input/measured/sse"), json!("0")),
+        (
+            &format!("{point}/input/measured/request/identity/a/digest/sha256"),
+            json!("c".repeat(64)),
+        ),
+    ] {
+        let mut bad = original.clone();
+        *bad.pointer_mut(path)
+            .ok_or_else(|| format!("missing {path}"))? = value;
+        assert!(Report::read(&serde_json::to_vec(&bad)?).is_err(), "{path}");
+    }
+    for invalid in ["NaN", "1e9999", "-Infinity"] {
+        let mut bad = original.clone();
+        *bad.pointer_mut(&format!("{point}/psnr_db"))
+            .ok_or("missing PSNR")? = json!("invalid");
+        let bad = bad.to_string().replace("\"invalid\"", invalid);
+        assert!(Report::read(bad.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn keep_checked_evidence_and_validate_delivery_separately() -> TestResult {
+    use crate::task::{PublicationFailure, TaskStatus};
+    use report::Report;
+    let mut file = task(Report::new(vec![report_pair('a', 80, 1)?])?);
+    file.status = TaskStatus::Cancelled;
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
+    file.status = TaskStatus::InfrastructureFailure;
+    assert!(Report::read(&serde_json::to_vec(&file)?).is_err());
+    file.publication_failure = Some(PublicationFailure::DirectorySyncFailed);
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
+    file.status = TaskStatus::Complete;
+    assert!(Report::read(&serde_json::to_vec(&file)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn separate_directions_and_reject_duplicate_sources_within_a_group() -> TestResult {
+    use report::{Pair, Report};
+    let pair = report_pair('a', 80, 1)?;
+    assert_eq!(
+        Report::new(vec![pair.clone(), pair.clone()]),
+        Err(report::Error::RepeatedSource)
+    );
+    let value = serde_json::to_value(report_pair('b', 80, 1)?)?;
+    let reversed = Pair::new(
+        serde_json::from_value(value["test"].clone())?,
+        serde_json::from_value(value["anchor"].clone())?,
+        false,
+    )?;
+    close(reversed.score()?.percent, 25.);
+    let file = task(Report::new(vec![pair, reversed])?);
+    let groups = serde_json::to_value(&file.result)?;
+    assert_eq!(
+        groups["groups"],
+        serde_json::json!([
+            {"sources":[1],"percent":null}, {"sources":[2],"percent":null}
+        ])
+    );
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
     Ok(())
 }

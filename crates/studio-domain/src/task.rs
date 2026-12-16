@@ -17,6 +17,7 @@ pub const MAX_TASK_REPORT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Metadata and command-specific evidence for one invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskReport<T> {
     /// Envelope schema version.
     pub schema: u16,

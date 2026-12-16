@@ -114,11 +114,11 @@ impl<'a> Stage<'a> {
             // A forced stop after the record and before the create leaves a
             // record of a missing file, which recovery treats as gone.
             stage.record();
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&stage.partial)
-            {
+            let mut options = OpenOptions::new();
+            // The final hard link shares these permissions with the temporary file.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.write(true).create_new(true).open(&stage.partial) {
                 Ok(file) => {
                     stage.file = Some(file);
                     stage.created = true;

@@ -154,10 +154,20 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
             .and_then(|_| i32::try_from(i).ok())
             .unwrap_or(-1)
     };
+    let source_label = source(experiment);
+    let (result, plot, rows) = chart(lab, session.state());
+    if panel.get_anchor_index() != index(selection.anchor)
+        || panel.get_test_index() != index(selection.test)
+        || panel.get_source() != source_label.as_str()
+        || panel.get_result() != result.as_str()
+    {
+        panel.set_export_status(SharedString::default());
+    }
     panel.set_anchor_index(index(selection.anchor));
     panel.set_test_index(index(selection.test));
-    panel.set_source(source(experiment).into());
+    panel.set_source(source_label.into());
     panel.set_can_keep(lab.can_keep_anchor());
+    panel.set_can_export(series.len() >= 2 && session.codec_revision().is_some());
     panel.set_reference(
         lab.reference()
             .map_or_else(SharedString::default, |(e, preset)| {
@@ -180,7 +190,6 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
             let _ = write!(method, "\n{} · {}", role(anchor), configuration(e, preset));
         }
     }
-    let (result, plot, rows) = chart(lab, session.state());
     panel.set_result(result.into());
     panel.set_plot(plot);
     panel.set_method(method.into());

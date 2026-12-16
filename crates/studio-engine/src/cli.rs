@@ -17,6 +17,7 @@ use crate::ENGINE_NAME;
 use crate::media::SYSTEM_OPT_IN;
 
 mod metric;
+pub mod rd;
 pub mod task;
 pub mod validation;
 pub use metric::{MetricCommand, MetricOperation, NewBaseline};
@@ -70,6 +71,8 @@ pub enum Cli {
     },
     /// Compare two AV2 streams or measure their native samples.
     Metric(MetricCommand),
+    /// Recompute the rate-distortion comparisons in one or more JSON reports.
+    BdRate(rd::Command),
     /// Run one job in this process and print its events as text.
     Encode {
         /// The source: Y4M, or a media file `FFmpeg` reads.
@@ -191,6 +194,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, UsageError
             });
         }
 
+        Some("bd-rate") => return rd::parse(args),
         Some("encode") => return parse_encode(args),
         Some("analyze" | "validate") => return parse_task(args, first == "validate"),
         Some(command @ ("compare" | "measure" | "regress")) => {
@@ -429,6 +433,8 @@ USAGE:
                        [--option KEY JSON]... [--stream N] [--acknowledge-omissions]
                               print the source's inventory, run one job here and
                               print its events
+    {ENGINE_NAME} bd-rate <report.json>... [--json] [--report FILE | --csv FILE] [--cancel-stdin]
+                              check and combine saved Experiment comparisons
     {ENGINE_NAME} compare <reference> <candidate> [--report FILE]
     {ENGINE_NAME} measure <reference> <candidate> [--range FIRST:LAST]
                        [--metric ssim|ms-ssim|vmaf|vmaf-neg|vmaf-4k|vmaf-4k-neg]

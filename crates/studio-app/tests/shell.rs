@@ -795,6 +795,7 @@ fn curve_table_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         click_at(window, x.midpoint(right), y.midpoint(bottom));
         assert_eq!(curves.get_selected(), expected, "{label}");
     }
+    curve_export_controls(platform, window);
     curve_table_scroll(platform, window);
     press(window, Key::Escape);
     assert!(!panel.get_shown());
@@ -842,6 +843,31 @@ fn curve_reference_controls(platform: &MinimalSoftwareWindow, window: &AppWindow
         );
     }
     curves.set_can_keep(false);
+}
+
+fn curve_export_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    let selected = Rc::new(Cell::new(""));
+    let record = |format| {
+        let selected = selected.clone();
+        move || selected.set(format)
+    };
+    curves.on_export_json(record("JSON"));
+    curves.on_export_csv(record("CSV"));
+    curves.set_can_export(true);
+    for format in ["JSON", "CSV"] {
+        let label = format!("Export {format}…");
+        for busy in [true, false] {
+            curves.set_exporting(busy);
+            let _ = animate(platform, window);
+            let (x, y, right, bottom) =
+                find_item_rect(window, &label, true, Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| unreachable!("{label}"));
+            click_at(window, x.midpoint(right), y.midpoint(bottom));
+            assert_eq!(selected.replace(""), if busy { "" } else { format });
+        }
+    }
+    curves.set_can_export(false);
 }
 
 fn curve_table_scroll(platform: &MinimalSoftwareWindow, window: &AppWindow) {
