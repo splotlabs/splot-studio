@@ -25,6 +25,9 @@ use crate::session::Session;
 use crate::state::AppState;
 use crate::ui::{AppWindow, Experiment as Panel, TrialRow};
 
+mod curves;
+mod plot;
+
 /// The size of the plot, in logical pixels.
 const PLOT: (f32, f32) = (360.0, 160.0);
 /// The space between the plot border and its outer points.
@@ -639,6 +642,7 @@ fn render_metric_choices(
 /// Pushes the whole panel.
 pub fn render_experiment(window: &AppWindow, session: &Session) {
     let lab = session.experiment();
+    curves::render(window, session);
     let state = session.state();
     let global = window.global::<Panel>();
     global.set_shown(lab.shown());
@@ -647,40 +651,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
         lab.next_metric,
         session.metrics().vmaf_capability(),
     );
-    let (crfs, presets) = lab.typed();
-    if global.get_crfs() != crfs {
-        global.set_crfs(crfs.into());
-    }
-    if global.get_presets() != presets {
-        global.set_presets(presets.into());
-    }
-    global.set_source(source_text(state).into());
-    // The preview checks the destinations on disk: only while the panel shows it.
-    let (plan, problem, queue_text, (space, space_problem)) = if lab.shown() {
-        plan_lines(session)
-    } else {
-        (
-            Vec::new(),
-            true,
-            "Queue Trials".into(),
-            (String::new(), false),
-        )
-    };
-    global.set_plan(model(plan.into_iter().map(SharedString::from).collect()));
-    global.set_plan_problem(problem);
-    let (crfs_err, presets_err) = if lab.shown() {
-        session.experiment_field_errors()
-    } else {
-        (None, None)
-    };
-    global.set_crfs_invalid(crfs_err.is_some());
-    global.set_crfs_error(crfs_err.unwrap_or_default().into());
-    global.set_presets_invalid(presets_err.is_some());
-    global.set_presets_error(presets_err.unwrap_or_default().into());
-    global.set_space(space.into());
-    global.set_space_problem(space_problem);
-    global.set_can_queue(!problem && !state.running());
-    global.set_queue_text(queue_text.into());
+    render_plan(&global, session);
     let (notice, notice_problem) = lab.notice().unwrap_or(("", false));
     global.set_notice(notice.into());
     global.set_notice_problem(notice_problem);
@@ -739,6 +710,45 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let (x, y) = marker.unwrap_or((-1.0, -1.0));
     global.set_plot_x(x);
     global.set_plot_y(y);
+}
+
+fn render_plan(global: &Panel<'_>, session: &Session) {
+    let lab = session.experiment();
+    let state = session.state();
+    let (crfs, presets) = lab.typed();
+    if global.get_crfs() != crfs {
+        global.set_crfs(crfs.into());
+    }
+    if global.get_presets() != presets {
+        global.set_presets(presets.into());
+    }
+    global.set_source(source_text(state).into());
+    // The preview checks the destinations on disk: only while the panel shows it.
+    let (plan, problem, queue_text, (space, space_problem)) = if lab.shown() {
+        plan_lines(session)
+    } else {
+        (
+            Vec::new(),
+            true,
+            "Queue Trials".into(),
+            (String::new(), false),
+        )
+    };
+    global.set_plan(model(plan.into_iter().map(SharedString::from).collect()));
+    global.set_plan_problem(problem);
+    let (crfs_err, presets_err) = if lab.shown() {
+        session.experiment_field_errors()
+    } else {
+        (None, None)
+    };
+    global.set_crfs_invalid(crfs_err.is_some());
+    global.set_crfs_error(crfs_err.unwrap_or_default().into());
+    global.set_presets_invalid(presets_err.is_some());
+    global.set_presets_error(presets_err.unwrap_or_default().into());
+    global.set_space(space.into());
+    global.set_space_problem(space_problem);
+    global.set_can_queue(!problem && !state.running());
+    global.set_queue_text(queue_text.into());
 }
 
 #[cfg(test)]

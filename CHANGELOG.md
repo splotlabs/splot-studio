@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-15
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-16
 
 ### Added
 
+- *(experiments)* compare immutable trial series in the BD-rate view ([#466](https://github.com/splotlabs/splot-studio/pull/466))
 - *(experiments)* compare four-point PSNR curves with verified timing ([#465](https://github.com/splotlabs/splot-studio/pull/465))
 - *(validation)* check the coded-data buffer in batch and CLI reports ([#464](https://github.com/splotlabs/splot-studio/pull/464))
 - *(shell)* fit the Full HD workbench to the available desktop ([#463](https://github.com/splotlabs/splot-studio/pull/463))

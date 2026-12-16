@@ -482,6 +482,7 @@ fn restored(path: PathBuf) -> AppState {
             dropped: 0,
             view: RestoredView {
                 experiment: None,
+                curves: None,
                 workspace: Workspace::Analyze,
                 documents: vec![saved],
                 shown: 0,

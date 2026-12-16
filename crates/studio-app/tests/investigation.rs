@@ -294,6 +294,7 @@ impl Rig {
         let held = (
             snapshot.view.investigation.clone(),
             snapshot.view.experiment.clone(),
+            snapshot.view.curves.clone(),
         );
         let saved = investigation::save(path, snapshot, None).map_err(|e| e.to_string());
         self.session

@@ -198,7 +198,7 @@ impl Analysis {
         // The previous digest belongs to the held document. Resolve the requested
         // path again for a semantic link, including a retargeted alias.
         let refresh = target.refresh_path && self.document_of(path).is_some();
-        self.open(path.to_path_buf(), origin, &mut out);
+        self.open(path.to_path_buf(), origin.clone(), &mut out);
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.document_of(path) {
             let doc = &mut self.documents[at];
@@ -206,8 +206,26 @@ impl Analysis {
                 if !target.read_in(summary)
                     && (summary.outcome != ScanOutcome::Scanning
                         || !same_file(target.fingerprint, summary.fingerprint)));
+            // A fingerprint cannot prove that a pending report belongs to
+            // this link. Resolve the path again, even if the metadata matches.
+            let replace_report = doc
+                .pending_batch
+                .as_ref()
+                .is_some_and(|report| target.digest.as_ref() != Some(&report.digest));
+            let replace_check = doc.relinking.is_some()
+                && target.digest.is_some()
+                && doc.relinking != target.digest;
+            if replace_check || replace_report {
+                doc.origin = origin;
+                if target.digest.is_some() {
+                    doc.relinking.clone_from(&target.digest);
+                } else {
+                    // A plain link cannot remove a required trial digest.
+                    doc.restore = None;
+                }
+            }
             doc.output_target = Some(target);
-            if older || refresh {
+            if older || refresh || replace_check || replace_report {
                 doc.notice = None;
                 let verified_target = doc
                     .output_target

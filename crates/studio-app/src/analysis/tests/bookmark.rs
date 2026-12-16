@@ -434,6 +434,347 @@ fn scans(effects: &[Effect]) -> usize {
 }
 
 #[test]
+fn a_new_compare_digest_supersedes_the_trial_check_at_the_same_path() {
+    let path = PathBuf::from("/media/clip.obu");
+    let mut analysis = Analysis::new();
+    let _ = analysis
+        .open_trial_file(path.clone(), None, digest("ab", 360), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut target = compared(summary(40).fingerprint);
+    let expected = digest("cd", 360);
+    target.digest = Some(expected.clone());
+    target.refresh_path = true;
+    target.set_syntax_byte(83);
+    let effects = analysis.open_output(&path, Origin::File, target);
+    let open = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        open.request_id,
+        Event::AnalysisOpened {
+            document: doc(&analysis).id(),
+            file: None,
+            summary: Box::new(read(40, expected.clone())),
+        },
+    );
+    assert_eq!(doc(&analysis).digest(), Some(&expected));
+    assert_eq!(doc(&analysis).bytes().cursor, 83);
+}
+
+#[test]
+fn matching_content_reuses_a_tab_at_capacity_despite_a_different_publication_time() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    let path = doc(&analysis).path().to_owned();
+    let published = studio_domain::job::PublishedFile {
+        fingerprint: SourceFingerprint {
+            modified: Some((7, 0)),
+            ..summary(200).fingerprint
+        },
+        file_id: None,
+        digest: expected.clone(),
+    };
+    let paths = (1..MAX_DOCUMENTS)
+        .map(|i| PathBuf::from(format!("/media/other-{i}.obu")))
+        .collect();
+    let _ = analysis.input(Input::Open(paths));
+    let effects = analysis
+        .open_trial_file(path.clone(), Some(&published), expected, None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(analysis.documents().len(), MAX_DOCUMENTS);
+    assert_eq!(doc(&analysis).path(), path);
+    assert!(effects.iter().any(|e| matches!(
+        e.command,
+        Command::AnalysisBytes {
+            offset: 0,
+            len: 1,
+            ..
+        }
+    )));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+    );
+}
+
+#[test]
+fn a_publisher_cannot_make_a_different_open_stream_the_trial_result() {
+    let mut analysis = restored(moved());
+    let current = digest("cd", 1800);
+    open_with(&mut analysis, read(200, digest("ab", 1800)));
+    let path = doc(&analysis).path().to_owned();
+    let fingerprint = summary(200).fingerprint;
+    let published = studio_domain::job::PublishedFile {
+        fingerprint,
+        file_id: None,
+        digest: current.clone(),
+    };
+    let _ = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
+    let shown = doc(&analysis).id();
+    for target in [None, Some(compared(fingerprint))] {
+        assert!(
+            analysis
+                .open_trial_file(path.clone(), Some(&published), current.clone(), target)
+                .is_err()
+        );
+        assert_eq!(doc(&analysis).id(), shown);
+    }
+}
+
+#[test]
+fn restoring_a_digest_hides_partial_and_unverified_reads_even_at_the_same_time_and_size() {
+    let mut saved = moved();
+    let view = saved.restore.as_mut().unwrap_or_else(|| unreachable!());
+    view.fingerprint = summary(200).fingerprint;
+    for replacement in [read(200, digest("cd", 1800)), summary(200)] {
+        let mut analysis = restored(saved.clone());
+        let effects = analysis.read_shown();
+        let open = &effects[0];
+        let document = doc(&analysis).id();
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpenProgress {
+                document,
+                file: None,
+                summary: Box::new(summary(200)),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document,
+                file: None,
+                summary: Box::new(replacement),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        assert!(doc(&analysis).source_changed());
+    }
+}
+
+#[test]
+fn bookmark_refresh_and_reopen_keep_the_trial_digest_until_it_matches() {
+    let path = PathBuf::from("/media/trial.obu");
+    let mut analysis = Analysis::new();
+    let expected = digest("ab", 360);
+    let _ = analysis
+        .open_trial_file(path.clone(), None, expected.clone(), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut target = compared(summary(40).fingerprint);
+    target.refresh_path = true;
+    let mut effects = analysis.open_output(&path, Origin::File, target);
+    for (attempt, bytes) in ["cd", "cd", "ab"].into_iter().enumerate() {
+        assert_eq!(analysis.saved(), (Vec::new(), 0));
+        let open = effects
+            .iter()
+            .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+            .unwrap_or_else(|| unreachable!("{effects:?}"));
+        let document = doc(&analysis).id();
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpenProgress {
+                document,
+                file: None,
+                summary: Box::new(summary(8)),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document,
+                file: None,
+                summary: Box::new(read(40, digest(bytes, 360))),
+            },
+        );
+        if attempt < 2 {
+            assert!(doc(&analysis).source_changed());
+            assert_eq!(analysis.saved(), (Vec::new(), 0));
+            effects = analysis.input(Input::Reopen);
+        }
+    }
+    assert_eq!(doc(&analysis).digest(), Some(&expected));
+    assert_eq!(
+        analysis.saved().0[0]
+            .restore
+            .as_ref()
+            .and_then(|r| r.digest.as_ref()),
+        Some(&expected)
+    );
+}
+
+#[test]
+fn a_legacy_view_cannot_restore_an_unverified_trial_by_time_and_size() {
+    let mut saved = moved();
+    let view = saved.restore.as_mut().unwrap_or_else(|| unreachable!());
+    view.fingerprint = summary(200).fingerprint;
+    view.selected = Some(250);
+    view.digest = None;
+    let mut analysis = restored(saved.clone());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    assert_eq!(analysis.saved().0, [saved.clone()]);
+    let effects = analysis
+        .open_trial_file(saved.path, None, expected.clone(), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(analysis.saved(), (Vec::new(), 0));
+    let check = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisBytes { len: 1, .. }))
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        check.request_id,
+        Event::AnalysisBytes {
+            document: doc(&analysis).id(),
+            offset: 0,
+            bytes: vec![0],
+        },
+    );
+    let restored = analysis.saved().0[0]
+        .restore
+        .clone()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(restored.digest, Some(expected));
+    assert_eq!(restored.selected, Some(250));
+}
+
+fn batch_report(path: PathBuf) -> crate::batch::Report {
+    let (mut source, _) = opened(40);
+    load_fixture_findings(&mut source);
+    crate::batch::Report {
+        path,
+        fingerprint: summary(200).fingerprint,
+        digest: digest("cd", 1800),
+        summary: doc(&source)
+            .evidence
+            .validation
+            .as_ref()
+            .unwrap_or_else(|| unreachable!())
+            .1
+            .clone(),
+        findings: Vec::new(),
+    }
+}
+
+#[test]
+fn a_plain_compare_link_replaces_a_pending_batch_read_even_with_matching_metadata() {
+    let path = PathBuf::from("/media/clip.obu");
+    for count in [200, 201] {
+        let mut analysis = Analysis::new();
+        let first = analysis.open_batch_result(batch_report(path.clone()));
+        let previous = doc(&analysis).id();
+        let target = compared(summary(count).fingerprint);
+        let fresh = analysis.open_output(&path, Origin::File, target);
+        let current = doc(&analysis).id();
+        assert_ne!(previous, current);
+        let _ = analysis.event(
+            first[0].request_id,
+            Event::AnalysisOpened {
+                document: previous,
+                file: None,
+                summary: Box::new(read(200, digest("cd", 1800))),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        let open = fresh
+            .iter()
+            .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+            .unwrap_or_else(|| unreachable!("{fresh:?}"));
+        let expected = digest("ab", count * 9);
+        let next = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document: current,
+                file: None,
+                summary: Box::new(read(count, expected.clone())),
+            },
+        );
+        assert_eq!(doc(&analysis).digest(), Some(&expected));
+        assert_eq!(scans(&next), 1);
+        assert!(doc(&analysis).evidence.validation.is_none());
+        assert!(doc(&analysis).notice().is_none());
+    }
+}
+
+#[test]
+fn a_batch_read_keeps_a_held_trial_check() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    let path = doc(&analysis).path().to_owned();
+    let checks = analysis
+        .open_trial_file(path.clone(), None, expected, None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        checks
+            .iter()
+            .any(|e| matches!(e.command, Command::AnalysisBytes { .. }))
+    );
+    let mut report = batch_report(path);
+    let held = doc(&analysis).id();
+    assert_eq!(analysis.open_batch_result(report.clone()), []);
+    assert_eq!(doc(&analysis).id(), held);
+    assert!(
+        doc(&analysis)
+            .notice()
+            .is_some_and(|why| why.contains("Close this document"))
+    );
+    assert!(doc(&analysis).evidence.validation.is_none());
+    report.digest = digest("ab", 1800);
+    let effects = analysis.open_batch_result(report);
+    let open = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        open.request_id,
+        Event::AnalysisOpened {
+            document: doc(&analysis).id(),
+            file: None,
+            summary: Box::new(read(200, digest("cd", 1800))),
+        },
+    );
+    assert!(doc(&analysis).source_changed());
+    assert!(doc(&analysis).evidence.validation.is_none());
+}
+
+#[test]
+fn a_saved_trial_waits_for_the_whole_digest_before_starting_the_timeline() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    let summary = read(200, expected.clone());
+    open_with(&mut analysis, summary.clone());
+    let path = doc(&analysis).path().to_owned();
+    let mut target = compared(summary.fingerprint);
+    target.digest = Some(expected.clone());
+    let effects = analysis
+        .open_trial_file(path, None, expected, Some(target))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(scans(&effects), 0);
+    assert_eq!(doc(&analysis).phase(), &Phase::Opening);
+    let (request, document) = effects
+        .iter()
+        .find_map(|e| match e.command {
+            Command::AnalysisOpenProgressive { document, .. } => Some((e.request_id, document)),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!());
+    let next = analysis.event(
+        request,
+        Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(summary),
+        },
+    );
+    assert_eq!(scans(&next), 1);
+}
+
+#[test]
 fn a_compared_output_uses_the_open_document_and_builds_its_timeline() {
     let (mut analysis, _) = opened(40);
     let path = PathBuf::from("/media/clip.obu");

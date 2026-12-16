@@ -164,7 +164,7 @@ pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
 pub enum Input {
     /// Files picked for analysis.
     Open(Vec<PathBuf>),
-    /// Reuse an open file only when it matches the verified report source.
+    /// Reuse an open file only when it matches the saved digest.
     OpenVerified(PathBuf, studio_domain::analysis::SourceDigest),
     /// A converted file, handed over from Encode.
     OpenResult(ResultOf),
@@ -523,13 +523,25 @@ impl Analysis {
         changed
     }
 
-    /// Every document as the journal keeps it, and the shown one's index.
+    /// Documents that can be restored, and the shown one's index. Without
+    /// a verified view, a pending digest would be lost on the next launch.
     #[must_use]
     pub fn saved(&self) -> (Vec<Saved>, usize) {
-        (
-            self.documents.iter().map(Document::saved).collect(),
-            self.shown,
-        )
+        let mut saved = Vec::new();
+        let mut shown = 0;
+        for (i, doc) in self.documents.iter().enumerate() {
+            let entry = doc.saved();
+            if let Some(expected) = &doc.relinking
+                && entry.restore.as_ref().and_then(|view| view.digest.as_ref()) != Some(expected)
+            {
+                continue;
+            }
+            if i == self.shown {
+                shown = saved.len();
+            }
+            saved.push(entry);
+        }
+        (saved, shown)
     }
 
     /// Reads the shown document when it is not read yet; the others wait
@@ -677,7 +689,9 @@ impl Analysis {
                     self.open(path, Origin::File, &mut out);
                 }
             }
-            Input::OpenVerified(path, digest) => self.open_verified(path, digest, &mut out),
+            Input::OpenVerified(path, digest) => {
+                self.open_verified(path, digest, None, &mut out);
+            }
             Input::OpenResult(result) => {
                 let path = result.output.clone();
                 self.open(path, Origin::Result(result), &mut out);
@@ -1134,10 +1148,45 @@ impl Analysis {
         })
     }
 
+    /// A trial must not navigate to a different open stream while a new
+    /// check is pending. Fresh reads hide all data until the digest matches.
+    pub(crate) fn open_trial_file(
+        &mut self,
+        path: PathBuf,
+        published: Option<&studio_domain::job::PublishedFile>,
+        digest: studio_domain::analysis::SourceDigest,
+        target: Option<OutputTarget>,
+    ) -> Result<Vec<Effect>, String> {
+        if published.is_some_and(|file| file.digest != digest) {
+            return Err("The measurement and the published output have different digests.".into());
+        }
+        if let Some(at) = self.document_of(&path) {
+            let doc = &self.documents[at];
+            if matches!(doc.phase, Phase::Open(_))
+                && (doc.digest() != Some(&digest) || doc.changed_on_disk())
+            {
+                return Err(
+                    "Analyze has a different or unverified file at this path. Close that document and try again.".into(),
+                );
+            }
+        }
+        let mut out = Vec::new();
+        self.dirty = true;
+        // A trial identifies content. Opening a result from Jobs also
+        // checks the original publication on disk.
+        self.open_verified(path, digest, target, &mut out);
+        if let Some(why) = self.notice.take() {
+            return Err(why);
+        }
+        self.finish_input(&mut out);
+        Ok(out)
+    }
+
     fn open_verified(
         &mut self,
         path: PathBuf,
         digest: studio_domain::analysis::SourceDigest,
+        target: Option<OutputTarget>,
         out: &mut Vec<Effect>,
     ) {
         self.notice = None;
@@ -1149,25 +1198,27 @@ impl Analysis {
             self.open(path, Origin::File, out);
             if let Some(doc) = self.documents.get_mut(at) {
                 doc.relinking = Some(digest);
+                doc.output_target = target;
             }
             return;
         };
         let doc = &mut self.documents[at];
-        if doc.relinking.is_some() {
+        if doc.relinking.is_some() && doc.in_engine() {
             self.notice = Some("Wait for the current source check.".into());
             return;
         }
         // A progressive read may still own a pending Compare selection.
         // Leave that read in control until its final digest is available.
         if matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
-            self.notice = Some(
-                "Wait for Analyze to finish the current read. Then check the report again.".into(),
-            );
+            self.notice =
+                Some("Wait for Analyze to finish the current read. Then try again.".into());
             return;
         }
         // Even identical bytes can belong to a replacement file. A fresh
         // engine byte request checks the held handle and change stamp twice.
-        if doc.digest().is_some_and(|d| d.bytes > 0) {
+        // A frame target needs a fresh read of the path before the timeline
+        // can select the output, including when a link changed its destination.
+        if target.is_none() && doc.digest().is_some_and(|d| d.bytes > 0) {
             doc.relinking = Some(digest);
             let id = doc.id;
             self.send(id, Asked::VerifySource, out, |document| {
@@ -1179,6 +1230,7 @@ impl Analysis {
             });
         } else {
             self.read_relinked(at, digest, out);
+            self.documents[at].output_target = target;
         }
         self.show_document(at, out);
     }
@@ -1216,8 +1268,14 @@ impl Analysis {
             Event::AnalysisBytes { bytes, .. } if bytes.len() == 1 => {
                 if doc.digest() != Some(&expected) {
                     doc.notice = Some(
-                        "The open stream differs from the report. Check the source again.".into(),
+                        "The open stream differs from the saved file. Check the source again."
+                            .into(),
                     );
+                } else if let Some(view) = &mut doc.restore
+                    && view.digest.is_none()
+                {
+                    // A legacy selection can outlive the read that verified its content.
+                    view.digest = Some(expected);
                 }
             }
             Event::AnalysisFailed {
@@ -1288,6 +1346,8 @@ impl Analysis {
                 .or_else(|| restore.as_ref().map(Restore::expected)),
         };
         let mut doc = Document::new(path, origin, restore);
+        // A refresh, batch read or retry must still prove the requested file.
+        doc.relinking.clone_from(&old.relinking);
         doc.output_target = output_target;
         doc.id = id;
         doc.phase = Phase::Opening;
@@ -1482,10 +1542,9 @@ impl Analysis {
                 let doc = &mut self.documents[at];
                 if doc.in_engine()
                     && doc.relinking.is_none()
-                    && doc
-                        .restore
-                        .as_ref()
-                        .is_none_or(|view| same_file(view.fingerprint, summary.fingerprint))
+                    && doc.restore.as_ref().is_none_or(|view| {
+                        view.digest.is_none() && same_file(view.fingerprint, summary.fingerprint)
+                    })
                 {
                     doc.update_partial(*summary);
                     self.fill(at, out);
@@ -1597,7 +1656,6 @@ impl Analysis {
     /// a restored view waits.
     fn changed(&mut self, at: usize, found: SourceFingerprint) {
         let doc = &mut self.documents[at];
-        doc.relinking = None;
         if !doc.in_engine() {
             return;
         }
@@ -1620,11 +1678,11 @@ impl Analysis {
             return;
         }
         let document = doc.id;
-        if let Some(expected) = doc.relinking.take()
-            && whole_digest(&summary) != Some(&expected)
+        if let Some(expected) = &doc.relinking
+            && whole_digest(&summary) != Some(expected)
         {
             doc.fail(
-                "Analyze could not verify the entire report source. Relink it again.".into(),
+                "Analyze could not verify the entire file. Check the source and try again.".into(),
                 ReadEnd::SourceChanged,
             );
             self.send(document, Asked::Close, out, |document| {
@@ -1632,6 +1690,7 @@ impl Analysis {
             });
             return;
         }
+        doc.relinking = None;
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
         doc.found = whole_digest(&summary).cloned();
@@ -1851,21 +1910,18 @@ impl Analysis {
             Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
         );
         match asked {
-            Asked::Open => {
-                doc.relinking = None;
-                match code {
-                    Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
-                    Some(AnalysisFailure::Cancelled) => doc.fail(
-                        "Reading was cancelled before anything was read.".to_owned(),
-                        ReadEnd::Cancel,
-                    ),
-                    Some(AnalysisFailure::SourceChanged) => {
-                        doc.changed_on_disk = true;
-                        doc.fail(message, ReadEnd::SourceChanged);
-                    }
-                    _ => doc.fail(message, ReadEnd::Failure),
+            Asked::Open => match code {
+                Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
+                Some(AnalysisFailure::Cancelled) => doc.fail(
+                    "Reading was cancelled before anything was read.".to_owned(),
+                    ReadEnd::Cancel,
+                ),
+                Some(AnalysisFailure::SourceChanged) => {
+                    doc.changed_on_disk = true;
+                    doc.fail(message, ReadEnd::SourceChanged);
                 }
-            }
+                _ => doc.fail(message, ReadEnd::Failure),
+            },
             Asked::Page { generation, first } => {
                 doc.asked.retain(|a| *a != (generation, first));
                 fail_or_notice(doc, code, &message);
@@ -1934,7 +1990,6 @@ impl Analysis {
     /// says about it is trusted, and its engine slot is given back.
     fn broken(&mut self, at: usize, what: &str, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        doc.relinking = None;
         doc.fail(
             format!("The engine sent {what}. Reopen the file to read it again."),
             ReadEnd::Failure,
@@ -1972,7 +2027,6 @@ impl Analysis {
             self.dirty = true;
         }
         for doc in &mut self.documents {
-            doc.relinking = None;
             if doc.in_engine() {
                 doc.fail(message.to_owned(), by);
                 self.dirty = true;
