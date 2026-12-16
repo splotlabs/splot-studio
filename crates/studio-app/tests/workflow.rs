@@ -1632,6 +1632,7 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
         fs::write(&short, clip(depth, 1, 3)).unwrap_or_else(|e| unreachable!("{e}"));
         let rd = Rig::open(events, platform, &rd_data, vec![short]);
         compare_series(&rd);
+        let rd = reopen_curves(rd);
         (events, platform) = rd.close();
         let data = scratch.0.join(format!("data-{depth}"));
         fs::create_dir_all(&data).unwrap_or_else(|e| unreachable!("{e}"));
@@ -1767,4 +1768,48 @@ fn open_curve_points(rig: &Rig, experiment: &Experiment) {
             .iter()
             .any(|name| name.contains(&file_name(&other.job.destination)))
     );
+}
+
+fn reopen_curves(rig: Rig) -> Rig {
+    use studio_app::investigation::{self, Snapshot};
+
+    // Analyze was opened from the second anchor point. Wait for the
+    // corresponding journal write before saving the investigation.
+    let view = rig
+        .saved("the selected point in Analyze", |j| {
+            j.view.workspace == journal::JournalWorkspace::Analyze && j.view.curves.is_some()
+        })
+        .view;
+    let mut expected = view.experiment.clone().unwrap_or_else(|| unreachable!());
+    let selection = view.curves.clone();
+    let score = rig.window().global::<studio_app::Curves>().get_result();
+    let path = rig.data.join("curves.json");
+    let snapshot = Snapshot {
+        view,
+        codec_revision: Some(expected.codec.codec_revision.clone()),
+        first_difference: None,
+        semantic: None,
+    };
+    investigation::save(&path, snapshot, None).unwrap_or_else(|e| unreachable!("{e}"));
+    let loaded = investigation::load(&path).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(loaded.refused, 0);
+    assert_eq!(loaded.view.curves, selection);
+    // An investigation file omits queue IDs. The local journal keeps them.
+    let rig = rig.restart();
+    rig.until("the restored RD comparison", ANSWER_TIMEOUT, |rig| {
+        rig.window()
+            .global::<studio_app::Curves>()
+            .get_rows()
+            .row_count()
+            == 8
+    });
+    let curves = rig.window().global::<studio_app::Curves>();
+    assert_eq!(curves.get_selected(), 1);
+    assert_eq!(curves.get_result(), score);
+    assert_eq!(rig.experiment().as_ref(), Some(&expected));
+    for trial in &mut expected.trials {
+        trial.item = None;
+    }
+    assert_eq!(loaded.view.experiment, Some(expected));
+    rig
 }
