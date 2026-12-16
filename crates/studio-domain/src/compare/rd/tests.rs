@@ -503,3 +503,19 @@ fn reject_unsupported_methods_and_inconsistent_points_intervals_or_scores() -> T
     }
     Ok(())
 }
+
+#[test]
+fn keep_checked_evidence_and_validate_delivery_separately() -> TestResult {
+    use crate::task::{PublicationFailure, TaskStatus};
+    use report::Report;
+    let mut file = task(Report::new(vec![report_pair('a', 80, 1)?])?);
+    file.status = TaskStatus::Cancelled;
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
+    file.status = TaskStatus::InfrastructureFailure;
+    assert!(Report::read(&serde_json::to_vec(&file)?).is_err());
+    file.publication_failure = Some(PublicationFailure::DirectorySyncFailed);
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
+    file.status = TaskStatus::Complete;
+    assert!(Report::read(&serde_json::to_vec(&file)?).is_err());
+    Ok(())
+}

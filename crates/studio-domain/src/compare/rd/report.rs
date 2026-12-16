@@ -139,7 +139,6 @@ impl Excluded {
                 .output
                 .as_ref()
                 .is_some_and(|d| Some(d.bytes) != self.bytes)
-            || self.measured > self.frames
             || !matches!(
                 self.reason,
                 Refusal::Coverage
@@ -255,8 +254,16 @@ pub struct Series {
 // Option keys and named choices are identifiers. A local path or control
 // character from an imported investigation cannot be a portable option.
 fn check_options(value: &impl Serialize) -> Result<(), Error> {
-    let encoded = json(value)?;
-    if encoded.contains(['/', '\\', '\0']) {
+    fn safe(value: &serde_json::Value) -> bool {
+        let text = |s: &str| !s.contains(['/', '\\']) && !s.chars().any(char::is_control);
+        match value {
+            serde_json::Value::Object(map) => map.iter().all(|(k, v)| text(k) && safe(v)),
+            serde_json::Value::Array(items) => items.iter().all(safe),
+            serde_json::Value::String(s) => text(s),
+            _ => true,
+        }
+    }
+    if !serde_json::to_value(value).is_ok_and(|v| safe(&v)) {
         return Err(Error::Evidence);
     }
     Ok(())
@@ -330,8 +337,8 @@ impl Series {
                     let p = t.point(self.frame_rate).map_err(|_| Error::Evidence)?;
                     let quality = p.quality().map_err(|_| Error::Evidence)?;
                     let rate = p.bits_per_second().map_err(|_| Error::Evidence)?;
-                    if !t.psnr_db.is_some_and(|v| close(v, quality))
-                        || !t.bits_per_second.is_some_and(|v| close(v, rate))
+                    if !t.psnr_db.is_some_and(|v| v >= 0. && close(v, quality))
+                        || !t.bits_per_second.is_some_and(|v| v > 0. && close(v, rate))
                     {
                         return Err(Error::Result);
                     }
@@ -359,6 +366,17 @@ pub struct Score {
     pub high_db: f64,
     /// Test relative to anchor in percent.
     pub percent: f64,
+}
+
+impl Score {
+    fn matches(self, expected: Self) -> bool {
+        self.low_db >= 0.
+            && self.low_db < self.high_db
+            && self.percent > -100.
+            && close(self.low_db, expected.low_db)
+            && close(self.high_db, expected.high_db)
+            && close(self.percent, expected.percent)
+    }
 }
 
 /// Original evidence and the result for a single source.
@@ -414,13 +432,7 @@ impl Pair {
             return Err(Error::Result);
         }
         match (self.result, expected) {
-            (Ok(a), Ok(b))
-                if close(a.low_db, b.low_db)
-                    && close(a.high_db, b.high_db)
-                    && close(a.percent, b.percent) =>
-            {
-                Ok(())
-            }
+            (Ok(a), Ok(b)) if a.matches(b) => Ok(()),
             (Err(a), Err(b)) if a == b => Ok(()),
             _ => Err(Error::Result),
         }
@@ -533,8 +545,11 @@ impl Report {
                 .engine_version
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
-            || file.publication_failure.is_some()
-            || file.status != file.result.status()
+            || match file.status {
+                TaskStatus::InfrastructureFailure => file.publication_failure.is_none(),
+                TaskStatus::Cancelled => file.publication_failure.is_some(),
+                status => file.publication_failure.is_some() || status != file.result.status(),
+            }
         {
             return Err(Error::Evidence);
         }
@@ -630,7 +645,7 @@ impl Report {
                 Input::Excluded(e) => (&e.source, &e.output),
             };
             for (d, label) in [
-                (source, format!("Source {i}")),
+                (source, format!("Source {i} · {role}")),
                 (
                     output,
                     format!("Source {i} · {role} · CRF {}", t.settings().base.crf.get()),
@@ -721,4 +736,45 @@ fn quoted(out: &mut String, text: &str) {
     out.push('"');
     out.push_str(&text.replace('"', "\"\""));
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tolerance_cannot_reverse_an_interval_or_admit_a_zero_ratio() {
+        let expected = Score {
+            low_db: 30.,
+            high_db: 30. + 3.18e-11,
+            percent: -100. + 1e-12,
+        };
+        assert!(expected.matches(expected));
+        let reversed = Score {
+            low_db: expected.high_db,
+            high_db: expected.low_db,
+            ..expected
+        };
+        assert!(!reversed.matches(expected));
+        assert!(
+            !Score {
+                percent: -100.,
+                ..expected
+            }
+            .matches(expected)
+        );
+    }
+
+    #[test]
+    fn check_decoded_choices_and_keys_before_escaping() {
+        use serde_json::json;
+        assert!(check_options(&json!({"origin": ["cinema \"wide\""]})).is_ok());
+        for text in ["/media", "a\\b", "c\n", "a\u{0085}b"] {
+            assert_eq!(check_options(&json!({(text): 1})), Err(Error::Evidence));
+            assert_eq!(
+                check_options(&json!([{"field": text}])),
+                Err(Error::Evidence)
+            );
+        }
+    }
 }

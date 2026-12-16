@@ -70,6 +70,7 @@ enum Done {
     Opened(Result<OpenFile, String>),
     Relinked(usize, Result<(), RelinkError>),
     Reported(Result<Saved, String>),
+    Curves(Box<Export>, Result<Saved, String>),
     Checked(Result<Checked, RelinkError>),
 }
 
@@ -78,7 +79,8 @@ fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
         Job::Curves(path, capture, format, staging) => {
-            Done::Reported(capture.save(&path, format, staging.as_ref()))
+            let saved = capture.save(&path, format, staging.as_ref());
+            Done::Curves(capture, saved)
         }
         Job::Save(path, snapshot, staging) => {
             let (record, experiment, curves) = (
@@ -582,19 +584,27 @@ impl Controller {
         let Some(started) = self.investigation_task.borrow_mut().finish(id) else {
             return;
         };
-        if matches!(started.task, Task::Curves(_))
-            && let Some(window) = self.window.upgrade()
-        {
-            let text = match &done {
-                Done::Reported(Ok(saved)) => saved.say("Studio saved the BD-rate report."),
-                Done::Reported(Err(why)) | Done::Failed(why) => why.clone(),
-                _ => "Studio could not save the BD-rate report.".into(),
-            };
-            window.global::<Curves>().set_export_status(text.into());
-        }
         self.investigate(|session| {
             match done {
+                Done::Curves(capture, result) => {
+                    let failed = result.is_err();
+                    let text = match result {
+                        Ok(saved) => saved.say("Studio saved the BD-rate report."),
+                        Err(why) => why,
+                    };
+                    if capture.matches(session.experiment())
+                        && let Some(window) = self.window.upgrade()
+                    {
+                        window.global::<Curves>().set_export_status(text.clone().into());
+                    }
+                    session.investigation_said(text, failed);
+                }
                 Done::Failed(error) | Done::Opened(Err(error)) | Done::Reported(Err(error)) => {
+                    if matches!(started.task, Task::Curves(_))
+                        && let Some(window) = self.window.upgrade()
+                    {
+                        window.global::<Curves>().set_export_status(error.clone().into());
+                    }
                     session.investigation_said(error, true);
                 }
                 Done::Saved(Err(error)) => session.investigation_saved(Err(error)),

@@ -109,6 +109,13 @@ the units of each field. This allows for platform differences in logarithms
 and exponentials. The check cannot authenticate the original measurements.
 Use **Relink** to check local files against their SHA-256 digests.
 
+On Unix, Studio requests owner-only read and write permissions when it
+creates the temporary file. The published file uses the same permissions.
+Save reports in a folder that you control. If CLI delivery fails or stops
+after verification, the JSON on standard output can still contain the
+checked comparisons. Investigation shows the delivery status separately.
+Check the destination before you try again.
+
 ## What qualifies
 
 Use four distinct rate factors per series. Keep the preset, requested

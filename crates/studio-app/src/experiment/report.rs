@@ -115,6 +115,14 @@ impl Selection {
 }
 
 impl Export {
+    pub(crate) fn matches(&self, lab: &Lab) -> bool {
+        lab.experiment() == Some(&self.experiment)
+            && lab.source_changed() == self.source_changed
+            && lab.curves.anchor == self.selection.anchor
+            && lab.curves.test == self.selection.test
+            && lab.curves.reference == self.selection.reference
+    }
+
     fn encode(&self, format: MetricReportFormat) -> Result<Vec<u8>, Error> {
         let result = self
             .selection
@@ -179,8 +187,10 @@ mod tests {
         let dir = Scratch::new("rd-report");
         let mut lab = Lab::restored(Some(curves(&dir.0, 800)));
         let export = lab.capture("0.2.0", &"ab".repeat(20)).ok_or("no report")?;
+        assert!(export.matches(&lab));
         lab.curves.anchor = 1;
         lab.curves.test = 0;
+        assert!(!export.matches(&lab));
         let path = dir.0.join("report.json");
         export.save(&path, MetricReportFormat::Json, None)?;
         let original = fs::read(&path)?;
@@ -199,6 +209,42 @@ mod tests {
         let source = export.experiment.source.path.to_path_buf()?;
         assert!(other.save(&source, MetricReportFormat::Csv, None).is_err());
         assert!(!source.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn retain_unequal_frame_counts_and_distinguish_relink_actions() -> TestResult {
+        let dir = Scratch::new("rd-coverage");
+        let mut e = curves(&dir.0, 800);
+        let selection = Selection::default();
+        let same = selection.report(&e, false)?;
+        assert_eq!(same.identities().len(), 9);
+        for t in &mut e.trials[4..] {
+            let input = &mut t
+                .metrics
+                .as_mut()
+                .ok_or("no measurement")?
+                .request
+                .identity
+                .a;
+            input.digest.as_mut().ok_or("no digest")?.sha256 = "cd".repeat(32);
+        }
+        let different = selection.report(&e, false)?;
+        let ids = different.identities();
+        assert_eq!(ids.len(), 10);
+        assert!(ids.iter().any(|(label, _)| label == "Source 1 · Anchor"));
+        assert!(ids.iter().any(|(label, _)| label == "Source 1 · Test"));
+        let Some(TrialOutcome::Completed { result, .. }) = &mut e.trials[0].outcome else {
+            unreachable!("Expected an output.");
+        };
+        result.encode.as_mut().ok_or("no encode")?.frames = 1;
+        let partial = selection.report(&e, false)?;
+        let value = serde_json::to_value(&partial)?;
+        let row = &value["pairs"][0]["anchor"]["trials"][0]["input"]["excluded"];
+        assert_eq!(row["frames"], 1);
+        assert_eq!(row["measured"], 4);
+        assert_eq!(row["reason"], "coverage");
+        assert!(String::from_utf8(partial.csv()?)?.contains("coverage"));
         Ok(())
     }
 

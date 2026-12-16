@@ -1905,6 +1905,20 @@ fn check_curve_report(
     }
     let collision = run()?;
     assert_eq!(collision.status.code(), Some(1));
+    let failure = Report::read(&collision.stdout)?;
+    assert_eq!(
+        failure.status,
+        studio_domain::task::TaskStatus::InfrastructureFailure
+    );
+    assert!(failure.publication_failure.is_some());
+    assert_eq!(failure.result, task.result);
+    let failed = rig.data.join("failed-delivery.json");
+    fs::write(&failed, collision.stdout)?;
+    let OpenFile::Result(view) = read_open(&failed)? else {
+        unreachable!("Expected checked evidence after delivery failure.");
+    };
+    assert!(view.summary().ends_with(&task.result.summary()));
+    assert_ne!(view.summary(), task.result.summary());
     assert_eq!(fs::read(&csv)?, bytes);
     Ok(())
 }
