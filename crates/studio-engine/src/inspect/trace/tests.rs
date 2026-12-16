@@ -993,3 +993,27 @@ fn a_replaced_coding_is_a_frame_event_without_blocks() -> TestResult {
     assert_eq!(summary.counts.recoded, recoded);
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn a_windows_writer_can_prevent_capture_without_preventing_the_encode() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.y4m");
+    clip(&source, 8, 1)?;
+    let plain = dir.path().join("plain.ivf");
+    let traced = dir.path().join("traced.ivf");
+    let mut job = spec(&source, &traced, OutputKind::Ivf)?;
+    job.trace = Some(Box::new(all_frames()));
+    let writer = File::options().write(true).open(&source)?;
+    completed(&spec(&source, &plain, OutputKind::Ivf)?)?;
+    let result = completed(&job)?;
+    assert!(
+        matches!(result.trace,Some(TraceOutcome::NotWritten{reason}) if reason.contains("held the source"))
+    );
+    assert!(!sidecar_path(&traced).exists());
+    assert_eq!(fs::read(plain)?, fs::read(traced)?);
+    drop(writer);
+    job.destination = WirePath::from_path(&dir.path().join("retry.ivf"));
+    assert!(written(&completed(&job)?)?.record_digest.is_some());
+    Ok(())
+}

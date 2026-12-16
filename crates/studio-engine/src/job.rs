@@ -210,13 +210,19 @@ fn execute(
     let source_path = source
         .to_path_buf()
         .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
+    let mut sharing_conflict = false;
     let mut source = if job.trace.is_some() {
-        source::open_compared(
-            &source_path,
-            job.fingerprint,
-            job.video_stream,
-            source::open_verified,
-        )?
+        source::open_compared(&source_path, job.fingerprint, job.video_stream, |path| {
+            match source::open_verified(path) {
+                // ERROR_SHARING_VIOLATION. A writer may allow a normal
+                // encode but prevent the read-only hold a trace needs.
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => {
+                    sharing_conflict = true;
+                    source::read_options().open(path)
+                }
+                result => result,
+            }
+        })?
     } else {
         source::open(
             &source_path,
@@ -249,7 +255,22 @@ fn execute(
             report,
         ),
         JobPurpose::Encode => {
-            execute_encode(job, source, &destination, config, policy, control, report)
+            let mut plain;
+            let job = if sharing_conflict {
+                plain = job.clone();
+                plain.trace = None;
+                &plain
+            } else {
+                job
+            };
+            let mut result =
+                execute_encode(job, source, &destination, config, policy, control, report)?;
+            if sharing_conflict {
+                result.trace = Some(studio_domain::trace::TraceOutcome::NotWritten {
+                    reason: "Another application held the source for writing or deletion. Close it before you capture a trace.".into(),
+                });
+            }
+            Ok(result)
         }
     }
 }

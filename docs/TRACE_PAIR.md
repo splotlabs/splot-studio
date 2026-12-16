@@ -4,6 +4,9 @@
 encoded output. The option is off by default. A capture requires a SHA-256
 digest of the full input file. This adds one source read. A final pass reuses
 the digest it already verified. Tracing does not change the encoded bytes.
+On Windows, a program with write or delete access can prevent a verified
+capture. If the file still permits ordinary reading, Studio finishes the
+encode without a trace and reports the sharing conflict.
 
 Older versions of Studio that read only schema 1 cannot open a schema 2
 trace. Studio still opens schema 1 files for single-trace inspection.
