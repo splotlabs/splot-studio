@@ -160,6 +160,20 @@ fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResu
             matches!(inspect.ask(Command::TracePairRead {query:browse})?, Event::TracePage {page}
             if matches!(*page,TracePage::Codings {total:1,..}))
         );
+        let history = PairQuery {
+            read: Read::History {
+                display_index: 0,
+                first: 0,
+                count: 1,
+            },
+            ..browse
+        };
+        let Event::TracePage { page } = inspect.ask(Command::TracePairRead { query: history })?
+        else {
+            return Err("Missing history.".into());
+        };
+        assert!(matches!(*page,TracePage::Codings {total:1,ref rows,..}
+            if rows.len()==1 && rows[0].first_event==0 && rows[0].bytes.is_some()));
         for area in [same, changed] {
             let from = leaf(&pair.a, area)?;
             let to = leaf(&pair.b, area)?;
@@ -170,6 +184,7 @@ fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResu
             let hit = page.matches[0];
             assert_eq!(hit.row.index, to);
             assert_eq!(hit.overlap, Some(area));
+            assert_eq!(hit.difference.choice_changed, Some(area != same));
             if area == same {
                 assert_eq!(page.selected.event, hit.row.event);
             } else {
@@ -433,3 +448,6 @@ fn ffmpeg_captures_open_individually_but_do_not_establish_a_common_source() -> T
     );
     Ok(())
 }
+
+#[path = "pair/difference.rs"]
+mod difference;

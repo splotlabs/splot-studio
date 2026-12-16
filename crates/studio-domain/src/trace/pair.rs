@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::difference::{Allocation, Difference};
 use super::query::{TraceCoding, TraceEventRow, TraceQuery};
 use super::record::{TraceCommittedData, TraceEvent};
 use super::{FileDigest, TraceAssociation, TraceRequest};
@@ -105,6 +106,15 @@ pub enum Read {
         /// A bounded query in that trace.
         query: TraceQuery,
     },
+    /// Return a page of codings for one display frame on this side.
+    History {
+        /// Source frame number.
+        display_index: u64,
+        /// First attempt, from zero.
+        first: u64,
+        /// Number of attempts to return, from one to eight.
+        count: u32,
+    },
     /// Find counterparts in the other trace.
     Match {
         /// Index of the selected event on this side.
@@ -137,6 +147,8 @@ pub struct Match {
     pub row: TraceEventRow,
     /// Common visible luma samples, absent for frame events.
     pub overlap: Option<BlockRect>,
+    /// Differences from the selected record.
+    pub difference: Difference,
 }
 
 /// Bounded result. The coding on each side keeps its original attempt,
@@ -151,6 +163,12 @@ pub struct MatchPage {
     pub selected: TraceEventRow,
     /// Other committed coding of the same source frame, when present.
     pub other: Option<TraceCoding>,
+    /// Measured changes from this committed coding to the other.
+    pub allocation: Option<Allocation>,
+    /// Effective luma energy percentages, selected side first. Absent if uncertain.
+    pub psy_rd: [Option<u8>; 2],
+    /// Other modes at this node excluded for a different stage or plane set.
+    pub incompatible_modes: u64,
     /// Interpretation of the complete set of matches.
     pub correspondence: Correspondence,
     /// Total matches across all pages.
@@ -159,25 +177,32 @@ pub struct MatchPage {
     pub matches: Vec<Match>,
 }
 
+/// How two observations align on the verified source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alignment {
+    /// Committed frames.
+    Frame,
+    /// Comparable search nodes or overlapping committed leaves.
+    Region(BlockRect),
+    /// The mode's plane set or approximation level differs.
+    IncompatibleMode,
+}
+
 /// Match trials only at the same complete search node. Committed leaves
 /// can instead cover the visible region with several different partitions.
 /// The caller has already matched the source frame and capture scope.
 #[must_use]
 pub fn counterpart(
     selected: &TraceEvent,
-    candidate: TraceEventRow,
+    candidate: &TraceEvent,
     common: BlockRect,
-) -> Option<Match> {
+) -> Option<Alignment> {
     use TraceEvent::{Committed, Frame, Mode, Partition, Superblock};
-    let exact = match (selected, &candidate.event) {
+    let exact = match (selected, candidate) {
         (Frame(_), Frame(_)) => {
-            return Some(Match {
-                row: candidate,
-                overlap: None,
-            });
+            return Some(Alignment::Frame);
         }
-        (Superblock(_), Superblock(_)) | (Partition(_), Partition(_)) => true,
-        (Mode(a), Mode(b)) if a.stage == b.stage && a.planes == b.planes => true,
+        (Superblock(_), Superblock(_)) | (Partition(_), Partition(_)) | (Mode(_), Mode(_)) => true,
         (Committed(a), Committed(b)) => match (a.data, b.data) {
             (TraceCommittedData::Block(_), TraceCommittedData::Block(_)) => false,
             (TraceCommittedData::Partition(_), TraceCommittedData::Partition(_)) => true,
@@ -186,13 +211,15 @@ pub fn counterpart(
         _ => return None,
     };
     let a = selected.block()?;
-    let b = candidate.event.block()?;
+    let b = candidate.block()?;
     if a.tree != b.tree || (exact && a.coded != b.coded) {
         return None;
     }
     let overlap = a.coded.intersection(b.coded)?.intersection(common)?;
-    Some(Match {
-        row: candidate,
-        overlap: Some(overlap),
-    })
+    if let (Mode(x), Mode(y)) = (selected, candidate)
+        && (x.stage != y.stage || x.planes != y.planes)
+    {
+        return Some(Alignment::IncompatibleMode);
+    }
+    Some(Alignment::Region(overlap))
 }

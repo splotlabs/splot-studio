@@ -92,6 +92,7 @@ pub struct Decisions {
     /// What the sidecar holds.
     pub summary: TraceSummary,
     records: Records,
+    psy_rd: Option<u8>,
     units: BTreeMap<u64, FileRange>,
 }
 
@@ -122,11 +123,13 @@ impl Decisions {
     pub(super) const fn new(
         summary: TraceSummary,
         records: Records,
+        psy_rd: Option<u8>,
         units: BTreeMap<u64, FileRange>,
     ) -> Self {
         Self {
             summary,
             records,
+            psy_rd,
             units,
         }
     }
@@ -160,6 +163,7 @@ impl Decisions {
         };
         Ok(TraceCoding {
             index: at,
+            first_event: entry.first_event,
             frame,
             events: entry.events,
             first_superblock: entry.first_superblock,

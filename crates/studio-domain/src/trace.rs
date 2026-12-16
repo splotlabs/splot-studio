@@ -42,6 +42,7 @@ use crate::job::{SourceFingerprint, WirePath};
 use crate::options::{EffectiveOption, OptionRequest, OptionValue};
 use crate::protocol::{BuildIdentity, OptionsIdentity};
 
+pub mod difference;
 pub mod pair;
 pub mod query;
 pub mod record;
