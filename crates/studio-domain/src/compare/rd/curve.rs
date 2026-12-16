@@ -5,14 +5,18 @@
 
 use super::{Interval, POINTS, Refusal};
 
-#[derive(Debug, Clone, Copy)]
-struct Knot {
-    db: f64,
-    log_rate: f64,
-    slope: f64,
+/// A measured point and the derivative of the fitted PCHIP curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knot {
+    /// Native PSNR in decibels.
+    pub db: f64,
+    /// Natural logarithm of bits per second.
+    pub log_rate: f64,
+    /// Change in log rate per dB at this point.
+    pub slope: f64,
 }
 
-pub(super) struct Curve([Knot; POINTS]);
+pub(super) struct Curve(pub(super) [Knot; POINTS]);
 
 impl Curve {
     pub(super) fn fit(samples: [(f64, f64); POINTS]) -> Result<Self, Refusal> {

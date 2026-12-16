@@ -144,13 +144,13 @@ pub fn whole_digest(summary: &DocumentSummary) -> Option<&SourceDigest> {
 
 impl Restore {
     /// Whether `summary` is a read of the file this view was made on. When
-    /// the view and the read both have a digest of the whole file, the
-    /// content decides. Otherwise the size and modification time decide.
+    /// the view records a digest, the read must prove the whole content.
+    /// Older views without a digest use the size and modification time.
     #[must_use]
     pub fn applies_to(&self, summary: &DocumentSummary) -> bool {
-        match (&self.digest, whole_digest(summary)) {
-            (Some(then), Some(now)) => then == now,
-            _ => same_file(self.fingerprint, summary.fingerprint),
+        match &self.digest {
+            Some(then) => whole_digest(summary) == Some(then),
+            None => same_file(self.fingerprint, summary.fingerprint),
         }
     }
 
@@ -310,7 +310,7 @@ pub struct Document {
     /// The view to restore when the file is read again; while open, a
     /// restored view the read could not apply.
     pub(super) restore: Option<Restore>,
-    /// While relinking, wait for the engine to confirm the held file or a new read.
+    /// The digest that the held file or a new read must prove, including on retry.
     pub(crate) relinking: Option<SourceDigest>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,

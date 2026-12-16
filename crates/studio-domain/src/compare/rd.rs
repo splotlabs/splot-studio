@@ -9,13 +9,18 @@
 
 mod curve;
 mod point;
+pub mod report;
 
 use curve::Curve;
+pub use curve::Knot;
 pub use point::Point;
 use thiserror::Error;
 
 /// The number of rate factors per preset in this method.
 pub const POINTS: usize = 4;
+
+/// Maximum number of requested or effective options in an experiment trial.
+pub const MAX_OPTIONS: usize = 4096;
 
 /// Method version, metric aggregation, interpolation and overlap policy.
 pub const METHOD: &str = "studio-bd-rate-psnr-all-pchip-4-v1";
@@ -30,7 +35,8 @@ pub struct Interval {
 }
 
 /// Why the selected trials do not give a meaningful percentage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Refusal {
     /// The method needs the complete four-point series.
     #[error("Select four measured rate factors for each preset.")]
@@ -42,7 +48,9 @@ pub enum Refusal {
     #[error("Select trials of the same source, track and frame range.")]
     Source,
     /// The format or policy does not describe the same native PSNR.
-    #[error("Use the same native all-sample PSNR policy for every trial.")]
+    #[error(
+        "Use the same native all-sample PSNR policy and measuring decoder revision for every trial."
+    )]
     Metric,
     /// One curve contains more than one encoder configuration.
     #[error("Only the rate factor can change within a series.")]
@@ -91,10 +99,16 @@ pub struct Comparison<'a> {
     pub anchor: [Point<'a>; POINTS],
     /// Series evaluated against the reference.
     pub test: [Point<'a>; POINTS],
+    /// Anchor interpolation in increasing quality order.
+    pub anchor_curve: [Knot; POINTS],
+    /// Test interpolation in increasing quality order.
+    pub test_curve: [Knot; POINTS],
     /// Part of both curves used for the calculation.
     pub interval: Interval,
     /// Mean log-rate difference converted to a relative percentage.
     pub percent: f64,
+    /// Mean of log(test rate) minus log(anchor rate) before percentage conversion.
+    pub mean_log_ratio: f64,
 }
 
 /// Compares two complete series without changing trial order or dropping points.
@@ -107,12 +121,15 @@ pub fn compare<'a>(anchor: &[Point<'a>], test: &[Point<'a>]) -> Result<Compariso
     let a = series(&anchor)?;
     let b = series(&test)?;
     anchor[0].compatible(test[0])?;
-    let (interval, percent) = calculate(&a, &b)?;
+    let (interval, mean_log_ratio, percent) = calculate(&a, &b)?;
     Ok(Comparison {
         method: METHOD,
         anchor,
         test,
+        anchor_curve: a.0,
+        test_curve: b.0,
         interval,
+        mean_log_ratio,
         percent,
     })
 }
@@ -141,13 +158,14 @@ fn series(points: &[Point<'_>; POINTS]) -> Result<Curve, Refusal> {
     Curve::fit(samples)
 }
 
-fn calculate(anchor: &Curve, test: &Curve) -> Result<(Interval, f64), Refusal> {
+fn calculate(anchor: &Curve, test: &Curve) -> Result<(Interval, f64, f64), Refusal> {
     let interval = anchor.overlap(test)?;
-    let percent = 100.0 * (test.mean(interval) - anchor.mean(interval)).exp_m1();
+    let mean_log_ratio = test.mean(interval) - anchor.mean(interval);
+    let percent = 100.0 * mean_log_ratio.exp_m1();
     if !percent.is_finite() || percent <= -100.0 {
         return Err(Refusal::Precision);
     }
-    Ok((interval, percent))
+    Ok((interval, mean_log_ratio, percent))
 }
 
 #[cfg(test)]

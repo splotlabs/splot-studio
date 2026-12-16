@@ -732,6 +732,180 @@ fn stale_toolbar_invoker_not_restored_after_outside_click(
     assert_eq!(spot(platform, window, RING), jobs_box);
 }
 
+fn curve_table_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let panel = window.global::<studio_app::Experiment>();
+    let curves = window.global::<studio_app::Curves>();
+    panel.set_rows(Rc::new(VecModel::from(vec![studio_app::TrialRow::default(); 2])).into());
+    curves.set_rows(
+        Rc::new(VecModel::from(vec![
+            studio_app::CurveRow {
+                anchor: true,
+                label: "Anchor point".into(),
+                x_share: 0.25,
+                y_share: 0.75,
+                ..Default::default()
+            },
+            studio_app::CurveRow {
+                label: "Test point".into(),
+                x_share: 0.75,
+                y_share: 0.25,
+                ..Default::default()
+            },
+        ]))
+        .into(),
+    );
+    curves.set_plot(studio_app::CurvePlot {
+        anchor: "M 250 750 L 500 500".into(),
+        test: "M 500 500 L 750 250".into(),
+        ..Default::default()
+    });
+    curves.on_select({
+        let weak = window.as_weak();
+        move |i| {
+            if let Some(window) = weak.upgrade() {
+                window.global::<studio_app::Curves>().set_selected(i);
+            }
+        }
+    });
+    press(window, Key::Return);
+    press(window, Key::Backtab);
+    press(window, Key::Backtab);
+    curve_reference_controls(platform, window);
+    for _ in 0..8 {
+        press(window, Key::Tab);
+        press(window, Key::End);
+        if curves.get_selected() == 1 {
+            break;
+        }
+    }
+    assert_eq!(curves.get_selected(), 1);
+    press(window, Key::UpArrow);
+    assert_eq!(curves.get_selected(), 0);
+    press(window, Key::DownArrow);
+    assert_eq!(curves.get_selected(), 1);
+    press(window, Key::Home);
+    assert_eq!(curves.get_selected(), 0);
+    let _ = animate(platform, window);
+    for (label, role, expected) in [
+        ("Select Test point", AccessibleRole::Button, 1),
+        ("Anchor point", AccessibleRole::ListItem, 0),
+    ] {
+        let (x, y, right, bottom) = find_item_rect(window, label, true, Some(role))
+            .unwrap_or_else(|| unreachable!("{label}"));
+        click_at(window, x.midpoint(right), y.midpoint(bottom));
+        assert_eq!(curves.get_selected(), expected, "{label}");
+    }
+    curve_export_controls(platform, window);
+    curve_table_scroll(platform, window);
+    press(window, Key::Escape);
+    assert!(!panel.get_shown());
+    curves.set_active(false);
+    panel.set_rows(slint::ModelRc::default());
+    curves.set_rows(slint::ModelRc::default());
+    curves.set_plot(studio_app::CurvePlot::default());
+}
+
+fn curve_reference_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    curves.set_can_keep(true);
+    curves.on_keep_anchor({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .global::<studio_app::Curves>()
+                    .set_reference("Preset 10".into());
+            }
+        }
+    });
+    curves.on_clear_reference({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .global::<studio_app::Curves>()
+                    .set_reference("".into());
+            }
+        }
+    });
+    press(window, Key::RightArrow);
+    assert!(curves.get_active(), "Right opens BD-rate from Trials");
+    let _ = animate(platform, window);
+    for label in ["Keep anchor", "Clear reference"] {
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, true, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("{label}"));
+        click_at(window, x.midpoint(right), y.midpoint(bottom));
+        let _ = animate(platform, window);
+        assert_eq!(
+            curves.get_reference().is_empty(),
+            label == "Clear reference"
+        );
+    }
+    curves.set_can_keep(false);
+}
+
+fn curve_export_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    let selected = Rc::new(Cell::new(""));
+    let record = |format| {
+        let selected = selected.clone();
+        move || selected.set(format)
+    };
+    curves.on_export_json(record("JSON"));
+    curves.on_export_csv(record("CSV"));
+    curves.set_can_export(true);
+    for format in ["JSON", "CSV"] {
+        let label = format!("Export {format}…");
+        for busy in [true, false] {
+            curves.set_exporting(busy);
+            let _ = animate(platform, window);
+            let (x, y, right, bottom) =
+                find_item_rect(window, &label, true, Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| unreachable!("{label}"));
+            click_at(window, x.midpoint(right), y.midpoint(bottom));
+            assert_eq!(selected.replace(""), if busy { "" } else { format });
+        }
+    }
+    curves.set_can_export(false);
+}
+
+fn curve_table_scroll(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    curves.set_plot(studio_app::CurvePlot::default());
+    let rows = (0..8)
+        .map(|i| studio_app::CurveRow {
+            label: format!("Trial {i}").into(),
+            reason: "Incomplete measurement.\n".repeat(8).into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    curves.set_rows(Rc::new(VecModel::from(rows)).into());
+    let _ = animate(platform, window);
+    let (_, _, _, header) = find_item_rect(window, "Experiment views", true, None)
+        .unwrap_or_else(|| unreachable!("Experiment tabs"));
+    let (_, _, _, panel) = find_item_rect(window, "Experiment", true, None)
+        .unwrap_or_else(|| unreachable!("Experiment panel"));
+    for (key, selected) in [
+        (Key::End, 7),
+        (Key::Home, 0),
+        (Key::DownArrow, 1),
+        (Key::DownArrow, 2),
+    ] {
+        press(window, key);
+        let _ = animate(platform, window);
+        assert_eq!(curves.get_selected(), selected);
+        let label = format!("Trial {selected}");
+        let (_, top, _, bottom) =
+            find_item_rect(window, &label, true, Some(AccessibleRole::ListItem))
+                .unwrap_or_else(|| unreachable!("{label} is outside the viewport"));
+        assert!(
+            top >= header && bottom <= panel,
+            "{label}: {top}..{bottom} outside {header}..{panel}"
+        );
+    }
+}
+
 fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -782,6 +956,8 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
         exp_box,
         "Escape on Experiment did not restore focus to standard toolbar invoker"
     );
+    curve_table_keys(platform, window);
+    assert_eq!(spot(platform, window, RING), exp_box);
 
     // Non-dismissal close (e.g. Clone Settings closes Experiment without firing
     // ExperimentPanel.close, then opens Jobs) must keep keyboard focus inside

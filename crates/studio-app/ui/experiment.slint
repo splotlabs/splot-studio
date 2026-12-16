@@ -6,7 +6,8 @@
 // trial. Rust owns every value, every string and the path of the plot.
 // This view computes no number.
 
-import { ActionButton, Caption, IconButton, Icons, Label, LinkButton, ScrollContainer, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, IconButton, Icons, InspectorTabs, Label, LinkButton, ScrollContainer, SelectField, TextField } from "controls.slint";
+import { Curves, CurvePanel } from "curves.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -126,7 +127,12 @@ export component ExperimentPanel inherits Rectangle {
     private property <bool> compact-table: body.width < 640px;
 
     public function focus-start() {
-        crf-edit.focus-input();
+        if Curves.active && Experiment.rows.length > 0 {
+            views.focus-visible();
+        } else {
+            Curves.active = false;
+            crf-edit.focus-input();
+        }
     }
 
     background: Tokens.raised;
@@ -167,6 +173,16 @@ export component ExperimentPanel inherits Rectangle {
                     vertical-alignment: center;
                 }
 
+                views := InspectorTabs {
+                    visible: Experiment.rows.length > 0;
+                    enabled: self.visible;
+                    width: min(200px, root.width * 0.45);
+                    label: "Experiment views";
+                    options: ["Trials", "BD-rate"];
+                    selected: Curves.active ? 1 : 0;
+                    chosen(index) => { Curves.active = index == 1; }
+                }
+
                 IconButton {
                     compact: true;
                     stroked: true;
@@ -179,7 +195,16 @@ export component ExperimentPanel inherits Rectangle {
                 }
             }
 
+            if Curves.active && Experiment.notice-problem && Experiment.notice != "": Caption {
+                text: Experiment.notice;
+                color: Tokens.error;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if Curves.active: CurvePanel { }
             exp-scroll := ScrollContainer {
+                visible: !Curves.active;
+                max-height: Curves.active ? 0px : root.height;
                 min-height: 0px;
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;

@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+
+import { ActionButton, Caption, Label, SelectField, ScrollContainer } from "controls.slint";
+import { FocusRing, PressFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+export struct CurveRow {
+    anchor: bool,
+    crf: string,
+    rate: string,
+    quality: string,
+    reason: string,
+    label: string,
+    x-share: float,
+    y-share: float,
+}
+
+export struct CurvePlot {
+    anchor: string,
+    test: string,
+    left: string,
+    right: string,
+    top: string,
+    bottom: string,
+    band-start: float,
+    band-end: float,
+}
+
+export global Curves {
+    in-out property <bool> active;
+    in property <[string]> anchors;
+    in property <[string]> tests;
+    in-out property <int> anchor-index: -1;
+    in-out property <int> test-index: -1;
+    callback choose(bool, int);
+    in property <[CurveRow]> rows;
+    in property <CurvePlot> plot;
+    in property <int> selected: -1;
+    in property <string> result;
+    in property <string> detail;
+    in property <string> source;
+    in property <string> method;
+    in property <bool> can-open;
+    in property <bool> can-keep;
+    in property <bool> can-export;
+    in property <bool> exporting;
+    in property <string> export-status;
+    callback export-json();
+    callback export-csv();
+    in property <string> reference;
+    callback keep-anchor();
+    callback clear-reference();
+    callback select(int);
+    callback compare();
+    callback analyze();
+}
+
+// Measured points also appear as individually selectable rows below.
+component Graph inherits Rectangle {
+    in property <CurvePlot> axes: Curves.plot;
+    accessible-role: none;
+    background: Tokens.track;
+    border-radius: Tokens.radius-medium;
+    Caption {
+        x: Tokens.space-3;
+        y: Tokens.space-2;
+        text: "PSNR (dB)";
+        font-weight: Tokens.weight-semibold;
+    }
+    Caption {
+        x: parent.width - self.preferred-width - Tokens.space-3;
+        y: Tokens.space-2;
+        text: "Lines show PCHIP fits";
+    }
+    Caption {
+        x: Tokens.space-2;
+        y: grid.y - self.height / 2;
+        text: root.axes.top;
+    }
+    Caption {
+        x: Tokens.space-2;
+        y: grid.y + grid.height - self.height / 2;
+        text: root.axes.bottom;
+    }
+    grid := Rectangle {
+        x: 64px;
+        y: 40px;
+        width: parent.width - self.x - Tokens.space-6;
+        height: parent.height - self.y - 44px;
+        background: Tokens.raised;
+        Rectangle {
+            y: parent.height * root.axes.band-start;
+            height: parent.height * (root.axes.band-end - root.axes.band-start);
+            background: Tokens.accent-subtle;
+        }
+        for tick in [0, 0.25, 0.5, 0.75, 1]: Rectangle {
+            y: tick * parent.height;
+            height: 1px;
+            background: Tokens.border-subtle;
+        }
+        for line[i] in [root.axes.anchor,root.axes.test]: Path {
+            x: -1px;
+            y: -1px;
+            width: parent.width + 2px;
+            height: parent.height + 2px;
+            fit: fill;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            commands: line;
+            stroke: i == 0 ? Tokens.text : Tokens.accent;
+            stroke-width: 2px;
+        }
+        for row[i] in Curves.rows: Rectangle {
+            accessible-role: button;
+            accessible-label: "Select " + row.label;
+            accessible-action-default => { Curves.select(i); }
+            x: row.x-share * parent.width - self.width / 2;
+            y: row.y-share * parent.height - self.height / 2;
+            width: Tokens.compact-control-height;
+            height: self.width;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: row.anchor ? 12px : 9px;
+                height: self.width;
+                background: row.anchor ? Tokens.text : Tokens.accent;
+                border-radius: row.anchor ? self.width / 2 : 1px;
+                border-width: 1px;
+                border-color: Tokens.raised;
+            }
+            if i == Curves.selected || hit.has-hover: Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: hit.pressed ? 16px : 20px;
+                height: self.width;
+                border-radius: row.anchor ? self.width / 2 : Tokens.radius-small;
+                border-width: 2px;
+                border-color: row.anchor ? Tokens.text : Tokens.accent;
+            }
+            hit := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Curves.select(i); }
+            }
+        }
+    }
+    HorizontalLayout {
+        x: Tokens.space-3;
+        width: parent.width - 2 * self.x;
+        y: parent.height - self.preferred-height - Tokens.space-2;
+        Caption { text: root.axes.left; }
+        Caption { text: "bit/s (log scale)"; horizontal-alignment: center; horizontal-stretch: 1; }
+        Caption { text: root.axes.right; horizontal-alignment: right; }
+    }
+}
+
+component PointLine inherits HorizontalLayout {
+    in property <CurveRow> point;
+    in property <bool> header;
+    padding-left: Tokens.space-2;
+    padding-right: Tokens.space-2;
+    spacing: Tokens.space-2;
+    for cell[i] in root.header ? ["Series", "CRF", "Rate (bit/s)", "PSNR (dB)"]
+            : [root.point.anchor ? "● Anchor" : "■ Test", root.point.crf, root.point.rate, root.point.quality]: Caption {
+        text: cell;
+        color: root.header ? Tokens.text-secondary : i == 0 && !root.point.anchor ? Tokens.accent : Tokens.text;
+        font-weight: root.header || i == 0 ? Tokens.weight-semibold : Tokens.weight-regular;
+        preferred-width: 0px;
+        min-width: 0px;
+        horizontal-stretch: [26, 12, 35, 27][i];
+        horizontal-alignment: i == 0 ? left : right;
+        vertical-alignment: center;
+        wrap: no-wrap;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+component PointTable inherits VerticalLayout {
+    in property <length> row-height: Tokens.compact-control-height;
+    callback reveal(length, length);
+    PointLine { header: true; height: Tokens.compact-control-height; }
+    table := PressFocus {
+        height: lines.preferred-height;
+        accessible-role: list;
+        accessible-label: "Measured trials. Use the arrow keys to select a point.";
+        key-pressed(event) => {
+            if event.text == Key.Home || event.text == Key.End || event.text == Key.UpArrow || event.text == Key.DownArrow {
+                self.keyboard-used();
+                Curves.select(event.text == Key.Home ? 0 : event.text == Key.End ? Curves.rows.length - 1
+                    : clamp(Curves.selected + (event.text == Key.UpArrow ? -1 : 1), 0, Curves.rows.length - 1));
+                return accept;
+            }
+            reject
+        }
+        FocusRing {
+            shown: table.ring;
+            x: -3px;
+            y: -3px;
+            width: parent.width + 6px;
+            height: parent.height + 6px;
+            radius: Tokens.radius-small;
+        }
+        lines := VerticalLayout {
+            for row[i] in Curves.rows: Rectangle {
+                property <bool> on: Curves.selected == i;
+                property <bool> keyboard-selection: self.on && table.ring;
+                changed keyboard-selection => {
+                    if self.keyboard-selection { root.reveal(self.absolute-position.y, self.height); }
+                }
+                height: line.preferred-height;
+                border-radius: Tokens.radius-small;
+                background: self.on ? Tokens.row-selected : hit.has-hover ? Tokens.row-hover : Math.mod(i,2) == 1 ? Tokens.zebra : transparent;
+                accessible-role: list-item;
+                accessible-label: row.label;
+                accessible-item-index: i;
+                accessible-item-count: Curves.rows.length;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.on;
+                accessible-action-default => { Curves.select(i); }
+                if self.on: Rectangle { x: 0px; width: 3px; background: Tokens.accent; }
+                line := VerticalLayout {
+                    PointLine { point: row; height: root.row-height; }
+                    if row.reason != "": Caption { text: row.reason; color: Tokens.warning; wrap: word-wrap; }
+                }
+                hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        table.pointer-used();
+                        table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        Curves.select(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component CurvePanel inherits ScrollContainer {
+    min-height: 0px;
+    vertical-stretch: 1;
+    horizontal-scrollbar-policy: always-off;
+    content-spacing: self.visible-height < 540px ? Tokens.space-2 : Tokens.space-3;
+
+    function reveal-row(top: length, height: length) {
+        if top < 0px || height > self.visible-height {
+            self.content-y -= top;
+        } else if top + height > self.visible-height {
+            self.content-y -= top + height - self.visible-height;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            Caption { text: "● Anchor"; color: Tokens.text; }
+            SelectField {
+                label: "Anchor series";
+                enabled: Curves.anchors.length > 1;
+                model: Curves.anchors;
+                current-index <=> Curves.anchor-index;
+                selected(_) => { Curves.choose(true, self.current-index); }
+            }
+        }
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            Caption { text: "■ Test"; color: Tokens.accent; }
+            SelectField {
+                label: "Test series";
+                enabled: Curves.tests.length > 1;
+                model: Curves.tests;
+                current-index <=> Curves.test-index;
+                selected(_) => { Curves.choose(false, self.current-index); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        ActionButton {
+            text: Curves.reference == "" ? "Keep anchor" : "Clear reference";
+            description: Curves.reference == "" ? "Keep this preset for the next experiment." : "Remove the saved series from this comparison.";
+            compact: true;
+            enabled: Curves.can-keep || Curves.reference != "";
+            clicked => {
+                if Curves.reference == "" {
+                    Curves.keep-anchor();
+                } else {
+                    Curves.clear-reference();
+                }
+            }
+        }
+        Caption {
+            horizontal-stretch: 1;
+            text: Curves.source + "   ·   " + (Curves.reference != "" ? Curves.reference
+                : Curves.can-keep ? "Keep this anchor for the next experiment."
+                : "The anchor needs complete native PSNR measurements.");
+            wrap: word-wrap;
+            vertical-alignment: center;
+            accessible-live-region: polite;
+        }
+    }
+
+    Label {
+        text: Curves.result;
+        wrap: word-wrap;
+        color: Curves.plot.anchor == "" ? Tokens.warning : Tokens.text;
+        accessible-live-region: polite;
+    }
+
+    Rectangle {
+        property <bool> split: self.width >= 880px && Curves.plot.anchor != "";
+        property <length> graph-height: Curves.plot.anchor == "" ? 0px
+            : self.split ? max(table.preferred-height, 260px, root.visible-height * 0.53) : 216px;
+        height: self.split ? self.graph-height : self.graph-height + table.preferred-height
+            + (self.graph-height > 0px ? Tokens.space-3 : 0px);
+
+        if Curves.plot.anchor != "": Graph {
+            x: 0px;
+            y: 0px;
+            width: parent.split ? parent.width * 0.53 - Tokens.space-4 : parent.width;
+            height: parent.graph-height;
+        }
+        table := PointTable {
+            reveal(y, h) => { root.reveal-row(y - root.absolute-position.y, h); }
+            row-height: parent.split ? clamp(root.visible-height / 17, Tokens.compact-control-height, 48px) : Tokens.compact-control-height;
+            x: parent.split ? parent.width * 0.53 : 0px;
+            y: parent.split || parent.graph-height == 0px ? 0px : parent.graph-height + Tokens.space-3;
+            width: parent.width - self.x;
+            height: self.preferred-height;
+        }
+    }
+
+    Caption {
+        text: Curves.detail;
+        color: Tokens.text;
+        wrap: char-wrap;
+        accessible-live-region: polite;
+    }
+    FlexboxLayout {
+        spacing-horizontal: Tokens.space-2;
+        spacing-vertical: Tokens.space-1;
+        alignment: start;
+        cross-axis-alignment: center;
+        ActionButton {
+            text: "Open in Compare";
+            enabled: Curves.can-open;
+            clicked => { Curves.compare(); }
+        }
+        ActionButton {
+            text: "Open in Analyze";
+            enabled: Curves.can-open;
+            clicked => { Curves.analyze(); }
+        }
+        ActionButton {
+            text: "Export JSON…";
+            description: "Save both series and the method. Reopen the report in Investigation.";
+            enabled: Curves.can-export && !Curves.exporting;
+            clicked => { Curves.export-json(); }
+        }
+        ActionButton {
+            text: "Export CSV…";
+            description: "Save one row for each trial, including excluded trials.";
+            enabled: Curves.can-export && !Curves.exporting;
+            clicked => { Curves.export-csv(); }
+        }
+    }
+    if Curves.export-status != "": Caption {
+        text: Curves.export-status;
+        color: Tokens.text;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+    Caption {
+        text: Curves.method;
+        wrap: word-wrap;
+    }
+}

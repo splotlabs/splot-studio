@@ -15,11 +15,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use crate::experiment::report::Export;
+use crate::ui::Curves;
 use slint::ComponentHandle;
 use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::metrics::MetricReportFormat;
 
 use super::{Controller, current, with};
-use crate::experiment::Experiment;
+use crate::experiment::{Experiment, Selection};
 use crate::investigation::offline::{Check, Checked, Format, Report, Visit};
 use crate::investigation::{self, FILE_NAME, FileError, OpenFile, Record, RelinkError, Snapshot};
 use crate::journal::Staging;
@@ -33,6 +36,7 @@ enum Task {
     Open,
     Relink(usize),
     Report(Format),
+    Curves(MetricReportFormat),
     Evidence(Visit),
 }
 
@@ -42,13 +46,14 @@ impl Task {
             Self::Save => "saves the investigation",
             Self::Open => "reads an investigation file",
             Self::Relink(_) | Self::Evidence(_) => "checks a source file",
-            Self::Report(_) => "saves the report",
+            Self::Report(_) | Self::Curves(_) => "saves the report",
         }
     }
 }
 
 /// The file work of one task, with the values taken on the Slint thread.
 enum Job {
+    Curves(PathBuf, Box<Export>, MetricReportFormat, Option<Staging>),
     Save(PathBuf, Box<Snapshot>, Option<Staging>),
     Open(PathBuf, Arc<AtomicBool>),
     Relink(usize, PathBuf, SourceDigest, Arc<AtomicBool>),
@@ -56,13 +61,16 @@ enum Job {
     Check(Check, Arc<AtomicBool>),
 }
 
+type SaveResult = (Record, Option<Experiment>, Option<Selection>, Saved);
+
 #[derive(Debug)]
 enum Done {
     Failed(String),
-    Saved(Result<Box<(Record, Option<Experiment>, Saved)>, String>),
+    Saved(Result<Box<SaveResult>, String>),
     Opened(Result<OpenFile, String>),
     Relinked(usize, Result<(), RelinkError>),
     Reported(Result<Saved, String>),
+    Curves(Box<Export>, Result<Saved, String>),
     Checked(Result<Checked, RelinkError>),
 }
 
@@ -70,15 +78,20 @@ enum Done {
 fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
+        Job::Curves(path, capture, format, staging) => {
+            let saved = capture.save(&path, format, staging.as_ref());
+            Done::Curves(capture, saved)
+        }
         Job::Save(path, snapshot, staging) => {
-            let (record, experiment) = (
+            let (record, experiment, curves) = (
                 snapshot.view.investigation.clone(),
                 snapshot.view.experiment.clone(),
+                snapshot.view.curves.clone(),
             );
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
             Done::Saved(
                 saved
-                    .map(|saved| Box::new((record, experiment, saved)))
+                    .map(|saved| Box::new((record, experiment, curves, saved)))
                     .map_err(text),
             )
         }
@@ -122,6 +135,7 @@ struct Running {
     task: Task,
     /// The notes and bookmarks when the task started.
     record: Record,
+    curves: Option<Selection>,
     cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -131,6 +145,7 @@ pub(super) struct FileTasks {
     /// The dialog of this task is open.
     choosing: Option<Task>,
     export: Option<Box<Report>>,
+    curve_export: Option<Box<Export>>,
     running: Option<Running>,
     last: u64,
 }
@@ -181,17 +196,24 @@ impl FileTasks {
     fn cancel(&mut self) {
         self.choosing = None;
         self.export = None;
+        self.curve_export = None;
     }
 
     /// The dialog gave a file: the task starts. Returns its ID, and
     /// whether it leaves a running Open.
-    fn start(&mut self, record: Record, cancelled: Option<Arc<AtomicBool>>) -> Option<(u64, bool)> {
+    fn start(
+        &mut self,
+        record: Record,
+        curves: Option<Selection>,
+        cancelled: Option<Arc<AtomicBool>>,
+    ) -> Option<(u64, bool)> {
         let task = self.choosing.take()?;
         self.last += 1;
         let left = self.running.replace(Running {
             id: self.last,
             task,
             record,
+            curves,
             cancelled,
         });
         let replaced = left.is_some();
@@ -223,6 +245,54 @@ fn deliver(id: u64, done: Done) -> bool {
     })
 }
 
+async fn pick_file(task: Task, dialog: rfd::AsyncFileDialog) -> Option<rfd::FileHandle> {
+    let files = ("Splot investigations and results", ["json"]);
+    match task {
+        Task::Curves(format) => {
+            let ext = if format == MetricReportFormat::Json {
+                "json"
+            } else {
+                "csv"
+            };
+            dialog
+                .set_title("Export BD-rate Report")
+                .add_filter("BD-rate report", &[ext])
+                .set_file_name(format!("BD-rate.{ext}"))
+                .save_file()
+                .await
+        }
+        Task::Open => {
+            dialog
+                .set_title("Open Investigation or Report")
+                .add_filter("Investigations and reports", &["json", "html"])
+                .pick_file()
+                .await
+        }
+        Task::Relink(_) | Task::Evidence(_) => dialog.set_title("Relink Source").pick_file().await,
+        Task::Save => {
+            let dialog = dialog.set_title("Save Investigation");
+            let dialog = dialog.add_filter(files.0, &files.1);
+            dialog.set_file_name(FILE_NAME).save_file().await
+        }
+        Task::Report(Format::Html { .. }) => {
+            dialog
+                .set_title("Export Offline Report")
+                .add_filter("Offline report", &["html"])
+                .set_file_name("Investigation report.html")
+                .save_file()
+                .await
+        }
+        Task::Report(Format::Text) => {
+            let dialog = dialog.set_title("Export Investigation Report");
+            let dialog = dialog.add_filter("Text", &["txt"]);
+            dialog
+                .set_file_name("Investigation report.txt")
+                .save_file()
+                .await
+        }
+    }
+}
+
 impl Controller {
     /// Applies an action on the investigation and draws the panel.
     fn investigate(self: &Rc<Self>, act: impl FnOnce(&mut Session) -> Outcome) {
@@ -233,6 +303,9 @@ impl Controller {
             let tasks = self.investigation_task.borrow();
             let global = window.global::<Investigation>();
             global.set_busy(tasks.busy());
+            window
+                .global::<Curves>()
+                .set_exporting(tasks.busy() || tasks.running.is_some());
             global.set_result_relinking(tasks.relink_running());
             crate::render_investigation(&window, &self.session.borrow());
         }
@@ -258,6 +331,9 @@ impl Controller {
             move || with(&ctl, |ctl| ctl.choose_investigation_file(task))
         };
         global.on_save(choose(Task::Save));
+        let curves = window.global::<Curves>();
+        curves.on_export_json(choose(Task::Curves(MetricReportFormat::Json)));
+        curves.on_export_csv(choose(Task::Curves(MetricReportFormat::Csv)));
         let export = Rc::downgrade(self);
         let check = Rc::downgrade(self);
         crate::bind_report_files(
@@ -338,8 +414,23 @@ impl Controller {
         };
         let chosen = self.investigation_task.borrow_mut().choose(task);
         if let Err(text) = chosen {
+            if matches!(task, Task::Curves(_)) {
+                window.global::<Curves>().set_export_status(text.into());
+                return;
+            }
             self.say(text, true);
             return;
+        }
+        if matches!(task, Task::Curves(_)) {
+            let curves = window.global::<Curves>();
+            let Some(export) = self.session.borrow().curve_export() else {
+                self.investigation_task.borrow_mut().cancel();
+                curves.set_export_status("Select two series and wait for the engine.".into());
+                return;
+            };
+            self.investigation_task.borrow_mut().curve_export = Some(Box::new(export));
+            curves.set_export_status("".into());
+            curves.set_exporting(true);
         }
         if matches!(task, Task::Report(_)) {
             let Some(report) = self.session.borrow_mut().take_report_preview() else {
@@ -359,40 +450,7 @@ impl Controller {
         let dialog = rfd::AsyncFileDialog::new().set_parent(&window.window().window_handle());
         let weak = Rc::downgrade(self);
         let spawned = crate::file_task::spawn_local(async move {
-            let files = ("Splot investigations and results", ["json"]);
-            let picked = match task {
-                Task::Open => {
-                    dialog
-                        .set_title("Open Investigation or Report")
-                        .add_filter("Investigations and reports", &["json", "html"])
-                        .pick_file()
-                        .await
-                }
-                Task::Relink(_) | Task::Evidence(_) => {
-                    dialog.set_title("Relink Source").pick_file().await
-                }
-                Task::Save => {
-                    let dialog = dialog.set_title("Save Investigation");
-                    let dialog = dialog.add_filter(files.0, &files.1);
-                    dialog.set_file_name(FILE_NAME).save_file().await
-                }
-                Task::Report(Format::Html { .. }) => {
-                    dialog
-                        .set_title("Export Offline Report")
-                        .add_filter("Offline report", &["html"])
-                        .set_file_name("Investigation report.html")
-                        .save_file()
-                        .await
-                }
-                Task::Report(Format::Text) => {
-                    let dialog = dialog.set_title("Export Investigation Report");
-                    let dialog = dialog.add_filter("Text", &["txt"]);
-                    dialog
-                        .set_file_name("Investigation report.txt")
-                        .save_file()
-                        .await
-                }
-            };
+            let picked = pick_file(task, dialog).await;
             with(&weak, |ctl| {
                 if let Some(file) = picked {
                     ctl.run_investigation_file(task, file.path().to_path_buf());
@@ -404,6 +462,11 @@ impl Controller {
         });
         if spawned.is_err() {
             self.investigation_task.borrow_mut().cancel();
+            if matches!(task, Task::Curves(_)) {
+                window
+                    .global::<Curves>()
+                    .set_export_status("Cannot open the file dialog.".into());
+            }
             self.say("Cannot open the file dialog.".into(), true);
         }
     }
@@ -425,6 +488,16 @@ impl Controller {
     fn run_investigation_file(self: &Rc<Self>, task: Task, path: PathBuf) {
         let session = self.session.borrow();
         let job = match task {
+            Task::Curves(format) => {
+                let export = self.investigation_task.borrow_mut().curve_export.take();
+                let Some(export) = export else {
+                    drop(session);
+                    self.investigation_task.borrow_mut().cancel();
+                    self.investigate(|_| Outcome::nothing());
+                    return;
+                };
+                Job::Curves(path, export, format, session.staging())
+            }
             Task::Save => Job::Save(
                 path,
                 Box::new(session.investigation_snapshot()),
@@ -461,17 +534,20 @@ impl Controller {
     }
 
     fn start_file_job(self: &Rc<Self>, task: Task, job: Job) {
-        let record = self.session.borrow().investigation().record().clone();
+        let session = self.session.borrow();
+        let record = session.investigation().record().clone();
+        let curves = session.experiment().saved_curves().cloned();
+        drop(session);
         let cancelled = match &job {
             Job::Open(_, flag) | Job::Relink(_, _, _, flag) | Job::Check(_, flag) => {
                 Some(flag.clone())
             }
-            Job::Save(..) | Job::Report(..) => None,
+            Job::Save(..) | Job::Report(..) | Job::Curves(..) => None,
         };
         let Some((id, left)) = self
             .investigation_task
             .borrow_mut()
-            .start(record, cancelled)
+            .start(record, curves, cancelled)
         else {
             return;
         };
@@ -510,22 +586,41 @@ impl Controller {
         };
         self.investigate(|session| {
             match done {
+                Done::Curves(capture, result) => {
+                    let failed = result.is_err();
+                    let text = match result {
+                        Ok(saved) => saved.say("Studio saved the BD-rate report."),
+                        Err(why) => why,
+                    };
+                    if capture.matches(session.experiment())
+                        && let Some(window) = self.window.upgrade()
+                    {
+                        window.global::<Curves>().set_export_status(text.clone().into());
+                    }
+                    session.investigation_said(text, failed);
+                }
                 Done::Failed(error) | Done::Opened(Err(error)) | Done::Reported(Err(error)) => {
+                    if matches!(started.task, Task::Curves(_))
+                        && let Some(window) = self.window.upgrade()
+                    {
+                        window.global::<Curves>().set_export_status(error.clone().into());
+                    }
                     session.investigation_said(error, true);
                 }
                 Done::Saved(Err(error)) => session.investigation_saved(Err(error)),
                 Done::Saved(Ok(boxed)) => {
-                    let (record, experiment, saved) = *boxed;
-                    session.investigation_saved(Ok((record, experiment)));
+                    let (record, experiment, curves, saved) = *boxed;
+                    session.investigation_saved(Ok((record, experiment, curves)));
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);
                 }
-                // A native investigation replaces the record the user agreed to discard.
+                // A native investigation replaces the edits the user agreed to discard.
                 Done::Opened(Ok(OpenFile::Investigation(_)))
-                    if started.record != *session.investigation().record() =>
+                    if started.record != *session.investigation().record()
+                        || started.curves.as_ref() != session.experiment().saved_curves() =>
                 {
                     session.investigation_said(
-                        "The notes or bookmarks changed while Studio read the file. Studio did \
+                        "The notes, bookmarks or BD-rate selection changed while Studio read the file. Studio did \
                          not open the file. Open it again."
                             .into(),
                         true,

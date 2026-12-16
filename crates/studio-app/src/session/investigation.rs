@@ -14,7 +14,7 @@ use studio_domain::compare::scan::ScanOutcome;
 
 use super::{Intent, Outcome, Session, analysis, int};
 use crate::compare::Status;
-use crate::experiment::Experiment;
+use crate::experiment::{Experiment, Selection};
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, OpenFile, Provenance, Record, RelinkError,
     Snapshot, Target, Verified, clean, document_of, report, trace_of,
@@ -42,6 +42,11 @@ impl Session {
             .options
             .as_ref()
             .map(|options| options.codec_revision.as_str())
+    }
+
+    pub(crate) fn curve_export(&self) -> Option<crate::experiment::report::Export> {
+        self.lab
+            .capture(self.engine_version.as_deref()?, self.codec_revision()?)
     }
 
     /// Why the selection cannot be bookmarked now, or `None` when it can.
@@ -318,11 +323,15 @@ impl Session {
 
     /// A save ended. `saved` is the record and the experiment that the file
     /// holds.
-    pub fn investigation_saved(&mut self, saved: Result<(Record, Option<Experiment>), String>) {
+    pub fn investigation_saved(
+        &mut self,
+        saved: Result<(Record, Option<Experiment>, Option<Selection>), String>,
+    ) {
         match saved {
-            Ok((record, experiment)) => {
+            Ok((record, experiment, curves)) => {
                 self.investigation.saved(&record);
                 self.lab.filed = experiment;
+                self.lab.filed_curves = curves;
             }
             Err(error) => self.investigation.say(error, true),
         }
@@ -465,6 +474,7 @@ impl Session {
             first_difference,
             semantic,
             refused,
+            refused_reference,
             relocated,
         } = loaded;
         let mut status = vec!["Studio opened the investigation.".to_owned()];
@@ -500,7 +510,18 @@ impl Session {
         let record: Record = std::mem::take(&mut view.investigation);
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
-        status.extend(self.experiment_opened(view.experiment.take()));
+        let replacing = self
+            .lab
+            .experiment()
+            .is_none_or(crate::experiment::Experiment::ended);
+        status.extend(self.experiment_opened(view.experiment.take(), view.curves.take()));
+        if refused_reference {
+            let warning = "Studio left out the saved BD-rate reference. Check the selected presets before using the result.";
+            status.push(warning.into());
+            if replacing {
+                self.lab.say(warning, true);
+            }
+        }
 
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;
