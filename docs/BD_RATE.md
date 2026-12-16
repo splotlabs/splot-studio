@@ -25,8 +25,17 @@ Check the source and settings before you start another experiment.
 **Open in Analyze** from either Experiment tab checks the SHA-256 digest
 of the entire output. A byte-identical copy at the recorded path qualifies
 even if the modification time or file ID changed. The rule is the same
-after removal of the job from Jobs. Opening the published result directly
-from Jobs retains the separate checks for that publication.
+after removal of the job from Jobs.
+
+When Jobs opens a published result in a new tab, the engine also checks
+the recorded file metadata and file ID, if available. Jobs can reuse an
+open file at the same path if its full digest matches the published
+digest. It does not repeat the publication checks in that case.
+
+If a Compare link requests different content at the same path, Analyze
+starts a new read. This cancels any pending display of a batch report for
+the previous content. The report stays in Jobs. To see it again, close
+the document and open the report from Jobs with the original file in place.
 
 ### Save a selection
 
