@@ -134,7 +134,13 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
     let series = lab.series();
     let labels: Vec<SharedString> = series
         .iter()
-        .map(|(_, preset)| format!("Preset {preset}").into())
+        .map(|&(e, preset)| {
+            if std::ptr::eq(e, experiment) {
+                format!("Preset {preset}").into()
+            } else {
+                format!("Reference · Preset {preset}").into()
+            }
+        })
         .collect();
     if let Some(model) = refill(&panel.get_anchors(), labels.clone()) {
         panel.set_anchors(model);
@@ -151,6 +157,20 @@ pub(super) fn render(window: &AppWindow, session: &Session) {
     panel.set_anchor_index(index(selection.anchor));
     panel.set_test_index(index(selection.test));
     panel.set_source(source(experiment).into());
+    panel.set_can_keep(lab.can_keep_anchor());
+    panel.set_reference(
+        lab.reference()
+            .map_or_else(SharedString::default, |(e, preset)| {
+                let mut label = format!("Reference · {}", configuration(e, preset));
+                if e.source != experiment.source
+                    || e.format != experiment.format
+                    || e.frame_rate != experiment.frame_rate
+                {
+                    let _ = write!(label, " · {}", source(e));
+                }
+                label.into()
+            }),
+    );
     let mut method = format!(
         "Native PSNR across all samples and frames. Count all file bytes. PCHIP fits log rate to PSNR. The shaded interval must cover at least half of each range. Negative means fewer bits for the test. Method {}.",
         rd::METHOD
@@ -190,7 +210,7 @@ fn chart(lab: &Lab, state: &AppState) -> (String, CurvePlot, Vec<CurveRow>) {
             return Err("The source changed or is missing. Check the original file.".to_owned());
         }
         if b.is_empty() {
-            return Err("Queue two presets with four rate factors each.".to_owned());
+            return Err("Keep the anchor and queue another experiment, or queue two presets. Use four rate factors per preset.".to_owned());
         }
         let compare = || {
             let a = a.into_iter().collect::<Result<Vec<_>, _>>()?;
@@ -258,6 +278,70 @@ mod tests {
         lab.source_changed = true;
         assert!(lab.curve_trial().is_none());
         assert!(chart(&lab, &state).0.contains("source changed"));
+    }
+
+    #[test]
+    fn reference_survives_new_runs_and_keeps_encoder_and_measurement_builds_separate() {
+        let scratch = Scratch::new("rd-reference");
+        let state = AppState::default();
+        let first = curves(&scratch.0, 800);
+        let mut next = first.clone();
+        next.trials.drain(..4);
+        next.codec.codec_revision = "cd".repeat(20);
+        for trial in &mut next.trials {
+            trial.job.identity = Some(next.codec.clone());
+            let Some(TrialOutcome::Completed { result, .. }) = &mut trial.outcome else {
+                unreachable!()
+            };
+            result
+                .encode
+                .as_mut()
+                .unwrap_or_else(|| unreachable!())
+                .codec = trial.job.identity.clone();
+        }
+        assert_eq!(next.validate(), Ok(()));
+        let mut lab = Lab::restored(Some(first.clone()));
+        lab.keep_anchor();
+        lab.choose_series(true, 1);
+        assert_eq!(lab.series().len(), 2);
+        lab.start_experiment(next.clone());
+        let mut original = first.trials[..4].to_vec();
+        for t in &mut original {
+            t.item = None;
+        }
+        let (saved, preset) = lab.reference().unwrap_or_else(|| unreachable!());
+        assert_eq!(preset, 10);
+        assert_eq!(saved.trials, original);
+        assert_eq!(saved.codec, first.codec);
+        assert_eq!(lab.curve_trial(), original.first());
+        assert!(chart(&lab, &state).0.starts_with("BD-rate -20.00%"));
+        lab.choose_series(true, 0);
+        assert!(chart(&lab, &state).0.starts_with("BD-rate +25.00%"));
+        lab.keep_anchor();
+        assert_eq!(lab.experiment(), Some(&next));
+
+        let mut mismatch = next.clone();
+        for m in mismatch
+            .trials
+            .iter_mut()
+            .filter_map(|t| t.metrics.as_mut())
+        {
+            m.request.identity.codec_revision = "cd".repeat(20);
+        }
+        lab.start_experiment(mismatch);
+        assert!(chart(&lab, &state).0.contains("PSNR policy"));
+        for m in next.trials.iter_mut().filter_map(|t| t.metrics.as_mut()) {
+            if let Some(digest) = &mut m.request.identity.a.digest {
+                digest.sha256 = "11".repeat(32);
+            }
+        }
+        lab.start_experiment(next);
+        assert!(chart(&lab, &state).0.contains("same source"));
+        assert_eq!(lab.curve_trial(), original.first());
+        lab.clear_reference();
+        assert!(lab.saved_curves().is_none());
+        assert_eq!(lab.series().len(), 1);
+        assert_eq!(lab.curve_rows().count(), 4);
     }
 
     #[test]

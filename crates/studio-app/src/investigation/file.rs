@@ -568,9 +568,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     {
         file.first_difference = None;
     }
-    if let Some(experiment) = &mut view.experiment
-        && !settle_experiment(experiment, &mut places)
-    {
+    if !settle_experiments(view, &mut places) {
         view.experiment = None;
         view.curves = None;
         refused += 1;
@@ -689,8 +687,7 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
         a.into_iter().chain([&saved.setup.b])
     });
     let trials = view
-        .experiment
-        .iter()
+        .experiments()
         .flat_map(|experiment| &experiment.trials)
         .filter_map(Trial::result);
     compared
@@ -786,7 +783,7 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
             .validate(view.experiment.as_ref())
             .map_err(FileError::Limit)?;
     }
-    if let Some(experiment) = &view.experiment {
+    for experiment in view.experiments() {
         check_experiment(experiment, &long, &digest, &malformed)?;
     }
     Ok(())
@@ -903,6 +900,18 @@ fn check_picture_views(view: &JournalView) -> Result<(), FileError> {
         ));
     }
     Ok(())
+}
+
+// If either series names unsafe paths, refuse the pair together.
+fn settle_experiments(view: &mut JournalView, places: &mut Places<'_>) -> bool {
+    let reference = view
+        .curves
+        .as_mut()
+        .and_then(crate::experiment::Selection::saved_reference_mut);
+    view.experiment
+        .iter_mut()
+        .chain(reference)
+        .all(|e| settle_experiment(e, places))
 }
 
 /// Cleans the text of an experiment from a file and applies the path

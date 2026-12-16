@@ -378,6 +378,14 @@ impl JournalView {
         self.external_references().next().is_some()
     }
 
+    pub(crate) fn experiments(&self) -> impl Iterator<Item = &crate::experiment::Experiment> {
+        self.experiment.iter().chain(
+            self.curves
+                .as_ref()
+                .and_then(crate::experiment::Selection::saved_reference),
+        )
+    }
+
     /// Every external reference that the view names: the comparison, its
     /// identity and the saved measurements.
     pub(crate) fn external_references(&self) -> impl Iterator<Item = &ExternalReference> {
@@ -391,8 +399,7 @@ impl JournalView {
                 .chain(saved.identity.iter().flat_map(identity_references))
         });
         let trials = self
-            .experiment
-            .iter()
+            .experiments()
             .flat_map(|experiment| &experiment.trials)
             .filter_map(|trial| trial.metrics.as_ref());
         comparison.chain(

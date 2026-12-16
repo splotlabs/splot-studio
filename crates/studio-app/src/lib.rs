@@ -565,6 +565,8 @@ pub fn bind_experiment(
     global.on_open_analyze(plain(Input::Analyze));
     global.on_clone_settings(plain(Input::CloneSettings));
     let curves = window.global::<Curves>();
+    curves.on_keep_anchor(plain(Input::KeepAnchor));
+    curves.on_clear_reference(plain(Input::ClearReference));
     curves.on_compare(plain(Input::ComparePoint));
     curves.on_analyze(plain(Input::AnalyzePoint));
     curves.on_choose({

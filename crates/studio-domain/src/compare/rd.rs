@@ -43,7 +43,9 @@ pub enum Refusal {
     #[error("Select trials of the same source, track and frame range.")]
     Source,
     /// The format or policy does not describe the same native PSNR.
-    #[error("Use the same native all-sample PSNR policy for every trial.")]
+    #[error(
+        "Use the same native all-sample PSNR policy and measuring decoder revision for every trial."
+    )]
     Metric,
     /// One curve contains more than one encoder configuration.
     #[error("Only the rate factor can change within a series.")]

@@ -1723,15 +1723,40 @@ fn compare_series(rig: &Rig) {
     assert_eq!(curves.get_anchor_index(), 0);
     assert_eq!(curves.get_test_index(), 1);
     assert_eq!(curves.get_result(), expected);
-    open_curve_points(rig, &experiment);
+    assert!(curves.get_can_keep());
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
+    assert!(curves.get_reference().contains("Preset 10"));
     assert_eq!(rig.experiment().as_ref(), Some(&experiment));
+    // Return through the tab list before removing the focused button.
+    for _ in 0..4 {
+        rig.press(Key::Backtab);
+    }
+    rig.press(Key::LeftArrow);
+    assert!(!curves.get_active());
+    queue_matrix(rig, "22 30 38 46", "9", 4);
+    let next = settled(rig, "the second experiment");
+    curves.set_active(true);
+    assert_eq!(curves.get_result(), expected);
+    assert_eq!(curves.get_anchor_index(), 1);
+    assert_eq!(curves.get_test_index(), 0);
+    assert_eq!(curves.get_rows().row_count(), 8);
+    assert_ne!(
+        next.trials[2].job.destination,
+        experiment.trials[6].job.destination
+    );
+    open_curve_points(rig, &experiment.trials[1], &next.trials[2]);
+    assert_eq!(rig.experiment().as_ref(), Some(&next));
 }
 
-fn open_curve_points(rig: &Rig, experiment: &Experiment) {
+fn open_curve_points(
+    rig: &Rig,
+    other: &studio_app::experiment::Trial,
+    trial: &studio_app::experiment::Trial,
+) {
     let window = rig.window();
     let curves = window.global::<studio_app::Curves>();
     curves.invoke_select(6);
-    let trial = &experiment.trials[6];
     let filename = file_name(&trial.job.destination);
     assert!(curves.get_detail().contains(&filename));
     assert!(curves.get_can_open());
@@ -1748,7 +1773,6 @@ fn open_curve_points(rig: &Rig, experiment: &Experiment) {
     });
     curves.set_active(true);
     curves.invoke_select(1);
-    let other = &experiment.trials[1];
     let lowest = other
         .lowest
         .and_then(|p| p.b)
@@ -1805,6 +1829,7 @@ fn reopen_curves(rig: Rig) -> Rig {
     });
     let curves = rig.window().global::<studio_app::Curves>();
     assert_eq!(curves.get_selected(), 1);
+    assert!(curves.get_reference().contains("Preset 10"));
     assert_eq!(curves.get_result(), score);
     assert_eq!(rig.experiment().as_ref(), Some(&expected));
     for trial in &mut expected.trials {

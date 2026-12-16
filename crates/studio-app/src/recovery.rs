@@ -327,6 +327,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         .iter()
         .position(|(at, _)| *at == dto.shown_document)
         .unwrap_or(0);
+    let experiment = dto.experiment.clone().filter(|e| e.validate().is_ok());
     RestoredView {
         workspace: journal::workspace(dto.workspace),
         dropped: dto.documents.len() - kept.len(),
@@ -341,11 +342,8 @@ pub fn view(dto: &JournalView) -> RestoredView {
         curves: dto
             .curves
             .clone()
-            .filter(|c| c.validate(dto.experiment.as_ref()).is_ok()),
-        experiment: dto
-            .experiment
-            .clone()
-            .filter(|experiment| experiment.validate().is_ok()),
+            .filter(|c| c.validate(experiment.as_ref()).is_ok()),
+        experiment,
     }
 }
 

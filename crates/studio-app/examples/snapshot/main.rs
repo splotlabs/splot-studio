@@ -953,15 +953,16 @@ fn populate_curves(window: &studio_app::AppWindow) {
     let panel = window.global::<Curves>();
     let choices = || {
         std::rc::Rc::new(slint::VecModel::from(vec![
-            "Preset 10".into(),
             "Preset 9".into(),
+            "Reference · Preset 10".into(),
         ]))
         .into()
     };
     panel.set_anchors(choices());
     panel.set_tests(choices());
-    panel.set_anchor_index(0);
-    panel.set_test_index(1);
+    panel.set_anchor_index(1);
+    panel.set_test_index(0);
+    panel.set_reference("Reference · Preset 10 · 4ef84379cf · AV2 IVF".into());
     panel.set_source("three.y4m · Track 0 · 64 × 36 · 8-bit · 25/1 fps".into());
     panel
         .set_result("BD-rate -20.00% · Test relative to anchor · 30.00–36.00 dB · 3 frames".into());

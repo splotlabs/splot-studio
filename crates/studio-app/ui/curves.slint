@@ -43,6 +43,10 @@ export global Curves {
     in property <string> source;
     in property <string> method;
     in property <bool> can-open;
+    in property <bool> can-keep;
+    in property <string> reference;
+    callback keep-anchor();
+    callback clear-reference();
     callback select(int);
     callback compare();
     callback analyze();
@@ -232,7 +236,7 @@ export component CurvePanel inherits ScrollContainer {
     min-height: 0px;
     vertical-stretch: 1;
     horizontal-scrollbar-policy: always-off;
-    content-spacing: Tokens.space-3;
+    content-spacing: self.visible-height < 540px ? Tokens.space-2 : Tokens.space-3;
 
     function reveal-row(top: length, height: length) {
         if top < 0px || height > self.visible-height {
@@ -240,12 +244,6 @@ export component CurvePanel inherits ScrollContainer {
         } else if top + height > self.visible-height {
             self.content-y -= top + height - self.visible-height;
         }
-    }
-
-    Caption {
-        text: Curves.source;
-        color: Tokens.text;
-        wrap: char-wrap;
     }
 
     HorizontalLayout {
@@ -271,6 +269,32 @@ export component CurvePanel inherits ScrollContainer {
                 current-index <=> Curves.test-index;
                 selected(_) => { Curves.choose(false, self.current-index); }
             }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        ActionButton {
+            text: Curves.reference == "" ? "Keep anchor" : "Clear reference";
+            description: Curves.reference == "" ? "Keep this preset for the next experiment." : "Remove the saved series from this comparison.";
+            compact: true;
+            enabled: Curves.can-keep || Curves.reference != "";
+            clicked => {
+                if Curves.reference == "" {
+                    Curves.keep-anchor();
+                } else {
+                    Curves.clear-reference();
+                }
+            }
+        }
+        Caption {
+            horizontal-stretch: 1;
+            text: Curves.source + "   ·   " + (Curves.reference != "" ? Curves.reference
+                : Curves.can-keep ? "Keep this anchor for the next experiment."
+                : "The anchor needs complete native PSNR measurements.");
+            wrap: word-wrap;
+            vertical-alignment: center;
+            accessible-live-region: polite;
         }
     }
 

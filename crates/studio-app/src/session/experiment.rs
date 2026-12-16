@@ -69,6 +69,10 @@ pub enum Input {
         /// Position in the displayed series list.
         index: usize,
     },
+    /// Keep the anchor as a reference for the next experiment.
+    KeepAnchor,
+    /// Remove the reference from the current view.
+    ClearReference,
     /// Select a measured point or an excluded trial in the curve table.
     Point(usize),
     /// Compare the selected point with its source.
@@ -284,6 +288,14 @@ impl Session {
                 self.lab.choose_series(anchor, index);
                 self.persist_view();
             }
+            Input::KeepAnchor => {
+                self.lab.keep_anchor();
+                self.persist_view();
+            }
+            Input::ClearReference => {
+                self.lab.clear_reference();
+                self.persist_view();
+            }
             Input::Point(index) => {
                 if self.lab.curves.selected != index && self.lab.curve_rows().nth(index).is_some() {
                     self.lab.curves.selected = index;
@@ -351,7 +363,7 @@ impl Session {
             return outcome;
         }
         let count = trials.len();
-        self.lab.experiment = Some(Experiment {
+        self.lab.start_experiment(Experiment {
             source: plan.source,
             format: plan.format,
             frame_rate: Some(plan.frame_rate),
@@ -362,7 +374,6 @@ impl Session {
             trials,
         });
         self.lab.selected = None;
-        self.lab.curves = crate::experiment::Selection::default();
         self.lab.sort = Sort::Trial;
         self.lab.source_changed = false;
         // An answer about the replaced experiment does not apply.

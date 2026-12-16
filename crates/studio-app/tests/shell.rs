@@ -770,8 +770,7 @@ fn curve_table_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     press(window, Key::Return);
     press(window, Key::Backtab);
     press(window, Key::Backtab);
-    press(window, Key::RightArrow);
-    assert!(curves.get_active(), "Right opens BD-rate from Trials");
+    curve_reference_controls(platform, window);
     for _ in 0..8 {
         press(window, Key::Tab);
         press(window, Key::End);
@@ -803,6 +802,46 @@ fn curve_table_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     panel.set_rows(slint::ModelRc::default());
     curves.set_rows(slint::ModelRc::default());
     curves.set_plot(studio_app::CurvePlot::default());
+}
+
+fn curve_reference_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    curves.set_can_keep(true);
+    curves.on_keep_anchor({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .global::<studio_app::Curves>()
+                    .set_reference("Preset 10".into());
+            }
+        }
+    });
+    curves.on_clear_reference({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .global::<studio_app::Curves>()
+                    .set_reference("".into());
+            }
+        }
+    });
+    press(window, Key::RightArrow);
+    assert!(curves.get_active(), "Right opens BD-rate from Trials");
+    let _ = animate(platform, window);
+    for label in ["Keep anchor", "Clear reference"] {
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, true, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("{label}"));
+        click_at(window, x.midpoint(right), y.midpoint(bottom));
+        let _ = animate(platform, window);
+        assert_eq!(
+            curves.get_reference().is_empty(),
+            label == "Clear reference"
+        );
+    }
+    curves.set_can_keep(false);
 }
 
 fn curve_table_scroll(platform: &MinimalSoftwareWindow, window: &AppWindow) {

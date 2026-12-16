@@ -37,16 +37,35 @@ starts a new read. This cancels any pending display of a batch report for
 the previous content. The report stays in Jobs. To see it again, close
 the document and open the report from Jobs with the original file in place.
 
+### Compare separate experiments
+
+1. Select the anchor preset in **BD-rate**. Select **Keep anchor**.
+2. In **Trials**, queue the next experiment on the same source.
+3. Return to **BD-rate**. Studio selects the reference as the anchor and
+   the first new preset as the test. Check both encoder revisions.
+4. Save the investigation to keep both series, the selected point and the method.
+
+Studio keeps one preset with up to four completed native PSNR measurements.
+A shorter series remains available for inspection. Each series needs four
+points for a percentage. The encoder builds can differ. The measurements
+must use the same decoder revision. Studio never measures a saved trial again
+to make it qualify.
+
+The reference stays available for subsequent runs. **Clear reference**
+removes it from the comparison. The original jobs and output files stay
+intact. Opening an investigation with an experiment restores its own
+selection and reference. Save the current investigation before replacing it.
+
 ### Save a selection
 
 The original view uses the first two presets in trial order and the
 first anchor point. Studio can restore this view from the trials alone.
-If you change the pair, direction or point, Studio saves the selection
+If you keep a reference or change the pair, direction or point, Studio saves the selection
 and method in investigation format 15 and journal format 29. Earlier
 builds cannot read those formats.
 
 To share the trials with the preceding build, save your investigation
-first. Select the original pair and the first anchor point. Save a copy
+first. Clear any reference. Select the original pair and the first anchor point. Save a copy
 under a new name. The copy keeps the trials and omits the BD-rate
 selection. Open the first file again to restore your selection.
 
