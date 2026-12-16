@@ -34,7 +34,7 @@ two complete captures with overlapping frame and luma regions. Resized
 encodes lack a direct mapping to source samples and are excluded. Both runs
 must use the current engine and codec. Cost schema 1 records estimated rates
 in units of 1/256 bit and a Q16 multiplier. Distortion can include a luma
-energy penalty. Pairing does not subtract costs.
+energy penalty.
 
 Use the returned pair ID and side with `TracePairRead`. Browse a single side
 with an existing trace query. For a match, specify a local event index, a
@@ -56,6 +56,33 @@ or sidecar invalidates the pair. Windows prevents writes to the open files.
 - A missing observation within scope is unmatched. A frame, kind or region
   outside capture coverage is unavailable. Neither result identifies the
   reason for an encoder decision.
+
+## Read differences
+
+Each match gives the change from the selected side to the other side.
+Select A for B minus A. The sign and decimal magnitude preserve the full
+range of the recorded values. Each hit retains the original event, its
+local index and its overlap with the selection.
+
+- Compare the recorded fields of the candidate or partition. A mode
+  trial decides only the fields for its plane set. A selected trial won
+  one comparison. Only a committed node identifies a final choice.
+- A stopped partition or a discarded ranked mode was pruned. An explicit
+  margin, early exit or breakout record means the shape was not tried.
+  Keep the original outcome for the reason. A missing outcome is unknown.
+- Read the estimated rate in 1/256 bit, distortion in squared sample units,
+  lambda in Q16 squared sample units per bit and total cost in Q24 squared
+  sample units. A deadzone estimate is approximate. The count of incompatible
+  modes excludes other stages and plane sets from the matches.
+  Different or uncertain `preset.psy_rd` percentages prevent cost and
+  lambda comparisons. If a cost is absent, its change is unavailable.
+  Studio uses the recorded totals. It does not recompute a winner.
+- Read the measured bits, buffer room, base quantizer and recode count
+  changes for the two committed codings. Buffer room requires a value
+  on both sides. Use `History` for one side and display index, with a
+  zero-based first attempt and a count from 1 to 8. The coding page gives
+  the total attempts for that frame. Zero means no capture. Each row has
+  its own frame event index. A replaced attempt has no output byte range.
 
 ## c14-trace-pair
 
@@ -90,6 +117,34 @@ events for this revision. They are never keys across runs.
 | 10 | (48, 0) 8×8 | 2286 → 2078 | Same candidate |
 | 10 | (32, 0) 16×16 | 2283 → 2076 and 2081 | 16×8 at y = 0 and y = 8 |
 
-A separate six-frame test uses a 16 kbit/s constant rate and 100 ms of
-buffer to exercise recoding. The single-trace tests also check committed
-nodes against decoded blocks and compare traced and untraced output bytes.
+The individual traces also give these luma deadzone observations.
+The D67 trial changes from selected to rejected. The columns give the
+differences from CRF 22 to CRF 44. Both energy penalties are zero.
+
+| Depth | Region | Events | Rate | Distortion | Lambda Q16 | Total Q24 | Measured frame bits |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | (16, 0) 8×8 | 59 → 60 | −70400 | +50962 | +72247607 | +2177634133842 | −23024 |
+| 10 | (0, 8) 8×8 | 39 → 36 | −926 | +13433 | +1155961710 | +3849507636618 | −7656 |
+
+Both searches reject D67 at (16, 0) 16×8 for 8-bit input (55 → 56)
+and vertical prediction at (0, 8) 16×8 for 10-bit input (35 → 32).
+For a 16×64 vertical partition at (48, 0) in 8-bit (1033 → 1125)
+and (16, 0) in 10-bit (1865 → 1774), the first search stops at
+the bound. The second skips the shape because of early exit.
+
+The `clip` generator in `crates/studio-engine/src/inspect/trace/tests.rs`
+uses the repository licence and seed `0x2545f491`. It generates six
+64×64 progressive Y4M frames at 30 fps with the same plane layout.
+Compare preset 8 at CRF 30 with a constant rate of 16 kbit/s, 100 ms of
+buffer and 50 ms of initial fill. Read display frame 5 in the rate-controlled
+capture. Only the last attempt has output bytes.
+
+| Depth | Source SHA-256 | Quantizer index and measured bits in attempt order |
+| --- | --- | --- |
+| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (164, 2968), (186, 1216) |
+| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (205, 3312), (230, 1712), (233, 1384) |
+
+With one frame from this generator, change only `preset.psy_rd` from
+0 to 37. The matching modes retain their outcomes and report incompatible
+costs. The single-trace tests also check committed nodes against decoded
+blocks and compare traced and untraced output bytes.

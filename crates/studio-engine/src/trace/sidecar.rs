@@ -480,6 +480,26 @@ impl Sidecar {
         })?;
         let summary =
             TraceSummary::new(job.sidecar.clone(), self.bytes, &self.manifest, self.digest);
-        Ok((Decisions::new(summary, self.records, units), self.manifest))
+        Ok((
+            Decisions::new(summary, self.records, psy_rd(&self.manifest), units),
+            self.manifest,
+        ))
+    }
+}
+
+/// A trace does not say which screen-content override applied to a trial.
+fn psy_rd(manifest: &TraceManifest) -> Option<u8> {
+    use studio_domain::options::OptionValue;
+    let mut values = manifest
+        .effective
+        .iter()
+        .filter(|row| row.key == "preset.psy_rd");
+    let row = values.next()?;
+    if values.next().is_some() || row.screen.as_ref().is_some_and(|v| v != &row.value) {
+        return None;
+    }
+    match row.value {
+        OptionValue::Integer(value @ 0..=200) => u8::try_from(value).ok(),
+        _ => None,
     }
 }

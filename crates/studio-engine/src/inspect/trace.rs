@@ -87,6 +87,16 @@ pub(super) fn read_pair(
         let (source, target) = pair.sides(query.side);
         let event = match query.read {
             Read::Browse { query } => browse(source, &query),
+            Read::History {
+                display_index,
+                first,
+                count,
+            } => match source.history(display_index, first, count, cancelled) {
+                Ok(page) => Event::TracePage {
+                    page: Box::new(page),
+                },
+                Err(message) => super::refusal(ErrorCode::Malformed, message),
+            },
             Read::Match { .. } => {
                 match source.match_record(target, query, pair.summary.picture, cancelled) {
                     Ok(page) => Event::TraceMatches {

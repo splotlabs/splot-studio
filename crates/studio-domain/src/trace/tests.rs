@@ -564,3 +564,82 @@ fn the_sidecar_bound_holds_for_a_header_whose_tables_fit_its_events() {
     };
     assert!(over.file_bytes() > request.max_sidecar_bytes());
 }
+
+#[test]
+fn cost_changes_preserve_unsigned_extremes_and_exclude_other_domains() -> TestResult {
+    use super::difference::{Change, Costs, Difference, Status};
+    use super::pair::{Alignment, counterpart};
+    let trial = TraceModeTrial {
+        block: block(0),
+        candidate: candidates().remove(0),
+        planes: [true, false, false],
+        stage: TraceStage::Full,
+        cost: TraceCost {
+            rate: 0,
+            distortion: 0,
+            cost: 0,
+        },
+        outcome: None,
+    };
+    let search = TraceSuperblock {
+        block: trial.block,
+        qindex: 200,
+        lambda_q16: u64::MAX,
+        segment: None,
+    };
+    let a = TraceEvent::Mode(trial);
+    let b = TraceEvent::Mode(TraceModeTrial {
+        cost: TraceCost {
+            rate: u64::MAX,
+            distortion: u64::MAX,
+            cost: u128::MAX,
+        },
+        ..trial
+    });
+    let compare =
+        |x: &TraceEvent, y: &TraceEvent, psy| Difference::between(x, y, Some([search; 2]), psy);
+    let same = [Some(0); 2];
+    let change = compare(&a, &b, same);
+    assert_eq!(change.status, [Status::Unknown; 2]);
+    assert!(matches!(
+        change.costs,
+        Costs::Comparable {
+            total: Change::Increase(u128::MAX),
+            ..
+        }
+    ));
+    assert_eq!(
+        serde_json::from_slice::<Difference>(&serde_json::to_vec(&change)?)?,
+        change
+    );
+    assert!(matches!(
+        compare(&b, &a, same).costs,
+        Costs::Comparable {
+            total: Change::Decrease(u128::MAX),
+            ..
+        }
+    ));
+    for other in [
+        TraceModeTrial {
+            stage: TraceStage::Deadzone,
+            ..trial
+        },
+        TraceModeTrial {
+            planes: [false, true, true],
+            ..trial
+        },
+    ] {
+        let other = TraceEvent::Mode(other);
+        assert_eq!(
+            counterpart(&a, &other, trial.block.coded),
+            Some(Alignment::IncompatibleMode)
+        );
+        assert_eq!(compare(&a, &other, same).costs, Costs::Incompatible);
+        assert_eq!(compare(&a, &other, same).lambda_q16, None);
+    }
+    for psy in [[None, None], [Some(0), None], [Some(0), Some(1)]] {
+        assert_eq!(compare(&a, &b, psy).costs, Costs::Incompatible);
+        assert_eq!(compare(&a, &b, psy).lambda_q16, None);
+    }
+    Ok(())
+}
