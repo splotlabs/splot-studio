@@ -444,6 +444,7 @@ fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestR
                 );
                 assert_eq!(delta.buffer_room_bits, None);
                 assert_eq!(page.total, 1);
+                assert_eq!(page.matches[0].overlap, None);
                 assert!(
                     decisions
                         .match_record(compared, query, picture, &|| true)

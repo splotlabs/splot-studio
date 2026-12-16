@@ -61,8 +61,9 @@ or sidecar invalidates the pair. Windows prevents writes to the open files.
 
 Each match gives the change from the selected side to the other side.
 Select A for B minus A. The sign and decimal magnitude preserve the full
-range of the recorded values. Each hit retains the original event, its
-local index and its overlap with the selection.
+range of the recorded values. Each hit retains the original event and its
+local index. A block match includes the overlap with the selection.
+A frame match has no spatial rectangle and returns `overlap` as `None`.
 
 - Compare the recorded fields of the candidate or partition. A mode
   trial decides only the fields for its plane set. A selected trial won
