@@ -25,7 +25,7 @@ use studio_domain::protocol::{Command, OptionsIdentity};
 use studio_domain::settings::{Crf, SpeedPreset};
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
-use crate::analysis::{self, Origin, OutputTarget};
+use crate::analysis::{Origin, OutputTarget};
 use crate::compare::{self, SavedComparison, Status};
 use crate::experiment::{
     Experiment, Lab, MAX_CRF_VALUES, MAX_PRESET_VALUES, Measuring, Sort, Trial, estimate, lowest,
@@ -531,35 +531,22 @@ impl Session {
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
         let target = trial_target(trial, result);
-        let mut outcome = match (target, origin) {
-            (target, Origin::File) => {
-                let Some(digest) = trial_digest(trial) else {
-                    self.lab.say(
-                        "Studio cannot verify this trial. The output has no saved digest.",
-                        true,
-                    );
-                    return Outcome::nothing();
-                };
-                match self.analysis.open_trial_file(path, digest, target) {
-                    Ok(effects) => self.send_inspect(effects),
-                    Err(why) => {
-                        self.lab.say(why, true);
-                        return Outcome::nothing();
-                    }
-                }
-                Outcome::nothing()
-            }
-            (Some(target), origin) => {
-                let effects = self.analysis.open_output(&path, origin, target);
-                self.send_inspect(effects);
-                Outcome::nothing()
-            }
-            (None, Origin::Result(result)) => {
-                self.analysis_input(analysis::Input::OpenResult(result))
-            }
+        let Some(digest) = trial_digest(trial) else {
+            self.lab.say(
+                "Studio cannot verify this trial. The output has no saved digest.",
+                true,
+            );
+            return Outcome::nothing();
         };
+        match self.analysis.open_trial_file(path, origin, digest, target) {
+            Ok(effects) => self.send_inspect(effects),
+            Err(why) => {
+                self.lab.say(why, true);
+                return Outcome::nothing();
+            }
+        }
         self.lab.shown = false;
-        outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
         self.persist_view();
         self.sync_analysis_preview();
         self.sync_block_overlay();
@@ -1281,7 +1268,7 @@ mod tests {
             assert_eq!(target.is_some(), lowest.is_some());
             let mut analysis = analysis::Analysis::new();
             let effects = analysis
-                .open_trial_file(path.clone(), digest.clone(), target)
+                .open_trial_file(path.clone(), analysis::Origin::File, digest.clone(), target)
                 .unwrap_or_else(|e| unreachable!("{e}"));
             let [open] = effects.as_slice() else {
                 unreachable!()

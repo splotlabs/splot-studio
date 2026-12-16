@@ -198,7 +198,7 @@ impl Analysis {
         // The previous digest belongs to the held document. Resolve the requested
         // path again for a semantic link, including a retargeted alias.
         let refresh = target.refresh_path && self.document_of(path).is_some();
-        self.open(path.to_path_buf(), origin, &mut out);
+        self.open(path.to_path_buf(), origin.clone(), &mut out);
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.document_of(path) {
             let doc = &mut self.documents[at];
@@ -206,8 +206,17 @@ impl Analysis {
                 if !target.read_in(summary)
                     && (summary.outcome != ScanOutcome::Scanning
                         || !same_file(target.fingerprint, summary.fingerprint)));
+            // An explicit content-bound link supersedes a pending check.
+            // A plain refresh still needs the digest of the original request.
+            let supersedes = doc.relinking.is_some()
+                && target.digest.is_some()
+                && doc.relinking != target.digest;
+            if supersedes {
+                doc.origin = origin;
+                doc.relinking.clone_from(&target.digest);
+            }
             doc.output_target = Some(target);
-            if older || refresh {
+            if older || refresh || supersedes {
                 doc.notice = None;
                 let verified_target = doc
                     .output_target

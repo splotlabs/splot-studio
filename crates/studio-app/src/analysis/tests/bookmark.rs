@@ -434,12 +434,103 @@ fn scans(effects: &[Effect]) -> usize {
 }
 
 #[test]
+fn a_new_compare_digest_supersedes_the_trial_check_at_the_same_path() {
+    let path = PathBuf::from("/media/clip.obu");
+    let mut analysis = Analysis::new();
+    let _ = analysis
+        .open_trial_file(path.clone(), Origin::File, digest("ab", 360), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut target = compared(summary(40).fingerprint);
+    let expected = digest("cd", 360);
+    target.digest = Some(expected.clone());
+    target.refresh_path = true;
+    target.set_syntax_byte(83);
+    let effects = analysis.open_output(&path, Origin::File, target);
+    let open = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        open.request_id,
+        Event::AnalysisOpened {
+            document: doc(&analysis).id(),
+            file: None,
+            summary: Box::new(read(40, expected.clone())),
+        },
+    );
+    assert_eq!(doc(&analysis).digest(), Some(&expected));
+    assert_eq!(doc(&analysis).bytes().cursor, 83);
+}
+
+#[test]
+fn a_publisher_cannot_make_a_different_open_stream_the_trial_result() {
+    let mut analysis = restored(moved());
+    let current = digest("cd", 1800);
+    open_with(&mut analysis, read(200, digest("ab", 1800)));
+    let path = doc(&analysis).path().to_owned();
+    let fingerprint = summary(200).fingerprint;
+    let origin = Origin::Result(ResultOf {
+        item: 1,
+        source: PathBuf::from("/media/clip.y4m"),
+        output: path.clone(),
+        bytes: current.bytes,
+        file: Some(studio_domain::job::PublishedFile {
+            fingerprint,
+            file_id: None,
+            digest: current.clone(),
+        }),
+    });
+    let _ = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
+    let shown = doc(&analysis).id();
+    for target in [None, Some(compared(fingerprint))] {
+        assert!(
+            analysis
+                .open_trial_file(path.clone(), origin.clone(), current.clone(), target)
+                .is_err()
+        );
+        assert_eq!(doc(&analysis).id(), shown);
+    }
+}
+
+#[test]
+fn restoring_a_digest_hides_partial_and_unverified_reads_even_at_the_same_time_and_size() {
+    let mut saved = moved();
+    let view = saved.restore.as_mut().unwrap_or_else(|| unreachable!());
+    view.fingerprint = summary(200).fingerprint;
+    for replacement in [read(200, digest("cd", 1800)), summary(200)] {
+        let mut analysis = restored(saved.clone());
+        let effects = analysis.read_shown();
+        let open = &effects[0];
+        let document = doc(&analysis).id();
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpenProgress {
+                document,
+                file: None,
+                summary: Box::new(summary(200)),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document,
+                file: None,
+                summary: Box::new(replacement),
+            },
+        );
+        assert!(doc(&analysis).summary().is_none());
+        assert!(doc(&analysis).source_changed());
+    }
+}
+
+#[test]
 fn bookmark_refresh_and_reopen_keep_the_trial_digest_until_it_matches() {
     let path = PathBuf::from("/media/trial.obu");
     let mut analysis = Analysis::new();
     let expected = digest("ab", 360);
     let _ = analysis
-        .open_trial_file(path.clone(), expected.clone(), None)
+        .open_trial_file(path.clone(), Origin::File, expected.clone(), None)
         .unwrap_or_else(|e| unreachable!("{e}"));
     let mut target = compared(summary(40).fingerprint);
     target.refresh_path = true;
@@ -491,7 +582,7 @@ fn a_batch_read_keeps_a_held_trial_check() {
     open_with(&mut analysis, read(200, expected.clone()));
     let path = doc(&analysis).path().to_owned();
     let checks = analysis
-        .open_trial_file(path.clone(), expected, None)
+        .open_trial_file(path.clone(), Origin::File, expected, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert!(
         checks
@@ -540,7 +631,7 @@ fn a_saved_trial_waits_for_the_whole_digest_before_starting_the_timeline() {
     let mut target = compared(summary.fingerprint);
     target.digest = Some(expected.clone());
     let effects = analysis
-        .open_trial_file(path, expected, Some(target))
+        .open_trial_file(path, Origin::File, expected, Some(target))
         .unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(scans(&effects), 0);
     assert_eq!(doc(&analysis).phase(), &Phase::Opening);
