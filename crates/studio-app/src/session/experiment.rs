@@ -530,20 +530,25 @@ impl Session {
             .publisher(result)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
-        let target = trial
-            .metrics
-            .as_ref()
-            .zip(trial.lowest.and_then(|p| p.b))
-            .map(|(saved, output)| {
-                let side = &saved.request.identity.b;
-                OutputTarget::new(
-                    output,
-                    result.selection,
-                    side.fingerprint,
-                    side.digest.clone(),
-                )
-            });
+        let target = trial_target(trial, result);
         let mut outcome = match (target, origin) {
+            (target, Origin::File) => {
+                let Some(digest) = trial_digest(trial) else {
+                    self.lab.say(
+                        "Studio cannot verify this trial. The output has no saved digest.",
+                        true,
+                    );
+                    return Outcome::nothing();
+                };
+                match self.analysis.open_trial_file(path, digest, target) {
+                    Ok(effects) => self.send_inspect(effects),
+                    Err(why) => {
+                        self.lab.say(why, true);
+                        return Outcome::nothing();
+                    }
+                }
+                Outcome::nothing()
+            }
             (Some(target), origin) => {
                 let effects = self.analysis.open_output(&path, origin, target);
                 self.send_inspect(effects);
@@ -551,16 +556,6 @@ impl Session {
             }
             (None, Origin::Result(result)) => {
                 self.analysis_input(analysis::Input::OpenResult(result))
-            }
-            (None, Origin::File) => {
-                let input = match verified_trial_file(&self.analysis, trial, path) {
-                    Ok(input) => input,
-                    Err(why) => {
-                        self.lab.say(why, true);
-                        return Outcome::nothing();
-                    }
-                };
-                self.analysis_input(input)
             }
         };
         self.lab.shown = false;
@@ -1046,20 +1041,24 @@ impl Session {
     }
 }
 
+fn trial_target(trial: &Trial, result: &StreamInput) -> Option<OutputTarget> {
+    let side = &trial.metrics.as_ref()?.request.identity.b;
+    Some(OutputTarget::new(
+        trial.lowest?.b?,
+        result.selection,
+        side.fingerprint,
+        side.digest.clone(),
+    ))
+}
+
 // A saved trial can have neither a queue item nor a measured frame.
-// In that case the result still identifies the whole file by its digest.
-fn verified_trial_file(
-    analysis: &analysis::Analysis,
-    trial: &Trial,
-    path: PathBuf,
-) -> Result<analysis::Input, &'static str> {
-    let digest = trial
+fn trial_digest(trial: &Trial) -> Option<studio_domain::analysis::SourceDigest> {
+    trial
         .metrics
         .as_ref()
         .and_then(|m| m.request.identity.b.digest.as_ref())
         .or_else(|| Some(&trial.result()?.encode.as_ref()?.file.as_ref()?.digest))
-        .ok_or("Studio cannot verify this trial. The output has no saved digest.")?;
-    analysis.trial_file(path, digest)
+        .cloned()
 }
 
 /// What the file at `path` is now, and its key, by the rule of the engine
@@ -1193,13 +1192,13 @@ mod tests {
         assert_eq!(s.lab.experiment(), Some(&e));
     }
 
-    fn open_replacement(analysis: &mut crate::analysis::Analysis, input: crate::analysis::Input) {
+    fn open_replacement(
+        analysis: &mut crate::analysis::Analysis,
+        effects: &[crate::analysis::Effect],
+    ) {
         use crate::analysis;
         use studio_domain::protocol::{Command, Event};
-        let effects = analysis.input(input);
-        let [open] = effects.as_slice() else {
-            unreachable!()
-        };
+        let [open] = effects else { unreachable!() };
         let Command::AnalysisOpenProgressive { document, .. } = open.command else {
             unreachable!()
         };
@@ -1231,7 +1230,8 @@ mod tests {
             .to_path_buf()
             .unwrap_or_else(|_| unreachable!());
         let mut s = session(Some(experiment));
-        open_replacement(&mut s.analysis, analysis::Input::Open(vec![path]));
+        let effects = s.analysis.input(analysis::Input::Open(vec![path]));
+        open_replacement(&mut s.analysis, &effects);
         let other = dir.path("shown.obu");
         let _ = s.analysis.input(analysis::Input::Open(vec![other.clone()]));
         let now = Instant::now();
@@ -1254,35 +1254,66 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_trial_without_a_lowest_frame_rejects_a_same_size_replacement() {
-        use super::verified_trial_file;
+    fn a_saved_trial_rejects_replacement_evidence_with_or_without_a_frame_target() {
+        use super::{trial_digest, trial_target};
         use crate::analysis;
+        use studio_domain::compare::Position;
+        use studio_domain::protocol::{Command, Event};
         let dir = Scratch::new("trial-identity");
         let mut e = crate::experiment::tests::curves(&dir.0, 800);
         let trial = &mut e.trials[0];
         trial.item = None;
-        assert_eq!(trial.lowest, None);
         let path = trial
             .job
             .destination
             .to_path_buf()
             .unwrap_or_else(|_| unreachable!());
-        let mut analysis = analysis::Analysis::new();
-        let input = verified_trial_file(&analysis, trial, path.clone())
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let digest = trial_digest(trial).unwrap_or_else(|| unreachable!());
+        for lowest in [
+            None,
+            Some(Position {
+                a: Some(0),
+                b: Some(0),
+            }),
+        ] {
+            trial.lowest = lowest;
+            let target = trial_target(trial, trial.result().unwrap_or_else(|| unreachable!()));
+            assert_eq!(target.is_some(), lowest.is_some());
+            let mut analysis = analysis::Analysis::new();
+            let effects = analysis
+                .open_trial_file(path.clone(), digest.clone(), target)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let [open] = effects.as_slice() else {
+                unreachable!()
+            };
+            let Command::AnalysisOpenProgressive { document, .. } = open.command else {
+                unreachable!()
+            };
+            let _ = analysis.event(
+                open.request_id,
+                Event::AnalysisOpenProgress {
+                    document,
+                    file: None,
+                    summary: Box::new(analysis::tests::summary(8)),
+                },
+            );
+            assert!(
+                analysis
+                    .shown()
+                    .and_then(analysis::Document::summary)
+                    .is_none()
+            );
+            open_replacement(&mut analysis, &effects);
+            assert!(matches!(
+                analysis.shown().map(analysis::Document::phase),
+                Some(analysis::Phase::Failed {
+                    by: analysis::ReadEnd::SourceChanged,
+                    ..
+                })
+            ));
+        }
         trial.metrics = None;
-        assert_eq!(
-            verified_trial_file(&analysis, trial, path),
-            Ok(input.clone())
-        );
-        open_replacement(&mut analysis, input);
-        assert!(matches!(
-            analysis.shown().map(analysis::Document::phase),
-            Some(analysis::Phase::Failed {
-                by: analysis::ReadEnd::SourceChanged,
-                ..
-            })
-        ));
+        assert_eq!(trial_digest(trial), Some(digest));
     }
 
     #[test]

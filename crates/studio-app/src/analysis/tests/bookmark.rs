@@ -434,6 +434,38 @@ fn scans(effects: &[Effect]) -> usize {
 }
 
 #[test]
+fn a_saved_trial_waits_for_the_whole_digest_before_starting_the_timeline() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    let summary = read(200, expected.clone());
+    open_with(&mut analysis, summary.clone());
+    let path = doc(&analysis).path().to_owned();
+    let mut target = compared(summary.fingerprint);
+    target.digest = Some(expected.clone());
+    let effects = analysis
+        .open_trial_file(path, expected, Some(target))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(scans(&effects), 0);
+    assert_eq!(doc(&analysis).phase(), &Phase::Opening);
+    let (request, document) = effects
+        .iter()
+        .find_map(|e| match e.command {
+            Command::AnalysisOpenProgressive { document, .. } => Some((e.request_id, document)),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!());
+    let next = analysis.event(
+        request,
+        Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(summary),
+        },
+    );
+    assert_eq!(scans(&next), 1);
+}
+
+#[test]
 fn a_compared_output_uses_the_open_document_and_builds_its_timeline() {
     let (mut analysis, _) = opened(40);
     let path = PathBuf::from("/media/clip.obu");

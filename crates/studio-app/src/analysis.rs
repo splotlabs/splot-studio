@@ -677,7 +677,7 @@ impl Analysis {
                     self.open(path, Origin::File, &mut out);
                 }
             }
-            Input::OpenVerified(path, digest) => self.open_verified(path, digest, &mut out),
+            Input::OpenVerified(path, digest) => self.open_verified(path, digest, None, &mut out),
             Input::OpenResult(result) => {
                 let path = result.output.clone();
                 self.open(path, Origin::Result(result), &mut out);
@@ -1136,31 +1136,37 @@ impl Analysis {
 
     /// A trial must not navigate to a different open stream while a new
     /// check is pending. Fresh reads hide all data until the digest matches.
-    pub(crate) fn trial_file(
-        &self,
+    pub(crate) fn open_trial_file(
+        &mut self,
         path: PathBuf,
-        digest: &studio_domain::analysis::SourceDigest,
-    ) -> Result<Input, &'static str> {
+        digest: studio_domain::analysis::SourceDigest,
+        target: Option<OutputTarget>,
+    ) -> Result<Vec<Effect>, &'static str> {
         if let Some(at) = self.document_of(&path) {
             let doc = &self.documents[at];
             if doc.relinking.is_some() || matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
                 return Err("Wait for Analyze to finish the current read. Then try again.");
             }
             if matches!(doc.phase, Phase::Open(_))
-                && (doc.digest() != Some(digest) || doc.changed_on_disk())
+                && (doc.digest() != Some(&digest) || doc.changed_on_disk())
             {
                 return Err(
                     "Analyze has a different or unverified file at this path. Close that document and try again.",
                 );
             }
         }
-        Ok(Input::OpenVerified(path, digest.clone()))
+        let mut out = Vec::new();
+        self.dirty = true;
+        self.open_verified(path, digest, target, &mut out);
+        self.finish_input(&mut out);
+        Ok(out)
     }
 
     fn open_verified(
         &mut self,
         path: PathBuf,
         digest: studio_domain::analysis::SourceDigest,
+        target: Option<OutputTarget>,
         out: &mut Vec<Effect>,
     ) {
         self.notice = None;
@@ -1172,6 +1178,7 @@ impl Analysis {
             self.open(path, Origin::File, out);
             if let Some(doc) = self.documents.get_mut(at) {
                 doc.relinking = Some(digest);
+                doc.output_target = target;
             }
             return;
         };
@@ -1189,7 +1196,9 @@ impl Analysis {
         }
         // Even identical bytes can belong to a replacement file. A fresh
         // engine byte request checks the held handle and change stamp twice.
-        if doc.digest().is_some_and(|d| d.bytes > 0) {
+        // A frame target needs a fresh read of the path before the timeline
+        // can select the output, including when a link changed its destination.
+        if target.is_none() && doc.digest().is_some_and(|d| d.bytes > 0) {
             doc.relinking = Some(digest);
             let id = doc.id;
             self.send(id, Asked::VerifySource, out, |document| {
@@ -1201,6 +1210,7 @@ impl Analysis {
             });
         } else {
             self.read_relinked(at, digest, out);
+            self.documents[at].output_target = target;
         }
         self.show_document(at, out);
     }
