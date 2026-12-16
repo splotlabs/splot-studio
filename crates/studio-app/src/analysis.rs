@@ -1134,6 +1134,29 @@ impl Analysis {
         })
     }
 
+    /// A trial must not navigate to a different open stream while a new
+    /// check is pending. Fresh reads hide all data until the digest matches.
+    pub(crate) fn trial_file(
+        &self,
+        path: PathBuf,
+        digest: &studio_domain::analysis::SourceDigest,
+    ) -> Result<Input, &'static str> {
+        if let Some(at) = self.document_of(&path) {
+            let doc = &self.documents[at];
+            if doc.relinking.is_some() || matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
+                return Err("Wait for Analyze to finish the current read. Then try again.");
+            }
+            if matches!(doc.phase, Phase::Open(_))
+                && (doc.digest() != Some(digest) || doc.changed_on_disk())
+            {
+                return Err(
+                    "Analyze has a different or unverified file at this path. Close that document and try again.",
+                );
+            }
+        }
+        Ok(Input::OpenVerified(path, digest.clone()))
+    }
+
     fn open_verified(
         &mut self,
         path: PathBuf,

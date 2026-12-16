@@ -22,6 +22,19 @@ The table keeps incomplete and excluded trials. Read the reason below
 each affected row. A failed trial or incompatible series prevents a score.
 Check the source and settings before you start another experiment.
 
+### Save a selection
+
+The original view uses the first two presets in trial order and the
+first anchor point. Studio can restore this view from the trials alone.
+If you change the pair, direction or point, Studio saves the selection
+and method in investigation format 15 and journal format 29. Earlier
+builds cannot read those formats.
+
+To share the trials with the preceding build, save your investigation
+first. Select the original pair and the first anchor point. Save a copy
+under a new name. The copy keeps the trials and omits the BD-rate
+selection. Open the first file again to restore your selection.
+
 ## What qualifies
 
 Use four distinct rate factors per series. Keep the preset, requested

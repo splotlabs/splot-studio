@@ -553,12 +553,12 @@ impl Session {
                 self.analysis_input(analysis::Input::OpenResult(result))
             }
             (None, Origin::File) => {
-                let Some(input) = verified_trial_file(trial, path) else {
-                    self.lab.say(
-                        "Studio cannot verify this trial. The output has no saved digest.",
-                        true,
-                    );
-                    return Outcome::nothing();
+                let input = match verified_trial_file(&self.analysis, trial, path) {
+                    Ok(input) => input,
+                    Err(why) => {
+                        self.lab.say(why, true);
+                        return Outcome::nothing();
+                    }
                 };
                 self.analysis_input(input)
             }
@@ -1048,13 +1048,18 @@ impl Session {
 
 // A saved trial can have neither a queue item nor a measured frame.
 // In that case the result still identifies the whole file by its digest.
-fn verified_trial_file(trial: &Trial, path: PathBuf) -> Option<analysis::Input> {
+fn verified_trial_file(
+    analysis: &analysis::Analysis,
+    trial: &Trial,
+    path: PathBuf,
+) -> Result<analysis::Input, &'static str> {
     let digest = trial
         .metrics
         .as_ref()
         .and_then(|m| m.request.identity.b.digest.as_ref())
-        .or_else(|| Some(&trial.result()?.encode.as_ref()?.file.as_ref()?.digest))?;
-    Some(analysis::Input::OpenVerified(path, digest.clone()))
+        .or_else(|| Some(&trial.result()?.encode.as_ref()?.file.as_ref()?.digest))
+        .ok_or("Studio cannot verify this trial. The output has no saved digest.")?;
+    analysis.trial_file(path, digest)
 }
 
 /// What the file at `path` is now, and its key, by the rule of the engine
@@ -1130,6 +1135,32 @@ mod tests {
     }
 
     #[test]
+    fn the_original_pair_and_first_point_keep_both_earlier_file_formats()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Scratch::new("original-pair");
+        let mut s = session(Some(crate::experiment::tests::curves(&dir.0, 800)));
+        for (step, (index, edited)) in [(0, false), (3, true), (0, false)].into_iter().enumerate() {
+            let _ = s.experiment_input(Input::Point(index), Instant::now());
+            let snapshot = s.investigation_snapshot();
+            let journal = s.journal_snapshot(s.view());
+            assert_eq!(journal.version == 29, edited);
+            assert_eq!(journal.view.curves.is_some(), edited);
+            let path = dir.path(&format!("selection-{step}.json"));
+            crate::investigation::save(&path, snapshot, None)?;
+            let file: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            assert_eq!(file["version"] == 15, edited);
+            assert_eq!(file["view"].get("curves").is_some(), edited);
+            assert_eq!(
+                file["view"]["experiment"]["trials"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(8)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn curve_selection_opens_the_saved_series_without_reordering_trials() {
         let dir = Scratch::new("curve-open");
         let e = crate::experiment::tests::curves(&dir.0, 800);
@@ -1162,25 +1193,9 @@ mod tests {
         assert_eq!(s.lab.experiment(), Some(&e));
     }
 
-    #[test]
-    fn a_saved_trial_without_a_lowest_frame_rejects_a_same_size_replacement() {
-        use super::verified_trial_file;
+    fn open_replacement(analysis: &mut crate::analysis::Analysis, input: crate::analysis::Input) {
         use crate::analysis;
         use studio_domain::protocol::{Command, Event};
-        let dir = Scratch::new("trial-identity");
-        let mut e = crate::experiment::tests::curves(&dir.0, 800);
-        let trial = &mut e.trials[0];
-        trial.item = None;
-        assert_eq!(trial.lowest, None);
-        let path = trial
-            .job
-            .destination
-            .to_path_buf()
-            .unwrap_or_else(|_| unreachable!());
-        let input = verified_trial_file(trial, path.clone()).unwrap_or_else(|| unreachable!());
-        trial.metrics = None;
-        assert_eq!(verified_trial_file(trial, path), Some(input.clone()));
-        let mut analysis = analysis::Analysis::new();
         let effects = analysis.input(input);
         let [open] = effects.as_slice() else {
             unreachable!()
@@ -1202,6 +1217,65 @@ mod tests {
                 summary: Box::new(summary),
             },
         );
+    }
+
+    #[test]
+    fn a_different_open_stream_cannot_take_the_place_of_a_saved_trial() {
+        use crate::analysis;
+        let dir = Scratch::new("held-trial");
+        let mut experiment = crate::experiment::tests::curves(&dir.0, 800);
+        experiment.trials[0].item = None;
+        let path = experiment.trials[0]
+            .job
+            .destination
+            .to_path_buf()
+            .unwrap_or_else(|_| unreachable!());
+        let mut s = session(Some(experiment));
+        open_replacement(&mut s.analysis, analysis::Input::Open(vec![path]));
+        let other = dir.path("shown.obu");
+        let _ = s.analysis.input(analysis::Input::Open(vec![other.clone()]));
+        let now = Instant::now();
+        s.lab.shown = true;
+        let _ = s.experiment_input(Input::Select(0), now);
+        for input in [Input::AnalyzePoint, Input::Analyze] {
+            let _ = s.experiment_input(input, now);
+            assert!(s.experiment().shown());
+            assert!(
+                s.experiment()
+                    .notice()
+                    .is_some_and(|(why, error)| error && why.contains("different or unverified"))
+            );
+            assert_eq!(
+                s.analysis.shown().map(analysis::Document::path),
+                Some(other.as_path())
+            );
+            assert_ne!(s.state().workspace(), Workspace::Analyze);
+        }
+    }
+
+    #[test]
+    fn a_saved_trial_without_a_lowest_frame_rejects_a_same_size_replacement() {
+        use super::verified_trial_file;
+        use crate::analysis;
+        let dir = Scratch::new("trial-identity");
+        let mut e = crate::experiment::tests::curves(&dir.0, 800);
+        let trial = &mut e.trials[0];
+        trial.item = None;
+        assert_eq!(trial.lowest, None);
+        let path = trial
+            .job
+            .destination
+            .to_path_buf()
+            .unwrap_or_else(|_| unreachable!());
+        let mut analysis = analysis::Analysis::new();
+        let input = verified_trial_file(&analysis, trial, path.clone())
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        trial.metrics = None;
+        assert_eq!(
+            verified_trial_file(&analysis, trial, path),
+            Ok(input.clone())
+        );
+        open_replacement(&mut analysis, input);
         assert!(matches!(
             analysis.shown().map(analysis::Document::phase),
             Some(analysis::Phase::Failed {

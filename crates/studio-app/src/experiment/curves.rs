@@ -61,7 +61,9 @@ impl Lab {
     }
 
     pub(crate) fn saved_curves(&self) -> Option<&Selection> {
-        (self.series().len() >= 2).then_some(&self.curves)
+        // The first point of the original pair needs no extra file fields.
+        // Restoring that view also works in builds without the BD-rate tab.
+        (self.curves != Selection::default() && self.series().len() >= 2).then_some(&self.curves)
     }
 
     pub(crate) fn choose_series(&mut self, anchor: bool, index: usize) {
