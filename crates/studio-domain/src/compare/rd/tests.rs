@@ -25,7 +25,8 @@ type Samples = [(f64, f64); POINTS];
 const BASE: Samples = [(30., 100.), (32., 200.), (34., 400.), (36., 800.)];
 
 fn compare_samples(a: Samples, b: Samples) -> Result<(Interval, f64), Refusal> {
-    calculate(&Curve::fit(a)?, &Curve::fit(b)?)
+    let (interval, _, percent) = calculate(&Curve::fit(a)?, &Curve::fit(b)?)?;
+    Ok((interval, percent))
 }
 
 fn close(actual: f64, expected: f64) {
@@ -446,6 +447,22 @@ fn report_retains_the_analytic_sources_and_the_exclusion() -> TestResult {
     let bytes = serde_json::to_vec(&file)?;
     let checked = Report::read(&bytes)?;
     assert_eq!(checked, file);
+    let value = serde_json::to_value(&checked)?;
+    let group = &value["result"]["groups"][0];
+    assert_eq!(group["sources"], serde_json::json!([1, 2]));
+    close(
+        group["percent"].as_f64().ok_or("no corpus result")?,
+        -10.557_280_900_008_41,
+    );
+    for field in ["sources", "percent"] {
+        let mut bad = value.clone();
+        bad["result"]["groups"][0][field] = if field == "sources" {
+            serde_json::json!([1, 3])
+        } else {
+            serde_json::json!(-10.0)
+        };
+        assert!(Report::read(&serde_json::to_vec(&bad)?).is_err());
+    }
     assert_eq!(serde_json::to_vec(&checked)?, bytes);
     assert!(!std::str::from_utf8(&bytes)?.contains("input.y4m"));
     let csv = String::from_utf8(checked.result.csv()?)?;
@@ -517,5 +534,32 @@ fn keep_checked_evidence_and_validate_delivery_separately() -> TestResult {
     assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
     file.status = TaskStatus::Complete;
     assert!(Report::read(&serde_json::to_vec(&file)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn separate_directions_and_reject_duplicate_sources_within_a_group() -> TestResult {
+    use report::{Pair, Report};
+    let pair = report_pair('a', 80, 1)?;
+    assert_eq!(
+        Report::new(vec![pair.clone(), pair.clone()]),
+        Err(report::Error::RepeatedSource)
+    );
+    let value = serde_json::to_value(report_pair('b', 80, 1)?)?;
+    let reversed = Pair::new(
+        serde_json::from_value(value["test"].clone())?,
+        serde_json::from_value(value["anchor"].clone())?,
+        false,
+    )?;
+    close(reversed.score()?.percent, 25.);
+    let file = task(Report::new(vec![pair, reversed])?);
+    let groups = serde_json::to_value(&file.result)?;
+    assert_eq!(
+        groups["groups"],
+        serde_json::json!([
+            {"sources":[1],"percent":null}, {"sources":[2],"percent":null}
+        ])
+    );
+    assert_eq!(Report::read(&serde_json::to_vec(&file)?)?, file);
     Ok(())
 }

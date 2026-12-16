@@ -116,6 +116,30 @@ after verification, the JSON on standard output can still contain the
 checked comparisons. Investigation shows the delivery status separately.
 Check the destination before you try again.
 
+### Compare a group of sources
+
+Give the CLI one JSON report per source. Studio keeps the pairs in input
+order. It lists each exclusion with its reason. Only scored pairs enter
+a group. The JSON `groups` array lists the one-based source numbers for
+each group. CSV shows the group number, source count and corpus percentage
+on each contributing row. Count each source once, regardless of row count.
+
+The anchor encoder build, preset, output format and requested overrides
+must match across sources. The same rule applies separately to the test.
+The measuring decoder build, film grain policy, bit depth and chroma layout
+must also match. Studio separates groups when any of these fields differ.
+Source dimensions, durations, frame rates and sampled CRFs can differ.
+Each pair uses its own common PSNR interval. Studio refuses repeated
+source content in a group. It checks the SHA-256 digest and byte count.
+Remove duplicate inputs and try again.
+
+A group needs two distinct sources for a corpus percentage. Each source
+has equal weight. For each source, take the mean difference in natural
+log rate over its interval. Average those differences and compute
+`100 × (exp(mean) − 1)`. This gives the geometric mean of the rate ratios
+as a percentage change. Studio uses the log differences before conversion
+to percentages. The result describes only the contributing sources.
+
 ## What qualifies
 
 Use four distinct rate factors per series. Keep the preset, requested
@@ -244,6 +268,11 @@ The second uses 80, 160, 320 and 640 bytes. Equal PSNR and constant rate
 ratios give exactly 0% and −20%. The third test multiplies each mean squared
 error by 16. The downward shift of 10 log₁₀(16) dB exceeds the original
 10 log₁₀(8) dB span. This pair has no overlap. Keep all 24 rows.
+The first two sources give `100 × (√(1 × 0.8) − 1)`, or
+−10.55728090000841%. The CLI test applies the same ratios to three-frame
+trials at 25 fps and halves the second frame rate. The second source then
+lasts twice as long. Its weight stays at one half. Check the combined JSON,
+Investigation text, CLI text and CSV to 10⁻¹⁰ percentage points.
 
 Run the real workflow above for both bit depths. It checks the comparison
 after a second experiment, the JSON read in Investigation, the engine JSON

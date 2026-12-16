@@ -107,6 +107,8 @@ pub struct Comparison<'a> {
     pub interval: Interval,
     /// Mean log-rate difference converted to a relative percentage.
     pub percent: f64,
+    /// Mean of log(test rate) minus log(anchor rate) before percentage conversion.
+    pub mean_log_ratio: f64,
 }
 
 /// Compares two complete series without changing trial order or dropping points.
@@ -119,7 +121,7 @@ pub fn compare<'a>(anchor: &[Point<'a>], test: &[Point<'a>]) -> Result<Compariso
     let a = series(&anchor)?;
     let b = series(&test)?;
     anchor[0].compatible(test[0])?;
-    let (interval, percent) = calculate(&a, &b)?;
+    let (interval, mean_log_ratio, percent) = calculate(&a, &b)?;
     Ok(Comparison {
         method: METHOD,
         anchor,
@@ -127,6 +129,7 @@ pub fn compare<'a>(anchor: &[Point<'a>], test: &[Point<'a>]) -> Result<Compariso
         anchor_curve: a.0,
         test_curve: b.0,
         interval,
+        mean_log_ratio,
         percent,
     })
 }
@@ -155,13 +158,14 @@ fn series(points: &[Point<'_>; POINTS]) -> Result<Curve, Refusal> {
     Curve::fit(samples)
 }
 
-fn calculate(anchor: &Curve, test: &Curve) -> Result<(Interval, f64), Refusal> {
+fn calculate(anchor: &Curve, test: &Curve) -> Result<(Interval, f64, f64), Refusal> {
     let interval = anchor.overlap(test)?;
-    let percent = 100.0 * (test.mean(interval) - anchor.mean(interval)).exp_m1();
+    let mean_log_ratio = test.mean(interval) - anchor.mean(interval);
+    let percent = 100.0 * mean_log_ratio.exp_m1();
     if !percent.is_finite() || percent <= -100.0 {
         return Err(Refusal::Precision);
     }
-    Ok((interval, percent))
+    Ok((interval, mean_log_ratio, percent))
 }
 
 #[cfg(test)]

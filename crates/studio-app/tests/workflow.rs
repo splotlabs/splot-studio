@@ -1938,6 +1938,10 @@ fn analytic_reports(
     command.arg(COMMAND);
     for (id, unit, scale) in [('a', 100, 1_u128), ('b', 80, 1), ('c', 80, 16)] {
         let mut experiment = template.clone();
+        if id == 'b' {
+            // Double the duration. This must not change the source weight.
+            experiment.frame_rate.as_mut().ok_or("no frame rate")?.den *= 2;
+        }
         for (i, trial) in experiment.trials.iter_mut().enumerate() {
             let Some(TrialOutcome::Completed { result, .. }) = &mut trial.outcome else {
                 unreachable!("Expected a measured experiment.");
@@ -1988,6 +1992,7 @@ fn analytic_reports(
     };
     assert_eq!(view.summary(), checked.result.summary());
     assert!(view.summary().contains("2 of 3"));
+    assert!(view.summary().contains("-10.5572809000%"));
     let csv = rig.data.join("combined.csv");
     let output = std::process::Command::new(engine())
         .arg(COMMAND)
@@ -1997,7 +2002,8 @@ fn analytic_reports(
         .output()?;
     assert_eq!(output.status.code(), Some(4));
     assert!(std::str::from_utf8(&output.stdout)?.contains(view.summary()));
-    assert_eq!(fs::read(csv)?, checked.result.csv()?);
+    assert_eq!(fs::read(&csv)?, checked.result.csv()?);
+    verify_corpus_csv(&fs::read_to_string(csv)?)?;
     let pairs = checked.result.into_pairs();
     assert!(pairs[0].score()?.percent.abs() < 1e-10);
     assert!((pairs[1].score()?.percent + 20.).abs() < 1e-10);
@@ -2005,5 +2011,18 @@ fn analytic_reports(
         pairs[2].score(),
         Err(studio_domain::compare::rd::Refusal::NoOverlap)
     );
+    Ok(())
+}
+
+fn verify_corpus_csv(csv: &str) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(csv.lines().count(), 25);
+    for (i, row) in csv.lines().skip(1).enumerate() {
+        let aggregate = row.split(',').nth(12).ok_or("missing corpus column")?;
+        if i < 16 {
+            assert!((aggregate.parse::<f64>()? + 10.557_280_900_008_41).abs() <= 1e-10);
+        } else {
+            assert_eq!(aggregate, "");
+        }
+    }
     Ok(())
 }

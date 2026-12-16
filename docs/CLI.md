@@ -59,6 +59,9 @@ splot-studio-engine bd-rate results.json --csv trials.csv
 The engine checks the saved measurements and recalculates the comparisons
 offline. Input order determines the source numbers. The limit is 32 comparisons
 and 16 MiB across all input files. Each output file also has a 16 MiB limit.
+Each [compatible group](BD_RATE.md#compare-a-group-of-sources) with at least
+two distinct sources gets an equal-weight geometric mean of the rate ratios.
+Use each source only once per comparison.
 Use either `--report` or `--csv` with a new file name. Both allow `--json`
 on standard output and `--cancel-stdin`. No command opens media from a report.
 

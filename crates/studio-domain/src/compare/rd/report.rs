@@ -4,6 +4,8 @@
 //! Reproducible, offline evidence for a directed rate-distortion comparison.
 //! Paths are replaced with local roles. No report authorizes a media read.
 
+mod corpus;
+
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use thiserror::Error;
@@ -25,7 +27,7 @@ use crate::task::{MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport, TaskSta
 pub const COMMAND: &str = "bd-rate";
 /// Maximum number of source comparisons in one report.
 pub const MAX_SOURCES: usize = 32;
-const POLICY: &str = "All file bytes including framing, in bits per second. Native all-sample PSNR in dB over every frame. PCHIP of log rate over PSNR, with at least half of each range in common. Negative BD-rate means fewer bits for the test relative to the anchor.";
+const POLICY: &str = "All file bytes including framing, in bits per second. Native all-sample PSNR in dB over every frame. PCHIP of log rate over PSNR, with at least half of each range in common. Negative BD-rate means fewer bits for the test relative to the anchor. Each corpus uses the geometric mean of test-to-anchor rate ratios. Each distinct source has equal weight. Only scored pairs with matching encoder settings, decoder, grain, depth and chroma contribute.";
 
 /// A structural error. A well-formed but incomparable pair instead records its refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -36,6 +38,9 @@ pub enum Error {
     /// Input or output outside the task limits.
     #[error("Use 1 to 32 sources, 1 to 4 trials per series and at most 16 MiB in total.")]
     Limit,
+    /// The same source would have more than one vote.
+    #[error("Include each source file only once per encoder comparison.")]
+    RepeatedSource,
     /// Malformed or inconsistent evidence.
     #[error("Check the recorded trial identities and measurement data.")]
     Evidence,
@@ -279,6 +284,13 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 impl Series {
+    fn observation(&self) -> Result<&Observation, Error> {
+        match &self.trials.first().ok_or(Error::Evidence)?.input {
+            Input::Measured(m) => Ok(m),
+            Input::Excluded(_) => Err(Error::Evidence),
+        }
+    }
+
     fn check(&self, anchor: bool) -> Result<(), Error> {
         if !(1..=POINTS).contains(&self.trials.len()) {
             return Err(Error::Limit);
@@ -401,7 +413,7 @@ impl Pair {
         let result = if source_changed {
             Err(Refusal::Source)
         } else {
-            calculate(&anchor, &test)
+            calculate(&anchor, &test).map(|(score, _)| score)
         };
         Ok(Self {
             status: coverage(&anchor, &test, result.is_ok()),
@@ -420,7 +432,7 @@ impl Pair {
         self.result
     }
 
-    fn check(&self) -> Result<(), Error> {
+    fn check(&self) -> Result<Option<f64>, Error> {
         self.anchor.check(true)?;
         self.test.check(false)?;
         let expected = if self.source_changed {
@@ -432,8 +444,8 @@ impl Pair {
             return Err(Error::Result);
         }
         match (self.result, expected) {
-            (Ok(a), Ok(b)) if a.matches(b) => Ok(()),
-            (Err(a), Err(b)) if a == b => Ok(()),
+            (Ok(a), Ok((b, ratio))) if a.matches(b) => Ok(Some(ratio)),
+            (Err(a), Err(b)) if a == b => Ok(None),
             _ => Err(Error::Result),
         }
     }
@@ -454,13 +466,16 @@ fn coverage(anchor: &Series, test: &Series, scored: bool) -> TaskStatus {
     }
 }
 
-fn calculate(anchor: &Series, test: &Series) -> Result<Score, Refusal> {
+fn calculate(anchor: &Series, test: &Series) -> Result<(Score, f64), Refusal> {
     let c = compare(&anchor.points()?, &test.points()?)?;
-    Ok(Score {
-        low_db: c.interval.low,
-        high_db: c.interval.high,
-        percent: c.percent,
-    })
+    Ok((
+        Score {
+            low_db: c.interval.low,
+            high_db: c.interval.high,
+            percent: c.percent,
+        },
+        c.mean_log_ratio,
+    ))
 }
 
 /// A versioned, path-free result. Recompute the figures before using imported data.
@@ -471,6 +486,7 @@ pub struct Report {
     method: String,
     policy: String,
     pairs: Vec<Pair>,
+    groups: Vec<corpus::Group>,
 }
 
 impl Report {
@@ -479,25 +495,24 @@ impl Report {
     /// # Errors
     /// Rejects inconsistent results and excessive source counts.
     pub fn new(pairs: Vec<Pair>) -> Result<Self, Error> {
-        let report = Self {
+        Ok(Self {
             schema: 1,
             method: METHOD.into(),
             policy: POLICY.into(),
+            groups: corpus::groups(&pairs)?,
             pairs,
-        };
-        report.check()?;
-        Ok(report)
+        })
     }
 
     fn check(&self) -> Result<(), Error> {
         if self.schema != 1 || self.method != METHOD || self.policy != POLICY {
             return Err(Error::Method);
         }
-        if !(1..=MAX_SOURCES).contains(&self.pairs.len()) {
-            return Err(Error::Limit);
-        }
-        for pair in &self.pairs {
-            pair.check()?;
+        let expected = corpus::groups(&self.pairs)?;
+        if self.groups.len() != expected.len()
+            || !self.groups.iter().zip(&expected).all(|(a, b)| a.matches(b))
+        {
+            return Err(Error::Result);
         }
         Ok(())
     }
@@ -583,6 +598,7 @@ impl Report {
                 Err(reason) => lines.push_str(&reason.to_string()),
             }
         }
+        self.corpus_summary(&mut lines);
         lines
     }
 
@@ -668,7 +684,7 @@ impl Report {
     pub fn csv(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
         let mut out = String::from(
-            "method,source,series,preset,crf,bits_per_second,psnr_db,low_db,high_db,bd_rate_percent,refusal,track,fps_num,fps_den,encoder,format,metric_policy,source_status,source_changed,report_status,policy,trial\r\n",
+            "method,source,series,preset,crf,bits_per_second,psnr_db,low_db,high_db,bd_rate_percent,group,group_sources,corpus_percent,refusal,track,fps_num,fps_den,encoder,format,metric_policy,source_status,source_changed,report_status,policy,trial\r\n",
         );
         for (i, pair, role, series, t) in self.rows() {
             let base = t.settings().base;
@@ -689,6 +705,7 @@ impl Report {
                 n(score.map(|s| s.high_db)),
                 n(score.map(|s| s.percent))
             );
+            self.corpus_csv(&mut out, i);
             quoted(
                 &mut out,
                 &reason.map_or_else(String::new, |r| r.to_string()),
