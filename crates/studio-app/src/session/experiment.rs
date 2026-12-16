@@ -25,7 +25,7 @@ use studio_domain::protocol::{Command, OptionsIdentity};
 use studio_domain::settings::{Crf, SpeedPreset};
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
-use crate::analysis::{self, Origin, OutputTarget};
+use crate::analysis::OutputTarget;
 use crate::compare::{self, SavedComparison, Status};
 use crate::experiment::{
     Experiment, Lab, MAX_CRF_VALUES, MAX_PRESET_VALUES, Measuring, Sort, Trial, estimate, lowest,
@@ -62,6 +62,23 @@ pub enum Input {
     Select(usize),
     /// Move the selection by this number of rows.
     Step(i32),
+    /// Choose a series from the anchor or test menu.
+    Series {
+        /// Select the anchor when true, the test otherwise.
+        anchor: bool,
+        /// Position in the displayed series list.
+        index: usize,
+    },
+    /// Keep the anchor as a reference for the next experiment.
+    KeepAnchor,
+    /// Remove the reference from the current view.
+    ClearReference,
+    /// Select a measured point or an excluded trial in the curve table.
+    Point(usize),
+    /// Compare the selected point with its source.
+    ComparePoint,
+    /// Analyze the exact output of the selected point.
+    AnalyzePoint,
     /// Open the selected trial in Compare.
     Compare,
     /// Open the selected trial in Analyze.
@@ -267,8 +284,30 @@ impl Session {
                 }
             }
             Input::Step(step) => self.step_trial(step),
-            Input::Compare => outcome = self.compare_trial(now),
-            Input::Analyze => outcome = self.analyze_trial(now),
+            Input::Series { anchor, index } => {
+                self.lab.choose_series(anchor, index);
+                self.persist_view();
+            }
+            Input::KeepAnchor => {
+                self.lab.keep_anchor();
+                self.persist_view();
+            }
+            Input::ClearReference => {
+                self.lab.clear_reference();
+                self.persist_view();
+            }
+            Input::Point(index) => {
+                if self.lab.curves.selected != index && self.lab.curve_rows().nth(index).is_some() {
+                    self.lab.curves.selected = index;
+                    self.persist_view();
+                }
+            }
+            Input::Compare | Input::ComparePoint => {
+                outcome = self.compare_trial(now, input == Input::ComparePoint);
+            }
+            Input::Analyze | Input::AnalyzePoint => {
+                outcome = self.analyze_trial(now, input == Input::AnalyzePoint);
+            }
             Input::CloneSettings => {
                 if let Ok(item) = self.trial_job() {
                     self.lab.shown = false;
@@ -324,7 +363,7 @@ impl Session {
             return outcome;
         }
         let count = trials.len();
-        self.lab.experiment = Some(Experiment {
+        self.lab.start_experiment(Experiment {
             source: plan.source,
             format: plan.format,
             frame_rate: Some(plan.frame_rate),
@@ -403,17 +442,13 @@ impl Session {
         self.lab.selected = Some(rows[target].index);
     }
 
-    fn selected_trial(&self) -> Option<&Trial> {
-        self.lab.experiment.as_ref()?.trials.get(self.lab.selected?)
-    }
-
     /// The list item of the encode job of the selected trial, for Clone
     /// Settings, or why there is none.
     ///
     /// # Errors
     /// The reason, for the user.
     pub fn trial_job(&self) -> Result<ItemId, String> {
-        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        let trial = self.lab.selected_trial().ok_or("Select a trial first.")?;
         let result = trial
             .result()
             .ok_or("The trial did not complete. It has no output.")?;
@@ -433,7 +468,7 @@ impl Session {
     /// # Errors
     /// The reason, for the user.
     pub fn trial_output(&self) -> Result<&StreamInput, String> {
-        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        let trial = self.lab.selected_trial().ok_or("Select a trial first.")?;
         trial
             .result()
             .ok_or_else(|| "The trial did not complete. It has no output.".into())
@@ -442,9 +477,13 @@ impl Session {
     /// Compare: the pair of the trial with its source. A measured trial
     /// opens with its measurement and at its pair with the lowest quality,
     /// once a new read shows the same files.
-    fn compare_trial(&mut self, now: Instant) -> Outcome {
-        let Some((result, saved, position)) = self
-            .selected_trial()
+    fn compare_trial(&mut self, now: Instant, point: bool) -> Outcome {
+        let trial = if point {
+            self.lab.curve_trial()
+        } else {
+            self.lab.selected_trial()
+        };
+        let Some((result, saved, position)) = trial
             .and_then(|trial| Some((trial.result()?.clone(), trial.metrics.clone(), trial.lowest)))
         else {
             return Outcome::nothing();
@@ -481,47 +520,39 @@ impl Session {
 
     /// Analyze: the output of the trial. A measured trial selects its
     /// output with the lowest quality, once a read shows the same file.
-    fn analyze_trial(&mut self, now: Instant) -> Outcome {
-        let Some((result, target)) = self.selected_trial().and_then(|trial| {
-            let result = trial.result()?.clone();
-            let target = trial
-                .metrics
-                .as_ref()
-                .zip(trial.lowest.and_then(|p| p.b))
-                .map(|(saved, output)| {
-                    let side = &saved.request.identity.b;
-                    OutputTarget::new(
-                        output,
-                        result.selection,
-                        side.fingerprint,
-                        side.digest.clone(),
-                    )
-                });
-            Some((result, target))
-        }) else {
+    fn analyze_trial(&mut self, now: Instant, point: bool) -> Outcome {
+        let trial = if point {
+            self.lab.curve_trial()
+        } else {
+            self.lab.selected_trial()
+        };
+        let Some((trial, result)) = trial.and_then(|t| Some((t, t.result()?))) else {
             return Outcome::nothing();
         };
         let Ok(path) = result.path.to_path_buf() else {
             return Outcome::nothing();
         };
-        let origin = self
-            .state
-            .publisher(&result)
-            .and_then(|item| self.state.analyzable_item(item))
-            .map_or(Origin::File, Origin::Result);
-        self.lab.shown = false;
-        let mut outcome = match (target, origin) {
-            (Some(target), origin) => {
-                let effects = self.analysis.open_output(&path, origin, target);
-                self.send_inspect(effects);
-                Outcome::nothing()
-            }
-            (None, Origin::Result(result)) => {
-                self.analysis_input(analysis::Input::OpenResult(result))
-            }
-            (None, Origin::File) => self.analysis_input(analysis::Input::Open(vec![path])),
+        let published = result.encode.as_ref().and_then(|e| e.file.as_ref());
+        let target = trial_target(trial, result);
+        let Some(digest) = trial_digest(trial) else {
+            self.lab.say(
+                "Studio cannot verify this trial. The output has no saved digest. To inspect the file separately, open it in Analyze.",
+                true,
+            );
+            return Outcome::nothing();
         };
-        outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
+        match self
+            .analysis
+            .open_trial_file(path, published, digest, target)
+        {
+            Ok(effects) => self.send_inspect(effects),
+            Err(why) => {
+                self.lab.say(why, true);
+                return Outcome::nothing();
+            }
+        }
+        self.lab.shown = false;
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
         self.persist_view();
         self.sync_analysis_preview();
         self.sync_block_overlay();
@@ -788,7 +819,11 @@ impl Session {
 
     /// An investigation file brought `experiment`. It replaces the current
     /// one unless that one has trials that wait or run. Returns what to say.
-    pub(super) fn experiment_opened(&mut self, experiment: Option<Experiment>) -> Option<String> {
+    pub(super) fn experiment_opened(
+        &mut self,
+        experiment: Option<Experiment>,
+        curves: Option<crate::experiment::Selection>,
+    ) -> Option<String> {
         let mut experiment = experiment?;
         if self.lab.experiment.as_ref().is_some_and(|e| !e.ended()) {
             return Some(
@@ -806,6 +841,8 @@ impl Session {
         self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;
+        self.lab.curves = curves.unwrap_or_default();
+        self.lab.filed_curves = self.lab.saved_curves().cloned();
         self.lab.sort = Sort::Trial;
         self.lab.notice = None;
         self.lab.source_changed = false;
@@ -997,6 +1034,26 @@ impl Session {
     }
 }
 
+fn trial_target(trial: &Trial, result: &StreamInput) -> Option<OutputTarget> {
+    let side = &trial.metrics.as_ref()?.request.identity.b;
+    Some(OutputTarget::new(
+        trial.lowest?.b?,
+        result.selection,
+        side.fingerprint,
+        side.digest.clone(),
+    ))
+}
+
+// A saved trial can have neither a queue item nor a measured frame.
+fn trial_digest(trial: &Trial) -> Option<studio_domain::analysis::SourceDigest> {
+    trial
+        .metrics
+        .as_ref()
+        .and_then(|m| m.request.identity.b.digest.as_ref())
+        .or_else(|| Some(&trial.result()?.encode.as_ref()?.file.as_ref()?.digest))
+        .cloned()
+}
+
 /// What the file at `path` is now, and its key, by the rule of the engine
 /// reads. The check reads the file at the key, so what it found is about
 /// that file.
@@ -1050,6 +1107,232 @@ mod tests {
         );
         session.lab.experiment = experiment;
         session
+    }
+
+    #[test]
+    fn a_single_series_cannot_move_to_the_test_column() {
+        let dir = Scratch::new("one-series");
+        let e = crate::experiment::tests::sample(&dir.0);
+        let mut s = session(Some(e.clone()));
+        let _ = s.experiment_input(
+            Input::Series {
+                anchor: false,
+                index: 0,
+            },
+            Instant::now(),
+        );
+        assert_eq!(s.lab.curve_trial(), Some(&e.trials[0]));
+        assert!(s.lab.curve_rows().all(|(anchor, _, _)| anchor));
+        assert_eq!(s.investigation_snapshot().view.curves, None);
+    }
+
+    #[test]
+    fn the_original_pair_and_first_point_keep_both_earlier_file_formats()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Scratch::new("original-pair");
+        let mut s = session(Some(crate::experiment::tests::curves(&dir.0, 800)));
+        for (step, (index, edited)) in [(0, false), (3, true), (0, false)].into_iter().enumerate() {
+            let _ = s.experiment_input(Input::Point(index), Instant::now());
+            let snapshot = s.investigation_snapshot();
+            let journal = s.journal_snapshot(s.view());
+            assert_eq!(journal.version == 29, edited);
+            assert_eq!(journal.view.curves.is_some(), edited);
+            let path = dir.path(&format!("selection-{step}.json"));
+            crate::investigation::save(&path, snapshot, None)?;
+            let file: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            assert_eq!(file["version"] == 15, edited);
+            assert_eq!(file["view"].get("curves").is_some(), edited);
+            assert_eq!(
+                file["view"]["experiment"]["trials"]
+                    .as_array()
+                    .map(Vec::len),
+                Some(8)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn curve_selection_opens_the_saved_series_without_reordering_trials() {
+        let dir = Scratch::new("curve-open");
+        let e = crate::experiment::tests::curves(&dir.0, 800);
+        let mut s = session(None);
+        let choice = crate::experiment::Selection {
+            anchor: 1,
+            test: 0,
+            selected: 5,
+            ..Default::default()
+        };
+        assert!(
+            s.experiment_opened(Some(e.clone()), Some(choice.clone()))
+                .is_some()
+        );
+        assert!(!s.open_replaces_unsaved());
+        assert_eq!(s.lab.curve_trial(), Some(&e.trials[1]));
+        assert_eq!(s.investigation_snapshot().view.curves, Some(choice));
+        let now = Instant::now();
+        let _ = s.experiment_input(Input::Point(3), now);
+        assert!(s.open_replaces_unsaved());
+        let _ = s.experiment_input(Input::ComparePoint, now);
+        let saved = s.compare().saved().unwrap_or_else(|| unreachable!());
+        assert_eq!(Some(&saved.setup.b), e.trials[7].result());
+        let _ = s.experiment_input(Input::Point(5), now);
+        let _ = s.experiment_input(Input::AnalyzePoint, now);
+        assert_eq!(
+            s.analysis.shown().map(|d| d.path().to_path_buf()),
+            e.trials[1].job.destination.to_path_buf().ok()
+        );
+        assert_eq!(s.lab.experiment(), Some(&e));
+    }
+
+    fn open_replacement(
+        analysis: &mut crate::analysis::Analysis,
+        effects: &[crate::analysis::Effect],
+    ) {
+        use crate::analysis;
+        use studio_domain::protocol::{Command, Event};
+        let [open] = effects else { unreachable!() };
+        let Command::AnalysisOpenProgressive { document, .. } = open.command else {
+            unreachable!()
+        };
+        let mut summary = analysis::tests::summary(888);
+        summary.fingerprint.len = 8000;
+        summary.digest = Some(Box::new(studio_domain::analysis::SourceDigest {
+            bytes: 8000,
+            sha256: "ff".repeat(32),
+        }));
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document,
+                file: None,
+                summary: Box::new(summary),
+            },
+        );
+    }
+
+    #[test]
+    fn a_full_analyze_workspace_keeps_the_trial_panel_open() {
+        use crate::analysis;
+        let dir = Scratch::new("trial-capacity");
+        let mut s = session(Some(crate::experiment::tests::curves(&dir.0, 800)));
+        let paths = (0..analysis::MAX_DOCUMENTS)
+            .map(|i| dir.path(&format!("other-{i}.obu")))
+            .collect();
+        let _ = s.analysis.input(analysis::Input::Open(paths));
+        let shown = s.analysis.shown_index();
+        let now = Instant::now();
+        s.lab.shown = true;
+        let _ = s.experiment_input(Input::Select(0), now);
+        for input in [Input::AnalyzePoint, Input::Analyze] {
+            let _ = s.experiment_input(input, now);
+            assert!(s.experiment().shown());
+            assert!(
+                s.experiment()
+                    .notice()
+                    .is_some_and(|(why, error)| error && why.contains("Close one"))
+            );
+            assert_eq!(s.analysis.shown_index(), shown);
+            assert_ne!(s.state().workspace(), Workspace::Analyze);
+        }
+    }
+
+    #[test]
+    fn a_different_open_stream_cannot_take_the_place_of_a_saved_trial() {
+        use crate::analysis;
+        let dir = Scratch::new("held-trial");
+        let mut experiment = crate::experiment::tests::curves(&dir.0, 800);
+        experiment.trials[0].item = None;
+        let path = experiment.trials[0]
+            .job
+            .destination
+            .to_path_buf()
+            .unwrap_or_else(|_| unreachable!());
+        let mut s = session(Some(experiment));
+        let effects = s.analysis.input(analysis::Input::Open(vec![path]));
+        open_replacement(&mut s.analysis, &effects);
+        let other = dir.path("shown.obu");
+        let _ = s.analysis.input(analysis::Input::Open(vec![other.clone()]));
+        let now = Instant::now();
+        s.lab.shown = true;
+        let _ = s.experiment_input(Input::Select(0), now);
+        for input in [Input::AnalyzePoint, Input::Analyze] {
+            let _ = s.experiment_input(input, now);
+            assert!(s.experiment().shown());
+            assert!(
+                s.experiment()
+                    .notice()
+                    .is_some_and(|(why, error)| error && why.contains("different or unverified"))
+            );
+            assert_eq!(
+                s.analysis.shown().map(analysis::Document::path),
+                Some(other.as_path())
+            );
+            assert_ne!(s.state().workspace(), Workspace::Analyze);
+        }
+    }
+
+    #[test]
+    fn a_saved_trial_rejects_replacement_evidence_with_or_without_a_frame_target() {
+        use super::{trial_digest, trial_target};
+        use crate::analysis;
+        use studio_domain::compare::Position;
+        use studio_domain::protocol::{Command, Event};
+        let dir = Scratch::new("trial-identity");
+        let mut e = crate::experiment::tests::curves(&dir.0, 800);
+        let trial = &mut e.trials[0];
+        trial.item = None;
+        let path = trial
+            .job
+            .destination
+            .to_path_buf()
+            .unwrap_or_else(|_| unreachable!());
+        let digest = trial_digest(trial).unwrap_or_else(|| unreachable!());
+        for lowest in [
+            None,
+            Some(Position {
+                a: Some(0),
+                b: Some(0),
+            }),
+        ] {
+            trial.lowest = lowest;
+            let target = trial_target(trial, trial.result().unwrap_or_else(|| unreachable!()));
+            assert_eq!(target.is_some(), lowest.is_some());
+            let mut analysis = analysis::Analysis::new();
+            let effects = analysis
+                .open_trial_file(path.clone(), None, digest.clone(), target)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let [open] = effects.as_slice() else {
+                unreachable!()
+            };
+            let Command::AnalysisOpenProgressive { document, .. } = open.command else {
+                unreachable!()
+            };
+            let _ = analysis.event(
+                open.request_id,
+                Event::AnalysisOpenProgress {
+                    document,
+                    file: None,
+                    summary: Box::new(analysis::tests::summary(8)),
+                },
+            );
+            assert!(
+                analysis
+                    .shown()
+                    .and_then(analysis::Document::summary)
+                    .is_none()
+            );
+            open_replacement(&mut analysis, &effects);
+            assert!(matches!(
+                analysis.shown().map(analysis::Document::phase),
+                Some(analysis::Phase::Failed {
+                    by: analysis::ReadEnd::SourceChanged,
+                    ..
+                })
+            ));
+        }
+        trial.metrics = None;
+        assert_eq!(trial_digest(trial), Some(digest));
     }
 
     #[test]
@@ -1119,7 +1402,7 @@ mod tests {
             trial.lowest = None;
         }
         let mut session = session(None);
-        assert!(session.experiment_opened(Some(experiment)).is_some());
+        assert!(session.experiment_opened(Some(experiment), None).is_some());
         // Idle, with completed trials that have no measurement: nothing starts.
         let _ = session.settle_experiment(Instant::now());
         let _ = session.experiment_input(
@@ -1165,7 +1448,7 @@ mod tests {
         assert!(session.open_replaces_unsaved());
         // A save holds it, until it changes.
         let record = session.investigation().record().clone();
-        session.investigation_saved(Ok((record.clone(), Some(ended.clone()))));
+        session.investigation_saved(Ok((record.clone(), Some(ended.clone()), None)));
         assert!(!session.open_replaces_unsaved());
         session
             .lab
@@ -1181,7 +1464,7 @@ mod tests {
         // An experiment from a file is in that file.
         let mut from_file = ended.clone();
         from_file.trials.truncate(1);
-        assert!(session.experiment_opened(Some(from_file)).is_some());
+        assert!(session.experiment_opened(Some(from_file), None).is_some());
         assert!(!session.open_replaces_unsaved());
         // Also a file saved while a trial ran: that trial did not run here.
         let mut saved_early = ended.clone();
@@ -1189,7 +1472,7 @@ mod tests {
             trial.item = None;
         }
         saved_early.trials[1].outcome = None;
-        assert!(session.experiment_opened(Some(saved_early)).is_some());
+        assert!(session.experiment_opened(Some(saved_early), None).is_some());
         let _ = session.settle_experiment(Instant::now());
         let opened = session.experiment().experiment();
         assert!(opened.is_some_and(|e| matches!(
@@ -1677,15 +1960,19 @@ mod tests {
         from_file.trials.truncate(1);
 
         let mut session = session(Some(running.clone()));
-        let said = session.experiment_opened(Some(from_file.clone()));
+        let said = session.experiment_opened(Some(from_file.clone()), None);
         assert!(said.is_some_and(|text| text.contains("kept the current experiment")));
         assert_eq!(session.experiment().experiment(), Some(&running));
 
         let mut session = self::session(Some(ended));
-        assert!(session.experiment_opened(Some(from_file.clone())).is_some());
+        assert!(
+            session
+                .experiment_opened(Some(from_file.clone()), None)
+                .is_some()
+        );
         assert_eq!(session.experiment().experiment(), Some(&from_file));
         // A file without an experiment changes nothing.
-        assert!(session.experiment_opened(None).is_none());
+        assert!(session.experiment_opened(None, None).is_none());
         assert!(matches!(
             session
                 .experiment()

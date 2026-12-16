@@ -110,6 +110,10 @@ fn engine() -> PathBuf {
 /// 25 pictures per second. Ten-bit samples are little-endian. `seed` makes
 /// another content of the same size.
 fn y4m(depth: u8, seed: usize) -> Vec<u8> {
+    clip(depth, seed, FRAMES)
+}
+
+fn clip(depth: u8, seed: usize, frames: usize) -> Vec<u8> {
     let (width, height) = (64_usize, 36_usize);
     let format = if depth == 8 {
         "C420jpeg"
@@ -118,7 +122,7 @@ fn y4m(depth: u8, seed: usize) -> Vec<u8> {
     };
     let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 {format}\n").into_bytes();
     let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-    for f in 0..FRAMES {
+    for f in 0..frames {
         bytes.extend_from_slice(b"FRAME\n");
         for (w, h, offset) in [(width, height, 0), (cw, ch, 60), (cw, ch, 130)] {
             for y in 0..h {
@@ -1622,6 +1626,14 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
     let _ = fs::remove_dir_all(&scratch.0);
     let (mut events, mut platform) = Rig::install();
     for depth in [8, 10] {
+        let rd_data = scratch.0.join(format!("curve-{depth}"));
+        fs::create_dir_all(&rd_data).unwrap_or_else(|e| unreachable!("{e}"));
+        let short = rd_data.join("three.y4m");
+        fs::write(&short, clip(depth, 1, 3)).unwrap_or_else(|e| unreachable!("{e}"));
+        let rd = Rig::open(events, platform, &rd_data, vec![short]);
+        compare_series(&rd);
+        let rd = reopen_curves(rd);
+        (events, platform) = rd.close();
         let data = scratch.0.join(format!("data-{depth}"));
         fs::create_dir_all(&data).unwrap_or_else(|e| unreachable!("{e}"));
         let source = scratch.0.join(format!("clip-{depth}.y4m"));
@@ -1641,4 +1653,188 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
         source_replacement(&rig, &source, depth);
         (events, platform) = rig.close();
     }
+}
+
+fn compare_series(rig: &Rig) {
+    rig.until("the short source", ANSWER_TIMEOUT, |_| {
+        rig.window().get_can_encode()
+    });
+    queue_matrix(rig, "22 30 38 46", "9 10", 8);
+    let experiment = settled(rig, "eight measured trials");
+    let anchor = experiment
+        .rd_points(10)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let test = experiment
+        .rd_points(9)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let comparison =
+        studio_domain::compare::rd::compare(&anchor, &test).unwrap_or_else(|e| unreachable!("{e}"));
+    let window = rig.window();
+    let curves = window.global::<studio_app::Curves>();
+    let expected = format!(
+        "BD-rate {:+.2}% · Test relative to anchor · {:.2}–{:.2} dB · 3 frames",
+        comparison.percent, comparison.interval.low, comparison.interval.high
+    );
+    assert_eq!(curves.get_result(), expected);
+    assert_eq!(curves.get_rows().row_count(), 8);
+    assert!(curves.get_method().contains(comparison.method));
+    assert_eq!(curves.get_plot().anchor.matches('C').count(), 3);
+    assert_eq!(curves.get_plot().test.matches('C').count(), 3);
+    for (row, point) in curves.get_rows().iter().zip(anchor.iter().chain(&test)) {
+        assert_eq!(row.crf, point.encode.requested.base.crf.get().to_string());
+        assert_eq!(
+            row.rate,
+            format!("{:.1}", point.bits_per_second().unwrap_or_default())
+        );
+        assert_eq!(
+            row.quality,
+            format!("{:.3}", point.quality().unwrap_or_default())
+        );
+        assert!((0.0..=1.0).contains(&row.x_share) && (0.0..=1.0).contains(&row.y_share));
+    }
+    rig.press(Key::Escape);
+    rig.until("close Trials", ANSWER_TIMEOUT, |rig| {
+        !rig.panel().get_shown()
+    });
+    window.invoke_experiment_requested();
+    rig.until("the Trials view", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_shown()
+    });
+    rig.press(Key::Backtab);
+    rig.press(Key::Backtab);
+    rig.press(Key::RightArrow);
+    assert!(curves.get_active());
+    rig.frame();
+    // From the view tabs, move past Close to the anchor and then the test.
+    rig.press(Key::Tab);
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    assert_eq!(curves.get_anchor_index(), 1);
+    assert_eq!(curves.get_test_index(), 0);
+    let reversed =
+        studio_domain::compare::rd::compare(&test, &anchor).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(
+        curves
+            .get_result()
+            .contains(&format!("{:+.2}%", reversed.percent))
+    );
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    assert_eq!(curves.get_anchor_index(), 0);
+    assert_eq!(curves.get_test_index(), 1);
+    assert_eq!(curves.get_result(), expected);
+    assert!(curves.get_can_keep());
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
+    assert!(curves.get_reference().contains("Preset 10"));
+    assert_eq!(rig.experiment().as_ref(), Some(&experiment));
+    // Return through the tab list before removing the focused button.
+    for _ in 0..4 {
+        rig.press(Key::Backtab);
+    }
+    rig.press(Key::LeftArrow);
+    assert!(!curves.get_active());
+    queue_matrix(rig, "22 30 38 46", "9", 4);
+    let next = settled(rig, "the second experiment");
+    curves.set_active(true);
+    assert_eq!(curves.get_result(), expected);
+    assert_eq!(curves.get_anchor_index(), 1);
+    assert_eq!(curves.get_test_index(), 0);
+    assert_eq!(curves.get_rows().row_count(), 8);
+    assert_ne!(
+        next.trials[2].job.destination,
+        experiment.trials[6].job.destination
+    );
+    open_curve_points(rig, &experiment.trials[1], &next.trials[2]);
+    assert_eq!(rig.experiment().as_ref(), Some(&next));
+}
+
+fn open_curve_points(
+    rig: &Rig,
+    other: &studio_app::experiment::Trial,
+    trial: &studio_app::experiment::Trial,
+) {
+    let window = rig.window();
+    let curves = window.global::<studio_app::Curves>();
+    curves.invoke_select(6);
+    let filename = file_name(&trial.job.destination);
+    assert!(curves.get_detail().contains(&filename));
+    assert!(curves.get_can_open());
+    curves.invoke_compare();
+    assert_eq!(window.get_workspace(), WorkspaceView::Compare);
+    rig.until("the exact point in Compare", ANSWER_TIMEOUT, |rig| {
+        rig.compare().get_state() == CompareState::Ready
+            && rig.compare().get_b().name == filename
+            && rig.metrics().get_aggregate().row_count() > 0
+    });
+    window.invoke_experiment_requested();
+    rig.until("the experiment", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_shown()
+    });
+    curves.set_active(true);
+    curves.invoke_select(1);
+    let lowest = other
+        .lowest
+        .and_then(|p| p.b)
+        .unwrap_or_else(|| unreachable!());
+    curves.invoke_analyze();
+    assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
+    rig.until("the exact point in Analyze", JOB_TIMEOUT, |_| {
+        window
+            .global::<TimelineUi>()
+            .get_selection_detail()
+            .contains(&format!(" Output {lowest} "))
+    });
+    assert!(
+        window
+            .global::<Analysis>()
+            .get_documents()
+            .iter()
+            .any(|name| name.contains(&file_name(&other.job.destination)))
+    );
+}
+
+fn reopen_curves(rig: Rig) -> Rig {
+    use studio_app::investigation::{self, Snapshot};
+
+    // Analyze was opened from the second anchor point. Wait for the
+    // corresponding journal write before saving the investigation.
+    let view = rig
+        .saved("the selected point in Analyze", |j| {
+            j.view.workspace == journal::JournalWorkspace::Analyze && j.view.curves.is_some()
+        })
+        .view;
+    let mut expected = view.experiment.clone().unwrap_or_else(|| unreachable!());
+    let selection = view.curves.clone();
+    let score = rig.window().global::<studio_app::Curves>().get_result();
+    let path = rig.data.join("curves.json");
+    let snapshot = Snapshot {
+        view,
+        codec_revision: Some(expected.codec.codec_revision.clone()),
+        first_difference: None,
+        semantic: None,
+    };
+    investigation::save(&path, snapshot, None).unwrap_or_else(|e| unreachable!("{e}"));
+    let loaded = investigation::load(&path).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(loaded.refused, 0);
+    assert_eq!(loaded.view.curves, selection);
+    // An investigation file omits queue IDs. The local journal keeps them.
+    let rig = rig.restart();
+    rig.until("the restored RD comparison", ANSWER_TIMEOUT, |rig| {
+        rig.window()
+            .global::<studio_app::Curves>()
+            .get_rows()
+            .row_count()
+            == 8
+    });
+    let curves = rig.window().global::<studio_app::Curves>();
+    assert_eq!(curves.get_selected(), 1);
+    assert!(curves.get_reference().contains("Preset 10"));
+    assert_eq!(curves.get_result(), score);
+    assert_eq!(rig.experiment().as_ref(), Some(&expected));
+    for trial in &mut expected.trials {
+        trial.item = None;
+    }
+    assert_eq!(loaded.view.experiment, Some(expected));
+    rig
 }

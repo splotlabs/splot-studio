@@ -309,6 +309,8 @@ pub struct RestoredView {
     pub layout: crate::analysis::Layout,
     /// The experiment. One with a value that is not valid is dropped.
     pub experiment: Option<crate::experiment::Experiment>,
+    /// The two selected series and measured point, when available.
+    pub curves: Option<crate::experiment::Selection>,
 }
 
 /// The model's values of a journalled view.
@@ -325,6 +327,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         .iter()
         .position(|(at, _)| *at == dto.shown_document)
         .unwrap_or(0);
+    let experiment = dto.experiment.clone().filter(|e| e.validate().is_ok());
     RestoredView {
         workspace: journal::workspace(dto.workspace),
         dropped: dto.documents.len() - kept.len(),
@@ -336,10 +339,11 @@ pub fn view(dto: &JournalView) -> RestoredView {
         metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
         earlier_metrics: Vec::new(),
         layout: dto.layout,
-        experiment: dto
-            .experiment
+        curves: dto
+            .curves
             .clone()
-            .filter(|experiment| experiment.validate().is_ok()),
+            .filter(|c| c.validate(experiment.as_ref()).is_ok()),
+        experiment,
     }
 }
 
@@ -1137,6 +1141,7 @@ mod tests {
         };
         j.view = JournalView {
             experiment: None,
+            curves: None,
             workspace: JournalWorkspace::Analyze,
             // The last one, the second kept.
             shown_document: 3,

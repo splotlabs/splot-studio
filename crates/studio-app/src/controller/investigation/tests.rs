@@ -113,7 +113,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     assert!(tasks.busy());
     assert!(tasks.choose(Task::Save).is_err());
     let cancelled = Arc::<AtomicBool>::default();
-    let Some((first, false)) = tasks.start(record(), Some(cancelled.clone())) else {
+    let Some((first, false)) = tasks.start(record(), None, Some(cancelled.clone())) else {
         unreachable!("the first open starts");
     };
 
@@ -152,7 +152,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     }
     tasks.choose(Task::Open)?;
     let newer = Arc::<AtomicBool>::default();
-    let Some((second, true)) = tasks.start(record(), Some(newer.clone())) else {
+    let Some((second, true)) = tasks.start(record(), None, Some(newer.clone())) else {
         unreachable!("the second open leaves the first");
     };
     assert_ne!(first, second);
@@ -171,7 +171,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
 
     // A Save runs to its end before any other task.
     tasks.choose(Task::Save)?;
-    let Some((save, false)) = tasks.start(record(), None) else {
+    let Some((save, false)) = tasks.start(record(), None, None) else {
         unreachable!("the save starts");
     };
     assert!(tasks.busy());
@@ -186,7 +186,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     // A closed dialog starts nothing.
     tasks.choose(Task::Report(Format::Text))?;
     tasks.cancel();
-    assert!(tasks.start(record(), None).is_none());
+    assert!(tasks.start(record(), None, None).is_none());
     assert!(!tasks.busy());
     Ok(())
 }
@@ -240,7 +240,7 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
             let mut tasks = ctl.investigation_task.borrow_mut();
             tasks.choose(Task::Open)?;
             tasks
-                .start(when_started, Some(Arc::clone(&flag)))
+                .start(when_started, None, Some(Arc::clone(&flag)))
                 .ok_or("Expected an Open task.")?
                 .0
         };
@@ -253,12 +253,12 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
         Ok(())
     };
 
-    complete_after_edit(native, "Keep this native edit.")?;
+    complete_after_edit(native.clone(), "Keep this native edit.")?;
     assert!(panel.get_status_problem());
     assert!(
         panel
             .get_status()
-            .contains("The notes or bookmarks changed")
+            .contains("The notes, bookmarks or BD-rate selection changed")
     );
     assert_eq!(panel.get_result_verdict(), "");
 
@@ -295,6 +295,40 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
     complete_after_edit(html, "Keep this local edit.")?;
     assert_eq!(panel.get_offline_notes(), "Keep this CLI edit.");
     assert_eq!(panel.get_result_verdict(), "");
+    curve_edit_during_open(&ctl, &dir, native)?;
+    assert!(panel.get_status_problem());
+    assert!(panel.get_status().contains("BD-rate selection changed"));
+    Ok(())
+}
+
+fn curve_edit_during_open(ctl: &Rc<Controller>, dir: &Scratch, path: PathBuf) -> TestResult {
+    let mut loaded = investigation::load(&path)?;
+    loaded.view.experiment = Some(crate::experiment::tests::curves(&dir.0, 800));
+    let now = Instant::now();
+    let id = {
+        let mut session = ctl.session.borrow_mut();
+        let _ = session.investigation_opened(loaded, now);
+        let mut tasks = ctl.investigation_task.borrow_mut();
+        tasks.choose(Task::Open)?;
+        let (id, _) = tasks
+            .start(
+                session.investigation().record().clone(),
+                session.experiment().saved_curves().cloned(),
+                None,
+            )
+            .ok_or("Expected an Open task.")?;
+        let _ = session.experiment_input(crate::session::ExperimentInput::Point(5), now);
+        id
+    };
+    ctl.finish_investigation_file(id, work(Job::Open(path, Arc::default())));
+    assert_eq!(
+        ctl.session
+            .borrow()
+            .experiment()
+            .saved_curves()
+            .map(|c| c.selected),
+        Some(5)
+    );
     Ok(())
 }
 
@@ -313,7 +347,7 @@ fn cancelling_a_relink_discards_its_queued_completion() -> TestResult {
         let flag = Arc::default();
         tasks.choose(task)?;
         let (id, false) = tasks
-            .start(record(), Some(Arc::clone(&flag)))
+            .start(record(), None, Some(Arc::clone(&flag)))
             .ok_or("Expected a Relink task.")?
         else {
             return Err("Relink replaced an active task.".into());
@@ -337,7 +371,7 @@ fn cancelling_a_relink_discards_its_queued_completion() -> TestResult {
 
         tasks.choose(task)?;
         let (next, false) = tasks
-            .start(record(), Some(Arc::default()))
+            .start(record(), None, Some(Arc::default()))
             .ok_or("Expected a new Relink task.")?
         else {
             return Err("The cancelled Relink stayed active.".into());

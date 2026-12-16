@@ -407,6 +407,7 @@ fn snapshot(media: &Path) -> Snapshot {
     Snapshot {
         view: JournalView {
             experiment: None,
+            curves: None,
             workspace: JournalWorkspace::Analyze,
             shown_document: 1,
             documents: vec![
@@ -514,6 +515,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
         Loaded {
             view: RestoredView {
                 experiment: None,
+                curves: None,
                 workspace: Workspace::Analyze,
                 documents,
                 shown: 1,
@@ -529,6 +531,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
             first_difference: None,
             semantic: None,
             refused: 0,
+            refused_reference: false,
             relocated: 0,
         }
     );
@@ -1517,6 +1520,122 @@ fn the_published_file_of_a_trial_needs_format_8() -> TestResult {
         parse_value(&malformed, &dir.0),
         Err(FileError::Limit(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn bd_rate_selection_requires_its_method_and_original_trials() -> TestResult {
+    let dir = Scratch::new("investigation-bd-rate");
+    let media = dir.path("media");
+    let mut snapshot = snapshot(&media);
+    let mut experiment = crate::experiment::tests::curves(&media, 800);
+    let selection = crate::experiment::Selection {
+        anchor: 1,
+        test: 0,
+        selected: 6,
+        ..Default::default()
+    };
+    snapshot.view.curves = Some(selection.clone());
+    snapshot.view.experiment = Some(experiment.clone());
+    let path = dir.path("curves.json");
+    save(&path, snapshot, None)?;
+    let opened = load(&path)?;
+    assert_eq!(opened.view.curves, Some(selection));
+    for t in &mut experiment.trials {
+        t.item = None;
+    }
+    assert_eq!(opened.view.experiment, Some(experiment));
+    let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(value["version"], 15);
+    for (field, bad) in [
+        ("method", json!("unknown")),
+        ("anchor", json!(0)),
+        ("test", json!(7)),
+        ("selected", json!(8)),
+    ] {
+        let mut malformed = value.clone();
+        malformed["view"]["curves"][field] = bad;
+        assert!(parse_value(&malformed, &dir.0).is_err(), "{field}");
+    }
+    value["version"] = json!(14);
+    assert!(parse_value(&value, &dir.0).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_reference_round_trips_before_and_after_the_next_experiment() -> TestResult {
+    use crate::experiment::{Lab, tests::curves};
+    fn saved(v: &mut Value) -> &mut Value {
+        &mut v["view"]["curves"]["reference"]["saved"]
+    }
+    let dir = Scratch::new("reference");
+    let media = dir.path("media");
+    let mut first = curves(&media, 800);
+    let mut next = first.clone();
+    first.trials.truncate(4);
+    next.trials.drain(..4);
+    let mut lab = Lab::restored(Some(first));
+    lab.keep_anchor();
+    for step in 0..2 {
+        let mut snapshot = snapshot(&media);
+        snapshot.view.experiment = lab.experiment().cloned();
+        snapshot.view.curves = lab.saved_curves().cloned();
+        assert!(snapshot.view.curves.is_some());
+        let path = dir.path(&format!("reference-{step}.json"));
+        save(&path, snapshot, None)?;
+        let opened = load(&path)?;
+        assert_eq!(opened.refused, 0);
+        assert_eq!(opened.view.curves.as_ref(), lab.saved_curves());
+        lab = Lab::restored(opened.view.experiment);
+        lab.curves = opened.view.curves.ok_or("missing reference")?;
+        assert_eq!(lab.reference().map(|(_, p)| p), Some(10));
+        if step == 0 {
+            lab.start_experiment(next.clone());
+            lab.curves.selected = 6;
+        } else {
+            assert_eq!(lab.curve_trial().map(|t| t.crf), Some(38));
+            assert_eq!(lab.curve_trial().map(|t| t.preset), Some(9));
+            let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+            for field in ["item", "metrics"] {
+                let mut bad = value.clone();
+                saved(&mut bad)["trials"][0][field] = if field == "item" {
+                    json!(7)
+                } else {
+                    Value::Null
+                };
+                assert!(parse_value(&bad, &dir.0).is_err());
+            }
+            let mut bad = value.clone();
+            let extra = bad["view"]["experiment"]["trials"][0].clone();
+            saved(&mut bad)["trials"]
+                .as_array_mut()
+                .ok_or("trials")?
+                .push(extra);
+            assert!(parse_value(&bad, &dir.0).is_err());
+            let mut bad = value;
+            let wire = serde_json::to_value(foreign())?;
+            let e = saved(&mut bad);
+            e["source"]["path"] = wire.clone();
+            for t in e["trials"].as_array_mut().ok_or("trials")? {
+                t["job"]["source"] = wire.clone();
+                t["outcome"]["result"]["encode"]["source"]["path"] = wire.clone();
+                t["metrics"]["request"]["identity"]["a"]["input"]["source"]["path"] = wire.clone();
+            }
+            let refused = parse_value(&bad, &dir.0)?;
+            assert_eq!(refused.refused, 1);
+            assert!(refused.refused_reference);
+            assert_eq!(refused.view.experiment.as_ref(), lab.experiment());
+            assert!(refused.view.curves.is_none());
+
+            let reference = lab.reference().ok_or("reference")?.0;
+            let directory = reference.trials[0].job.destination.to_path_buf()?;
+            fs::create_dir_all(directory)?;
+            let refused = load(&path)?;
+            assert!(refused.refused_reference);
+            assert_eq!(refused.view.experiment.as_ref(), lab.experiment());
+            assert!(refused.view.curves.is_none());
+        }
+    }
     Ok(())
 }
 

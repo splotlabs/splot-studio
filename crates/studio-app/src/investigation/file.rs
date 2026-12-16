@@ -78,8 +78,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// Format 12 adds VMAF quality policies, runtime identities and pooled scores.
 /// Format 13 adds a semantic selection with the saved pair.
 /// Format 14 adds a sample operation to stream bookmarks.
+/// Format 15 adds the BD-rate method and trial selection.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -236,6 +237,8 @@ pub struct Loaded {
     pub semantic: Option<Selection>,
     /// The documents and comparisons left out by the path policy.
     pub refused: usize,
+    /// Whether the refused items include the BD-rate reference.
+    pub refused_reference: bool,
     /// The files found under the folder of the investigation file.
     pub relocated: usize,
 }
@@ -282,8 +285,10 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.investigation.has_operation() {
+        version: if view.curves.is_some() {
             VERSION
+        } else if view.investigation.has_operation() {
+            14
         } else if semantic.is_some() {
             13
         } else if view.has_vmaf_metrics() {
@@ -475,6 +480,18 @@ fn has_native_prefix(bytes: &[u8]) -> bool {
     native
 }
 
+fn clean_record(record: &mut super::Record) {
+    record.notes = clean(&record.notes, MAX_NOTES, true);
+    for Bookmark { note, target } in &mut record.bookmarks {
+        *note = clean(note, MAX_BOOKMARK_NOTE, false);
+        let (name, element) = target.labels_mut();
+        *name = clean(name, MAX_LABEL, false);
+        if let Some(element) = element {
+            *element = clean(element, MAX_LABEL, false);
+        }
+    }
+}
+
 /// The investigation in `bytes`, for a file in folder `root`.
 pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -488,17 +505,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     check_format(version, bytes, &file)?;
     check(&file)?;
 
-    let record = &mut file.view.investigation;
-    record.notes = clean(&record.notes, MAX_NOTES, true);
-    for Bookmark { note, target } in &mut record.bookmarks {
-        *note = clean(note, MAX_BOOKMARK_NOTE, false);
-        let (name, element) = target.labels_mut();
-        *name = clean(name, MAX_LABEL, false);
-        if let Some(element) = element {
-            *element = clean(element, MAX_LABEL, false);
-        }
-    }
-
+    clean_record(&mut file.view.investigation);
     let saved_root = file.root.to_path_buf().ok().filter(|p| plain_local(p));
     let mut places = Places {
         saved_root: saved_root.as_deref(),
@@ -569,9 +576,12 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         && !settle_experiment(experiment, &mut places)
     {
         view.experiment = None;
+        view.curves = None;
         refused += 1;
     }
+    let refused_reference = refuse_reference(view, &mut places);
     Ok(Loaded {
+        refused_reference,
         relocated: places.relocated,
         view: recovery::view(&file.view),
         first_difference: file.first_difference,
@@ -579,7 +589,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         codec_revision: file
             .codec_revision
             .map(|revision| clean(&revision, MAX_REVISION, false)),
-        refused,
+        refused: refused + usize::from(refused_reference),
     })
 }
 
@@ -652,6 +662,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a first-difference result or bookmark in a format that has none",
         ));
     }
+    if version < 15 && file.view.curves.is_some() {
+        return Err(FileError::Limit(
+            "a BD-rate selection in a format that has none",
+        ));
+    }
     if version < 14 && file.view.investigation.has_operation() {
         return Err(FileError::Limit(
             "a sample operation in a format that has none",
@@ -680,8 +695,7 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
         a.into_iter().chain([&saved.setup.b])
     });
     let trials = view
-        .experiment
-        .iter()
+        .experiments()
         .flat_map(|experiment| &experiment.trials)
         .filter_map(Trial::result);
     compared
@@ -765,6 +779,26 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     if !view.external_references().all(layout_fits) {
         return Err(FileError::Limit("a raw reference layout that is too long"));
     }
+    check_selections(file)?;
+    if let Some(saved) = &view.comparison {
+        check_comparison(saved, &long)?;
+    }
+    if let Some(saved) = &view.metrics {
+        check_metrics(saved, &long, &digest, &malformed)?;
+    }
+    if let Some(curves) = &view.curves {
+        curves
+            .validate(view.experiment.as_ref())
+            .map_err(FileError::Limit)?;
+    }
+    for experiment in view.experiments() {
+        check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+fn check_selections(file: &InvestigationFile) -> Result<(), FileError> {
+    let view = &file.view;
     if let Some(selection) = file.semantic
         && (!selection.valid()
             || !view.comparison.as_ref().is_some_and(|pair| {
@@ -785,15 +819,6 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
             ));
         }
         check_scan(result)?;
-    }
-    if let Some(saved) = &view.comparison {
-        check_comparison(saved, &long)?;
-    }
-    if let Some(saved) = &view.metrics {
-        check_metrics(saved, &long, &digest, &malformed)?;
-    }
-    if let Some(experiment) = &view.experiment {
-        check_experiment(experiment, &long, &digest, &malformed)?;
     }
     Ok(())
 }
@@ -883,6 +908,24 @@ fn check_picture_views(view: &JournalView) -> Result<(), FileError> {
         ));
     }
     Ok(())
+}
+
+// A rejected reference must not hide valid trials of the current experiment.
+// Keep a selection that used only the current presets.
+fn refuse_reference(view: &mut JournalView, places: &mut Places<'_>) -> bool {
+    let Some(selection) = &mut view.curves else {
+        return false;
+    };
+    if let Some(reference) = selection.saved_reference_mut()
+        && !settle_experiment(reference, places)
+    {
+        selection.reference = None;
+        if selection.validate(view.experiment.as_ref()).is_err() {
+            view.curves = None;
+        }
+        return true;
+    }
+    false
 }
 
 /// Cleans the text of an experiment from a file and applies the path

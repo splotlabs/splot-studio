@@ -11,6 +11,7 @@ mod curve;
 mod point;
 
 use curve::Curve;
+pub use curve::Knot;
 pub use point::Point;
 use thiserror::Error;
 
@@ -42,7 +43,9 @@ pub enum Refusal {
     #[error("Select trials of the same source, track and frame range.")]
     Source,
     /// The format or policy does not describe the same native PSNR.
-    #[error("Use the same native all-sample PSNR policy for every trial.")]
+    #[error(
+        "Use the same native all-sample PSNR policy and measuring decoder revision for every trial."
+    )]
     Metric,
     /// One curve contains more than one encoder configuration.
     #[error("Only the rate factor can change within a series.")]
@@ -91,6 +94,10 @@ pub struct Comparison<'a> {
     pub anchor: [Point<'a>; POINTS],
     /// Series evaluated against the reference.
     pub test: [Point<'a>; POINTS],
+    /// Anchor interpolation in increasing quality order.
+    pub anchor_curve: [Knot; POINTS],
+    /// Test interpolation in increasing quality order.
+    pub test_curve: [Knot; POINTS],
     /// Part of both curves used for the calculation.
     pub interval: Interval,
     /// Mean log-rate difference converted to a relative percentage.
@@ -112,6 +119,8 @@ pub fn compare<'a>(anchor: &[Point<'a>], test: &[Point<'a>]) -> Result<Compariso
         method: METHOD,
         anchor,
         test,
+        anchor_curve: a.0,
+        test_curve: b.0,
         interval,
         percent,
     })
