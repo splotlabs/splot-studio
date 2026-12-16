@@ -25,7 +25,7 @@ use studio_domain::protocol::{Command, OptionsIdentity};
 use studio_domain::settings::{Crf, SpeedPreset};
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
-use crate::analysis::{Origin, OutputTarget};
+use crate::analysis::OutputTarget;
 use crate::compare::{self, SavedComparison, Status};
 use crate::experiment::{
     Experiment, Lab, MAX_CRF_VALUES, MAX_PRESET_VALUES, Measuring, Sort, Trial, estimate, lowest,
@@ -431,17 +431,13 @@ impl Session {
         self.lab.selected = Some(rows[target].index);
     }
 
-    fn selected_trial(&self) -> Option<&Trial> {
-        self.lab.experiment.as_ref()?.trials.get(self.lab.selected?)
-    }
-
     /// The list item of the encode job of the selected trial, for Clone
     /// Settings, or why there is none.
     ///
     /// # Errors
     /// The reason, for the user.
     pub fn trial_job(&self) -> Result<ItemId, String> {
-        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        let trial = self.lab.selected_trial().ok_or("Select a trial first.")?;
         let result = trial
             .result()
             .ok_or("The trial did not complete. It has no output.")?;
@@ -461,7 +457,7 @@ impl Session {
     /// # Errors
     /// The reason, for the user.
     pub fn trial_output(&self) -> Result<&StreamInput, String> {
-        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        let trial = self.lab.selected_trial().ok_or("Select a trial first.")?;
         trial
             .result()
             .ok_or_else(|| "The trial did not complete. It has no output.".into())
@@ -474,7 +470,7 @@ impl Session {
         let trial = if point {
             self.lab.curve_trial()
         } else {
-            self.selected_trial()
+            self.lab.selected_trial()
         };
         let Some((result, saved, position)) = trial
             .and_then(|trial| Some((trial.result()?.clone(), trial.metrics.clone(), trial.lowest)))
@@ -517,7 +513,7 @@ impl Session {
         let trial = if point {
             self.lab.curve_trial()
         } else {
-            self.selected_trial()
+            self.lab.selected_trial()
         };
         let Some((trial, result)) = trial.and_then(|t| Some((t, t.result()?))) else {
             return Outcome::nothing();
@@ -525,11 +521,7 @@ impl Session {
         let Ok(path) = result.path.to_path_buf() else {
             return Outcome::nothing();
         };
-        let origin = self
-            .state
-            .publisher(result)
-            .and_then(|item| self.state.analyzable_item(item))
-            .map_or(Origin::File, Origin::Result);
+        let published = result.encode.as_ref().and_then(|e| e.file.as_ref());
         let target = trial_target(trial, result);
         let Some(digest) = trial_digest(trial) else {
             self.lab.say(
@@ -538,7 +530,10 @@ impl Session {
             );
             return Outcome::nothing();
         };
-        match self.analysis.open_trial_file(path, origin, digest, target) {
+        match self
+            .analysis
+            .open_trial_file(path, published, digest, target)
+        {
             Ok(effects) => self.send_inspect(effects),
             Err(why) => {
                 self.lab.say(why, true);
@@ -1206,6 +1201,32 @@ mod tests {
     }
 
     #[test]
+    fn a_full_analyze_workspace_keeps_the_trial_panel_open() {
+        use crate::analysis;
+        let dir = Scratch::new("trial-capacity");
+        let mut s = session(Some(crate::experiment::tests::curves(&dir.0, 800)));
+        let paths = (0..analysis::MAX_DOCUMENTS)
+            .map(|i| dir.path(&format!("other-{i}.obu")))
+            .collect();
+        let _ = s.analysis.input(analysis::Input::Open(paths));
+        let shown = s.analysis.shown_index();
+        let now = Instant::now();
+        s.lab.shown = true;
+        let _ = s.experiment_input(Input::Select(0), now);
+        for input in [Input::AnalyzePoint, Input::Analyze] {
+            let _ = s.experiment_input(input, now);
+            assert!(s.experiment().shown());
+            assert!(
+                s.experiment()
+                    .notice()
+                    .is_some_and(|(why, error)| error && why.contains("Close one"))
+            );
+            assert_eq!(s.analysis.shown_index(), shown);
+            assert_ne!(s.state().workspace(), Workspace::Analyze);
+        }
+    }
+
+    #[test]
     fn a_different_open_stream_cannot_take_the_place_of_a_saved_trial() {
         use crate::analysis;
         let dir = Scratch::new("held-trial");
@@ -1268,7 +1289,7 @@ mod tests {
             assert_eq!(target.is_some(), lowest.is_some());
             let mut analysis = analysis::Analysis::new();
             let effects = analysis
-                .open_trial_file(path.clone(), analysis::Origin::File, digest.clone(), target)
+                .open_trial_file(path.clone(), None, digest.clone(), target)
                 .unwrap_or_else(|e| unreachable!("{e}"));
             let [open] = effects.as_slice() else {
                 unreachable!()

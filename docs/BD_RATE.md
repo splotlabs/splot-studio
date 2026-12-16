@@ -22,6 +22,12 @@ The table keeps incomplete and excluded trials. Read the reason below
 each affected row. A failed trial or incompatible series prevents a score.
 Check the source and settings before you start another experiment.
 
+**Open in Analyze** from either Experiment tab checks the SHA-256 digest
+of the entire output. A byte-identical copy at the recorded path qualifies
+even if the modification time or file ID changed. The rule is the same
+after removal of the job from Jobs. Opening the published result directly
+from Jobs retains the separate checks for that publication.
+
 ### Save a selection
 
 The original view uses the first two presets in trial order and the

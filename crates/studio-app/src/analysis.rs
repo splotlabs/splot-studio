@@ -688,7 +688,7 @@ impl Analysis {
                 }
             }
             Input::OpenVerified(path, digest) => {
-                self.open_verified(path, Origin::File, digest, None, &mut out);
+                self.open_verified(path, digest, None, &mut out);
             }
             Input::OpenResult(result) => {
                 let path = result.output.clone();
@@ -1151,36 +1151,31 @@ impl Analysis {
     pub(crate) fn open_trial_file(
         &mut self,
         path: PathBuf,
-        origin: Origin,
+        published: Option<&studio_domain::job::PublishedFile>,
         digest: studio_domain::analysis::SourceDigest,
         target: Option<OutputTarget>,
-    ) -> Result<Vec<Effect>, &'static str> {
-        if let Origin::Result(result) = &origin
-            && result
-                .file
-                .as_ref()
-                .is_some_and(|file| file.digest != digest)
-        {
-            return Err("The measurement and the published output have different digests.");
+    ) -> Result<Vec<Effect>, String> {
+        if published.is_some_and(|file| file.digest != digest) {
+            return Err("The measurement and the published output have different digests.".into());
         }
         if let Some(at) = self.document_of(&path) {
             let doc = &self.documents[at];
-            if (doc.relinking.is_some() && doc.in_engine())
-                || matches!(doc.phase, Phase::Opening | Phase::Cancelling)
-            {
-                return Err("Wait for Analyze to finish the current read. Then try again.");
-            }
             if matches!(doc.phase, Phase::Open(_))
                 && (doc.digest() != Some(&digest) || doc.changed_on_disk())
             {
                 return Err(
-                    "Analyze has a different or unverified file at this path. Close that document and try again.",
+                    "Analyze has a different or unverified file at this path. Close that document and try again.".into(),
                 );
             }
         }
         let mut out = Vec::new();
         self.dirty = true;
-        self.open_verified(path, origin, digest, target, &mut out);
+        // A trial identifies content. Opening a result from Jobs also
+        // checks the original publication on disk.
+        self.open_verified(path, digest, target, &mut out);
+        if let Some(why) = self.notice.take() {
+            return Err(why);
+        }
         self.finish_input(&mut out);
         Ok(out)
     }
@@ -1188,7 +1183,6 @@ impl Analysis {
     fn open_verified(
         &mut self,
         path: PathBuf,
-        origin: Origin,
         digest: studio_domain::analysis::SourceDigest,
         target: Option<OutputTarget>,
         out: &mut Vec<Effect>,
@@ -1199,7 +1193,7 @@ impl Analysis {
             .or_else(|| self.documents.iter().position(|doc| doc.path == path))
         else {
             let at = self.documents.len();
-            self.open(path, origin, out);
+            self.open(path, Origin::File, out);
             if let Some(doc) = self.documents.get_mut(at) {
                 doc.relinking = Some(digest);
                 doc.output_target = target;
@@ -1222,7 +1216,7 @@ impl Analysis {
         // engine byte request checks the held handle and change stamp twice.
         // A frame target needs a fresh read of the path before the timeline
         // can select the output, including when a link changed its destination.
-        if origin == Origin::File && target.is_none() && doc.digest().is_some_and(|d| d.bytes > 0) {
+        if target.is_none() && doc.digest().is_some_and(|d| d.bytes > 0) {
             doc.relinking = Some(digest);
             let id = doc.id;
             self.send(id, Asked::VerifySource, out, |document| {
@@ -1233,7 +1227,7 @@ impl Analysis {
                 }
             });
         } else {
-            self.read_relinked(at, origin, digest, out);
+            self.read_relinked(at, digest, out);
             self.documents[at].output_target = target;
         }
         self.show_document(at, out);
@@ -1242,7 +1236,6 @@ impl Analysis {
     fn read_relinked(
         &mut self,
         at: usize,
-        origin: Origin,
         digest: studio_domain::analysis::SourceDigest,
         out: &mut Vec<Effect>,
     ) {
@@ -1253,7 +1246,7 @@ impl Analysis {
         let restore = doc
             .restore()
             .filter(|view| view.digest.as_ref() == Some(&digest));
-        let fresh = Document::new(doc.path.clone(), origin, restore);
+        let fresh = Document::new(doc.path.clone(), Origin::File, restore);
         let old = std::mem::replace(&mut self.documents[at], fresh);
         self.release_document(&old, out);
         self.read(at, out);
@@ -1266,7 +1259,7 @@ impl Analysis {
             return;
         };
         if !doc.in_engine() {
-            self.read_relinked(at, Origin::File, expected, out);
+            self.read_relinked(at, expected, out);
             return;
         }
         match event {
@@ -1282,7 +1275,7 @@ impl Analysis {
                 code: AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument,
                 ..
             } => {
-                self.read_relinked(at, Origin::File, expected, out);
+                self.read_relinked(at, expected, out);
             }
             Event::AnalysisFailed { message, .. } | Event::Error { message, .. } => {
                 doc.notice = Some(message);

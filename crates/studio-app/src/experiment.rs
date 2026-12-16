@@ -838,6 +838,10 @@ impl Lab {
         self.selected
     }
 
+    pub(crate) fn selected_trial(&self) -> Option<&Trial> {
+        self.experiment.as_ref()?.trials.get(self.selected?)
+    }
+
     /// The trial that Studio measures now.
     #[must_use]
     pub fn measuring(&self) -> Option<usize> {
