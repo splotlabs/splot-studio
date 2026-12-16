@@ -65,6 +65,11 @@ Use each source only once per comparison.
 Use either `--report` or `--csv` with a new file name. Both allow `--json`
 on standard output and `--cancel-stdin`. No command opens media from a report.
 
+When you combine `--json` with a file output, the CLI reserves 73 bytes
+within the 16 MiB JSON limit for a possible delivery error. If the JSON
+and this reserve exceed the limit, the CLI stops before it writes either
+output. Request one output at a time or use fewer comparisons.
+
 Exit code 0 means that all comparisons have scores. Code 4 means partial
 coverage. Code 5 means that all comparisons are incompatible. These three
 outcomes can produce a file. Code 2 indicates invalid arguments or evidence.
