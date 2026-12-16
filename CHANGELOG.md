@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(trace)* compare recorded decisions and recode attempts ([#469](https://github.com/splotlabs/splot-studio/pull/469))
 - *(trace)* pair verified captures by source region and search stage ([#468](https://github.com/splotlabs/splot-studio/pull/468))
 - *(experiments)* export and verify saved BD-rate comparisons ([#467](https://github.com/splotlabs/splot-studio/pull/467))
 - *(experiments)* compare immutable trial series in the BD-rate view ([#466](https://github.com/splotlabs/splot-studio/pull/466))

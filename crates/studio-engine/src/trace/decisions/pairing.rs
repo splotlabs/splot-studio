@@ -7,11 +7,12 @@
 use std::collections::BTreeMap;
 
 use studio_domain::blocks::BlockRect;
+use studio_domain::trace::difference::{Allocation, Difference};
 use studio_domain::trace::pair::{
-    Correspondence, MAX_MATCHES, MatchPage, PairQuery, Read, counterpart,
+    Alignment, Correspondence, MAX_MATCHES, Match, MatchPage, PairQuery, Read, counterpart,
 };
-use studio_domain::trace::query::{TraceCoding, TraceEventRow};
-use studio_domain::trace::record::{FrameEntry, TraceEvent, TraceFrameOutcome};
+use studio_domain::trace::query::{TraceCoding, TraceEventRow, TracePage};
+use studio_domain::trace::record::{FrameEntry, TraceEvent, TraceFrameOutcome, TraceSuperblock};
 use studio_domain::trace::{TraceManifest, TraceRefusal, TraceRequest};
 
 use super::{Decisions, outside};
@@ -127,6 +128,49 @@ impl Decisions {
         Ok(found)
     }
 
+    pub(crate) fn history(
+        &self,
+        display_index: u64,
+        first: u64,
+        count: u32,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<TracePage, String> {
+        if !(1..=MAX_MATCHES).contains(&count) {
+            return Err(format!("Request 1 to {MAX_MATCHES} trace attempts."));
+        }
+        let mut rows = Vec::new();
+        let mut total = 0;
+        for (index, entry) in self.records.frames.iter().enumerate() {
+            if stopped() {
+                return Err("Studio stopped the trace query.".into());
+            }
+            if entry.display_index == display_index {
+                if total >= first && total - first < u64::from(count) {
+                    rows.push(self.coding(index as u64)?);
+                }
+                total += 1;
+            }
+        }
+        Ok(TracePage::Codings { first, total, rows })
+    }
+
+    fn search(&self, row: &TraceEventRow, coding: u64) -> Result<Option<TraceSuperblock>, String> {
+        let Some(block) = row.event.block() else {
+            return Ok(None);
+        };
+        let index = self
+            .records
+            .superblocks
+            .partition_point(|entry| entry.first_event <= row.index)
+            .checked_sub(1)
+            .ok_or_else(outside)?;
+        let sb = self.superblock(index as u64)?;
+        if sb.coding != coding || !super::holds(sb.search.block.coded, block.coded) {
+            return Err(outside());
+        }
+        Ok(Some(sb.search))
+    }
+
     pub(crate) fn match_record(
         &self,
         other: &Self,
@@ -154,6 +198,9 @@ impl Decisions {
             query,
             coding,
             selected,
+            allocation: None,
+            incompatible_modes: 0,
+            psy_rd: [self.psy_rd, other.psy_rd],
             other: None,
             correspondence: Correspondence::NotCaptured,
             total: 0,
@@ -171,6 +218,7 @@ impl Decisions {
             return Err("The source frame identities differ.".into());
         }
         page.other = Some(target);
+        page.allocation = Some(Allocation::between(&coding.frame, &target.frame));
         let scope = other.summary.request;
         if !requested(scope, selected.event) {
             return Ok(page);
@@ -194,6 +242,7 @@ impl Decisions {
             .first_event
             .checked_add(entry.events)
             .ok_or_else(outside)?;
+        let search = self.search(&selected, coding.index)?;
         for index in entry.first_event..end {
             if stopped() {
                 return Err("Studio stopped the trace query.".into());
@@ -202,12 +251,28 @@ impl Decisions {
                 index,
                 event: *other.event(index)?,
             };
-            if let Some(hit) = counterpart(&selected.event, candidate, common) {
-                if page.total >= first && page.total - first < u64::from(count) {
-                    page.matches.push(hit);
+            let overlap = match counterpart(&selected.event, &candidate.event, common) {
+                Some(Alignment::Frame) => None,
+                Some(Alignment::Region(rect)) => Some(rect),
+                Some(Alignment::IncompatibleMode) => {
+                    page.incompatible_modes += 1;
+                    continue;
                 }
-                page.total += 1;
+                None => continue,
+            };
+            if page.total >= first && page.total - first < u64::from(count) {
+                let searches = search
+                    .zip(other.search(&candidate, target.index)?)
+                    .map(|(x, y)| [x, y]);
+                let difference =
+                    Difference::between(&selected.event, &candidate.event, searches, page.psy_rd);
+                page.matches.push(Match {
+                    row: candidate,
+                    overlap,
+                    difference,
+                });
             }
+            page.total += 1;
         }
         page.correspondence = if page.total == 0 {
             Correspondence::Unmatched

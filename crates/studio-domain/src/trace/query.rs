@@ -132,6 +132,8 @@ impl TraceQuery {
 pub struct TraceCoding {
     /// The index in the frame table.
     pub index: u64,
+    /// Local event index of this attempt.
+    pub first_event: u64,
     /// The frame event.
     pub frame: TraceFrame,
     /// The recorded events of the coding, its frame event included.
@@ -337,6 +339,7 @@ mod tests {
             total: u64::MAX,
             rows: (0..MAX_TRACE_ROWS)
                 .map(|_| TraceCoding {
+                    first_event: u64::MAX,
                     index: u64::MAX,
                     frame,
                     events: u64::MAX,
@@ -368,6 +371,7 @@ mod tests {
             Correspondence, MAX_MATCHES, Match, MatchPage, PairId, PairQuery, Read, Side,
         };
         let coding = TraceCoding {
+            first_event: u64::MAX,
             index: u64::MAX,
             frame,
             events: u64::MAX,
@@ -396,6 +400,11 @@ mod tests {
                 },
             },
             selected: row,
+            allocation: Some(crate::trace::difference::Allocation::between(
+                &frame, &frame,
+            )),
+            incompatible_modes: u64::MAX,
+            psy_rd: [Some(200); 2],
             coding,
             other: Some(coding),
             correspondence: Correspondence::Matched,
@@ -403,7 +412,22 @@ mod tests {
             matches: vec![
                 Match {
                     row,
-                    overlap: Some(block(u32::MAX - 128).coded)
+                    overlap: Some(block(u32::MAX - 128).coded),
+                    difference: {
+                        use crate::trace::difference::{Change, Costs, Difference, Status};
+                        let delta = Change::Decrease(u128::MAX);
+                        Difference {
+                            choice_changed: Some(false),
+                            status: [Status::NotTried; 2],
+                            qindex: Some(delta),
+                            lambda_q16: Some(delta),
+                            costs: Costs::Comparable {
+                                rate: delta,
+                                distortion: delta,
+                                total: delta,
+                            },
+                        }
+                    }
                 };
                 MAX_MATCHES as usize
             ],

@@ -65,6 +65,7 @@ fn node(x: u32) -> BlockId {
 
 fn coding(index: u64, outcome: TraceFrameOutcome) -> TraceCoding {
     TraceCoding {
+        first_event: index,
         index,
         frame: TraceFrame {
             coding_index: index,

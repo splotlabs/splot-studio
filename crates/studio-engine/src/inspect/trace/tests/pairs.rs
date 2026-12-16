@@ -245,3 +245,53 @@ fn preprocessing_identity_includes_denoising_and_grain_synthesis() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn different_energy_penalties_keep_modes_without_cost_arithmetic() -> TestResult {
+    use studio_domain::trace::difference::Costs;
+    for depth in [8, 10] {
+        let left = Encode::new(depth, OutputKind::Ivf, 1, Some(all_frames()), None)?;
+        let right = Encode::new(
+            depth,
+            OutputKind::Ivf,
+            1,
+            Some(all_frames()),
+            Some(|settings| {
+                settings
+                    .values
+                    .insert("preset.psy_rd".into(), OptionValue::Integer(37));
+                Ok(())
+            }),
+        )?;
+        let request = pair_request(&left, &right)?;
+        let mut slot = None;
+        assert!(matches!(
+            pair(&request, &mut slot, &|| false),
+            Event::TracePaired { .. }
+        ));
+        let event = left
+            .events()?
+            .iter()
+            .position(|event| matches!(event, TraceEvent::Mode(_)))
+            .ok_or("Missing mode.")?;
+        let query = PairQuery {
+            id: request.id,
+            side: Side::A,
+            read: Read::Match {
+                event: event as u64,
+                first: 0,
+                count: 8,
+            },
+        };
+        let Event::TraceMatches { page } = read_pair(&mut slot, query, &|| false) else {
+            return Err("Missing comparisons.".into());
+        };
+        assert_eq!(page.psy_rd, [Some(0), Some(37)]);
+        assert_ne!(page.matches, []);
+        for hit in page.matches {
+            assert_eq!(hit.difference.costs, Costs::Incompatible);
+            assert_eq!(hit.difference.lambda_q16, None);
+        }
+    }
+    Ok(())
+}
