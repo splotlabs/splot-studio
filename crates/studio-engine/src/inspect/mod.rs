@@ -62,6 +62,7 @@ use studio_domain::stages::StageTile;
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
+use studio_domain::trace::pair::{PairQuery, PairRequest};
 use studio_domain::trace::query::TraceQuery;
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, ValidationSettings};
 
@@ -147,6 +148,8 @@ enum Request {
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
     TraceRead(TraceQuery),
+    TracePair(Box<PairRequest>),
+    TracePairRead(PairQuery),
     Close,
     ClearCache,
 }
@@ -928,6 +931,10 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
             }
         }
         Command::TraceAssociate { job } => queue_trace(shared, requests, id, Request::Trace(job)),
+        Command::TracePair { pair } => queue_trace(shared, requests, id, Request::TracePair(pair)),
+        Command::TracePairRead { query } => {
+            queue_trace(shared, requests, id, Request::TracePairRead(query));
+        }
         Command::TraceRead { query } => {
             queue_trace(shared, requests, id, Request::TraceRead(query));
         }
@@ -1351,7 +1358,7 @@ struct Scheduler<'scope, 'env, W> {
     documents: Vec<(u64, OpeningDocument<'scope>)>,
     batch: batch::Archive,
     /// The decision trace that the last association attached.
-    trace: Option<crate::trace::Decisions>,
+    trace: Option<trace::Attachment>,
     metrics: metrics::Archive,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
@@ -1393,6 +1400,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 })
             }
             Request::Trace(job) => trace::associate(&job, &mut self.trace, &|| shared.stopped()),
+            Request::TracePair(pair) => trace::pair(&pair, &mut self.trace, &|| shared.stopped()),
+            Request::TracePairRead(query) => {
+                trace::read_pair(&mut self.trace, query, &|| shared.stopped())
+            }
             Request::TraceRead(query) => trace::read(self.trace.as_ref(), &query),
             Request::Open {
                 source,

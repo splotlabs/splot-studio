@@ -370,3 +370,49 @@ fn a_partial_trace_has_no_decision_after_its_stop() -> TestResult {
     assert!(found.contains(&false), "{found:?}");
     Ok(())
 }
+
+#[test]
+fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestResult {
+    use studio_domain::trace::pair::{Correspondence, PairQuery, Read, Side};
+    let encode = Encode::new(8, OutputKind::Ivf, 6, Some(all_frames()), Some(tight_rate))?;
+    let other = Encode::new(8, OutputKind::Ivf, 6, Some(all_frames()), None)?;
+    let request = super::pair_request(&encode, &other)?;
+    let pair = crate::trace::Pair::attach(&request, &|| false).map_err(|why| format!("{why:?}"))?;
+    let (decisions, compared) = pair.sides(Side::A);
+    let picture = pair.summary.picture;
+    let mut replaced = 0;
+    for frame in encode.sidecar()?.frames() {
+        let query = PairQuery {
+            id: request.id,
+            side: Side::A,
+            read: Read::Match {
+                event: frame.first_event,
+                first: 0,
+                count: 1,
+            },
+        };
+        let page = decisions.match_record(compared, query, picture, &|| false)?;
+        assert_eq!(page.coding.frame.attempt, frame.attempt);
+        if frame.committed {
+            assert_eq!(page.correspondence, Correspondence::Matched);
+            assert!(page.coding.bytes.is_some());
+            let other = page.other.ok_or("missing committed coding")?;
+            assert_eq!(other.frame.display_index, frame.display_index);
+            assert_eq!(other.frame.attempt, 0);
+            assert_eq!(page.total, 1);
+            assert!(
+                decisions
+                    .match_record(compared, query, picture, &|| true)
+                    .is_err()
+            );
+        } else {
+            replaced += 1;
+            assert_eq!(page.correspondence, Correspondence::Recoded);
+            assert_eq!(page.coding.bytes, None);
+            assert_eq!(page.other, None);
+            assert_eq!(page.total, 0);
+        }
+    }
+    assert!(replaced > 0);
+    Ok(())
+}

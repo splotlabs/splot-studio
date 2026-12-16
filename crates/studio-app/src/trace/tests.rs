@@ -9,8 +9,9 @@ use super::*;
 
 fn summary(status: TraceStatus) -> TraceSummary {
     TraceSummary {
+        record_digest: None,
         sidecar: WirePath::Utf8("/media/clip.ivf.splot-trace".into()),
-        schema: TRACE_SCHEMA_VERSION,
+        schema: studio_domain::trace::LEGACY_TRACE_SCHEMA,
         request: TraceRequest {
             first_frame: 2,
             frame_count: 3,

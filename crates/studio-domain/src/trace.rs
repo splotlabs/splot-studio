@@ -42,11 +42,14 @@ use crate::job::{SourceFingerprint, WirePath};
 use crate::options::{EffectiveOption, OptionRequest, OptionValue};
 use crate::protocol::{BuildIdentity, OptionsIdentity};
 
+pub mod pair;
 pub mod query;
 pub mod record;
 
-/// The version of the manifest and of the binary records.
-pub const TRACE_SCHEMA_VERSION: u32 = 1;
+/// Original trace with metadata-only source identity.
+pub const LEGACY_TRACE_SCHEMA: u32 = 1;
+/// Adds a source digest and a declared cost domain to the manifest.
+pub const TRACE_SCHEMA_VERSION: u32 = 2;
 /// The extension that [`sidecar_path`] adds to the output file name.
 pub const TRACE_EXTENSION: &str = "splot-trace";
 /// The first bytes of a sidecar.
@@ -70,9 +73,13 @@ pub const MAX_TRACE_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_TRACE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The effective options that [`TraceManifest::preprocessing`] copies.
-pub const PREPROCESSING_KEYS: [&str; 5] = [
+pub const PREPROCESSING_KEYS: [&str; 9] = [
     "crop",
+    "denoise_noise_level",
     "film_grain",
+    "film_grain_block_size",
+    "film_grain_overlap",
+    "film_grain_update",
     "preset.tf_frames",
     "preset.tf_strength",
     "resize_denominator",
@@ -280,6 +287,9 @@ pub enum TruncationPolicy {
 pub struct TraceManifest {
     /// [`TRACE_SCHEMA_VERSION`] of the writer.
     pub schema: u32,
+    /// Source and cost identity for paired inspection. Absent in schema 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<pair::Binding>,
     /// The engine that wrote the sidecar.
     pub engine: BuildIdentity,
     /// The encode that the sidecar belongs to.
@@ -305,6 +315,9 @@ pub struct TraceManifest {
 /// What Studio shows of a sidecar. It fits a control message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceSummary {
+    /// Digest of the sidecar body from the writing job, for paired inspection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_digest: Option<[u8; DIGEST_BYTES]>,
     /// The sidecar file.
     pub sidecar: WirePath,
     /// The schema of the sidecar.
@@ -328,8 +341,14 @@ pub struct TraceSummary {
 impl TraceSummary {
     /// The summary of the sidecar `sidecar` of `bytes` bytes with `manifest`.
     #[must_use]
-    pub fn new(sidecar: WirePath, bytes: u64, manifest: &TraceManifest) -> Self {
+    pub fn new(
+        sidecar: WirePath,
+        bytes: u64,
+        manifest: &TraceManifest,
+        digest: [u8; DIGEST_BYTES],
+    ) -> Self {
         Self {
+            record_digest: manifest.pairing.as_ref().map(|_| digest),
             sidecar,
             schema: manifest.schema,
             request: manifest.request,
@@ -392,6 +411,11 @@ pub enum TraceRefusal {
         /// What is wrong.
         message: String,
     },
+    /// The capture can be read individually but cannot be paired.
+    Incompatible {
+        /// The requirement for paired inspection.
+        message: String,
+    },
     /// The sidecar has a schema that this build does not read.
     UnknownSchema {
         /// The schema in the sidecar.
@@ -441,7 +465,7 @@ impl TraceManifest {
     pub fn attaches_to(&self, evidence: &TraceEvidence<'_>) -> Result<(), TraceRefusal> {
         let identity = &self.identity;
         let job = evidence.job;
-        if self.schema != TRACE_SCHEMA_VERSION {
+        if !matches!(self.schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
             return Err(TraceRefusal::UnknownSchema { found: self.schema });
         }
         if identity.output != *evidence.output {
@@ -468,6 +492,8 @@ impl TraceManifest {
 /// The fixed first part of a sidecar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidecarHeader {
+    /// Schema of both header and manifest.
+    pub schema: u32,
     /// The length of the manifest in bytes.
     pub manifest_bytes: u32,
     /// The number of [`record::FrameEntry`] values.
@@ -484,7 +510,7 @@ impl SidecarHeader {
     pub fn encode(&self) -> [u8; HEADER_BYTES] {
         let mut bytes = [0; HEADER_BYTES];
         bytes[..8].copy_from_slice(&MAGIC);
-        bytes[8..12].copy_from_slice(&TRACE_SCHEMA_VERSION.to_le_bytes());
+        bytes[8..12].copy_from_slice(&self.schema.to_le_bytes());
         bytes[12..16].copy_from_slice(&self.manifest_bytes.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.frames.to_le_bytes());
         bytes[24..32].copy_from_slice(&self.superblocks.to_le_bytes());
@@ -510,12 +536,13 @@ impl SidecarHeader {
         let long = |at: usize| u64::from(word(at)) | u64::from(word(at + 4)) << 32;
         let schema = word(0);
         let header = Self {
+            schema,
             manifest_bytes: word(4),
             frames: long(8),
             superblocks: long(16),
             events: long(24),
         };
-        if schema != TRACE_SCHEMA_VERSION {
+        if !matches!(schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
             return Err(TraceRefusal::UnknownSchema { found: schema });
         }
         if header.manifest_bytes == 0

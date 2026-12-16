@@ -36,6 +36,7 @@ use crate::trace::{Sidecar, associate};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 mod decisions;
+mod pairs;
 
 const SIZE: usize = 64;
 
@@ -119,6 +120,22 @@ fn association(job: &JobSpec) -> TestResult<TraceAssociation> {
         video_stream: job.video_stream,
         settings: job.settings.clone(),
         options: options_identity(),
+    })
+}
+
+fn pair_request(a: &Encode, b: &Encode) -> TestResult<studio_domain::trace::pair::PairRequest> {
+    use studio_domain::trace::pair::{PairId, PairRequest};
+    Ok(PairRequest {
+        id: PairId {
+            a: written(&a.report)?
+                .record_digest
+                .ok_or("Missing left digest.")?,
+            b: written(&b.report)?
+                .record_digest
+                .ok_or("Missing right digest.")?,
+        },
+        a: association(&a.job)?,
+        b: association(&b.job)?,
     })
 }
 
@@ -572,11 +589,11 @@ fn a_sidecar_attaches_only_to_its_own_encode() -> TestResult {
     assert!(SidecarHeader::decode(huge[..40].try_into()?).is_err());
 
     let mut version = good.clone();
-    version[8] = 2;
-    assert_eq!(corrupt(&version)?, TraceRefusal::UnknownSchema { found: 2 });
+    version[8] = 3;
+    assert_eq!(corrupt(&version)?, TraceRefusal::UnknownSchema { found: 3 });
     let schema = good[manifest.clone()]
-        .windows(11)
-        .position(|window| window == br#"{"schema":1"#)
+        .windows(10)
+        .position(|window| window == br#"{"schema":"#)
         .ok_or("The manifest does not start with its schema.")?;
     let mut future = good.clone();
     future[manifest.start + schema + 10] = b'7';
@@ -974,5 +991,29 @@ fn a_replaced_coding_is_a_frame_event_without_blocks() -> TestResult {
         assert_eq!(last.1.attempt as usize, earlier.len());
     }
     assert_eq!(summary.counts.recoded, recoded);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_writer_can_prevent_capture_without_preventing_the_encode() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("input.y4m");
+    clip(&source, 8, 1)?;
+    let plain = dir.path().join("plain.ivf");
+    let traced = dir.path().join("traced.ivf");
+    let mut job = spec(&source, &traced, OutputKind::Ivf)?;
+    job.trace = Some(Box::new(all_frames()));
+    let writer = File::options().write(true).open(&source)?;
+    completed(&spec(&source, &plain, OutputKind::Ivf)?)?;
+    let result = completed(&job)?;
+    assert!(
+        matches!(result.trace,Some(TraceOutcome::NotWritten{reason}) if reason.contains("held the source"))
+    );
+    assert!(!sidecar_path(&traced).exists());
+    assert_eq!(fs::read(plain)?, fs::read(traced)?);
+    drop(writer);
+    job.destination = WirePath::from_path(&dir.path().join("retry.ivf"));
+    assert!(written(&completed(&job)?)?.record_digest.is_some());
     Ok(())
 }

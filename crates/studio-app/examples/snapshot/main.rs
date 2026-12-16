@@ -1085,7 +1085,14 @@ fn populate_decisions(window: &studio_app::AppWindow) {
     dec.set_identity(
         std::rc::Rc::new(slint::VecModel::from(vec![
             fact("Output SHA-256", "c5a084eb6abdad5fa89c76d359e55147", true),
-            fact("Encoder", "splot v0.3.0 (c799fe4ae9)", true),
+            fact(
+                "Identity",
+                &format!(
+                    "Splot 4ef84379cf · {}",
+                    studio_app::trace::schema_label(studio_domain::trace::TRACE_SCHEMA_VERSION)
+                ),
+                true,
+            ),
         ]))
         .into(),
     );

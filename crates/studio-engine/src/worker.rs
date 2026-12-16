@@ -276,6 +276,8 @@ fn serve<'scope>(
             | Command::CompareMeasureCancel { .. }
             | Command::CompareMetricsExport { .. }
             | Command::TraceAssociate { .. }
+            | Command::TracePair { .. }
+            | Command::TracePairRead { .. }
             | Command::TraceRead { .. }
             | Command::AnalysisClose { .. } => {
                 reject_mode(outbox, id, "Use the inspect process for analysis.");
