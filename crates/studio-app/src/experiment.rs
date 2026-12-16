@@ -48,6 +48,9 @@ use crate::metrics::{MetricChoice, Metrics, SavedMetrics};
 use crate::present::metrics::worst_row;
 use crate::queue::{Ending, Item, ItemId};
 
+mod curves;
+pub use curves::Selection;
+
 /// The most rate factors of one experiment.
 pub const MAX_CRF_VALUES: usize = 4;
 
@@ -561,44 +564,46 @@ impl Experiment {
     /// # Errors
     /// Returns the reason the series lacks complete native trial evidence.
     pub fn rd_points(&self, preset: u8) -> Result<Vec<rd::Point<'_>>, rd::Refusal> {
+        self.trials
+            .iter()
+            .filter(|trial| trial.preset == preset)
+            .map(|trial| self.rd_point(trial))
+            .collect()
+    }
+
+    pub(crate) fn rd_point<'a>(&self, trial: &'a Trial) -> Result<rd::Point<'a>, rd::Refusal> {
         self.frame_rate.ok_or(rd::Refusal::Timing)?;
         if self.structural.is_some() || self.vmaf.is_some() {
             return Err(rd::Refusal::Metric);
         }
-        self.trials
-            .iter()
-            .filter(|trial| trial.preset == preset)
-            .map(|trial| {
-                let metrics = trial.metrics.as_ref().ok_or(rd::Refusal::Coverage)?;
-                let encode = trial
-                    .result()
-                    .and_then(|stream| stream.encode.as_deref())
-                    .ok_or(rd::Refusal::Output)?;
-                if encode.codec.as_ref() != Some(&self.codec)
-                    || encode.requested.base.preset.get() != preset
-                    || encode.requested.base.crf.get() != trial.crf
-                {
-                    return Err(rd::Refusal::Configuration);
-                }
-                if encode.source != self.source {
-                    return Err(rd::Refusal::Source);
-                }
-                if metrics.request.format != self.format || metrics.validate().is_err() {
-                    return Err(rd::Refusal::Metric);
-                }
-                let point = rd::Point {
-                    encode,
-                    frame_rate: self.frame_rate,
-                    request: &metrics.request,
-                    measured: metrics.measured,
-                    end: &metrics.end,
-                    error: metrics.scores().all,
-                };
-                point.quality()?;
-                point.bits_per_second()?;
-                Ok(point)
-            })
-            .collect()
+        let metrics = trial.metrics.as_ref().ok_or(rd::Refusal::Coverage)?;
+        let encode = trial
+            .result()
+            .and_then(|stream| stream.encode.as_deref())
+            .ok_or(rd::Refusal::Output)?;
+        if encode.codec.as_ref() != Some(&self.codec)
+            || encode.requested.base.preset.get() != trial.preset
+            || encode.requested.base.crf.get() != trial.crf
+        {
+            return Err(rd::Refusal::Configuration);
+        }
+        if encode.source != self.source {
+            return Err(rd::Refusal::Source);
+        }
+        if metrics.request.format != self.format || metrics.validate().is_err() {
+            return Err(rd::Refusal::Metric);
+        }
+        let point = rd::Point {
+            encode,
+            frame_rate: self.frame_rate,
+            request: &metrics.request,
+            measured: metrics.measured,
+            end: &metrics.end,
+            error: metrics.scores().all,
+        };
+        point.quality()?;
+        point.bits_per_second()?;
+        Ok(point)
     }
 
     /// The trials in table order: the ranked trials sorted by `sort`, then
@@ -766,6 +771,7 @@ pub(crate) struct Measuring {
 #[derive(Debug, Default)]
 pub struct Lab {
     pub(crate) experiment: Option<Experiment>,
+    pub(crate) curves: Selection,
     pub(crate) measuring: Option<Measuring>,
     /// The matrix as typed: rate factors, then speed presets.
     pub(crate) typed: (String, String),
@@ -780,6 +786,7 @@ pub struct Lab {
     /// The experiment that an investigation file holds: the last one that
     /// Studio opened from a file or saved to one.
     pub(crate) filed: Option<Experiment>,
+    pub(crate) filed_curves: Option<Selection>,
     /// The file of the source no longer has the identity of the experiment.
     pub(crate) source_changed: bool,
     /// The number of the last check of the source identity.
@@ -860,9 +867,11 @@ impl Lab {
     /// that no file holds. Open keeps an experiment that has not ended.
     #[must_use]
     pub fn unsaved(&self) -> bool {
-        self.experiment
-            .as_ref()
-            .is_some_and(|e| e.ended() && self.filed.as_ref() != Some(e))
+        self.experiment.as_ref().is_some_and(|e| {
+            e.ended()
+                && (self.filed.as_ref() != Some(e)
+                    || self.filed_curves.as_ref() != self.saved_curves())
+        })
     }
 
     /// Whether the source file changed after the experiment, as the last

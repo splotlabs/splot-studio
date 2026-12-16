@@ -368,7 +368,10 @@ impl Session {
         let metrics = view.metrics.take();
         let earlier_metrics = std::mem::take(&mut view.earlier_metrics);
         let record = std::mem::take(&mut view.investigation);
-        let experiment = view.experiment.take();
+        let mut lab = crate::experiment::Lab::restored(view.experiment.take());
+        if let Some(curves) = view.curves.take() {
+            lab.curves = curves;
+        }
         let exports = state.take_restored_exports();
         let restored_workbench = state.take_restored_workbench();
         let reduce_motion = state
@@ -431,7 +434,7 @@ impl Session {
             compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
             engine_version: None,
-            lab: crate::experiment::Lab::restored(experiment),
+            lab,
             lab_worker: None,
             lab_workers_started: 0,
             inspector: None,
@@ -1799,6 +1802,7 @@ impl Session {
             metrics: self.metrics.saved().cloned(),
             layout: self.analysis.layout(),
             experiment: self.lab.experiment().cloned(),
+            curves: self.lab.saved_curves().cloned(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }

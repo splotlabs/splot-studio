@@ -187,6 +187,58 @@ pub(crate) fn sample(root: &Path) -> Experiment {
     experiment
 }
 
+/// Two four-point series with the errors from the domain trial fixtures.
+pub(crate) fn curves(root: &Path, test_bytes: u64) -> Experiment {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::PublishedFile;
+    use studio_domain::options::OPTIONS_SCHEMA_VERSION;
+    ROOT.with(|cell| *cell.borrow_mut() = root.to_path_buf());
+    let pairs: Vec<_> = [10, 9]
+        .into_iter()
+        .flat_map(|preset| [22, 30, 38, 46].map(|crf| (crf, preset)))
+        .collect();
+    let mut e = experiment(&pairs);
+    e.frame_rate = Some(Rational { num: 25, den: 1 });
+    e.codec = OptionsIdentity {
+        schema: OPTIONS_SCHEMA_VERSION,
+        codec_revision: "ab".repeat(20),
+    };
+    for (i, t) in e.trials.iter_mut().enumerate() {
+        t.job.identity = Some(e.codec.clone());
+        let bytes = if i < 4 { 1000 } else { test_bytes } << (3 - i % 4);
+        let mut report = report(&t.job, bytes);
+        let file = PublishedFile {
+            fingerprint: SourceFingerprint {
+                len: bytes,
+                modified: None,
+            },
+            file_id: None,
+            digest: SourceDigest {
+                bytes,
+                sha256: format!("{i:064x}"),
+            },
+        };
+        report.published = Some(Box::new(file.clone()));
+        let ending = Ending::Completed(report);
+        let job = item(t.item.unwrap_or_default(), &t.job, Some(ending.clone()));
+        t.outcome = Some(outcome_of(&job, &ending, Instant::now()));
+        let mut m = measured(t, 24576 * (8 << (i % 4)));
+        let id = &mut m.request.identity;
+        id.basis = AlignmentBasis::Provenance;
+        id.codec_revision = e.codec.codec_revision.clone();
+        id.a.digest = Some(SourceDigest {
+            bytes: e.source.fingerprint.len,
+            sha256: "ef".repeat(32),
+        });
+        id.b.fingerprint = file.fingerprint;
+        id.b.digest = Some(file.digest);
+        t.metrics = Some(m);
+    }
+    ROOT.with(|cell| *cell.borrow_mut() = "/media".into());
+    assert_eq!(e.validate(), Ok(()));
+    e
+}
+
 /// A completed experiment that measures SSIM for each trial.
 pub(crate) fn ssim_sample(root: &Path) -> Experiment {
     let mut experiment = sample(root);

@@ -14,7 +14,7 @@ use studio_domain::compare::scan::ScanOutcome;
 
 use super::{Intent, Outcome, Session, analysis, int};
 use crate::compare::Status;
-use crate::experiment::Experiment;
+use crate::experiment::{Experiment, Selection};
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, OpenFile, Provenance, Record, RelinkError,
     Snapshot, Target, Verified, clean, document_of, report, trace_of,
@@ -318,11 +318,15 @@ impl Session {
 
     /// A save ended. `saved` is the record and the experiment that the file
     /// holds.
-    pub fn investigation_saved(&mut self, saved: Result<(Record, Option<Experiment>), String>) {
+    pub fn investigation_saved(
+        &mut self,
+        saved: Result<(Record, Option<Experiment>, Option<Selection>), String>,
+    ) {
         match saved {
-            Ok((record, experiment)) => {
+            Ok((record, experiment, curves)) => {
                 self.investigation.saved(&record);
                 self.lab.filed = experiment;
+                self.lab.filed_curves = curves;
             }
             Err(error) => self.investigation.say(error, true),
         }
@@ -500,7 +504,7 @@ impl Session {
         let record: Record = std::mem::take(&mut view.investigation);
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
-        status.extend(self.experiment_opened(view.experiment.take()));
+        status.extend(self.experiment_opened(view.experiment.take(), view.curves.take()));
 
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;

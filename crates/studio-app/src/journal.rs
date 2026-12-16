@@ -45,6 +45,7 @@
 //! bookmarks. Version 25 adds VMAF metrics. Version 26 adds native stage exports.
 //! Version 27 adds the top-level reduce-motion preference (`reduce_motion`).
 //! Version 28 adds sample operation bookmarks.
+//! Version 29 adds the BD-rate method and trial selection.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -110,7 +111,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = SAMPLE_OPERATION_VERSION;
+pub const VERSION: u32 = 29;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -176,7 +177,9 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.view.investigation.has_operation() {
+        if self.view.curves.is_some() {
+            VERSION
+        } else if self.view.investigation.has_operation() {
             SAMPLE_OPERATION_VERSION
         } else if self.reduce_motion.is_some() {
             REDUCE_MOTION_VERSION
@@ -216,6 +219,16 @@ impl Journal {
             return Err(serde::de::Error::custom(
                 "A stage export requires journal version 26.",
             ));
+        }
+        if let Some(curves) = &self.view.curves {
+            if version < 29 {
+                return Err(serde::de::Error::custom(
+                    "BD-rate requires journal version 29.",
+                ));
+            }
+            curves
+                .validate(self.view.experiment.as_ref())
+                .map_err(serde::de::Error::custom)?;
         }
         if version < SAMPLE_OPERATION_VERSION && self.view.investigation.has_operation() {
             return Err(serde::de::Error::custom(
@@ -355,6 +368,9 @@ pub struct JournalView {
     /// The experiment and its results, absent before version 16.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<crate::experiment::Experiment>,
+    /// The two selected series and measured point, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curves: Option<crate::experiment::Selection>,
 }
 
 impl JournalView {
@@ -725,6 +741,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         metrics: None,
         layout: Layout::default(),
         experiment: None,
+        curves: None,
         shown_document: shown,
         documents: saved
             .iter()
@@ -1653,6 +1670,7 @@ mod tests {
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 experiment: None,
+                curves: None,
                 workspace: JournalWorkspace::Analyze,
                 shown_document: 1,
                 documents: vec![

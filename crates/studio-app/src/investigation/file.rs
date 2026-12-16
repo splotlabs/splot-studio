@@ -78,8 +78,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// Format 12 adds VMAF quality policies, runtime identities and pooled scores.
 /// Format 13 adds a semantic selection with the saved pair.
 /// Format 14 adds a sample operation to stream bookmarks.
+/// Format 15 adds the BD-rate method and trial selection.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -282,8 +283,10 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.investigation.has_operation() {
+        version: if view.curves.is_some() {
             VERSION
+        } else if view.investigation.has_operation() {
+            14
         } else if semantic.is_some() {
             13
         } else if view.has_vmaf_metrics() {
@@ -569,6 +572,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         && !settle_experiment(experiment, &mut places)
     {
         view.experiment = None;
+        view.curves = None;
         refused += 1;
     }
     Ok(Loaded {
@@ -650,6 +654,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     {
         return Err(FileError::Limit(
             "a first-difference result or bookmark in a format that has none",
+        ));
+    }
+    if version < 15 && file.view.curves.is_some() {
+        return Err(FileError::Limit(
+            "a BD-rate selection in a format that has none",
         ));
     }
     if version < 14 && file.view.investigation.has_operation() {
@@ -765,6 +774,26 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     if !view.external_references().all(layout_fits) {
         return Err(FileError::Limit("a raw reference layout that is too long"));
     }
+    check_selections(file)?;
+    if let Some(saved) = &view.comparison {
+        check_comparison(saved, &long)?;
+    }
+    if let Some(saved) = &view.metrics {
+        check_metrics(saved, &long, &digest, &malformed)?;
+    }
+    if let Some(curves) = &view.curves {
+        curves
+            .validate(view.experiment.as_ref())
+            .map_err(FileError::Limit)?;
+    }
+    if let Some(experiment) = &view.experiment {
+        check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+fn check_selections(file: &InvestigationFile) -> Result<(), FileError> {
+    let view = &file.view;
     if let Some(selection) = file.semantic
         && (!selection.valid()
             || !view.comparison.as_ref().is_some_and(|pair| {
@@ -785,15 +814,6 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
             ));
         }
         check_scan(result)?;
-    }
-    if let Some(saved) = &view.comparison {
-        check_comparison(saved, &long)?;
-    }
-    if let Some(saved) = &view.metrics {
-        check_metrics(saved, &long, &digest, &malformed)?;
-    }
-    if let Some(experiment) = &view.experiment {
-        check_experiment(experiment, &long, &digest, &malformed)?;
     }
     Ok(())
 }

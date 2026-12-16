@@ -62,6 +62,19 @@ pub enum Input {
     Select(usize),
     /// Move the selection by this number of rows.
     Step(i32),
+    /// Choose a series from the anchor or test menu.
+    Series {
+        /// Select the anchor when true, the test otherwise.
+        anchor: bool,
+        /// Position in the displayed series list.
+        index: usize,
+    },
+    /// Select a measured point or an excluded trial in the curve table.
+    Point(usize),
+    /// Compare the selected point with its source.
+    ComparePoint,
+    /// Analyze the exact output of the selected point.
+    AnalyzePoint,
     /// Open the selected trial in Compare.
     Compare,
     /// Open the selected trial in Analyze.
@@ -267,8 +280,21 @@ impl Session {
                 }
             }
             Input::Step(step) => self.step_trial(step),
-            Input::Compare => outcome = self.compare_trial(now),
-            Input::Analyze => outcome = self.analyze_trial(now),
+            Input::Series { anchor, index } => {
+                self.lab.choose_series(anchor, index);
+                self.persist_view();
+            }
+            Input::Point(index) => {
+                if self.lab.curve_rows().nth(index).is_some() {
+                    self.lab.curves.selected = index;
+                }
+            }
+            Input::Compare | Input::ComparePoint => {
+                outcome = self.compare_trial(now, input == Input::ComparePoint);
+            }
+            Input::Analyze | Input::AnalyzePoint => {
+                outcome = self.analyze_trial(now, input == Input::AnalyzePoint);
+            }
             Input::CloneSettings => {
                 if let Ok(item) = self.trial_job() {
                     self.lab.shown = false;
@@ -335,6 +361,7 @@ impl Session {
             trials,
         });
         self.lab.selected = None;
+        self.lab.curves = crate::experiment::Selection::default();
         self.lab.sort = Sort::Trial;
         self.lab.source_changed = false;
         // An answer about the replaced experiment does not apply.
@@ -442,9 +469,13 @@ impl Session {
     /// Compare: the pair of the trial with its source. A measured trial
     /// opens with its measurement and at its pair with the lowest quality,
     /// once a new read shows the same files.
-    fn compare_trial(&mut self, now: Instant) -> Outcome {
-        let Some((result, saved, position)) = self
-            .selected_trial()
+    fn compare_trial(&mut self, now: Instant, point: bool) -> Outcome {
+        let trial = if point {
+            self.lab.curve_trial()
+        } else {
+            self.selected_trial()
+        };
+        let Some((result, saved, position)) = trial
             .and_then(|trial| Some((trial.result()?.clone(), trial.metrics.clone(), trial.lowest)))
         else {
             return Outcome::nothing();
@@ -481,8 +512,13 @@ impl Session {
 
     /// Analyze: the output of the trial. A measured trial selects its
     /// output with the lowest quality, once a read shows the same file.
-    fn analyze_trial(&mut self, now: Instant) -> Outcome {
-        let Some((result, target)) = self.selected_trial().and_then(|trial| {
+    fn analyze_trial(&mut self, now: Instant, point: bool) -> Outcome {
+        let trial = if point {
+            self.lab.curve_trial()
+        } else {
+            self.selected_trial()
+        };
+        let Some((result, target)) = trial.and_then(|trial| {
             let result = trial.result()?.clone();
             let target = trial
                 .metrics
@@ -788,7 +824,11 @@ impl Session {
 
     /// An investigation file brought `experiment`. It replaces the current
     /// one unless that one has trials that wait or run. Returns what to say.
-    pub(super) fn experiment_opened(&mut self, experiment: Option<Experiment>) -> Option<String> {
+    pub(super) fn experiment_opened(
+        &mut self,
+        experiment: Option<Experiment>,
+        curves: Option<crate::experiment::Selection>,
+    ) -> Option<String> {
         let mut experiment = experiment?;
         if self.lab.experiment.as_ref().is_some_and(|e| !e.ended()) {
             return Some(
@@ -806,6 +846,8 @@ impl Session {
         self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;
+        self.lab.curves = curves.unwrap_or_default();
+        self.lab.filed_curves = self.lab.saved_curves().cloned();
         self.lab.sort = Sort::Trial;
         self.lab.notice = None;
         self.lab.source_changed = false;
@@ -1053,6 +1095,56 @@ mod tests {
     }
 
     #[test]
+    fn a_single_series_cannot_move_to_the_test_column() {
+        let dir = Scratch::new("one-series");
+        let e = crate::experiment::tests::sample(&dir.0);
+        let mut s = session(Some(e.clone()));
+        let _ = s.experiment_input(
+            Input::Series {
+                anchor: false,
+                index: 0,
+            },
+            Instant::now(),
+        );
+        assert_eq!(s.lab.curve_trial(), Some(&e.trials[0]));
+        assert!(s.lab.curve_rows().all(|(anchor, _, _)| anchor));
+        assert_eq!(s.investigation_snapshot().view.curves, None);
+    }
+
+    #[test]
+    fn curve_selection_opens_the_saved_series_without_reordering_trials() {
+        let dir = Scratch::new("curve-open");
+        let e = crate::experiment::tests::curves(&dir.0, 800);
+        let mut s = session(None);
+        let choice = crate::experiment::Selection {
+            anchor: 1,
+            test: 0,
+            selected: 5,
+            ..Default::default()
+        };
+        assert!(
+            s.experiment_opened(Some(e.clone()), Some(choice.clone()))
+                .is_some()
+        );
+        assert!(!s.open_replaces_unsaved());
+        assert_eq!(s.lab.curve_trial(), Some(&e.trials[1]));
+        assert_eq!(s.investigation_snapshot().view.curves, Some(choice));
+        let now = Instant::now();
+        let _ = s.experiment_input(Input::Point(3), now);
+        assert!(s.open_replaces_unsaved());
+        let _ = s.experiment_input(Input::ComparePoint, now);
+        let saved = s.compare().saved().unwrap_or_else(|| unreachable!());
+        assert_eq!(Some(&saved.setup.b), e.trials[7].result());
+        let _ = s.experiment_input(Input::Point(5), now);
+        let _ = s.experiment_input(Input::AnalyzePoint, now);
+        assert_eq!(
+            s.analysis.shown().map(|d| d.path().to_path_buf()),
+            e.trials[1].job.destination.to_path_buf().ok()
+        );
+        assert_eq!(s.lab.experiment(), Some(&e));
+    }
+
+    #[test]
     fn a_trial_opens_its_exact_pair_and_measurement_in_compare() {
         let scratch = Scratch::new("experiment-compare");
         let experiment = crate::experiment::tests::sample(&scratch.0);
@@ -1119,7 +1211,7 @@ mod tests {
             trial.lowest = None;
         }
         let mut session = session(None);
-        assert!(session.experiment_opened(Some(experiment)).is_some());
+        assert!(session.experiment_opened(Some(experiment), None).is_some());
         // Idle, with completed trials that have no measurement: nothing starts.
         let _ = session.settle_experiment(Instant::now());
         let _ = session.experiment_input(
@@ -1165,7 +1257,7 @@ mod tests {
         assert!(session.open_replaces_unsaved());
         // A save holds it, until it changes.
         let record = session.investigation().record().clone();
-        session.investigation_saved(Ok((record.clone(), Some(ended.clone()))));
+        session.investigation_saved(Ok((record.clone(), Some(ended.clone()), None)));
         assert!(!session.open_replaces_unsaved());
         session
             .lab
@@ -1181,7 +1273,7 @@ mod tests {
         // An experiment from a file is in that file.
         let mut from_file = ended.clone();
         from_file.trials.truncate(1);
-        assert!(session.experiment_opened(Some(from_file)).is_some());
+        assert!(session.experiment_opened(Some(from_file), None).is_some());
         assert!(!session.open_replaces_unsaved());
         // Also a file saved while a trial ran: that trial did not run here.
         let mut saved_early = ended.clone();
@@ -1189,7 +1281,7 @@ mod tests {
             trial.item = None;
         }
         saved_early.trials[1].outcome = None;
-        assert!(session.experiment_opened(Some(saved_early)).is_some());
+        assert!(session.experiment_opened(Some(saved_early), None).is_some());
         let _ = session.settle_experiment(Instant::now());
         let opened = session.experiment().experiment();
         assert!(opened.is_some_and(|e| matches!(
@@ -1677,15 +1769,19 @@ mod tests {
         from_file.trials.truncate(1);
 
         let mut session = session(Some(running.clone()));
-        let said = session.experiment_opened(Some(from_file.clone()));
+        let said = session.experiment_opened(Some(from_file.clone()), None);
         assert!(said.is_some_and(|text| text.contains("kept the current experiment")));
         assert_eq!(session.experiment().experiment(), Some(&running));
 
         let mut session = self::session(Some(ended));
-        assert!(session.experiment_opened(Some(from_file.clone())).is_some());
+        assert!(
+            session
+                .experiment_opened(Some(from_file.clone()), None)
+                .is_some()
+        );
         assert_eq!(session.experiment().experiment(), Some(&from_file));
         // A file without an experiment changes nothing.
-        assert!(session.experiment_opened(None).is_none());
+        assert!(session.experiment_opened(None, None).is_none());
         assert!(matches!(
             session
                 .experiment()

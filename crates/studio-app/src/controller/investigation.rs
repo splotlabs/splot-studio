@@ -19,7 +19,7 @@ use slint::ComponentHandle;
 use studio_domain::analysis::SourceDigest;
 
 use super::{Controller, current, with};
-use crate::experiment::Experiment;
+use crate::experiment::{Experiment, Selection};
 use crate::investigation::offline::{Check, Checked, Format, Report, Visit};
 use crate::investigation::{self, FILE_NAME, FileError, OpenFile, Record, RelinkError, Snapshot};
 use crate::journal::Staging;
@@ -56,10 +56,12 @@ enum Job {
     Check(Check, Arc<AtomicBool>),
 }
 
+type SaveResult = (Record, Option<Experiment>, Option<Selection>, Saved);
+
 #[derive(Debug)]
 enum Done {
     Failed(String),
-    Saved(Result<Box<(Record, Option<Experiment>, Saved)>, String>),
+    Saved(Result<Box<SaveResult>, String>),
     Opened(Result<OpenFile, String>),
     Relinked(usize, Result<(), RelinkError>),
     Reported(Result<Saved, String>),
@@ -71,14 +73,15 @@ fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
         Job::Save(path, snapshot, staging) => {
-            let (record, experiment) = (
+            let (record, experiment, curves) = (
                 snapshot.view.investigation.clone(),
                 snapshot.view.experiment.clone(),
+                snapshot.view.curves.clone(),
             );
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
             Done::Saved(
                 saved
-                    .map(|saved| Box::new((record, experiment, saved)))
+                    .map(|saved| Box::new((record, experiment, curves, saved)))
                     .map_err(text),
             )
         }
@@ -515,8 +518,8 @@ impl Controller {
                 }
                 Done::Saved(Err(error)) => session.investigation_saved(Err(error)),
                 Done::Saved(Ok(boxed)) => {
-                    let (record, experiment, saved) = *boxed;
-                    session.investigation_saved(Ok((record, experiment)));
+                    let (record, experiment, curves, saved) = *boxed;
+                    session.investigation_saved(Ok((record, experiment, curves)));
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);
                 }

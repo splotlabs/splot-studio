@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
-//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
-//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -947,6 +947,64 @@ fn populate_experiment(window: &studio_app::AppWindow) {
     exp.set_shown(true);
 }
 
+fn populate_curves(window: &studio_app::AppWindow) {
+    use studio_app::{CurvePlot, CurveRow, Curves};
+    populate_experiment(window);
+    let panel = window.global::<Curves>();
+    let choices = || {
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            "Preset 10".into(),
+            "Preset 9".into(),
+        ]))
+        .into()
+    };
+    panel.set_anchors(choices());
+    panel.set_tests(choices());
+    panel.set_anchor_index(0);
+    panel.set_test_index(1);
+    panel.set_source("three.y4m · Track 0 · 64 × 36 · 8-bit · 25/1 fps".into());
+    panel
+        .set_result("BD-rate -20.00% · Test relative to anchor · 30.00–36.00 dB · 3 frames".into());
+    panel.set_method("Native PSNR across all samples and frames. Count all file bytes. PCHIP fits log rate to PSNR. The shaded interval must cover at least half of each range. Negative means fewer bits for the test. Method studio-bd-rate-psnr-all-pchip-4-v1.\nAnchor · Preset 10 · 4ef84379cf · AV2 IVF\nTest · Preset 9 · 4ef84379cf · AV2 IVF".into());
+    let mut rows = vec![];
+    for (anchor, first) in [(true, 100_000), (false, 80_000)] {
+        for i in 0_u8..4 {
+            let rate: i32 = first << i;
+            let quality = 30 + 2 * i;
+            let crf = 46 - 8 * i;
+            let series = if anchor { "Anchor" } else { "Test" };
+            let ratio = if anchor { 1.25_f32 } else { 1.0_f32 };
+            rows.push(CurveRow {
+                anchor,
+                crf: crf.to_string().into(),
+                rate: rate.to_string().into(),
+                quality: format!("{quality}.00").into(),
+                label: format!("{series}, CRF {crf}, {rate} bit/s, {quality} dB").into(),
+                x_share: (ratio * 2.0_f32.powi(i32::from(i))).log10(),
+                y_share: 1.0 - f32::from(i) / 3.0,
+                ..CurveRow::default()
+            });
+        }
+    }
+    panel.set_plot(CurvePlot {
+        anchor: "M 96.91 1000 L 1000 0".into(),
+        test: "M 0 1000 L 903.09 0".into(),
+        left: "80000".into(),
+        right: "800000".into(),
+        bottom: "30.00".into(),
+        top: "36.00".into(),
+        band_start: 0.0,
+        band_end: 1.0,
+    });
+    panel.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+    panel.set_selected(6);
+    panel.set_can_open(true);
+    panel.set_detail(
+        "Test · Preset 9 · CRF 30 · three-crf30-p9.ivf · 3 of 3 pairs · 4800 bytes".into(),
+    );
+    panel.set_active(true);
+}
+
 fn populate_decisions(window: &studio_app::AppWindow) {
     let dec = window.global::<EncoderDecisions>();
     dec.set_attached(true);
@@ -1076,6 +1134,7 @@ fn parse_scenario_flags(
             | "investigation"
             | "investigation-result"
             | "experiment"
+            | "curves"
             | "decisions"
             | "file-drag"
             | "long" => continue,
@@ -1107,6 +1166,8 @@ fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
         populate_investigation(window, true, long);
     } else if rest.iter().any(|a| a == "investigation") {
         populate_investigation(window, false, long);
+    } else if rest.iter().any(|a| a == "curves") {
+        populate_curves(window);
     } else if rest.iter().any(|a| a == "experiment") {
         populate_experiment(window);
     } else if rest.iter().any(|a| a == "decisions") {
@@ -1422,7 +1483,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
                 .into(),
         );
     };

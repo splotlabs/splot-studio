@@ -11,6 +11,7 @@ mod curve;
 mod point;
 
 use curve::Curve;
+pub use curve::Knot;
 pub use point::Point;
 use thiserror::Error;
 
@@ -91,6 +92,10 @@ pub struct Comparison<'a> {
     pub anchor: [Point<'a>; POINTS],
     /// Series evaluated against the reference.
     pub test: [Point<'a>; POINTS],
+    /// Anchor interpolation in increasing quality order.
+    pub anchor_curve: [Knot; POINTS],
+    /// Test interpolation in increasing quality order.
+    pub test_curve: [Knot; POINTS],
     /// Part of both curves used for the calculation.
     pub interval: Interval,
     /// Mean log-rate difference converted to a relative percentage.
@@ -112,6 +117,8 @@ pub fn compare<'a>(anchor: &[Point<'a>], test: &[Point<'a>]) -> Result<Compariso
         method: METHOD,
         anchor,
         test,
+        anchor_curve: a.0,
+        test_curve: b.0,
         interval,
         percent,
     })

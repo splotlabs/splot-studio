@@ -407,6 +407,7 @@ fn snapshot(media: &Path) -> Snapshot {
     Snapshot {
         view: JournalView {
             experiment: None,
+            curves: None,
             workspace: JournalWorkspace::Analyze,
             shown_document: 1,
             documents: vec![
@@ -514,6 +515,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
         Loaded {
             view: RestoredView {
                 experiment: None,
+                curves: None,
                 workspace: Workspace::Analyze,
                 documents,
                 shown: 1,
@@ -1517,6 +1519,45 @@ fn the_published_file_of_a_trial_needs_format_8() -> TestResult {
         parse_value(&malformed, &dir.0),
         Err(FileError::Limit(_))
     ));
+    Ok(())
+}
+
+#[test]
+fn bd_rate_selection_requires_its_method_and_original_trials() -> TestResult {
+    let dir = Scratch::new("investigation-bd-rate");
+    let media = dir.path("media");
+    let mut snapshot = snapshot(&media);
+    let mut experiment = crate::experiment::tests::curves(&media, 800);
+    let selection = crate::experiment::Selection {
+        anchor: 1,
+        test: 0,
+        selected: 6,
+        ..Default::default()
+    };
+    snapshot.view.curves = Some(selection.clone());
+    snapshot.view.experiment = Some(experiment.clone());
+    let path = dir.path("curves.json");
+    save(&path, snapshot, None)?;
+    let opened = load(&path)?;
+    assert_eq!(opened.view.curves, Some(selection));
+    for t in &mut experiment.trials {
+        t.item = None;
+    }
+    assert_eq!(opened.view.experiment, Some(experiment));
+    let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(value["version"], 15);
+    for (field, bad) in [
+        ("method", json!("unknown")),
+        ("anchor", json!(0)),
+        ("test", json!(7)),
+        ("selected", json!(8)),
+    ] {
+        let mut malformed = value.clone();
+        malformed["view"]["curves"][field] = bad;
+        assert!(parse_value(&malformed, &dir.0).is_err(), "{field}");
+    }
+    value["version"] = json!(14);
+    assert!(parse_value(&value, &dir.0).is_err());
     Ok(())
 }
 

@@ -408,6 +408,7 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         items: Vec::new(),
         view: JournalView {
             experiment: None,
+            curves: None,
             workspace: JournalWorkspace::Encode,
             shown_document: 0,
             documents: vec![JournalDocument {

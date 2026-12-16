@@ -6,6 +6,22 @@ test uses 20% fewer bits on geometric average over the shared PSNR range.
 Reversing that comparison gives +25%. The result can hide differences
 where curves cross. It measures neither visual preference nor encoder speed.
 
+## Use Experiment
+
+1. Select a verified Y4M source. Open **Experiment** and choose **MSE and PSNR**.
+2. Enter four rate factors and two speed presets. Queue the trials.
+3. Open **BD-rate**. Check the anchor and test presets. Selecting the
+   opposite preset exchanges the two series. The trial records stay the same.
+4. Read the percentage over the shaded PSNR interval. The circles and
+   squares show measurements. The lines show interpolated values.
+5. Select a marker or table row. Use the arrow keys, Home or End in the
+   table. Select **Open in Compare** or **Open in Analyze** to inspect the
+   recorded output. Studio checks the file again before it uses the result.
+
+The table keeps incomplete and excluded trials. Read the reason below
+each affected row. A failed trial or incompatible series prevents a score.
+Check the source and settings before you start another experiment.
+
 ## What qualifies
 
 Use four distinct rate factors per series. Keep the preset, requested
@@ -90,3 +106,36 @@ crosses with equal integrals of 51. The last anchor needs a zero end slope.
 The trial tests also use four synthetic 64×64 YUV 4:2:0 pictures at
 8 and 10 bits. Each aggregate covers 24,576 samples. The four mean squared
 errors are 64, 32, 16 and 8. Placeholder digests identify test records only.
+
+## c13-experiment-ui
+
+Run `cargo test --locked -p studio-app --lib render::experiment::curves`.
+The trial fixture uses the four errors above in reverse order. At 25 fps,
+four frames in an 8,000-byte file give 400,000 bit/s. Halve the bytes at
+each subsequent point. The test uses equal sizes for 0% and 80% of each
+size for −20%. Exchanging the latter two series gives +25%.
+
+Build `studio-engine` and run `cargo test --locked -p studio-app --test workflow`.
+The [workflow](../crates/studio-app/tests/workflow.rs) generates original
+test media with `clip(depth, 1, 3)` under the project licence. Use three
+progressive 64 × 36 Y4M frames, 4:2:0 at 25 fps. The 8-bit file uses
+C420jpeg. The 10-bit file uses C420p10 with little-endian samples.
+
+| Depth | SHA-256 of the entire Y4M file |
+| --- | --- |
+| 8 | `107c0f646f793b563c6c5249c9662f88b43fb2d774ca3326a9ddc77920707a2c` |
+| 10 | `9d9cb77fa5683c4785f27c6a9038d70e8714ff971cd8225176b49faa1f85ec93` |
+
+Use the default IVF settings with CRFs 22, 30, 38 and 46. These observations
+use Splot v0.9.0 (`4ef84379cfdfb2388ad42973e0adfdd86470f740`) on macOS ARM64.
+They apply only to these files and this build.
+
+| Depth | Preset 10 anchor bytes | Preset 9 test bytes | Shared dB | BD-rate |
+| --- | --- | --- | --- | --- |
+| 8 | 1732, 1173, 693, 300 | 1623, 1135, 688, 292 | 24.36–35.20 | −0.84% |
+| 10 | 1735, 1197, 679, 305 | 1677, 1136, 717, 296 | 24.31–35.23 | −2.74% |
+
+For an independent check, use the full measured dB values, the natural
+logarithm of `bytes × 200/3` and the power basis above. Convert the
+mean difference with `100 × (exp(d) − 1)`. The results are −0.83922168%
+and −2.73852394%, respectively.
