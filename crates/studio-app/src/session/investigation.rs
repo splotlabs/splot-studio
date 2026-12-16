@@ -469,6 +469,7 @@ impl Session {
             first_difference,
             semantic,
             refused,
+            refused_reference,
             relocated,
         } = loaded;
         let mut status = vec!["Studio opened the investigation.".to_owned()];
@@ -504,7 +505,18 @@ impl Session {
         let record: Record = std::mem::take(&mut view.investigation);
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
+        let replacing = self
+            .lab
+            .experiment()
+            .is_none_or(crate::experiment::Experiment::ended);
         status.extend(self.experiment_opened(view.experiment.take(), view.curves.take()));
+        if refused_reference {
+            let warning = "Studio left out the saved BD-rate reference. Check the selected presets before using the result.";
+            status.push(warning.into());
+            if replacing {
+                self.lab.say(warning, true);
+            }
+        }
 
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;

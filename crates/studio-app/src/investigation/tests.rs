@@ -531,6 +531,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
             first_difference: None,
             semantic: None,
             refused: 0,
+            refused_reference: false,
             relocated: 0,
         }
     );
@@ -1594,7 +1595,7 @@ fn a_reference_round_trips_before_and_after_the_next_experiment() -> TestResult 
         } else {
             assert_eq!(lab.curve_trial().map(|t| t.crf), Some(38));
             assert_eq!(lab.curve_trial().map(|t| t.preset), Some(9));
-            let value: Value = serde_json::from_slice(&fs::read(path)?)?;
+            let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
             for field in ["item", "metrics"] {
                 let mut bad = value.clone();
                 saved(&mut bad)["trials"][0][field] = if field == "item" {
@@ -1622,7 +1623,17 @@ fn a_reference_round_trips_before_and_after_the_next_experiment() -> TestResult 
             }
             let refused = parse_value(&bad, &dir.0)?;
             assert_eq!(refused.refused, 1);
-            assert!(refused.view.experiment.is_none() && refused.view.curves.is_none());
+            assert!(refused.refused_reference);
+            assert_eq!(refused.view.experiment.as_ref(), lab.experiment());
+            assert!(refused.view.curves.is_none());
+
+            let reference = lab.reference().ok_or("reference")?.0;
+            let directory = reference.trials[0].job.destination.to_path_buf()?;
+            fs::create_dir_all(directory)?;
+            let refused = load(&path)?;
+            assert!(refused.refused_reference);
+            assert_eq!(refused.view.experiment.as_ref(), lab.experiment());
+            assert!(refused.view.curves.is_none());
         }
     }
     Ok(())

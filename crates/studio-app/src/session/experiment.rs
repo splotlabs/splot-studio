@@ -536,7 +536,7 @@ impl Session {
         let target = trial_target(trial, result);
         let Some(digest) = trial_digest(trial) else {
             self.lab.say(
-                "Studio cannot verify this trial. The output has no saved digest.",
+                "Studio cannot verify this trial. The output has no saved digest. To inspect the file separately, open it in Analyze.",
                 true,
             );
             return Outcome::nothing();

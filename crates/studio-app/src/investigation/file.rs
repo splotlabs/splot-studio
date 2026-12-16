@@ -237,6 +237,8 @@ pub struct Loaded {
     pub semantic: Option<Selection>,
     /// The documents and comparisons left out by the path policy.
     pub refused: usize,
+    /// Whether the refused items include the BD-rate reference.
+    pub refused_reference: bool,
     /// The files found under the folder of the investigation file.
     pub relocated: usize,
 }
@@ -478,6 +480,18 @@ fn has_native_prefix(bytes: &[u8]) -> bool {
     native
 }
 
+fn clean_record(record: &mut super::Record) {
+    record.notes = clean(&record.notes, MAX_NOTES, true);
+    for Bookmark { note, target } in &mut record.bookmarks {
+        *note = clean(note, MAX_BOOKMARK_NOTE, false);
+        let (name, element) = target.labels_mut();
+        *name = clean(name, MAX_LABEL, false);
+        if let Some(element) = element {
+            *element = clean(element, MAX_LABEL, false);
+        }
+    }
+}
+
 /// The investigation in `bytes`, for a file in folder `root`.
 pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -491,17 +505,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     check_format(version, bytes, &file)?;
     check(&file)?;
 
-    let record = &mut file.view.investigation;
-    record.notes = clean(&record.notes, MAX_NOTES, true);
-    for Bookmark { note, target } in &mut record.bookmarks {
-        *note = clean(note, MAX_BOOKMARK_NOTE, false);
-        let (name, element) = target.labels_mut();
-        *name = clean(name, MAX_LABEL, false);
-        if let Some(element) = element {
-            *element = clean(element, MAX_LABEL, false);
-        }
-    }
-
+    clean_record(&mut file.view.investigation);
     let saved_root = file.root.to_path_buf().ok().filter(|p| plain_local(p));
     let mut places = Places {
         saved_root: saved_root.as_deref(),
@@ -568,12 +572,16 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     {
         file.first_difference = None;
     }
-    if !settle_experiments(view, &mut places) {
+    if let Some(experiment) = &mut view.experiment
+        && !settle_experiment(experiment, &mut places)
+    {
         view.experiment = None;
         view.curves = None;
         refused += 1;
     }
+    let refused_reference = refuse_reference(view, &mut places);
     Ok(Loaded {
+        refused_reference,
         relocated: places.relocated,
         view: recovery::view(&file.view),
         first_difference: file.first_difference,
@@ -581,7 +589,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         codec_revision: file
             .codec_revision
             .map(|revision| clean(&revision, MAX_REVISION, false)),
-        refused,
+        refused: refused + usize::from(refused_reference),
     })
 }
 
@@ -902,16 +910,22 @@ fn check_picture_views(view: &JournalView) -> Result<(), FileError> {
     Ok(())
 }
 
-// If either series names unsafe paths, refuse the pair together.
-fn settle_experiments(view: &mut JournalView, places: &mut Places<'_>) -> bool {
-    let reference = view
-        .curves
-        .as_mut()
-        .and_then(crate::experiment::Selection::saved_reference_mut);
-    view.experiment
-        .iter_mut()
-        .chain(reference)
-        .all(|e| settle_experiment(e, places))
+// A rejected reference must not hide valid trials of the current experiment.
+// Keep a selection that used only the current presets.
+fn refuse_reference(view: &mut JournalView, places: &mut Places<'_>) -> bool {
+    let Some(selection) = &mut view.curves else {
+        return false;
+    };
+    if let Some(reference) = selection.saved_reference_mut()
+        && !settle_experiment(reference, places)
+    {
+        selection.reference = None;
+        if selection.validate(view.experiment.as_ref()).is_err() {
+            view.curves = None;
+        }
+        return true;
+    }
+    false
 }
 
 /// Cleans the text of an experiment from a file and applies the path
