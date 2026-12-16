@@ -2737,7 +2737,8 @@ fn investigation_cli_result_starts_at_top_with_notes_focus(
         .set_color_scheme(slint::language::ColorScheme::Light);
 }
 
-fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>, explanation: &str) {
+fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>) {
+    let schema = studio_app::trace::schema_label(studio_domain::trace::TRACE_SCHEMA_VERSION);
     decisions.set_title("Encoder Decisions · clip.ivf".into());
     decisions.set_status("Complete · 1 coding · 1 superblock · 2 events".into());
     decisions.set_attached(true);
@@ -2745,7 +2746,9 @@ fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>, expla
     decisions.set_can_bookmark(true);
     decisions.set_can_filter_node(true);
     decisions.set_node("SB 0 (0,0)".into());
-    decisions.set_explanation(explanation.into());
+    decisions.set_explanation(
+        format!("{schema}\nOutput: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT").into(),
+    );
     decisions.set_codings(
         Rc::new(VecModel::from(vec![studio_app::DecisionRow {
             label: "Frame 0 · Key".into(),
@@ -2804,8 +2807,8 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
         .set_color_scheme(slint::language::ColorScheme::Light);
 
     let decisions = window.global::<studio_app::EncoderDecisions>();
-    let explanation = "Output: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT".to_owned();
-    populate_sample_decisions(&decisions, &explanation);
+    let explanation = "Trace schema 2\nOutput: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT";
+    populate_sample_decisions(&decisions);
 
     let footer_hits = Rc::new(RefCell::new(Vec::new()));
     decisions.on_show_bytes({

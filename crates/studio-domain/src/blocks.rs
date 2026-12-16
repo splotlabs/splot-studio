@@ -80,6 +80,28 @@ impl BlockRect {
             && self.y.checked_add(self.height).is_some()
     }
 
+    /// The common luma samples of two valid rectangles.
+    #[must_use]
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        if !self.is_valid() || !other.is_valid() {
+            return None;
+        }
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        let width = (self.x + self.width)
+            .min(other.x + other.width)
+            .checked_sub(x)?;
+        let height = (self.y + self.height)
+            .min(other.y + other.height)
+            .checked_sub(y)?;
+        (width != 0 && height != 0).then_some(Self {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
     fn contains(self, other: Self) -> bool {
         self.x <= other.x
             && self.y <= other.y

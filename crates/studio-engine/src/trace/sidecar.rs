@@ -8,6 +8,10 @@
 //! records that it keeps are the bytes that the digest covers. It decodes
 //! each record with its checks. It runs no command and writes no file.
 
+mod pair;
+
+pub(crate) use pair::Pair;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -20,8 +24,9 @@ use studio_domain::trace::record::{
     EVENT_BYTES, FRAME_ENTRY_BYTES, FrameEntry, SUPERBLOCK_ENTRY_BYTES, SuperblockEntry, TraceEvent,
 };
 use studio_domain::trace::{
-    DIGEST_BYTES, FileDigest, HEADER_BYTES, SidecarHeader, TRACE_SCHEMA_VERSION, TraceAssociation,
-    TraceCounts, TraceEvidence, TraceManifest, TraceRefusal, TraceSummary,
+    DIGEST_BYTES, FileDigest, HEADER_BYTES, LEGACY_TRACE_SCHEMA, SidecarHeader,
+    TRACE_SCHEMA_VERSION, TraceAssociation, TraceCounts, TraceEvidence, TraceManifest,
+    TraceRefusal, TraceSummary,
 };
 
 use super::decisions::{Decisions, output_units};
@@ -109,10 +114,16 @@ impl<W: Write> Hashing<W> {
     }
 }
 
-/// Writes one sidecar and returns its length.
-pub(super) fn write(writer: impl Write, manifest: &[u8], records: &Records) -> io::Result<u64> {
+/// Returns the length and digest of the sidecar.
+pub(super) fn write(
+    writer: impl Write,
+    schema: u32,
+    manifest: &[u8],
+    records: &Records,
+) -> io::Result<(u64, [u8; DIGEST_BYTES])> {
     let invalid = |message: &'static str| io::Error::new(io::ErrorKind::InvalidData, message);
     let header = SidecarHeader {
+        schema,
         manifest_bytes: u32::try_from(manifest.len())
             .map_err(|_| invalid("The manifest is too large."))?,
         frames: records.frames.len() as u64,
@@ -144,7 +155,7 @@ pub(super) fn write(writer: impl Write, manifest: &[u8], records: &Records) -> i
     let digest = out.hash.finalize();
     out.inner.write_all(&digest)?;
     out.inner.flush()?;
-    Ok(out.bytes + digest.len() as u64)
+    Ok((out.bytes + digest.len() as u64, digest.into()))
 }
 
 fn stopped() -> io::Error {
@@ -220,7 +231,7 @@ struct Schema {
 
 /// Reads a sidecar from its start and hashes each byte that it reads.
 struct HashedReader<'a> {
-    reader: io::BufReader<File>,
+    reader: io::BufReader<&'a File>,
     sha: Sha256,
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -261,6 +272,7 @@ impl HashedReader<'_> {
 /// covers, and a later change to the file does not change them.
 #[derive(Debug)]
 pub struct Sidecar {
+    digest: [u8; DIGEST_BYTES],
     header: SidecarHeader,
     manifest: TraceManifest,
     records: Records,
@@ -279,6 +291,10 @@ impl Sidecar {
     /// [`TraceRefusal::Corrupt`] in all other cases.
     pub fn open(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Self, TraceRefusal> {
         let file = open_regular(path).map_err(|error| unreadable("the trace file", &error))?;
+        Self::read(&file, cancelled)
+    }
+
+    fn read(file: &File, cancelled: &dyn Fn() -> bool) -> Result<Self, TraceRefusal> {
         let metadata = file
             .metadata()
             .map_err(|error| unreadable("the trace file", &error))?;
@@ -316,13 +332,15 @@ impl Sidecar {
 
         let not_json = |_| TraceRefusal::corrupt("The manifest of the trace is not valid.");
         let schema: Schema = serde_json::from_slice(&manifest).map_err(not_json)?;
-        if schema.schema != TRACE_SCHEMA_VERSION {
+        if !matches!(schema.schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
             return Err(TraceRefusal::UnknownSchema {
                 found: schema.schema,
             });
         }
         let manifest: TraceManifest = serde_json::from_slice(&manifest).map_err(not_json)?;
-        if !manifest.request.is_valid()
+        if manifest.schema != header.schema
+            || manifest.pairing.is_some() != (header.schema == TRACE_SCHEMA_VERSION)
+            || !manifest.request.is_valid()
             || manifest.counts.events() != header.events
             || manifest.counts.frames != header.frames
             || manifest.counts.superblocks != header.superblocks
@@ -342,6 +360,7 @@ impl Sidecar {
             ));
         }
         Ok(Self {
+            digest: recorded,
             header,
             manifest,
             records,
@@ -427,20 +446,40 @@ pub fn attach(
         path.to_path_buf().map_err(|error| unreadable(what, &error))
     };
     let sidecar = Sidecar::open(&path(&job.sidecar, "the trace file")?, cancelled)?;
-    let (output, units) = open_regular(&path(&job.output, "the output")?)
-        .and_then(|file| output_units(&file, cancelled))
+    let output = open_regular(&path(&job.output, "the output")?)
         .map_err(|error| unreadable("the output", &error))?;
     let source = fs::metadata(path(&job.source, "the source")?)
         .map_err(|error| unreadable("the source", &error))?;
-    sidecar.manifest.attaches_to(&TraceEvidence {
-        output: &output,
-        source: SourceFingerprint::of(&source),
-        job,
-        engine,
-    })?;
-    Ok(Decisions::new(
-        TraceSummary::new(job.sidecar.clone(), sidecar.bytes, &sidecar.manifest),
-        sidecar.records,
-        units,
-    ))
+    sidecar
+        .check(
+            job,
+            engine,
+            &output,
+            SourceFingerprint::of(&source),
+            cancelled,
+        )
+        .map(|(decisions, _)| decisions)
+}
+
+impl Sidecar {
+    fn check(
+        self,
+        job: &TraceAssociation,
+        engine: &OptionsIdentity,
+        output: &File,
+        source: SourceFingerprint,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Decisions, TraceManifest), TraceRefusal> {
+        let (output, units) = output_units(output, &self.records, cancelled)
+            .map_err(|error| unreadable("the output", &error))?;
+        self.manifest.attaches_to(&TraceEvidence {
+            output: &output,
+            source,
+            job,
+            engine,
+        })?;
+        let summary =
+            TraceSummary::new(job.sidecar.clone(), self.bytes, &self.manifest, self.digest);
+        Ok((Decisions::new(summary, self.records, units), self.manifest))
+    }
 }

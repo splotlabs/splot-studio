@@ -10,6 +10,9 @@
 //! in the same pass that hashes the output. A coding whose packet or bytes
 //! are not in the file has no byte range.
 
+mod pairing;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufReader};
 
@@ -25,28 +28,51 @@ use super::sidecar::Records;
 use crate::inspect::document::{Checked, HashReader};
 use crate::stream::MAX_UNIT_BYTES;
 
-/// The digest of `file`, and the bytes of each temporal unit in it. Units
+/// The digest of the file and positions of only the traced packets. Units
 /// after a framing error are absent. The digest covers every byte.
 ///
 /// # Errors
 /// A read error, or an error when `cancelled` returns true.
 pub(super) fn output_units(
     file: &File,
+    records: &Records,
     cancelled: &dyn Fn() -> bool,
-) -> io::Result<(FileDigest, Vec<FileRange>)> {
+) -> io::Result<(FileDigest, BTreeMap<u64, FileRange>)> {
     let mut hash = HashReader::new(BufReader::new(file));
-    let mut units = Vec::new();
+    // An output can contain many more temporal units than the trace budget.
+    let wanted: BTreeSet<_> = records
+        .events
+        .iter()
+        .filter_map(|event| {
+            if let TraceEvent::Frame(frame) = event
+                && let TraceFrameOutcome::Committed { packet, .. } = frame.outcome
+            {
+                return Some(packet);
+            }
+            None
+        })
+        .collect();
+    let mut units = BTreeMap::new();
     {
         let mut reader = TemporalUnitReader::with_max_unit_bytes(
             Checked::new(&mut hash, cancelled),
             MAX_UNIT_BYTES,
         );
         // A framing error ends the units. The rest of the file is still hashed.
-        while let Ok(Some(unit)) = reader.next_temporal_unit() {
-            units.push(FileRange {
-                offset: unit.offset.get(),
-                len: unit.bytes.len() as u64,
-            });
+        let mut packet = 0;
+        while units.len() < wanted.len()
+            && let Ok(Some(unit)) = reader.next_temporal_unit()
+        {
+            if wanted.contains(&packet) {
+                units.insert(
+                    packet,
+                    FileRange {
+                        offset: unit.offset.get(),
+                        len: unit.bytes.len() as u64,
+                    },
+                );
+            }
+            packet += 1;
         }
     }
     io::copy(&mut Checked::new(&mut hash, cancelled), &mut io::sink())?;
@@ -66,7 +92,7 @@ pub struct Decisions {
     /// What the sidecar holds.
     pub summary: TraceSummary,
     records: Records,
-    units: Vec<FileRange>,
+    units: BTreeMap<u64, FileRange>,
 }
 
 impl std::fmt::Debug for Records {
@@ -96,7 +122,7 @@ impl Decisions {
     pub(super) const fn new(
         summary: TraceSummary,
         records: Records,
-        units: Vec<FileRange>,
+        units: BTreeMap<u64, FileRange>,
     ) -> Self {
         Self {
             summary,
@@ -118,9 +144,8 @@ impl Decisions {
             TraceFrameOutcome::Committed { packet, offset, .. }
                 if frame.bits % 8 == 0 && frame.bits > 0 =>
             {
-                usize::try_from(packet)
-                    .ok()
-                    .and_then(|packet| self.units.get(packet))
+                self.units
+                    .get(&packet)
                     .filter(|unit| {
                         offset
                             .checked_add(frame.bits / 8)
