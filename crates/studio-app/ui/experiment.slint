@@ -195,6 +195,12 @@ export component ExperimentPanel inherits Rectangle {
                 }
             }
 
+            if Curves.active && Experiment.notice-problem && Experiment.notice != "": Caption {
+                text: Experiment.notice;
+                color: Tokens.error;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
             if Curves.active: CurvePanel { }
             exp-scroll := ScrollContainer {
                 visible: !Curves.active;

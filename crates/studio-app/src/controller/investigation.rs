@@ -125,6 +125,7 @@ struct Running {
     task: Task,
     /// The notes and bookmarks when the task started.
     record: Record,
+    curves: Option<Selection>,
     cancelled: Option<Arc<AtomicBool>>,
 }
 
@@ -188,13 +189,19 @@ impl FileTasks {
 
     /// The dialog gave a file: the task starts. Returns its ID, and
     /// whether it leaves a running Open.
-    fn start(&mut self, record: Record, cancelled: Option<Arc<AtomicBool>>) -> Option<(u64, bool)> {
+    fn start(
+        &mut self,
+        record: Record,
+        curves: Option<Selection>,
+        cancelled: Option<Arc<AtomicBool>>,
+    ) -> Option<(u64, bool)> {
         let task = self.choosing.take()?;
         self.last += 1;
         let left = self.running.replace(Running {
             id: self.last,
             task,
             record,
+            curves,
             cancelled,
         });
         let replaced = left.is_some();
@@ -464,7 +471,10 @@ impl Controller {
     }
 
     fn start_file_job(self: &Rc<Self>, task: Task, job: Job) {
-        let record = self.session.borrow().investigation().record().clone();
+        let session = self.session.borrow();
+        let record = session.investigation().record().clone();
+        let curves = session.experiment().saved_curves().cloned();
+        drop(session);
         let cancelled = match &job {
             Job::Open(_, flag) | Job::Relink(_, _, _, flag) | Job::Check(_, flag) => {
                 Some(flag.clone())
@@ -474,7 +484,7 @@ impl Controller {
         let Some((id, left)) = self
             .investigation_task
             .borrow_mut()
-            .start(record, cancelled)
+            .start(record, curves, cancelled)
         else {
             return;
         };
@@ -523,12 +533,13 @@ impl Controller {
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);
                 }
-                // A native investigation replaces the record the user agreed to discard.
+                // A native investigation replaces the edits the user agreed to discard.
                 Done::Opened(Ok(OpenFile::Investigation(_)))
-                    if started.record != *session.investigation().record() =>
+                    if started.record != *session.investigation().record()
+                        || started.curves.as_ref() != session.experiment().saved_curves() =>
                 {
                     session.investigation_said(
-                        "The notes or bookmarks changed while Studio read the file. Studio did \
+                        "The notes, bookmarks or BD-rate selection changed while Studio read the file. Studio did \
                          not open the file. Open it again."
                             .into(),
                         true,

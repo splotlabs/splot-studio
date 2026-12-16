@@ -796,12 +796,49 @@ fn curve_table_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         click_at(window, x.midpoint(right), y.midpoint(bottom));
         assert_eq!(curves.get_selected(), expected, "{label}");
     }
+    curve_table_scroll(platform, window);
     press(window, Key::Escape);
     assert!(!panel.get_shown());
     curves.set_active(false);
     panel.set_rows(slint::ModelRc::default());
     curves.set_rows(slint::ModelRc::default());
     curves.set_plot(studio_app::CurvePlot::default());
+}
+
+fn curve_table_scroll(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let curves = window.global::<studio_app::Curves>();
+    curves.set_plot(studio_app::CurvePlot::default());
+    let rows = (0..8)
+        .map(|i| studio_app::CurveRow {
+            label: format!("Trial {i}").into(),
+            reason: "Incomplete measurement.\n".repeat(8).into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    curves.set_rows(Rc::new(VecModel::from(rows)).into());
+    let _ = animate(platform, window);
+    let (_, _, _, header) = find_item_rect(window, "Experiment views", true, None)
+        .unwrap_or_else(|| unreachable!("Experiment tabs"));
+    let (_, _, _, panel) = find_item_rect(window, "Experiment", true, None)
+        .unwrap_or_else(|| unreachable!("Experiment panel"));
+    for (key, selected) in [
+        (Key::End, 7),
+        (Key::Home, 0),
+        (Key::DownArrow, 1),
+        (Key::DownArrow, 2),
+    ] {
+        press(window, key);
+        let _ = animate(platform, window);
+        assert_eq!(curves.get_selected(), selected);
+        let label = format!("Trial {selected}");
+        let (_, top, _, bottom) =
+            find_item_rect(window, &label, true, Some(AccessibleRole::ListItem))
+                .unwrap_or_else(|| unreachable!("{label} is outside the viewport"));
+        assert!(
+            top >= header && bottom <= panel,
+            "{label}: {top}..{bottom} outside {header}..{panel}"
+        );
+    }
 }
 
 fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(

@@ -170,6 +170,7 @@ component PointLine inherits HorizontalLayout {
 
 component PointTable inherits VerticalLayout {
     in property <length> row-height: Tokens.compact-control-height;
+    callback reveal(length, length);
     PointLine { header: true; height: Tokens.compact-control-height; }
     table := PressFocus {
         height: lines.preferred-height;
@@ -195,6 +196,10 @@ component PointTable inherits VerticalLayout {
         lines := VerticalLayout {
             for row[i] in Curves.rows: Rectangle {
                 property <bool> on: Curves.selected == i;
+                property <bool> keyboard-selection: self.on && table.ring;
+                changed keyboard-selection => {
+                    if self.keyboard-selection { root.reveal(self.absolute-position.y, self.height); }
+                }
                 height: line.preferred-height;
                 border-radius: Tokens.radius-small;
                 background: self.on ? Tokens.row-selected : hit.has-hover ? Tokens.row-hover : Math.mod(i,2) == 1 ? Tokens.zebra : transparent;
@@ -228,6 +233,14 @@ export component CurvePanel inherits ScrollContainer {
     vertical-stretch: 1;
     horizontal-scrollbar-policy: always-off;
     content-spacing: Tokens.space-3;
+
+    function reveal-row(top: length, height: length) {
+        if top < 0px || height > self.visible-height {
+            self.content-y -= top;
+        } else if top + height > self.visible-height {
+            self.content-y -= top + height - self.visible-height;
+        }
+    }
 
     Caption {
         text: Curves.source;
@@ -282,6 +295,7 @@ export component CurvePanel inherits ScrollContainer {
             height: parent.graph-height;
         }
         table := PointTable {
+            reveal(y, h) => { root.reveal-row(y - root.absolute-position.y, h); }
             row-height: parent.split ? clamp(root.visible-height / 17, Tokens.compact-control-height, 48px) : Tokens.compact-control-height;
             x: parent.split ? parent.width * 0.53 : 0px;
             y: parent.split || parent.graph-height == 0px ? 0px : parent.graph-height + Tokens.space-3;

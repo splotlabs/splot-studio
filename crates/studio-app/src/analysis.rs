@@ -164,7 +164,7 @@ pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
 pub enum Input {
     /// Files picked for analysis.
     Open(Vec<PathBuf>),
-    /// Reuse an open file only when it matches the verified report source.
+    /// Reuse an open file only when it matches the saved digest.
     OpenVerified(PathBuf, studio_domain::analysis::SourceDigest),
     /// A converted file, handed over from Encode.
     OpenResult(ResultOf),
@@ -1160,9 +1160,8 @@ impl Analysis {
         // A progressive read may still own a pending Compare selection.
         // Leave that read in control until its final digest is available.
         if matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
-            self.notice = Some(
-                "Wait for Analyze to finish the current read. Then check the report again.".into(),
-            );
+            self.notice =
+                Some("Wait for Analyze to finish the current read. Then try again.".into());
             return;
         }
         // Even identical bytes can belong to a replacement file. A fresh
@@ -1216,7 +1215,8 @@ impl Analysis {
             Event::AnalysisBytes { bytes, .. } if bytes.len() == 1 => {
                 if doc.digest() != Some(&expected) {
                     doc.notice = Some(
-                        "The open stream differs from the report. Check the source again.".into(),
+                        "The open stream differs from the saved file. Check the source again."
+                            .into(),
                     );
                 }
             }
@@ -1624,7 +1624,7 @@ impl Analysis {
             && whole_digest(&summary) != Some(&expected)
         {
             doc.fail(
-                "Analyze could not verify the entire report source. Relink it again.".into(),
+                "Analyze could not verify the entire file. Check the source and try again.".into(),
                 ReadEnd::SourceChanged,
             );
             self.send(document, Asked::Close, out, |document| {

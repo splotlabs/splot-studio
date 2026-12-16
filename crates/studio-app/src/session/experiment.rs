@@ -285,8 +285,9 @@ impl Session {
                 self.persist_view();
             }
             Input::Point(index) => {
-                if self.lab.curve_rows().nth(index).is_some() {
+                if self.lab.curves.selected != index && self.lab.curve_rows().nth(index).is_some() {
                     self.lab.curves.selected = index;
+                    self.persist_view();
                 }
             }
             Input::Compare | Input::ComparePoint => {
@@ -518,23 +519,7 @@ impl Session {
         } else {
             self.selected_trial()
         };
-        let Some((result, target)) = trial.and_then(|trial| {
-            let result = trial.result()?.clone();
-            let target = trial
-                .metrics
-                .as_ref()
-                .zip(trial.lowest.and_then(|p| p.b))
-                .map(|(saved, output)| {
-                    let side = &saved.request.identity.b;
-                    OutputTarget::new(
-                        output,
-                        result.selection,
-                        side.fingerprint,
-                        side.digest.clone(),
-                    )
-                });
-            Some((result, target))
-        }) else {
+        let Some((trial, result)) = trial.and_then(|t| Some((t, t.result()?))) else {
             return Outcome::nothing();
         };
         let Ok(path) = result.path.to_path_buf() else {
@@ -542,10 +527,22 @@ impl Session {
         };
         let origin = self
             .state
-            .publisher(&result)
+            .publisher(result)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
-        self.lab.shown = false;
+        let target = trial
+            .metrics
+            .as_ref()
+            .zip(trial.lowest.and_then(|p| p.b))
+            .map(|(saved, output)| {
+                let side = &saved.request.identity.b;
+                OutputTarget::new(
+                    output,
+                    result.selection,
+                    side.fingerprint,
+                    side.digest.clone(),
+                )
+            });
         let mut outcome = match (target, origin) {
             (Some(target), origin) => {
                 let effects = self.analysis.open_output(&path, origin, target);
@@ -555,8 +552,18 @@ impl Session {
             (None, Origin::Result(result)) => {
                 self.analysis_input(analysis::Input::OpenResult(result))
             }
-            (None, Origin::File) => self.analysis_input(analysis::Input::Open(vec![path])),
+            (None, Origin::File) => {
+                let Some(input) = verified_trial_file(trial, path) else {
+                    self.lab.say(
+                        "Studio cannot verify this trial. The output has no saved digest.",
+                        true,
+                    );
+                    return Outcome::nothing();
+                };
+                self.analysis_input(input)
+            }
         };
+        self.lab.shown = false;
         outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
         self.persist_view();
         self.sync_analysis_preview();
@@ -1039,6 +1046,17 @@ impl Session {
     }
 }
 
+// A saved trial can have neither a queue item nor a measured frame.
+// In that case the result still identifies the whole file by its digest.
+fn verified_trial_file(trial: &Trial, path: PathBuf) -> Option<analysis::Input> {
+    let digest = trial
+        .metrics
+        .as_ref()
+        .and_then(|m| m.request.identity.b.digest.as_ref())
+        .or_else(|| Some(&trial.result()?.encode.as_ref()?.file.as_ref()?.digest))?;
+    Some(analysis::Input::OpenVerified(path, digest.clone()))
+}
+
 /// What the file at `path` is now, and its key, by the rule of the engine
 /// reads. The check reads the file at the key, so what it found is about
 /// that file.
@@ -1142,6 +1160,55 @@ mod tests {
             e.trials[1].job.destination.to_path_buf().ok()
         );
         assert_eq!(s.lab.experiment(), Some(&e));
+    }
+
+    #[test]
+    fn a_saved_trial_without_a_lowest_frame_rejects_a_same_size_replacement() {
+        use super::verified_trial_file;
+        use crate::analysis;
+        use studio_domain::protocol::{Command, Event};
+        let dir = Scratch::new("trial-identity");
+        let mut e = crate::experiment::tests::curves(&dir.0, 800);
+        let trial = &mut e.trials[0];
+        trial.item = None;
+        assert_eq!(trial.lowest, None);
+        let path = trial
+            .job
+            .destination
+            .to_path_buf()
+            .unwrap_or_else(|_| unreachable!());
+        let input = verified_trial_file(trial, path.clone()).unwrap_or_else(|| unreachable!());
+        trial.metrics = None;
+        assert_eq!(verified_trial_file(trial, path), Some(input.clone()));
+        let mut analysis = analysis::Analysis::new();
+        let effects = analysis.input(input);
+        let [open] = effects.as_slice() else {
+            unreachable!()
+        };
+        let Command::AnalysisOpenProgressive { document, .. } = open.command else {
+            unreachable!()
+        };
+        let mut summary = analysis::tests::summary(888);
+        summary.fingerprint.len = 8000;
+        summary.digest = Some(Box::new(studio_domain::analysis::SourceDigest {
+            bytes: 8000,
+            sha256: "ff".repeat(32),
+        }));
+        let _ = analysis.event(
+            open.request_id,
+            Event::AnalysisOpened {
+                document,
+                file: None,
+                summary: Box::new(summary),
+            },
+        );
+        assert!(matches!(
+            analysis.shown().map(analysis::Document::phase),
+            Some(analysis::Phase::Failed {
+                by: analysis::ReadEnd::SourceChanged,
+                ..
+            })
+        ));
     }
 
     #[test]
