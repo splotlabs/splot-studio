@@ -19,6 +19,16 @@ impl Analysis {
         let at = if let Some(at) = existing {
             self.switch_document(at, &mut effects);
             let doc = &self.documents[at];
+            if doc
+                .relinking
+                .as_ref()
+                .is_some_and(|digest| *digest != report.digest)
+            {
+                self.documents[at].notice = Some(
+                    "This report identifies different content at the same path. Close this document and open the report again from Jobs.".into(),
+                );
+                return effects;
+            }
             if doc.evidence.running.is_some() {
                 self.documents[at].notice =
                     Some("Wait for the validation in Analyze to finish.".into());

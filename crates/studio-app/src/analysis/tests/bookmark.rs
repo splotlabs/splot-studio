@@ -608,6 +608,41 @@ fn bookmark_refresh_and_reopen_keep_the_trial_digest_until_it_matches() {
 }
 
 #[test]
+fn a_legacy_view_cannot_restore_an_unverified_trial_by_time_and_size() {
+    let mut saved = moved();
+    let view = saved.restore.as_mut().unwrap_or_else(|| unreachable!());
+    view.fingerprint = summary(200).fingerprint;
+    view.selected = Some(250);
+    view.digest = None;
+    let mut analysis = restored(saved.clone());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    assert_eq!(analysis.saved().0, [saved.clone()]);
+    let effects = analysis
+        .open_trial_file(saved.path, None, expected.clone(), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(analysis.saved(), (Vec::new(), 0));
+    let check = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisBytes { len: 1, .. }))
+        .unwrap_or_else(|| unreachable!("{effects:?}"));
+    let _ = analysis.event(
+        check.request_id,
+        Event::AnalysisBytes {
+            document: doc(&analysis).id(),
+            offset: 0,
+            bytes: vec![0],
+        },
+    );
+    let restored = analysis.saved().0[0]
+        .restore
+        .clone()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(restored.digest, Some(expected));
+    assert_eq!(restored.selected, Some(250));
+}
+
+#[test]
 fn a_batch_read_keeps_a_held_trial_check() {
     let mut analysis = restored(moved());
     let expected = digest("ab", 1800);
@@ -623,7 +658,7 @@ fn a_batch_read_keeps_a_held_trial_check() {
     );
     let (mut source, _) = opened(40);
     load_fixture_findings(&mut source);
-    let report = crate::batch::Report {
+    let mut report = crate::batch::Report {
         path,
         fingerprint: summary(200).fingerprint,
         digest: digest("cd", 1800),
@@ -636,6 +671,16 @@ fn a_batch_read_keeps_a_held_trial_check() {
             .clone(),
         findings: Vec::new(),
     };
+    let held = doc(&analysis).id();
+    assert_eq!(analysis.open_batch_result(report.clone()), []);
+    assert_eq!(doc(&analysis).id(), held);
+    assert!(
+        doc(&analysis)
+            .notice()
+            .is_some_and(|why| why.contains("Close this document"))
+    );
+    assert!(doc(&analysis).evidence.validation.is_none());
+    report.digest = digest("ab", 1800);
     let effects = analysis.open_batch_result(report);
     let open = effects
         .iter()

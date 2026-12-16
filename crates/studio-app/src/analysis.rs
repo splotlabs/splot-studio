@@ -531,7 +531,9 @@ impl Analysis {
         let mut shown = 0;
         for (i, doc) in self.documents.iter().enumerate() {
             let entry = doc.saved();
-            if doc.relinking.is_some() && entry.restore.is_none() {
+            if let Some(expected) = &doc.relinking
+                && entry.restore.as_ref().and_then(|view| view.digest.as_ref()) != Some(expected)
+            {
                 continue;
             }
             if i == self.shown {
@@ -1269,6 +1271,11 @@ impl Analysis {
                         "The open stream differs from the saved file. Check the source again."
                             .into(),
                     );
+                } else if let Some(view) = &mut doc.restore
+                    && view.digest.is_none()
+                {
+                    // A legacy selection can outlive the read that verified its content.
+                    view.digest = Some(expected);
                 }
             }
             Event::AnalysisFailed {
