@@ -3,12 +3,11 @@
 
 //! The preview decoder and decoded pictures as [`Frame`]s.
 //!
-//! Random access: a decoder can start at a temporal unit that
-//! [`splot_core::stream_reader::is_random_access_point`] accepts. The pinned
-//! encoder codes such a unit, with a closed-loop key frame, at the first
-//! frame, every `keyint` frames after the last one (120 by default; Studio
-//! does not change it) and at scene cuts, and nothing after it refers to
-//! anything before it. Every temporal unit of this encoder outputs exactly
+//! Random access: a decoder can start at a temporal unit whose first frame is
+//! a closed-loop key frame when the unit contains all the headers that the
+//! frame uses. The pinned encoder codes such a unit at the first frame, every
+//! `keyint` frames after the last one (120 by default; Studio does not change
+//! it) and at scene cuts, and nothing after it refers to anything before it. Every temporal unit of this encoder outputs exactly
 //! one frame, so a unit's index is its frame's display index.
 
 use splot_decode::{

@@ -14,9 +14,8 @@
 use std::io::{self, BufReader, Read};
 use std::time::Instant;
 
-use splot_core::annexb::AnnexBObuCursor;
-use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader};
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
+use splot_parser::{Unit, UnitReader};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::{
     Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
@@ -30,7 +29,7 @@ use studio_domain::protocol::Event;
 
 use super::PROGRESS_INTERVAL;
 use super::document::{Checked, HashReader, Refusal};
-use super::identity::multiple_temporal_units;
+use super::identity::shares_record;
 use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
@@ -369,10 +368,10 @@ impl Pass {
             .with_operating_point_selection(selection);
         let mut decoder = Decoder::new(settings)
             .map_err(|error| unsupported(format!("Cannot start the decoder. {error}")))?;
-        let mut reader = TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
+        let mut reader = UnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
         while !cancelled() {
             let Some(unit) = reader
-                .next_temporal_unit()
+                .next_unit()
                 .map_err(|error| unsupported(format!("Cannot read the stream. {error}")))?
             else {
                 if let Some(warning) = reader.ivf_warning() {
@@ -387,11 +386,10 @@ impl Pass {
                 break;
             };
             self.declare(&unit, cancelled);
-            let pts = unit.pts;
-            let shared = pts.is_some() && multiple_temporal_units(&unit, cancelled);
             // The unit token is its timestamp: a picture names the unit
             // that requested its display by this token.
-            let props = DataProps::default().with_user_data(pts.unwrap_or(0));
+            let props =
+                DataProps::default().with_user_data(unit.record.map_or(0, |record| record.pts));
             if decoder
                 .send_data(unit.bytes, props)
                 .map_err(|e| decode_failed(&e))?
@@ -401,15 +399,13 @@ impl Pass {
                     "The decoder refused a temporal unit.".to_owned(),
                 ));
             }
-            if pts.is_some() {
-                let tick = reader
-                    .ivf_header()
-                    .map_or(Rational { num: 0, den: 0 }, |header| Rational {
-                        num: header.timebase_numerator,
-                        den: header.timebase_denominator,
-                    });
+            if let Some(record) = unit.record {
+                let tick = Rational {
+                    num: record.header.timebase_numerator,
+                    den: record.header.timebase_denominator,
+                };
                 let clock = self.clock.get_or_insert_with(|| ClockBuilder::new(tick));
-                if shared {
+                if shares_record(&unit) {
                     clock.fail(ClockFault::SharedPacket);
                 }
             }
@@ -421,12 +417,11 @@ impl Pass {
 
     /// Keeps the operating points that the OBUs of `unit` declare. The
     /// decoder reports a unit that does not parse.
-    fn declare(&mut self, unit: &TemporalUnit<'_>, cancelled: &dyn Fn() -> bool) {
-        let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
-        while !cancelled() {
-            let Ok(Some(obu)) = cursor.next_obu() else {
+    fn declare(&mut self, unit: &Unit<'_>, cancelled: &dyn Fn() -> bool) {
+        for obu in unit.obus().flatten() {
+            if cancelled() {
                 break;
-            };
+            }
             for point in declared_points(&obu) {
                 if self.operating_points.len() < MAX_OPERATING_POINTS
                     && !self.operating_points.contains(&point)

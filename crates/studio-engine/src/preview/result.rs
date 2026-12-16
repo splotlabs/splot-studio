@@ -7,19 +7,18 @@
 
 mod replay;
 
+use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use splot_core::annexb::AnnexBObuCursor;
-use splot_core::ivf::{IvfError, IvfHeader, is_ivf, parse_ivf_header};
-use splot_core::span::ByteOffset;
-use splot_core::stream_reader::{ReaderError, TemporalUnitReader, is_random_access_point};
+use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
 use splot_core::types::ObuType;
 use splot_decode::{
     DataProps, DecodeError, DecodeLimits, Decoder, ObuLocation, Picture, SendStatus,
 };
+use splot_parser::{FramingError, Obu, Parser, RandomAccessKind, UnitReader};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -693,27 +692,25 @@ impl<R: Read> Read for ScanReader<'_, R> {
     }
 }
 
-/// Why an Annex B temporal unit cannot be shown: it must open with a temporal
-/// delimiter and every OBU in it must parse.
-fn annex_b_fault(unit: &[u8]) -> Result<(), String> {
-    let mut cursor = AnnexBObuCursor::new(unit, ByteOffset::new(0));
-    let mut first = true;
-    loop {
-        match cursor.next_obu() {
-            Ok(Some(obu)) if first && obu.header.obu_type != ObuType::TemporalDelimiter => {
-                return Err("does not start with a temporal delimiter".into());
-            }
-            Ok(Some(_)) => first = false,
-            Ok(None) => return Ok(()),
-            Err(e) => return Err(format!("does not parse: {e}")),
-        }
-    }
+/// Whether a decoder that starts at `unit` gives all the pictures from there. An
+/// open loop key has leading pictures that need earlier frames.
+fn starts_decoding(parser: &mut Parser, unit: &splot_parser::Unit<'_>) -> bool {
+    // The reader accepts only units whose OBUs all parse.
+    parser.obus(unit.bytes, unit.offset).for_each(drop);
+    parser
+        .end_temporal_unit()
+        .random_access
+        .iter()
+        .any(|access| {
+            access.kind == RandomAccessKind::ClosedLoopKey && access.is_sufficient() == Some(true)
+        })
 }
 
 /// Reads the file's framing: the temporal units, why reading stopped early
 /// (if it did), and the IVF time base.
 fn index(file: impl Read) -> Index {
-    let mut reader = TemporalUnitReader::with_max_unit_bytes(BufReader::new(file), MAX_UNIT_BYTES);
+    let mut reader = UnitReader::with_max_unit_bytes(BufReader::new(file), MAX_UNIT_BYTES);
+    let mut parser = Parser::new();
     let mut units: Vec<Unit> = Vec::new();
     let damaged = loop {
         if units.len() >= MAX_UNITS {
@@ -722,24 +719,29 @@ fn index(file: impl Read) -> Index {
                 message: format!("Preview can read at most {MAX_UNITS} temporal units."),
             });
         }
-        let unit = match reader.next_temporal_unit() {
+        let unit = match reader.next_unit() {
             Ok(Some(unit)) => unit,
-            Ok(None) => break ivf_damage(&reader),
-            Err(e) => break Some(framing_damage(&e)),
+            Ok(None) => break reader.ivf_warning().map(ivf_damage),
+            Err(error) => {
+                let too_large = matches!(error, FramingError::UnitTooLarge { .. });
+                break Some(framing_damage(&error, too_large));
+            }
         };
-        if unit.pts.is_none()
-            && let Err(fault) = annex_b_fault(unit.bytes)
-        {
+        let delimiter = |obu: &Obu<'_>| obu.header.obu_type == ObuType::TemporalDelimiter;
+        if unit.record.is_none() && !unit.obus().flatten().take(1).any(|obu| delimiter(&obu)) {
             break Some(Damage {
                 code: PictureFailure::Unreadable,
-                message: format!("the unit at byte {} {fault}", unit.offset.get()),
+                message: format!(
+                    "the unit at byte {} does not start with a temporal delimiter",
+                    unit.offset.get()
+                ),
             });
         }
         units.push(Unit {
             offset: unit.offset.get(),
             len: unit.bytes.len(),
-            pts: unit.pts.unwrap_or(0),
-            random_access: is_random_access_point(unit.bytes),
+            pts: unit.record.map_or(0, |record| record.pts),
+            random_access: starts_decoding(&mut parser, &unit),
         });
     };
     let time_base = reader
@@ -756,18 +758,19 @@ fn empty_stream() -> Damage {
     }
 }
 
-fn ivf_damage(reader: &TemporalUnitReader<impl Read>) -> Option<Damage> {
-    reader.ivf_warning().map(|warning| Damage {
+fn ivf_damage(warning: &IvfWarning) -> Damage {
+    Damage {
         code: PictureFailure::Unreadable,
         message: format!("The IVF file is damaged ({}).", warning.rule_id()),
-    })
+    }
 }
 
-fn framing_damage(error: &ReaderError) -> Damage {
+fn framing_damage(error: &dyn Display, too_large: bool) -> Damage {
     Damage {
-        code: match error {
-            ReaderError::UnitTooLarge { .. } => PictureFailure::Unsupported,
-            _ => PictureFailure::Unreadable,
+        code: if too_large {
+            PictureFailure::Unsupported
+        } else {
+            PictureFailure::Unreadable
         },
         message: format!("Cannot parse the preview file. {error}"),
     }

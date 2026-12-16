@@ -3,12 +3,12 @@
 
 //! One analysis document: a local file opened read-only, its framing read
 //! once with Splot's streaming demuxer ([`TemporalUnitReader::next_unit`]) and
-//! envelope parser ([`AnnexBObuCursor`]), and the facts kept for paging.
+//! OBU iterator ([`Obus`]), and the facts kept for paging.
 //!
 //! Read one OBU or IVF record at a time. Keep completed index pages on disk.
-//! Splot reports where each OBU header starts, its size and its payload; a
-//! length prefix span, an IVF record header span and every elementary-stream
-//! span are Studio arithmetic on those values ([`Provenance::Derived`]).
+//! Splot reports the length prefix, the header and the payload of each OBU. An
+//! IVF record header span and every elementary-stream span are Studio
+//! arithmetic on those values ([`Provenance::Derived`]).
 
 use std::fmt;
 use std::fs::File;
@@ -19,12 +19,12 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use splot_core::annexb::AnnexBObuCursor;
 use splot_core::ivf::{IVF_FRAME_HEADER_SIZE, IVF_SIGNATURE, IvfHeader, parse_ivf_header};
 use splot_core::obu::ObuHeader;
 use splot_core::span::ByteOffset;
 use splot_core::stream_reader::{ReaderError, StreamUnit, TemporalUnitReader};
 use splot_core::types::ObuType;
+use splot_parser::{Obu, Obus};
 use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, Element, ExpectedFile, Framing, IvfHeaderFact, LayerCount,
     LayerId, LocateTarget, MAX_BYTE_RANGE, MAX_PAGE_ELEMENTS, ObuFact, ObuTypeCount, PacketFact,
@@ -632,7 +632,7 @@ enum Item {
         packet: Option<u64>,
         /// Where its length prefix starts.
         prefix: u64,
-        /// Where its header starts, as Splot reports it.
+        /// Where its header starts.
         offset: u64,
         /// `num_bytes_in_obu`.
         size: u32,
@@ -749,7 +749,7 @@ impl Item {
                         ),
                         embedded_layer_id: layer(header.embedded_layer_id.get(), extension),
                         extended_layer_id: layer(header.extended_layer_id.get(), extension),
-                        length_prefix: span(*prefix, prefix_len, Provenance::Derived),
+                        length_prefix: span(*prefix, prefix_len, Provenance::Located),
                         obu: span(*offset, size, Provenance::Located),
                         header: span(*offset, header_len, Provenance::Located),
                         payload: span(
@@ -813,26 +813,24 @@ impl Builder {
     /// One Annex B unit: exactly one OBU, or the bytes that did not parse.
     fn annex_b(&mut self, index: &mut Index, offset: ByteOffset, bytes: &[u8]) -> Step {
         let first = self.framing.is_none();
-        let parsed = AnnexBObuCursor::new(bytes, offset).next_obu();
+        let parsed = Obus::new(bytes, offset).next();
         if first {
             // Without a signature, a temporal delimiter first is the only
             // evidence that this is an AV2 stream.
-            if !matches!(parsed, Ok(Some(ref obu)) if obu.header.obu_type == ObuType::TemporalDelimiter)
+            if !matches!(parsed, Some(Ok(ref obu)) if obu.header.obu_type == ObuType::TemporalDelimiter)
             {
                 return Step::Continue;
             }
             self.framing = Some(Framing::AnnexB);
         }
         match parsed {
-            Ok(Some(obu)) => {
-                let at = offset.get();
-                self.obu(index, at, &obu, None, at)
-                    .err()
-                    .unwrap_or(Step::Continue)
-            }
+            Some(Ok(obu)) => self
+                .obu(index, &obu, None, offset.get())
+                .err()
+                .unwrap_or(Step::Continue),
             // The reader yields no empty unit.
-            Ok(None) => Step::Continue,
-            Err(e) => problem(
+            None => Step::Continue,
+            Some(Err(e)) => problem(
                 ProblemKind::Malformed,
                 format!("the OBU does not parse: {e}"),
             ),
@@ -886,21 +884,20 @@ impl Builder {
         payload: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> Step {
-        let mut at = record.start + record.consumed as u64;
-        let mut obus = AnnexBObuCursor::new(&payload[record.consumed..], ByteOffset::new(at));
+        let offset = record.start + record.consumed as u64;
+        let mut obus = Obus::new(&payload[record.consumed..], ByteOffset::new(offset));
         for _ in 0..256 {
             if cancelled() {
                 return cancel();
             }
+            let at = obus.offset().get();
             let stream_offset = record.stream + (at - record.start);
-            match obus.next_obu() {
-                Ok(Some(obu)) => {
-                    if let Err(stop) = self.obu(facts, at, &obu, Some(record.index), stream_offset)
-                    {
+            match obus.next() {
+                Some(Ok(obu)) => {
+                    if let Err(stop) = self.obu(facts, &obu, Some(record.index), stream_offset) {
                         return stop;
                     }
-                    at = obu.offset.get().saturating_add(u64::from(obu.size));
-                    let Ok(consumed) = usize::try_from(at - record.start) else {
+                    let Ok(consumed) = usize::try_from(obus.offset().get() - record.start) else {
                         return problem(
                             ProblemKind::Io,
                             "The OBU position is outside the IVF payload.",
@@ -908,8 +905,8 @@ impl Builder {
                     };
                     record.consumed = consumed;
                 }
-                Ok(None) => return Step::RecordDone,
-                Err(e) => {
+                None => return Step::RecordDone,
+                Some(Err(e)) => {
                     let mut message = clip(format!(
                         "IVF record {}: the OBU does not parse: {e}; the rest of its payload is not read",
                         record.index
@@ -947,8 +944,7 @@ impl Builder {
     fn obu(
         &mut self,
         facts: &mut Index,
-        prefix: u64,
-        obu: &splot_core::annexb::ObuEnvelope<'_>,
+        obu: &Obu<'_>,
         packet: Option<u64>,
         stream_offset: u64,
     ) -> Result<(), Step> {
@@ -957,7 +953,7 @@ impl Builder {
             Item::Obu {
                 index: self.obus,
                 packet,
-                prefix,
+                prefix: obu.prefix_span().start.get(),
                 offset: obu.offset.get(),
                 size: obu.size,
                 header: obu.header,
