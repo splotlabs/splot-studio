@@ -69,6 +69,46 @@ first. Clear any reference. Select the original pair and the first anchor point.
 under a new name. The copy keeps the trials and omits the BD-rate
 selection. Open the first file again to restore your selection.
 
+## Export and reopen a comparison
+
+1. Select the anchor and test in **BD-rate**. Check their order.
+2. Select **Export JSON** to save the evidence or **Export CSV** for a
+   spreadsheet. Use a new file name. The report keeps the trials as they
+   were when you opened the dialog.
+3. Open the JSON file in **Investigation** to inspect the read-only result.
+   Use the [CLI](CLI.md#check-saved-bd-rate-comparisons) to check one or
+   more files or to produce a CSV file. Save an investigation separately
+   to resume work on the original experiment.
+
+The JSON task envelope has schema 1 and command `bd-rate`. The result has
+schema 1 and records the method and policy. Each pair keeps the anchor
+and test in their original trial order. Use the encoder identities in the
+series and the decoder identity in each measurement for the comparison.
+The envelope identifies the build that wrote this report.
+
+Each measured trial supplies the requested and effective settings, full
+file byte count, frame count, frame rate, sample format, coverage, grain
+policy, error sum and sample count. The last two integers use decimal
+strings. Use the [calculation](#calculation) below to reproduce the rates,
+PSNR, shared interval and percentage. A rejected trial keeps its outcome,
+reason and available identities. Blank coordinates mean no eligible
+measurement. An excluded trial prevents a score for that pair.
+
+A complete pair has a score. A partial pair has fewer than four trials in
+a series or at least one excluded trial. An incomparable pair has two full
+series but fails a comparison check. The report is partial when only some
+pairs have scores or any pair is partial. CSV contains one row per trial.
+The final quoted field holds the trial as JSON. Use the JSON report to reopen
+the comparison. CSV is for external use.
+
+The report replaces paths with roles. It omits queue IDs, local file IDs,
+job timing and free-form error messages. Review the settings and file digests
+before you share the file. Studio checks the stored figures against the
+measurements with tolerance `1e-10 + 1e-13 × abs(recalculated value)` in
+the units of each field. This allows for platform differences in logarithms
+and exponentials. The check cannot authenticate the original measurements.
+Use **Relink** to check local files against their SHA-256 digests.
+
 ## What qualifies
 
 Use four distinct rate factors per series. Keep the preset, requested
@@ -186,3 +226,19 @@ For an independent check, use the full measured dB values, the natural
 logarithm of `bytes × 200/3` and the power basis above. Convert the
 mean difference with `100 × (exp(d) − 1)`. The results are −0.83922168%
 and −2.73852394%, respectively.
+
+## c13-rd-report
+
+Run `cargo test --locked -p studio-domain --lib compare::rd`. The synthetic
+test uses three source identities with the 8-bit geometry, errors and sample
+counts from **c13-rd-analytic**. Use 30,000/1,001 fps and 100, 200, 400 and
+800 bytes for each anchor. The first test series repeats those sizes.
+The second uses 80, 160, 320 and 640 bytes. Equal PSNR and constant rate
+ratios give exactly 0% and −20%. The third test multiplies each mean squared
+error by 16. The downward shift of 10 log₁₀(16) dB exceeds the original
+10 log₁₀(8) dB span. This pair has no overlap. Keep all 24 rows.
+
+Run the real workflow above for both bit depths. It checks the comparison
+after a second experiment, the JSON read in Investigation, the engine JSON
+and every CSV percentage. Use the full precision for calculations. The
+Experiment view rounds the result to two decimal places.

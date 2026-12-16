@@ -9,6 +9,7 @@
 
 mod curve;
 mod point;
+pub mod report;
 
 use curve::Curve;
 pub use curve::Knot;
@@ -17,6 +18,9 @@ use thiserror::Error;
 
 /// The number of rate factors per preset in this method.
 pub const POINTS: usize = 4;
+
+/// Maximum number of requested or effective options in an experiment trial.
+pub const MAX_OPTIONS: usize = 4096;
 
 /// Method version, metric aggregation, interpolation and overlap policy.
 pub const METHOD: &str = "studio-bd-rate-psnr-all-pchip-4-v1";
@@ -31,7 +35,8 @@ pub struct Interval {
 }
 
 /// Why the selected trials do not give a meaningful percentage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Refusal {
     /// The method needs the complete four-point series.
     #[error("Select four measured rate factors for each preset.")]

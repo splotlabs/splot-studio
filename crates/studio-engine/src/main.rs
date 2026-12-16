@@ -73,6 +73,13 @@ fn main() -> ExitCode {
             }
             Err(error) => fail(&error, FAILURE),
         },
+        Ok(Cli::BdRate(options)) => match cli::rd::run(&options) {
+            Ok(status) => ExitCode::from(status.exit_code()),
+            Err(cli::task::OutputError::Cancelled) => {
+                ExitCode::from(studio_domain::task::TaskStatus::Cancelled.exit_code())
+            }
+            Err(error) => fail(&error, FAILURE),
+        },
         Ok(Cli::Metric(options)) => task_metric::run(&options),
         Ok(Cli::Encode {
             source,

@@ -78,6 +78,18 @@ impl Control {
 pub struct Cancellation(Arc<AtomicBool>);
 
 impl Cancellation {
+    pub(super) fn monitor(&self, action: impl FnOnce() + Send + 'static) -> io::Result<()> {
+        let requested = self.clone();
+        std::thread::Builder::new()
+            .name("studio-task-cancel".into())
+            .spawn(move || {
+                let _ = io::stdin().read(&mut [0]);
+                requested.0.store(true, Ordering::SeqCst);
+                action();
+            })
+            .map(drop)
+    }
+
     /// Whether the stdin monitor requested cancellation.
     #[must_use]
     pub fn requested(&self) -> bool {
@@ -123,17 +135,12 @@ impl Worker {
         };
         if cancel_stdin {
             let control = Arc::clone(&worker.control);
-            let requested = worker.cancelled.clone();
-            std::thread::Builder::new()
-                .name("studio-task-cancel".into())
-                .spawn(move || {
-                    let _ = io::stdin().read(&mut [0]);
-                    requested.0.store(true, Ordering::SeqCst);
-                    control
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .cancel();
-                })?;
+            worker.cancelled.monitor(move || {
+                control
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .cancel();
+            })?;
         }
         Ok(worker)
     }

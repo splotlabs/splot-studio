@@ -33,7 +33,7 @@ use studio_domain::compare::metrics::{
     Coverage, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat, Psnr,
     StructuralMetric, VmafRequest, VmafRuntimeIdentity,
 };
-use studio_domain::compare::rd;
+use studio_domain::compare::rd::{self, MAX_OPTIONS};
 use studio_domain::compare::{
     AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, SampleDomain,
     StreamInput,
@@ -49,6 +49,7 @@ use crate::present::metrics::worst_row;
 use crate::queue::{Ending, Item, ItemId};
 
 mod curves;
+pub(crate) mod report;
 pub use curves::Selection;
 
 /// The most rate factors of one experiment.
@@ -301,9 +302,6 @@ pub(crate) fn lowest(rows: &[MetricRow], request: &MetricRequest) -> Option<Posi
 
 /// The most characters of a message that an experiment keeps.
 pub const MAX_MESSAGE: usize = 1024;
-
-/// The most options that the job of one trial can record.
-const MAX_OPTIONS: usize = 4096;
 
 impl Experiment {
     /// Checks an experiment that came from a file or the journal.

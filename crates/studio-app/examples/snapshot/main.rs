@@ -960,6 +960,7 @@ fn populate_curves(window: &studio_app::AppWindow) {
     };
     panel.set_anchors(choices());
     panel.set_tests(choices());
+    panel.set_can_export(true);
     panel.set_anchor_index(1);
     panel.set_test_index(0);
     panel.set_reference("Reference · Preset 10 · 4ef84379cf · AV2 IVF".into());
