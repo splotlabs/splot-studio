@@ -197,7 +197,7 @@ Playback skips do not change native measurements or indicate decoder throughput.
 ## Experiment. And keep notes.
 
 - **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Choose PSNR, SSIM or MS-SSIM before you queue the trials. Studio checks free space, encodes one trial at a time, and plots size against quality for complete, comparable results.
-- **[BD-rate](docs/BD_RATE.md)** compares two series of four PSNR measurements. Select an observed point to open its output in Compare or Analyze.
+- **[BD-rate](docs/BD_RATE.md)** compares two series of four PSNR measurements. Open an output in Compare or Analyze. Export both series to JSON or CSV. Reopen the JSON report in Investigation or check it with the CLI.
 - **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state in a reference file. The file contains no media.
 
 ### Share evidence offline

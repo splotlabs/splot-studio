@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(experiments)* export and verify saved BD-rate comparisons ([#467](https://github.com/splotlabs/splot-studio/pull/467))
 - *(experiments)* compare immutable trial series in the BD-rate view ([#466](https://github.com/splotlabs/splot-studio/pull/466))
 - *(experiments)* compare four-point PSNR curves with verified timing ([#465](https://github.com/splotlabs/splot-studio/pull/465))
 - *(validation)* check the coded-data buffer in batch and CLI reports ([#464](https://github.com/splotlabs/splot-studio/pull/464))

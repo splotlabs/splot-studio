@@ -45,6 +45,36 @@ place. If standard output blocks, drain or close the pipe. To end the process
 while standard output is blocked, terminate the CLI. A terminal interrupt can
 end the process before it writes a result.
 
+## Check saved BD-rate comparisons
+
+Export JSON from **Experiment → BD-rate**. Use one or more reports from
+the [BD-rate workflow](BD_RATE.md#export-and-reopen-a-comparison).
+
+```sh
+splot-studio-engine bd-rate first.json
+splot-studio-engine bd-rate first.json second.json --json --report results.json
+splot-studio-engine bd-rate results.json --csv trials.csv
+```
+
+The engine checks the saved measurements and recalculates the comparisons
+offline. Input order determines the source numbers. The limit is 32 comparisons
+and 16 MiB across all input files. Each output file also has a 16 MiB limit.
+Each [compatible group](BD_RATE.md#compare-a-group-of-sources) with at least
+two distinct sources gets an equal-weight geometric mean of the rate ratios.
+Use each source only once per comparison.
+Use either `--report` or `--csv` with a new file name. Both allow `--json`
+on standard output and `--cancel-stdin`. No command opens media from a report.
+
+When you combine `--json` with a file output, the CLI reserves 73 bytes
+within the 16 MiB JSON limit for a possible delivery error. If the JSON
+and this reserve exceed the limit, the CLI stops before it writes either
+output. Request one output at a time or use fewer comparisons.
+
+Exit code 0 means that all comparisons have scores. Code 4 means partial
+coverage. Code 5 means that all comparisons are incompatible. These three
+outcomes can produce a file. Code 2 indicates invalid arguments or evidence.
+Code 1 indicates a read or delivery failure. Code 130 indicates cancellation.
+
 ## Check the coded-data buffer
 
 Run `splot-studio-engine validate clip.obu --buffer --json --report buffer.json`.

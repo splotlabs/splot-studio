@@ -1677,6 +1677,10 @@ fn compare_series(rig: &Rig) {
     );
     assert_eq!(curves.get_result(), expected);
     assert_eq!(curves.get_rows().row_count(), 8);
+    assert!(curves.get_can_export());
+    if experiment.format.bit_depth == 8 {
+        analytic_reports(rig, &experiment).unwrap_or_else(|e| unreachable!("{e}"));
+    }
     assert!(curves.get_method().contains(comparison.method));
     assert_eq!(curves.get_plot().anchor.matches('C').count(), 3);
     assert_eq!(curves.get_plot().test.matches('C').count(), 3);
@@ -1807,6 +1811,7 @@ fn reopen_curves(rig: Rig) -> Rig {
     let mut expected = view.experiment.clone().unwrap_or_else(|| unreachable!());
     let selection = view.curves.clone();
     let score = rig.window().global::<studio_app::Curves>().get_result();
+    check_curve_report(&rig, &view, &score).unwrap_or_else(|e| unreachable!("{e}"));
     let path = rig.data.join("curves.json");
     let snapshot = Snapshot {
         view,
@@ -1837,4 +1842,187 @@ fn reopen_curves(rig: Rig) -> Rig {
     }
     assert_eq!(loaded.view.experiment, Some(expected));
     rig
+}
+
+fn check_curve_report(
+    rig: &Rig,
+    view: &journal::JournalView,
+    displayed: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::investigation::{OpenFile, read_open};
+    use studio_domain::compare::rd::report::{COMMAND, Report};
+    use studio_domain::task::{TASK_REPORT_SCHEMA, TaskReport};
+
+    let experiment = view.experiment.as_ref().ok_or("no experiment")?;
+    let selection = view.curves.as_ref().ok_or("no comparison")?;
+    let result = selection.report(experiment, false)?;
+    let task = TaskReport {
+        schema: TASK_REPORT_SCHEMA,
+        engine_version: env!("CARGO_PKG_VERSION").into(),
+        studio_build_commit: studio_app::BUILD_COMMIT.map(str::to_owned),
+        codec_revision: experiment.codec.codec_revision.clone(),
+        command: COMMAND.into(),
+        status: result.status(),
+        publication_failure: None,
+        result,
+    };
+    let path = rig.data.join("bd-rate.json");
+    let csv = rig.data.join("bd-rate.csv");
+    fs::write(&path, serde_json::to_vec(&task)?)?;
+    let OpenFile::Result(view) = read_open(&path)? else {
+        unreachable!("Expected BD-rate evidence.");
+    };
+    assert_eq!(view.summary(), task.result.summary());
+    let run = || {
+        std::process::Command::new(engine())
+            .arg(COMMAND)
+            .arg(&path)
+            .args(["--json", "--csv"])
+            .arg(&csv)
+            .output()
+    };
+    let output = run()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checked = Report::read(&output.stdout)?.result;
+    assert_eq!(checked, task.result);
+    let bytes = checked.csv()?;
+    assert_eq!(fs::read(&csv)?, bytes);
+    let score = checked.into_pairs()[0].score()?;
+    assert!(displayed.contains(&format!("{:+.2}%", score.percent)));
+    let rows = std::str::from_utf8(&bytes)?;
+    assert_eq!(rows.lines().count(), 9);
+    for line in rows.lines().skip(1) {
+        let percent = line
+            .split(',')
+            .nth(9)
+            .ok_or("missing percentage")?
+            .parse::<f64>()?;
+        assert!((percent - score.percent).abs() <= 1e-10);
+    }
+    let collision = run()?;
+    assert_eq!(collision.status.code(), Some(1));
+    let failure = Report::read(&collision.stdout)?;
+    assert_eq!(
+        failure.status,
+        studio_domain::task::TaskStatus::InfrastructureFailure
+    );
+    assert!(failure.publication_failure.is_some());
+    assert_eq!(failure.result, task.result);
+    let failed = rig.data.join("failed-delivery.json");
+    fs::write(&failed, collision.stdout)?;
+    let OpenFile::Result(view) = read_open(&failed)? else {
+        unreachable!("Expected checked evidence after delivery failure.");
+    };
+    assert!(view.summary().ends_with(&task.result.summary()));
+    assert_ne!(view.summary(), task.result.summary());
+    assert_eq!(fs::read(&csv)?, bytes);
+    Ok(())
+}
+
+// c13-rd-report. Reuse the two presets as a template. These synthetic
+// measurements, file sizes and placeholder digests never enter the queue.
+fn analytic_reports(
+    rig: &Rig,
+    template: &studio_app::experiment::Experiment,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::experiment::{Selection, TrialOutcome};
+    use studio_app::investigation::{OpenFile, read_open};
+    use studio_domain::compare::rd::report::{COMMAND, Report};
+    use studio_domain::task::{TASK_REPORT_SCHEMA, TaskReport, TaskStatus};
+
+    let mut command = std::process::Command::new(engine());
+    command.arg(COMMAND);
+    for (id, unit, scale) in [('a', 100, 1_u128), ('b', 80, 1), ('c', 80, 16)] {
+        let mut experiment = template.clone();
+        if id == 'b' {
+            // Double the duration. This must not change the source weight.
+            experiment.frame_rate.as_mut().ok_or("no frame rate")?.den *= 2;
+        }
+        for (i, trial) in experiment.trials.iter_mut().enumerate() {
+            let Some(TrialOutcome::Completed { result, .. }) = &mut trial.outcome else {
+                unreachable!("Expected a measured experiment.");
+            };
+            let test = trial.preset == 9;
+            let index = 3 - i % 4;
+            let bytes = (if test { unit } else { 100_u64 }) << index;
+            let encode = result.encode.as_mut().ok_or("no job")?;
+            encode.bytes = bytes;
+            let file = encode.file.as_mut().ok_or("no output")?;
+            file.fingerprint.len = bytes;
+            file.digest.bytes = bytes;
+            file.digest.sha256 = format!("{id}{i:063x}");
+            let metric = trial.metrics.as_mut().ok_or("no PSNR")?;
+            let identity = &mut metric.request.identity;
+            identity.a.digest.as_mut().ok_or("no source")?.sha256 = id.to_string().repeat(64);
+            identity.b.fingerprint = file.fingerprint;
+            identity.b.digest = Some(file.digest.clone());
+            let mse = (64_u128 >> index) * if test { scale } else { 1 };
+            metric.sse = experiment
+                .format
+                .plane_samples()
+                .map(|n| u128::from(n) * 3 * mse);
+        }
+        let result = Selection::default().report(&experiment, false)?;
+        let file = TaskReport {
+            schema: TASK_REPORT_SCHEMA,
+            engine_version: env!("CARGO_PKG_VERSION").into(),
+            studio_build_commit: None,
+            codec_revision: experiment.codec.codec_revision,
+            command: COMMAND.into(),
+            status: result.status(),
+            publication_failure: None,
+            result,
+        };
+        let path = rig.data.join(format!("synthetic-{id}.json"));
+        fs::write(&path, serde_json::to_vec(&file)?)?;
+        command.arg(path);
+    }
+    let path = rig.data.join("combined.json");
+    let output = command.args(["--json", "--report"]).arg(&path).output()?;
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert_eq!(fs::read(&path)?, output.stdout);
+    let checked = Report::read(&output.stdout)?;
+    assert_eq!(checked.status, TaskStatus::Partial);
+    let OpenFile::Result(view) = read_open(&path)? else {
+        unreachable!("Expected combined evidence.");
+    };
+    assert_eq!(view.summary(), checked.result.summary());
+    assert!(view.summary().contains("2 of 3"));
+    assert!(view.summary().contains("-10.5572809000%"));
+    let csv = rig.data.join("combined.csv");
+    let output = std::process::Command::new(engine())
+        .arg(COMMAND)
+        .arg(&path)
+        .arg("--csv")
+        .arg(&csv)
+        .output()?;
+    assert_eq!(output.status.code(), Some(4));
+    assert!(std::str::from_utf8(&output.stdout)?.contains(view.summary()));
+    assert_eq!(fs::read(&csv)?, checked.result.csv()?);
+    verify_corpus_csv(&fs::read_to_string(csv)?)?;
+    let pairs = checked.result.into_pairs();
+    assert!(pairs[0].score()?.percent.abs() < 1e-10);
+    assert!((pairs[1].score()?.percent + 20.).abs() < 1e-10);
+    assert_eq!(
+        pairs[2].score(),
+        Err(studio_domain::compare::rd::Refusal::NoOverlap)
+    );
+    Ok(())
+}
+
+fn verify_corpus_csv(csv: &str) -> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(csv.lines().count(), 25);
+    for (i, row) in csv.lines().skip(1).enumerate() {
+        let aggregate = row.split(',').nth(12).ok_or("missing corpus column")?;
+        if i < 16 {
+            assert!((aggregate.parse::<f64>()? + 10.557_280_900_008_41).abs() <= 1e-10);
+        } else {
+            assert_eq!(aggregate, "");
+        }
+    }
+    Ok(())
 }

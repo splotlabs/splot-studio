@@ -92,6 +92,26 @@ pub(crate) fn read_open_with_cancel(
         return Err(FileError::ResultSchema(schema));
     }
     let imported = match header.command.as_deref() {
+        Some(studio_domain::compare::rd::report::COMMAND) => {
+            let file = studio_domain::compare::rd::report::Report::read(&bytes)
+                .map_err(|_| FileError::Result("invalid BD-rate evidence or method"))?;
+            check_cancelled(cancelled)?;
+            Imported::new(file, |report| {
+                let sources = report
+                    .identities()
+                    .into_iter()
+                    .map(|(label, d)| Source::new(&label, Some(d.bytes), Some(d)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((
+                    report.summary(),
+                    sources,
+                    Evidence::Curves {
+                        rows: report.details().collect(),
+                        policy_details: report.policy(),
+                    },
+                ))
+            })?
+        }
         Some("statistics") => {
             return Err(FileError::Result("coding statistics for external use only"));
         }
@@ -185,6 +205,10 @@ pub(super) fn valid_revision(text: &str) -> bool {
 enum Evidence {
     None,
     Findings(Vec<Finding>),
+    Curves {
+        rows: Vec<(String, String)>,
+        policy_details: String,
+    },
     Metrics {
         format: PictureFormat,
         rows: Vec<MetricRow>,
@@ -272,6 +296,7 @@ impl Imported {
             "analyze" => "Analyze",
             "validate" => "Validate",
             "compare" => "Compare",
+            "bd-rate" => "BD-rate",
             "measure" => "Measure",
             _ => "Regress",
         };
@@ -307,6 +332,7 @@ impl Imported {
     pub(crate) fn detail(&self) -> Option<SelectedRecord> {
         let (heading, description) = match &self.evidence {
             Evidence::None => return None,
+            Evidence::Curves { rows, .. } => rows.get(self.selected)?.clone(),
             Evidence::Findings(findings) => show_finding(findings.get(self.selected)?),
             Evidence::Metrics { format, rows, .. } => {
                 comparison::show_row(format, rows.get(self.selected)?)
@@ -321,7 +347,9 @@ impl Imported {
 
     pub(crate) fn policy_details(&self) -> &str {
         match &self.evidence {
-            Evidence::Metrics { policy_details, .. } => policy_details,
+            Evidence::Metrics { policy_details, .. } | Evidence::Curves { policy_details, .. } => {
+                policy_details
+            }
             Evidence::None | Evidence::Findings(_) => "",
         }
     }
@@ -330,6 +358,7 @@ impl Imported {
         match &self.evidence {
             Evidence::None => 0,
             Evidence::Findings(findings) => findings.len(),
+            Evidence::Curves { rows, .. } => rows.len(),
             Evidence::Metrics { rows, .. } => rows.len(),
         }
     }

@@ -44,6 +44,11 @@ impl Session {
             .map(|options| options.codec_revision.as_str())
     }
 
+    pub(crate) fn curve_export(&self) -> Option<crate::experiment::report::Export> {
+        self.lab
+            .capture(self.engine_version.as_deref()?, self.codec_revision()?)
+    }
+
     /// Why the selection cannot be bookmarked now, or `None` when it can.
     #[must_use]
     pub fn bookmark_refusal(&self) -> Option<&'static str> {

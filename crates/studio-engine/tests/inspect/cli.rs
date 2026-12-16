@@ -642,3 +642,30 @@ fn statistics_text_identifies_the_capture_without_the_path() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn cli_bd_rate_refuses_invalid_or_unreadable_inputs_before_publication() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("bad.json");
+    let out = dir.path().join("out.csv");
+    let flags = ["--csv", out.to_str().ok_or("non-UTF-8 path")?];
+    let check = |code, status| -> TestResult {
+        evidence(&run("bd-rate", &source, &flags)?, "bd-rate", code, status)?;
+        assert!(!out.exists());
+        Ok(())
+    };
+    check(1, "infrastructure_failure")?;
+    fs::write(&source, b"{}")?;
+    check(2, "usage_error")?;
+    fs::File::create(&source)?.set_len(16 * 1024 * 1024 + 1)?;
+    check(1, "infrastructure_failure")?;
+    for args in [
+        vec!["--json", "--json"],
+        vec!["--csv", "a", "--report", "b"],
+        vec!["--report"],
+        vec!["file"; 32],
+    ] {
+        exit(&run("bd-rate", &source, &args)?, 2);
+    }
+    Ok(())
+}

@@ -65,7 +65,7 @@ impl Selection {
         }
     }
 
-    fn series<'a>(&'a self, experiment: &'a Experiment) -> Vec<(&'a Experiment, u8)> {
+    pub(super) fn series<'a>(&'a self, experiment: &'a Experiment) -> Vec<(&'a Experiment, u8)> {
         let mut series = presets(experiment);
         if let Some(saved) = self.saved_reference() {
             series.extend(presets(saved));

@@ -386,3 +386,17 @@ fn failed_write_or_final_sync_never_publishes_a_report() -> TestResult {
     assert_eq!(scratch.entries(), Vec::<String>::new());
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn temporary_and_published_files_are_private_from_creation() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("publish-private");
+    let path = scratch.0.join("report.json");
+    publish_with(&path, None, b"report", |file| {
+        assert_eq!(file.metadata()?.permissions().mode() & 0o077, 0);
+        file.sync_all()
+    })?;
+    assert_eq!(fs::metadata(path)?.permissions().mode() & 0o077, 0);
+    Ok(())
+}
