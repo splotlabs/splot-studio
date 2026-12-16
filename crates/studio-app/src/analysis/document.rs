@@ -310,7 +310,7 @@ pub struct Document {
     /// The view to restore when the file is read again; while open, a
     /// restored view the read could not apply.
     pub(super) restore: Option<Restore>,
-    /// While relinking, wait for the engine to confirm the held file or a new read.
+    /// The digest that the held file or a new read must prove, including on retry.
     pub(crate) relinking: Option<SourceDigest>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,

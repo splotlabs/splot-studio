@@ -523,13 +523,23 @@ impl Analysis {
         changed
     }
 
-    /// Every document as the journal keeps it, and the shown one's index.
+    /// Documents that can be restored, and the shown one's index. Without
+    /// a verified view, a pending digest would be lost on the next launch.
     #[must_use]
     pub fn saved(&self) -> (Vec<Saved>, usize) {
-        (
-            self.documents.iter().map(Document::saved).collect(),
-            self.shown,
-        )
+        let mut saved = Vec::new();
+        let mut shown = 0;
+        for (i, doc) in self.documents.iter().enumerate() {
+            let entry = doc.saved();
+            if doc.relinking.is_some() && entry.restore.is_none() {
+                continue;
+            }
+            if i == self.shown {
+                shown = saved.len();
+            }
+            saved.push(entry);
+        }
+        (saved, shown)
     }
 
     /// Reads the shown document when it is not read yet; the others wait
@@ -1144,7 +1154,9 @@ impl Analysis {
     ) -> Result<Vec<Effect>, &'static str> {
         if let Some(at) = self.document_of(&path) {
             let doc = &self.documents[at];
-            if doc.relinking.is_some() || matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
+            if (doc.relinking.is_some() && doc.in_engine())
+                || matches!(doc.phase, Phase::Opening | Phase::Cancelling)
+            {
                 return Err("Wait for Analyze to finish the current read. Then try again.");
             }
             if matches!(doc.phase, Phase::Open(_))
@@ -1183,7 +1195,7 @@ impl Analysis {
             return;
         };
         let doc = &mut self.documents[at];
-        if doc.relinking.is_some() {
+        if doc.relinking.is_some() && doc.in_engine() {
             self.notice = Some("Wait for the current source check.".into());
             return;
         }
@@ -1321,6 +1333,8 @@ impl Analysis {
                 .or_else(|| restore.as_ref().map(Restore::expected)),
         };
         let mut doc = Document::new(path, origin, restore);
+        // A refresh, batch read or retry must still prove the requested file.
+        doc.relinking.clone_from(&old.relinking);
         doc.output_target = output_target;
         doc.id = id;
         doc.phase = Phase::Opening;
@@ -1630,7 +1644,6 @@ impl Analysis {
     /// a restored view waits.
     fn changed(&mut self, at: usize, found: SourceFingerprint) {
         let doc = &mut self.documents[at];
-        doc.relinking = None;
         if !doc.in_engine() {
             return;
         }
@@ -1653,8 +1666,8 @@ impl Analysis {
             return;
         }
         let document = doc.id;
-        if let Some(expected) = doc.relinking.take()
-            && whole_digest(&summary) != Some(&expected)
+        if let Some(expected) = &doc.relinking
+            && whole_digest(&summary) != Some(expected)
         {
             doc.fail(
                 "Analyze could not verify the entire file. Check the source and try again.".into(),
@@ -1665,6 +1678,7 @@ impl Analysis {
             });
             return;
         }
+        doc.relinking = None;
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
         doc.found = whole_digest(&summary).cloned();
@@ -1884,21 +1898,18 @@ impl Analysis {
             Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
         );
         match asked {
-            Asked::Open => {
-                doc.relinking = None;
-                match code {
-                    Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
-                    Some(AnalysisFailure::Cancelled) => doc.fail(
-                        "Reading was cancelled before anything was read.".to_owned(),
-                        ReadEnd::Cancel,
-                    ),
-                    Some(AnalysisFailure::SourceChanged) => {
-                        doc.changed_on_disk = true;
-                        doc.fail(message, ReadEnd::SourceChanged);
-                    }
-                    _ => doc.fail(message, ReadEnd::Failure),
+            Asked::Open => match code {
+                Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
+                Some(AnalysisFailure::Cancelled) => doc.fail(
+                    "Reading was cancelled before anything was read.".to_owned(),
+                    ReadEnd::Cancel,
+                ),
+                Some(AnalysisFailure::SourceChanged) => {
+                    doc.changed_on_disk = true;
+                    doc.fail(message, ReadEnd::SourceChanged);
                 }
-            }
+                _ => doc.fail(message, ReadEnd::Failure),
+            },
             Asked::Page { generation, first } => {
                 doc.asked.retain(|a| *a != (generation, first));
                 fail_or_notice(doc, code, &message);
@@ -1967,7 +1978,6 @@ impl Analysis {
     /// says about it is trusted, and its engine slot is given back.
     fn broken(&mut self, at: usize, what: &str, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        doc.relinking = None;
         doc.fail(
             format!("The engine sent {what}. Reopen the file to read it again."),
             ReadEnd::Failure,
@@ -2005,7 +2015,6 @@ impl Analysis {
             self.dirty = true;
         }
         for doc in &mut self.documents {
-            doc.relinking = None;
             if doc.in_engine() {
                 doc.fail(message.to_owned(), by);
                 self.dirty = true;
