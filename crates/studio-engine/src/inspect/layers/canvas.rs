@@ -64,7 +64,7 @@ pub(super) fn check(
     if let Some(reason) = &evidence.membership_reason {
         return unavailable(reason);
     }
-    match replay(file, query, cancelled).and_then(|group| group.rows(cancelled)) {
+    match replay(file, query, cancelled, None).and_then(|group| group.rows(cancelled)) {
         Ok(rows) if rows.is_empty() => {
             unavailable("No selected output has an atlas association at this time.")
         }
@@ -86,9 +86,36 @@ struct Group {
     units: Vec<Unit>,
     pictures: Vec<(u64, Picture)>,
     bytes: u64,
+    settled: usize,
+    interrupted: Option<String>,
 }
 
-fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<Group, String> {
+fn replay(
+    file: File,
+    query: Query,
+    cancelled: &dyn Fn() -> bool,
+    requested: Option<u8>,
+) -> Result<Group, String> {
+    let mut group = Group::default();
+    if let Err(reason) = read_group(file, query, cancelled, &mut group, requested) {
+        if group.settled == 0 || cancelled() {
+            return Err(reason);
+        }
+        // A later unit can fail while another layout still needs a delayed input.
+        // Keep only pictures from units that finished decoding.
+        group.pictures.truncate(group.settled);
+        group.interrupted = Some(reason);
+    }
+    Ok(group)
+}
+
+fn read_group(
+    mut file: File,
+    query: Query,
+    cancelled: &dyn Fn() -> bool,
+    group: &mut Group,
+    requested: Option<u8>,
+) -> Result<(), String> {
     if query.offset >= INPUT_BYTES {
         return Err("The canvas check stops at 128 MiB.".into());
     }
@@ -100,7 +127,6 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
         BufReader::new(Checked::new(file.take(INPUT_BYTES), cancelled)),
         MAX_UNIT_BYTES,
     );
-    let mut group = Group::default();
     let mut submitted = 0;
     let mut output = 0;
     let mut selected = None;
@@ -167,33 +193,40 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
             }
             output += 1;
         }
-        if selected.is_some() && (end || group.complete()) {
-            return Ok(group);
+        if selected.is_some() && (end || group.complete(requested)) {
+            return Ok(());
         }
+        group.settled = group.pictures.len();
     }
     Err("The canvas check stops after 256 input units.".into())
 }
 
 impl Group {
-    fn complete(&self) -> bool {
-        !self.pictures.is_empty()
-            && self.pictures.iter().all(|(_, picture)| {
-                picture.atlas_associations().iter().all(|a| {
-                    let Some(layout) = a.layout.as_deref() else {
-                        return true;
-                    };
-                    let (AtlasModeInfo::Multistream(info) | AtlasModeInfo::MultistreamAlpha(info)) =
-                        &layout.atlas.mode_info
-                    else {
-                        return true;
-                    };
-                    info.segments.iter().all(|s| {
-                        self.pictures
-                            .iter()
-                            .any(|(_, p)| p.extended_layer_id().get() == s.input_stream_id)
-                    })
-                })
-            })
+    fn complete(&self, requested: Option<u8>) -> bool {
+        let mut found = requested.is_none() && !self.pictures.is_empty();
+        for (_, picture) in &self.pictures {
+            for a in picture.atlas_associations() {
+                if !a.scope.is_global() || requested.is_some_and(|id| id != a.atlas_id) {
+                    continue;
+                }
+                found = true;
+                let Some(info) = a
+                    .layout
+                    .as_deref()
+                    .and_then(|layout| self.qualified(layout))
+                else {
+                    continue;
+                };
+                if !info.segments.iter().all(|s| {
+                    self.pictures
+                        .iter()
+                        .any(|(_, p)| p.extended_layer_id().get() == s.input_stream_id)
+                }) {
+                    return false;
+                }
+            }
+        }
+        found
     }
 
     fn keep(&mut self, output: u64, picture: Picture) -> Result<(), String> {
@@ -329,9 +362,12 @@ impl Group {
                 height: info.height,
                 depth: canvas.bit_depth().bits(),
             },
-            Err(AtlasCompositionError::MissingPicture(extended)) => {
-                CanvasStatus::MissingPicture { extended }
-            }
+            Err(AtlasCompositionError::MissingPicture(extended)) => match &self.interrupted {
+                Some(reason) => CanvasStatus::Unavailable {
+                    reason: format!("Missing layer {extended}. {reason}"),
+                },
+                None => CanvasStatus::MissingPicture { extended },
+            },
             Err(e) => CanvasStatus::Unavailable {
                 reason: e.to_string(),
             },
@@ -369,7 +405,7 @@ pub(crate) fn render(
     if let Some(reason) = evidence.membership_reason {
         return Err(reason);
     }
-    let group = replay(file, query, cancelled)?;
+    let group = replay(file, query, cancelled, Some(key.id))?;
     for (_, picture) in &group.pictures {
         for association in picture.atlas_associations() {
             if cancelled() {
@@ -592,6 +628,71 @@ mod tests {
     }
 
     #[test]
+    fn one_missing_stream_does_not_hide_another_complete_atlas() -> TestResult {
+        let ops = include_bytes!("../../../tests/preview/fixtures/syn-msdo-ops-random-access.obu");
+        let alpha = [
+            18, 196, 31, 197, 1, 34, 4, 21, 15, 2, 8, 16, 105, 192, 162, 4, 25, 74, 106,
+        ];
+        let bytes = [
+            &ops[..12],
+            &EIGHT[36..57],
+            &alpha,
+            &ops[12..345],
+            &[1, 8, 127, 0],
+        ]
+        .concat();
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&bytes)?;
+        let query = Query {
+            element: 3,
+            offset: 13,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let group = replay(file.try_clone()?, query, &|| false, None)?;
+        assert!(group.interrupted.is_some());
+        let selected = replay(file.try_clone()?, query, &|| false, Some(5))?;
+        assert!(selected.interrupted.is_none());
+        let rows = group.rows(&|| false)?;
+        assert!(
+            rows.iter().any(|r| matches!(
+                r.fact,
+                LayerFact::Canvas {
+                    id: Some(5),
+                    status: CanvasStatus::Verified { .. }
+                }
+            )),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|r| matches!(
+                r.fact,
+                LayerFact::Canvas {
+                    id: Some(6),
+                    status: CanvasStatus::Unavailable { .. }
+                }
+            )),
+            "{rows:?}"
+        );
+        let load = |id, layout| {
+            render(
+                file.try_clone().map_err(|e| e.to_string())?,
+                query.source_len,
+                query.selection,
+                CanvasKey {
+                    id,
+                    offset: 13,
+                    layout,
+                },
+                &|| false,
+            )
+        };
+        load(5, 13)?;
+        assert!(load(6, 34).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn replay_stops_on_cancellation_and_at_the_byte_limit() -> std::io::Result<()> {
         let bytes = include_bytes!(
             "../../../tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
@@ -605,15 +706,16 @@ mod tests {
             selection: LayerDecodeSelection::Default,
         };
         assert!(
-            matches!(replay(file.try_clone()?, query, &|| true), Err(reason) if reason.contains("stopped"))
+            matches!(replay(file.try_clone()?, query, &|| true, None), Err(reason) if reason.contains("stopped"))
         );
-        let group = replay(file.try_clone()?, query, &|| false).map_err(std::io::Error::other)?;
+        let group =
+            replay(file.try_clone()?, query, &|| false, None).map_err(std::io::Error::other)?;
         assert_eq!(group.pictures.len(), 2);
         assert!(matches!(group.rows(&|| true), Err(reason) if reason.contains("stopped")));
         query.offset = INPUT_BYTES;
         query.source_len = INPUT_BYTES + 1;
         assert!(
-            matches!(replay(file, query, &|| false), Err(reason) if reason.contains("128 MiB"))
+            matches!(replay(file, query, &|| false, None), Err(reason) if reason.contains("128 MiB"))
         );
         Ok(())
     }

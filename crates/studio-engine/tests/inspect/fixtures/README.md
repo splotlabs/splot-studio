@@ -888,3 +888,11 @@ Offsets start at zero. Ranges exclude the end byte.
 | A[0..620] | Missing texture 7 | `46a256d2542df4c1257eed6551402734ef666e925cf5867ed0bfb1f1e3f6efb1` |
 | Replace A[36..58] in the first unit with mode 4 from `atlas.py` with mask width zero | Invalid geometry | `af033c6fb857084454854cba526ce568ff455c7298656789d28809482a02f4f9` |
 | B[0..59] + A[58..620] + B[1190..2491] with layer 3 changed to 2 at output offsets 61 and 88 | Unsupported depths | `453c356c7b4df130c80513bf847ecb13933f8ba0ac7be60238e35b61698890b0` |
+
+For two global layouts, use O and E from `c15-canvas`. Build
+O[0..12] + E[36..57] + the framed mode 4 layout for streams 3 and 9 with
+atlas ID 6 + O[12..345] + bytes 1, 8, 127, 0. Use the default rectangles
+from `atlas.py`. SHA-256 is
+`973d5fa5a9e19dc1f7202d6212cbe7b2de3b89b87cb0f2b6228f9456d5341f99`.
+Atlas 5 renders at byte 13. Atlas 6 lacks stream 9. A malformed later
+unit interrupts the search for that stream.
