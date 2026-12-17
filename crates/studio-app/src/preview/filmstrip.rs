@@ -451,7 +451,9 @@ impl Preview {
             .saturating_add(u64::from(visible_count))
             .min(total);
         let committed = self.committed_output_ordinal();
-        let pending = self.position.filter(|pos| Some(*pos) != committed);
+        let pending = self
+            .active_output_ordinal()
+            .filter(|pos| Some(*pos) != committed);
         let decoding_ordinal = match &self.inflight {
             Some(Sent::Picture {
                 key,

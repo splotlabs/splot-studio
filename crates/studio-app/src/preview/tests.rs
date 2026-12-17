@@ -1988,7 +1988,14 @@ fn change_grain_while_following_a_canvas_sample() {
         point,
     };
     let (_, _, view) = preview
-        .canvas_answer(only(&read).request_id, key, point, 512, Some(source))
+        .canvas_answer(
+            only(&read).request_id,
+            key,
+            point,
+            512,
+            Some(source),
+            &mut Vec::new(),
+        )
         .unwrap_or_else(|| unreachable!("expected a contributor"));
     let pending = only(&preview.restore_history_view(7, view)).request_id;
     let latest = only(&preview.input(Input::Grain(GrainPolicy::Apply))).request_id;
@@ -2041,9 +2048,14 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
     };
     let old = only(&preview.input(read)).request_id;
     let latest = only(&preview.input(read)).request_id;
-    assert!(preview.canvas_answer(old, key, point, 11, None).is_none());
+    let mut effects = Vec::new();
+    assert!(
+        preview
+            .canvas_answer(old, key, point, 11, None, &mut effects)
+            .is_none()
+    );
     assert!(preview.waiting());
-    preview.canvas_answer(latest, key, point, 512, None);
+    preview.canvas_answer(latest, key, point, 512, None, &mut effects);
     assert!(preview.view().viewer.sample_text.contains("background"));
     let pending = only(&preview.input(read)).request_id;
     let mut subject = document_subject(7);
@@ -2055,9 +2067,72 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         };
     }
     preview.sync(stage(subject));
-    preview.canvas_answer(pending, key, point, 27, None);
+    preview.canvas_answer(pending, key, point, 27, None, &mut effects);
+    none(effects);
     preview.picture(canvas(next));
     assert!(preview.view().picture.is_none());
     assert!(!preview.view().viewer.canvas);
     assert_eq!(preview.view().viewer.sample_text, "");
+}
+
+#[test]
+fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
+    use studio_domain::preview::CanvasKey;
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas_picture(next, key));
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    };
+    let pending = only(&preview.input(read)).request_id;
+    let resize = preview.input(Input::Resized {
+        stage: PictureBox::clamped(640, 360),
+        thumb: THUMB,
+    });
+    preview.picture(canvas_picture(only(&resize).request_id, key));
+    assert!(!preview.waiting());
+    let mut effects = Vec::new();
+    preview.canvas_answer(pending, key, point, 42, None, &mut effects);
+    none(effects);
+    assert_eq!(preview.view().viewer.sample_text, "");
+    let mut thumbs = preview.sync_filmstrip_timeline(7, Some(3), true, Vec::new());
+    let strip = preview.filmstrip();
+    assert!(!strip.items.is_empty());
+    assert!(
+        strip
+            .items
+            .iter()
+            .all(|cell| !cell.pending && !cell.committed)
+    );
+    for value in [512, 1024] {
+        let ask = preview.input(read);
+        assert_eq!(ask[0].request_id, only(&thumbs).request_id);
+        assert_eq!(ask[0].command, Command::StopPlayback);
+        thumbs.clear();
+        assert!(
+            preview
+                .canvas_answer(ask[1].request_id, key, point, value, None, &mut thumbs)
+                .is_none()
+        );
+        assert!(matches!(
+            only(&thumbs).command,
+            Command::Picture {
+                frame: PictureFrame::Index { index: 0 },
+                ..
+            }
+        ));
+        assert!(!preview.waiting());
+    }
 }

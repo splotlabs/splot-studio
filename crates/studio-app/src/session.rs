@@ -1602,19 +1602,24 @@ impl Session {
                     value,
                     source,
                 } => {
-                    if let Some((document, view, next)) = self
-                        .preview
-                        .canvas_answer(generation, key, point, value, source)
-                        && self
-                            .analysis
-                            .shown()
-                            .is_some_and(|doc| doc.id() == document)
+                    let mut effects = Vec::new();
+                    if let Some((document, view, next)) = self.preview.canvas_answer(
+                        generation,
+                        key,
+                        point,
+                        value,
+                        source,
+                        &mut effects,
+                    ) && self
+                        .analysis
+                        .shown()
+                        .is_some_and(|doc| doc.id() == document)
                     {
                         self.analysis.save_reference_view(Some(view));
                         self.analysis.visit_canvas(next);
                         self.sync_analysis_preview();
                     }
-                    Vec::new()
+                    effects
                 }
                 Event::PictureSample {
                     generation,

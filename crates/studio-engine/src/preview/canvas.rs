@@ -13,8 +13,7 @@ use super::{Context, Display, Entry, Outcome, Previews, Stopped, Target, open, r
 use crate::inspect::layers::canvas::{self, Image};
 
 pub(super) struct Retained {
-    pub(super) document: u64,
-    opening: u64,
+    pub(super) opening: u64,
     key: CanvasKey,
     image: Image,
 }
@@ -37,14 +36,8 @@ pub(super) fn show(
     key: CanvasKey,
     display: Display,
 ) -> Outcome<()> {
-    let (
-        PictureTarget::Document {
-            document,
-            selection,
-            ..
-        },
-        Target::Result(open),
-    ) = (&entry.key, &mut entry.target)
+    let (PictureTarget::Document { selection, .. }, Target::Result(open)) =
+        (&entry.key, &mut entry.target)
     else {
         return Err(invalid());
     };
@@ -61,7 +54,6 @@ pub(super) fn show(
         context.check()?;
         open.check()?;
         *cached = Some(Retained {
-            document: *document,
             opening: entry.opening,
             key,
             image: image

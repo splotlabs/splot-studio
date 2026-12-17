@@ -851,6 +851,7 @@ impl Preview {
         point: SamplePoint,
         value: u16,
         source: Option<CanvasSource>,
+        effects: &mut Vec<Effect>,
     ) -> Option<(u64, HistoryView, HistoryView)> {
         let document = self.document_id()?;
         if self.viewer.canvas != Some(key)
@@ -861,12 +862,14 @@ impl Preview {
             return None;
         }
         let info = self.viewer.info?;
+        self.document_progress.clear();
+        self.dirty.view = true;
         if u32::from(value) >= 1_u32 << info.bit_depth.min(16)
             || source.is_some_and(|s| s.point.plane != point.plane || s.output == u64::MAX)
         {
             self.viewer.clear_sample();
             self.viewer.sample_error = "The engine returned an invalid canvas sample.".into();
-            self.dirty.view = true;
+            effects.extend(self.pump());
             return None;
         }
         self.viewer.sample.as_mut()?.value = Some(value);
@@ -875,9 +878,10 @@ impl Preview {
             value,
             source,
         });
-        self.document_progress.clear();
-        self.dirty.view = true;
-        let source = source?;
+        let Some(source) = source else {
+            effects.extend(self.pump());
+            return None;
+        };
         let view = self.history_view(document)?;
         Some((
             document,

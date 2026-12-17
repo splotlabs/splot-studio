@@ -1471,6 +1471,7 @@ impl Previews {
             Request::Stop => return,
         };
         self.release_references();
+        self.release_closed_canvas();
         let Err(Stopped::Unavailable(code, message)) = answer else {
             return;
         };
@@ -1536,13 +1537,16 @@ impl Previews {
         self.cache.forget_matching(matches);
         self.recent.forget_matching(matches);
         self.pair.forget_matching(matches);
-        if self
-            .canvas
-            .as_ref()
-            .is_some_and(|canvas| canvas.document == document)
-        {
-            self.canvas = None;
-        }
+        self.release_closed_canvas();
+    }
+
+    fn release_closed_canvas(&mut self) {
+        self.canvas.take_if(|canvas| {
+            !self
+                .targets
+                .iter()
+                .any(|entry| entry.opening == canvas.opening)
+        });
     }
 
     fn picture(

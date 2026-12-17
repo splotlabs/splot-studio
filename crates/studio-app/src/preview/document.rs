@@ -196,7 +196,7 @@ impl Preview {
     }
 
     pub(super) fn start_document_request(&mut self) {
-        if self.playing {
+        if self.playing || self.viewer.pending_sample().is_some() {
             self.viewer.clear_sample();
         } else if let Some(ordinal) = self.current_frame() {
             self.viewer.retain_sample_for(
