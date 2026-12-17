@@ -286,6 +286,7 @@ pub struct Session {
     /// number. It keeps an attached trace for the Encoder Decisions inspector.
     trace_worker: Option<(u64, Worker)>,
     trace_pair: Option<Box<trace_pair::Link>>,
+    trace_pair_started: u64,
     trace_anchor: Option<(crate::queue::ItemId, [u8; 32])>,
     decisions: crate::decisions::Decisions,
     trace_workers_started: u64,
@@ -418,6 +419,7 @@ impl Session {
             trace: crate::trace::Trace::default(),
             trace_worker: None,
             trace_pair: None,
+            trace_pair_started: 0,
             trace_anchor: None,
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
@@ -1313,6 +1315,7 @@ impl Session {
         };
         self.send_inspect(effects);
         let mut outcome = self.analyze_found(&before);
+        outcome.decisions |= self.invalidate_changed_pair();
         self.persist_view();
         let analysis = self.analysis.take_dirty();
         if analysis {

@@ -143,11 +143,20 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     assert_eq!(rig.global().get_explanation(), report);
     round_trip(rig, scratch, &format!("trials-{depth}"));
     follow_outputs(rig, &streams, &report);
+    rejected_output(rig, &streams, &report);
+    compare_outputs(rig, &streams, &report);
     let unmatched = if depth == 8 { 1029 } else { 30 };
     rig.global().invoke_select(2, unmatched - 2);
     rig.settle("trial without a counterpart", ready);
     let unknown = rig.global().get_explanation();
     assert!(unknown.contains("The reason is unknown."), "{unknown}");
+    assert!(unknown.contains("Approximate deadzone"), "{unknown}");
+    let outcome = if depth == 8 {
+        "Selected. The least cost"
+    } else {
+        "Rejected. Another trial"
+    };
+    assert!(unknown.contains(outcome), "{unknown}");
     assert!(!unknown.contains("Rate change"));
     assert!(
         rig.session
@@ -207,6 +216,59 @@ fn follow_outputs(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
         });
         assert_eq!(rig.global().get_explanation(), report);
     }
+}
+
+fn compare_outputs(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
+    use studio_app::compare::Status;
+    rig.global().invoke_compare_pair();
+    rig.settle("compare both results", |s| {
+        !s.comparing() && !s.decisions().is_open()
+    });
+    let Status::Ready(pair) = rig.session.compare().status() else {
+        unreachable!("{:?}", rig.session.compare().status());
+    };
+    let studio_domain::compare::Reference::Stream(a) = &pair.setup.a else {
+        unreachable!()
+    };
+    assert_eq!(a.path, streams[0].path);
+    assert_eq!(pair.setup.b.path, streams[1].path);
+    for stream in [a, &pair.setup.b] {
+        assert!(stream.encode.as_ref().is_some_and(|job| job.file.is_some()));
+    }
+    rig.session
+        .investigation_input(InvestigationInput::OpenPair, Instant::now());
+    rig.settle("after Compare", ready);
+    assert_eq!(rig.global().get_explanation(), report);
+}
+
+fn rejected_output(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
+    let path = |s: &StreamInput| s.path.to_path_buf().unwrap_or_else(|e| unreachable!("{e}"));
+    let b = path(&streams[1]);
+    let saved = b.with_extension("original");
+    fs::rename(&b, &saved).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::copy(path(&streams[0]), &b).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.global().invoke_analyze_side(true);
+    rig.settle("replaced B", |s| {
+        s.can_return_to_pair()
+            && s.analysis()
+                .shown()
+                .is_some_and(studio_app::analysis::Document::source_changed)
+    });
+    assert!(rig.session.decisions().pair().is_none());
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Encoder decision A/B")
+    );
+    assert_eq!(
+        rig.session.investigation().record().notes,
+        "Keep this note."
+    );
+    fs::remove_file(&b).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::rename(saved, &b).unwrap_or_else(|e| unreachable!("{e}"));
+    click_return(rig);
+    rig.settle("restored B", ready);
+    assert_eq!(rig.global().get_explanation(), report);
 }
 
 fn click_return(rig: &Rig) {
@@ -356,6 +418,7 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
     };
     let first = capture(rate);
     let second = capture(!rate);
+    replace_single_check(rig);
     studio_app::render_jobs(&rig.window, &rig.session.jobs());
     for (key, b) in [(first, false), (second, true)] {
         let row = rig
@@ -388,6 +451,39 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
     }
     rig.global().invoke_close();
     rig.settle("dismiss", |s| !s.decisions().is_open());
+}
+
+fn replace_single_check(rig: &mut Rig) {
+    let (b, _) = rig
+        .session
+        .state()
+        .trace_job()
+        .unwrap_or_else(|| unreachable!());
+    for valid in [false, true] {
+        rig.session.trace_input(TraceInput::Verify, Instant::now());
+        assert_eq!(rig.session.trace().last_verdict(), Some(&Verdict::Checking));
+        let outcome = if valid {
+            let item = rig.session.state().items();
+            let a = item[item.len() - 2].id();
+            rig.session
+                .decisions_input(Input::JobTrace(a, false), Instant::now());
+            rig.session
+                .decisions_input(Input::JobTrace(b, true), Instant::now())
+        } else {
+            rig.session
+                .decisions_input(Input::JobTrace(b, false), Instant::now());
+            rig.session
+                .decisions_input(Input::JobTrace(b, true), Instant::now())
+        };
+        assert_eq!(outcome.changed, studio_app::activity::Changed::Phase);
+        assert!(rig.session.trace().last_verdict().is_none());
+        if valid {
+            rig.settle("pair took over verification", ready);
+        } else {
+            assert!(rig.session.decisions().notice().is_some_and(|(_, bad)| bad));
+        }
+        rig.session.decisions_input(Input::Close, Instant::now());
+    }
 }
 
 fn recodes(rig: &mut Rig, depth: u8) {

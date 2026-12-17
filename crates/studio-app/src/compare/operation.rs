@@ -392,6 +392,8 @@ pub(super) struct Operation {
     pub(super) kind: OperationKind,
     pub(super) setup: ComparisonSetup,
     pub(super) rounds: Rounds,
+    /// This read must open both published results of a verified trace pair.
+    pub(super) require_published: bool,
     /// The tick of the record of changed files at the first read. `0`
     /// until the session gives it.
     pub(super) since: u64,

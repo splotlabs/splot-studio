@@ -4,7 +4,7 @@
 //! Attach both runs in one inspect worker. The session keeps the paths
 //! and digests needed to recheck a position on return from Analyze.
 
-use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
+use super::{Changed, Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
 use crate::analysis::OutputTarget;
 use crate::compare::SavedComparison;
 use crate::decisions::{Input, pair::Cursor, text::Fact};
@@ -22,7 +22,7 @@ use studio_domain::trace::{TraceAssociation, sidecar_path};
 pub(super) struct Link {
     saved: SavedPair,
     checking: bool,
-    back: bool,
+    return_document: Option<u64>,
 }
 
 fn association(stream: &StreamInput) -> Result<TraceAssociation, String> {
@@ -161,9 +161,9 @@ impl Session {
             };
         }
         let Some((first, a)) = self.trace_a().filter(|(_, digest)| *digest != b) else {
-            self.decisions.checking_pair();
+            let outcome = self.begin_pair_check();
             self.pair_failed("Select a different trace for B.".into());
-            return redraw();
+            return outcome;
         };
         let [Some(left), Some(right)] = [first, id].map(|i| self.state.comparable_item(i)) else {
             return Outcome::nothing();
@@ -217,20 +217,29 @@ impl Session {
                 cursor,
             },
             checking: true,
-            back: false,
+            return_document: None,
         }));
         self.check_pair()
     }
 
-    fn check_pair(&mut self) -> Outcome {
+    fn begin_pair_check(&mut self) -> Outcome {
         self.trace_worker = None;
-        self.trace = crate::trace::Trace::default();
+        self.trace.clear_check();
         self.decisions.checking_pair();
+        self.trace_pair_started = self.changed_files.start();
+        Outcome {
+            changed: Changed::Phase,
+            ..redraw()
+        }
+    }
+
+    fn check_pair(&mut self) -> Outcome {
+        let outcome = self.begin_pair_check();
         let Some(link) = &mut self.trace_pair else {
             return redraw();
         };
         link.checking = true;
-        link.back = false;
+        link.return_document = None;
         let spawn = self.trace_workers_started;
         self.trace_workers_started += 1;
         let started = link.saved.request().and_then(|command| {
@@ -242,13 +251,59 @@ impl Session {
             Ok(worker) => self.trace_worker = Some((spawn, worker)),
             Err(why) => self.pair_failed(why),
         }
-        redraw()
+        outcome
     }
 
     fn pair_failed(&mut self, why: String) {
         self.trace_worker = None;
         self.trace_pair = None;
         self.decisions.refused(why);
+    }
+
+    /// Drop machine evidence on a change report. Keep the saved link
+    /// and the route from the followed document for a fresh check.
+    pub(super) fn invalidate_changed_pair(&mut self) -> bool {
+        let Some(browser) = self.decisions.pair() else {
+            return false;
+        };
+        let link = self.trace_pair.as_deref();
+        let saved = link
+            .map(|l| &l.saved)
+            .or(self.investigation.record().trace_pair.as_deref());
+        let Some(saved) = saved else { return false };
+        let failed = link.and_then(|l| l.return_document).is_some_and(|id| {
+            self.analysis.documents().iter().any(|doc| {
+                doc.id() == id
+                    && matches!(
+                        doc.phase(),
+                        crate::analysis::Phase::Changed { .. }
+                            | crate::analysis::Phase::Missing
+                            | crate::analysis::Phase::Failed { .. }
+                    )
+            })
+        });
+        let changed = |path, digest| {
+            self.changed_files
+                .trace_changed(path, digest, self.trace_pair_started)
+        };
+        if !failed
+            && !saved
+                .streams
+                .iter()
+                .zip(&browser.summary.outputs)
+                .any(|(s, digest)| {
+                    changed(&s.path, digest)
+                        || s.encode
+                            .as_ref()
+                            .is_some_and(|e| changed(&e.source.path, &browser.summary.source))
+                })
+        {
+            return false;
+        }
+        self.trace_worker = None;
+        self.decisions
+            .refused("Studio cannot verify the files. Check the pair again.".into());
+        true
     }
 
     pub(super) fn deliver_pair(&mut self, delivery: Delivery) -> Outcome {
@@ -265,7 +320,9 @@ impl Session {
                                 link.checking = false;
                                 let effects = self.decisions.open_pair(summary, link.saved.cursor);
                                 self.decisions.set_pair_configuration(facts);
-                                self.send_decisions(effects);
+                                if !self.invalidate_changed_pair() {
+                                    self.send_decisions(effects);
+                                }
                             }
                             Err(why) => self.pair_failed(why),
                         }
@@ -301,21 +358,10 @@ impl Session {
     /// The current Analyze document is one of the outputs just followed.
     #[must_use]
     pub fn can_return_to_pair(&self) -> bool {
-        let Some(digest) = self
-            .analysis
-            .shown()
-            .and_then(crate::analysis::Document::digest)
-        else {
-            return false;
-        };
-        self.trace_pair.as_ref().is_some_and(|link| {
-            link.back
-                && link.saved.streams.iter().any(|s| {
-                    s.encode
-                        .as_ref()
-                        .and_then(|e| e.file.as_ref())
-                        .is_some_and(|f| &f.digest == digest)
-                })
+        self.analysis.shown().is_some_and(|doc| {
+            self.trace_pair
+                .as_ref()
+                .is_some_and(|link| link.return_document == Some(doc.id()))
         })
     }
 
@@ -388,7 +434,7 @@ impl Session {
                 }
             };
         link.saved.cursor = browser.cursor;
-        link.back = true;
+        link.return_document = self.analysis.shown().map(crate::analysis::Document::id);
         self.decisions.input(Input::Close);
         self.send_inspect(effects);
         let mut result = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
@@ -422,7 +468,7 @@ impl Session {
         self.decisions.input(Input::Close);
         self.compare_dialog = None;
         self.compare_pictures.restore(Some(&saved));
-        let effects = self.compare.replace(Some(saved));
+        let effects = self.compare.open_published(saved.setup);
         self.run_compare(effects);
         let effects = self.metrics.replace(None);
         self.run_metrics(effects);

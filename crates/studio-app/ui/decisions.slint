@@ -544,6 +544,14 @@ export component DecisionsPanel inherits Rectangle {
                     vertical-alignment: center;
                 }
 
+                if root.compact && EncoderDecisions.paired: ActionButton {
+                    text: "Copy";
+                    compact: true;
+                    accessible-label: "Copy decision differences";
+                    enabled: EncoderDecisions.explanation != "";
+                    clicked => { root.copy(EncoderDecisions.explanation); }
+                }
+
                 IconButton {
                     property <int> focus-seq: root.focus-close-seq;
                     changed focus-seq => { self.focus-visible(); }

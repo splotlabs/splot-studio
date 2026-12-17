@@ -1795,6 +1795,33 @@ fn fixture_job() -> EncodeProvenance {
     }
 }
 
+#[test]
+fn trace_comparison_requires_both_published_digests() {
+    for changed in [Some(0), Some(1), None] {
+        let mut compare = Compare::default();
+        let setup = ComparisonSetup::new(
+            Reference::Stream(stream("a.obu", Some(fixture_job()))),
+            stream("b.obu", Some(fixture_job())),
+        );
+        let effects = compare.open_published(setup);
+        let ids = requests(&effects[1..]);
+        for (i, request) in ids.into_iter().enumerate() {
+            let replaced = Some(i) == changed;
+            let response =
+                compare.reply(request, facts(700, 12, if replaced { "aa" } else { "bb" }));
+            if replaced {
+                assert!(response.iter().any(|e| matches!(e, Effect::Changed { .. })));
+            }
+        }
+        if changed.is_some() {
+            assert!(matches!(compare.status(), Status::Failed { message, .. }
+                if message.contains("verified trace output")));
+        } else {
+            assert!(ready(&compare).setup.b.encode.is_some());
+        }
+    }
+}
+
 /// Another operating point of a result is the same published file. A
 /// picked pair keeps the job of its result, and the job needs the picture
 /// count of the job only at the stream default.

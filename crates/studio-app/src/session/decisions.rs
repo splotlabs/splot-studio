@@ -119,12 +119,13 @@ impl Session {
         let Some(doc) = self.analysis.shown() else {
             return false;
         };
+        if self.can_return_to_pair() {
+            return true;
+        }
         let Some(digest) = doc.digest() else {
             return false;
         };
-        self.can_return_to_pair()
-            || self.attached_output(digest)
-            || self.result_trace(doc).is_some()
+        self.attached_output(digest) || self.result_trace(doc).is_some()
     }
 
     fn open_decisions_from_analyze(&mut self, outcome: &mut Outcome) {

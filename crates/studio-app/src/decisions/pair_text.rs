@@ -55,6 +55,19 @@ fn decision(row: TraceEventRow) -> String {
 }
 
 fn estimates(page: &MatchPage, facts: &mut Vec<Fact>) {
+    if let TraceEvent::Mode(m) = page.selected.event {
+        let stage = match m.stage {
+            TraceStage::Deadzone => "Approximate deadzone",
+            TraceStage::Full => "Full search",
+        };
+        let planes = ["Y", "U", "V"]
+            .into_iter()
+            .zip(m.planes)
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        facts.push(("Stage", format!("{stage} · {planes}")));
+    }
     let Some(hit) = page.matches.first() else {
         return;
     };
@@ -69,19 +82,6 @@ fn estimates(page: &MatchPage, facts: &mut Vec<Fact>) {
         "Decision",
         format!("{} → {} · {label}", status(a), status(b)),
     ));
-    if let TraceEvent::Mode(m) = page.selected.event {
-        let stage = match m.stage {
-            TraceStage::Deadzone => "Approximate deadzone",
-            TraceStage::Full => "Full search",
-        };
-        let planes = ["Y", "U", "V"]
-            .into_iter()
-            .zip(m.planes)
-            .filter_map(|(name, on)| on.then_some(name))
-            .collect::<Vec<_>>()
-            .join(", ");
-        facts.push(("Stage", format!("{stage} · {planes}")));
-    }
     match d.costs {
         Costs::Incompatible => facts.push((
             "Estimates",
@@ -125,6 +125,15 @@ fn observations(page: &MatchPage, facts: &mut Vec<Fact>) {
         ("B", "A", "Final B", "Final A")
     };
     facts.push((a, decision(page.selected)));
+    let peer = page.matches.first().map(|hit| (b, hit.row));
+    for (name, row) in std::iter::once((a, page.selected)).chain(peer) {
+        if let Some((_, why)) = text::event_facts(&row.event, None, None)
+            .into_iter()
+            .find(|(k, _)| *k == "Outcome")
+        {
+            facts.push((name, why));
+        }
+    }
     let Some(hit) = page.matches.first() else {
         return;
     };
@@ -145,14 +154,6 @@ fn observations(page: &MatchPage, facts: &mut Vec<Fact>) {
                     decision,
                 ),
             ));
-        }
-    }
-    for (name, row) in [(a, page.selected), (b, hit.row)] {
-        if let Some((_, why)) = text::event_facts(&row.event, None, None)
-            .into_iter()
-            .find(|(k, _)| *k == "Outcome")
-        {
-            facts.push((name, why));
         }
     }
 }
