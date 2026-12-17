@@ -622,6 +622,7 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_sample_plane(viewer.sample_plane.into());
     playback.set_can_sample(viewer.can_sample);
     playback.set_sample_text(viewer.sample_text.into());
+    playback.set_can_choose_input(viewer.can_choose_input);
     playback.set_sample_x(
         viewer
             .sample_point

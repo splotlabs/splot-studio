@@ -23,6 +23,152 @@ fn at(elements: &[Element], offset: u64) -> Result<u64, Box<dyn Error>> {
         .ok_or_else(|| format!("No OBU at byte {offset}").into())
 }
 
+const ALPHA_8: &[u8] = include_bytes!("../fixtures/syn-atlas-alpha-paired-8bit.obu");
+const ALPHA_10: &[u8] = include_bytes!("../fixtures/syn-atlas-alpha-paired-10bit.obu");
+
+#[test]
+fn alpha_inputs_use_the_effective_layout_and_sequence_for_each_display() -> TestResult {
+    for (bytes, layers, depth, events) in [
+        (
+            ALPHA_8,
+            [3, 7],
+            8,
+            &[
+                (37, 12, 37, [59, 621]),
+                (1298, 12, 37, [59, 621]),
+                (1877, 1852, 1877, [1899, 2576]),
+                (3300, 1852, 1877, [1899, 2576]),
+            ][..],
+        ),
+        (
+            ALPHA_10,
+            [2, 9],
+            10,
+            &[
+                (38, 13, 38, [60, 1191]),
+                (2495, 13, 38, [60, 1191]),
+                (3641, 13, 38, [60, 1191]),
+                (4225, 13, 38, [60, 1191]),
+                (4624, 13, 38, [60, 1191]),
+                (5263, 5238, 5263, [5285, 6416]),
+                (7720, 5238, 5263, [5285, 6416]),
+                (8866, 5238, 5263, [5285, 6416]),
+                (9450, 5238, 5263, [5285, 6416]),
+                (9849, 5238, 5263, [5285, 6416]),
+            ][..],
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("alpha.obu");
+        fs::write(&path, bytes)?;
+        let mut inspect = Inspect::spawn()?;
+        let opened = inspect.open(1, &path)?;
+        let elements = inspect.all(1, opened.elements)?;
+        for &(offset, lcr, layout, sequences) in events {
+            let (_, _, rows) = report(
+                &mut inspect,
+                at(&elements, offset)?,
+                LayerDecodeSelection::Default,
+            )?;
+            assert!(
+                rows.contains(&LayerRow {
+                    origin: Some(layout),
+                    scope: LayerScope::Global,
+                    fact: LayerFact::Canvas {
+                        id: Some(5),
+                        status: CanvasStatus::Verified {
+                            width: 144,
+                            height: 64,
+                            depth
+                        }
+                    }
+                }),
+                "At {offset} got {:?}",
+                rows.first()
+            );
+            let areas = if layout == events[0].2 {
+                [(20, 8, 64, 48), (12, 2, 100, 64)]
+            } else {
+                [(66, 14, 48, 50), (48, 0, 108, 68)]
+            };
+            for (((stream, seq), (index, label)), (x, y, width, height)) in layers
+                .into_iter()
+                .zip(sequences)
+                .zip([(0, 41), (1, 77)])
+                .zip(areas)
+            {
+                assert!(rows.iter().any(|r| matches!(r.fact,LayerFact::AtlasOutput{
+                    id:5,layout:Some(origin),configuration:Some(config),sequence,segment:Some(segment),layers,..
+                } if origin==layout && config==lcr && sequence==seq && segment==index && layers.extended==stream)), "At {offset} expected stream {stream} sequence {seq}");
+                if offset == layout {
+                    assert!(rows.contains(&LayerRow {
+                        origin: Some(layout),
+                        scope: LayerScope::Global,
+                        fact: LayerFact::AtlasRegion {
+                            id: 5,
+                            index,
+                            label,
+                            stream: Some(stream),
+                            alpha: index == 0,
+                            area: BlockRect {
+                                x,
+                                y,
+                                width,
+                                height
+                            }
+                        }
+                    }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_malformed_and_mixed_depth_alpha_cannot_render() -> TestResult {
+    let bad_mask = [
+        19, 196, 31, 165, 1, 34, 4, 21, 12, 42, 38, 12, 103, 26, 192, 202, 4, 25, 74, 106,
+    ];
+    let invalid = [&ALPHA_8[..36], &bad_mask, &ALPHA_8[58..1294]].concat();
+    let mut mixed = [&ALPHA_8[..620], &ALPHA_10[1190..2491]].concat();
+    for header in [1192, 1219, 2481] {
+        mixed[620 + header - 1190] = 7;
+    }
+    for (bytes, expected) in [
+        (
+            &ALPHA_8[..620],
+            CanvasStatus::MissingPicture { extended: 7 },
+        ),
+        (&mixed[..], CanvasStatus::Unsupported),
+    ] {
+        let rows = inspect_last(bytes, LayerDecodeSelection::Default)?;
+        assert!(
+            rows.iter()
+                .any(|r| matches!(&r.fact,LayerFact::Canvas{status,..} if status==&expected)),
+            "{:?}",
+            rows.first()
+        );
+    }
+    let rows = inspect_last(&invalid, LayerDecodeSelection::Default)?;
+    assert!(rows.iter().any(|r| matches!(
+        r.fact,
+        LayerFact::InvalidAtlas
+            | LayerFact::Canvas {
+                status: CanvasStatus::Unavailable { .. },
+                ..
+            }
+    )));
+    assert!(!rows.iter().any(|r| matches!(
+        r.fact,
+        LayerFact::Canvas {
+            status: CanvasStatus::Verified { .. },
+            ..
+        }
+    )));
+    Ok(())
+}
+
 #[test]
 fn atlas_replacement_keeps_the_labels_and_changes_both_rectangles() -> TestResult {
     for (bytes, layers, first, next) in [(EIGHT, [3, 7], 37, 1876), (TEN, [2, 9], 38, 5262)] {

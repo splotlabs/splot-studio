@@ -530,6 +530,7 @@ export global Playback {
     in property <bool> can-sample;
     in property <bool> has-sample-selection;
     in property <string> sample-text;
+    in property <bool> can-choose-input;
     in property <string> sample-x;
     in property <string> sample-y;
     in property <string> sample-copy;
@@ -543,6 +544,7 @@ export global Playback {
     callback toggle-grain(bool);
     callback pick-sample(int, int, int, int);
     callback read-sample(string, string);
+    callback follow-canvas-input(bool);
 
     callback compare(bool);
     callback step(int);

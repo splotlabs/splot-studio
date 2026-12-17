@@ -21,6 +21,7 @@
 //! exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
 //! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
+//! `analyze-alpha` offers both native inputs to a blended luma sample.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -133,7 +134,7 @@ impl Scenario {
     }
 
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
-        if name == "analyze-atlas" {
+        if matches!(name, "analyze-atlas" | "analyze-alpha") {
             show_inspector(window);
         }
         if name == "analyze-trace-return" {
@@ -195,6 +196,7 @@ impl Scenario {
                 "analyze-playback"
                     | "analyze-compact"
                     | "analyze-atlas"
+                    | "analyze-alpha"
                     | "analyze-sample"
                     | "analyze-export-setup"
                     | "analyze-focus-viewer"
@@ -207,7 +209,7 @@ impl Scenario {
                 u32::try_from(window.get_stage_px_height()).unwrap_or(1),
             );
             self.playback(stage, name)?;
-            if name == "analyze-atlas" {
+            if matches!(name, "analyze-atlas" | "analyze-alpha") {
                 studio_app::render_analysis(window, self.session.analysis());
             }
             if stages {
@@ -351,7 +353,7 @@ impl Scenario {
     }
 
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
-        if name == "analyze-atlas" {
+        if matches!(name, "analyze-atlas" | "analyze-alpha") {
             self.session.preview_input(preview::Input::Resized {
                 stage,
                 thumb: PictureBox::clamped(64, 36),
@@ -365,6 +367,13 @@ impl Scenario {
                     )
                 })
             })?;
+            if name == "analyze-alpha" {
+                self.session.preview_input(preview::Input::ReadSample {
+                    x: Some(20),
+                    y: Some(8),
+                });
+                self.wait_until(|s| s.preview().view().viewer.can_choose_input)?;
+            }
             return Ok(());
         }
         let path = if name == "analyze-entropy-state" {
@@ -574,10 +583,16 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
-        "analyze-atlas" => {
-            let bytes = include_bytes!(
-                "../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
-            );
+        "analyze-atlas" | "analyze-alpha" => {
+            let bytes: &[u8] = if name == "analyze-alpha" {
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-alpha-paired-8bit.obu"
+                )
+            } else {
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
+                )
+            };
             let path = scenario.file("mosaic.obu", bytes)?;
             scenario.input(Input::Open(vec![path]));
             scenario.settle()?;
