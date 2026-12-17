@@ -760,8 +760,8 @@ The AVM encoder revision is `a1ec4594d97028ebc34083ec8346616d697c2fc9`.
 The AVM decoder at `457cd58681a747465661baccb1f32095bc5b7774` supplied
 the native pictures for the independent Python composition oracle.
 See Splot's `tests/conformance/manifest.toml` for hashes of each layer
-and the composites. Studio checks the bindings and ability to compose.
-This test does not compare the canvas pixels.
+and the composites. The composition facts test checks bindings and
+availability. The canvas test below compares the native planes.
 
 Open the side-by-side file in Analyze. Go to the first atlas header byte.
 Select Inspect and Layers. The engine automatically checks the selected
@@ -786,6 +786,29 @@ It describes a single nominal 64 × 64 region. Start at byte 1862 or 5247
 to omit earlier local context. Expect an unavailable check and inspectable
 declarations. Studio does not fetch missing data. Mode 0 declares a
 two-column grid with one row. Studio cannot render this grid.
+
+### c15-canvas
+
+Use the two side-by-side streams above. Select **Show Canvas** in Layers.
+Select a sample with the pointer or enter X and Y in Summary and select
+**Source**. The first layout changes from label 41 to 77 at luma X = 64.
+Use **Back** to return to the same plane, zoom, position and sample.
+
+At the second key, luma (3, 2) is background. Luma (81, 63) maps to
+(56, 61) in the first texture. The second texture covers (82, 8) and
+starts there at (0, 0). Its right edge is clipped. Luma (143, 63) maps
+to (71, 55) and V (71, 31) maps to (35, 27).
+
+The independent nearest-neighbor oracle above gives these SHA-256 values
+for all 144 × 64 canvases in display order, packed Y, U, V, with no film grain.
+For each five-unit group at 10 bits, the second unit displays after the
+fourth. At byte 2491, expect decoder ordinals 5 and 7 (zero-based).
+The decoder can need later units to resolve the selected display.
+
+| I420 | Frames | SHA-256 |
+| --- | --- | --- |
+| 8-bit | 4 | `85b9b854163552e0c00ee6d0acc5b5ce36356da01f4e3b4d0357a303626cc249` |
+| 10-bit little-endian words | 10 | `748bcce6e28d05c5bd9348e5dc37a159dd324eeeaca674c45f2d9d88a599c313` |
 
 The [process tests](../layers/atlas.rs) derive these cases. E is the
 8-bit side-by-side file. O is `tests/preview/fixtures/syn-msdo-ops-random-access.obu`.

@@ -8,9 +8,9 @@ use std::path::Path;
 
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
-    GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame, PictureHeader,
-    PictureOptions, PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
-    SampleRect,
+    CanvasKey, GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame, PictureHeader,
+    PictureOptions, PictureOrigin, PictureSurface, PictureTarget, PictureView, SamplePlane,
+    SamplePoint, SampleRect,
 };
 use studio_domain::protocol::{Command, Event};
 
@@ -447,4 +447,186 @@ fn pq_color_refuses_rgb_and_preserves_native_diagnostics() -> TestResult {
         );
     }
     viewer.worker.finish()
+}
+
+#[test]
+fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
+    for (bytes, layout, layer, depth) in [
+        (
+            include_bytes!("../inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu")
+                .as_slice(),
+            1876,
+            7,
+            8,
+        ),
+        (
+            include_bytes!("../inspect/fixtures/syn-atlas-multistream-side-by-side-10bit.obu")
+                .as_slice(),
+            5262,
+            9,
+            10,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let target = fixture(dir.path(), 1, "atlas.obu", bytes)?;
+        let mut viewer = Viewer::open()?;
+        let key = CanvasKey {
+            layout,
+            offset: layout,
+            id: 5,
+        };
+        let size = PictureBox::clamped(256, 128);
+        let point = SamplePoint {
+            plane: SamplePlane::V,
+            x: 71,
+            y: 31,
+        };
+        let ask = canvas_sample(&target, key, point);
+        check_canvas(&mut viewer, &target, key, size, depth)?;
+        let (sample, _) = viewer.ask(ask)?;
+        let Event::CanvasSample {
+            value,
+            source: Some(source),
+            ..
+        } = sample
+        else {
+            return Err(format!("{sample:?}").into());
+        };
+        assert_eq!(source.layers.extended, layer);
+        assert_eq!(
+            source.point,
+            SamplePoint {
+                x: 35,
+                y: 27,
+                ..point
+            }
+        );
+        let (picture, _) = viewer
+            .picture(
+                &target,
+                source.output,
+                PictureSurface::V,
+                GrainPolicy::Skip,
+                PictureView::Fit,
+                size,
+            )?
+            .map_err(|e| format!("{e:?}"))?;
+        let event = picture.output.ok_or("Missing contributor output")?;
+        assert_eq!(event.extended_layer, layer);
+        assert_eq!(event.coded_offset, Some(source.coded));
+        assert_eq!(event.showing_offset, Some(source.display));
+        assert_eq!(
+            viewer.sample(&target, source.output, GrainPolicy::Skip, source.point)?,
+            Ok(value)
+        );
+        let path = dir.path().join("atlas.obu");
+        if cfg!(windows) {
+            assert_eq!(
+                fs::write(&path, b"changed")
+                    .err()
+                    .and_then(|e| e.raw_os_error()),
+                Some(32)
+            );
+            assert!(matches!(
+                viewer.ask(canvas_sample(&target, key, point))?.0,
+                Event::CanvasSample { .. }
+            ));
+            drop(viewer);
+            fs::write(&path, b"changed")?;
+        } else {
+            fs::write(&path, b"changed")?;
+            assert!(matches!(
+                viewer.ask(canvas_sample(&target, key, point))?.0,
+                Event::PictureUnavailable {
+                    code: PictureFailure::SourceChanged,
+                    ..
+                }
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn canvas_sample(
+    target: &PictureTarget,
+    key: CanvasKey,
+    point: SamplePoint,
+) -> impl FnOnce(u64) -> Command + '_ {
+    move |generation| Command::CanvasSample {
+        generation,
+        target: target.clone(),
+        key,
+        point,
+    }
+}
+
+fn check_canvas(
+    viewer: &mut Viewer,
+    target: &PictureTarget,
+    key: CanvasKey,
+    size: PictureBox,
+    depth: u8,
+) -> TestResult {
+    let point = SamplePoint {
+        plane: SamplePlane::V,
+        x: 71,
+        y: 31,
+    };
+    let display = |generation| Command::Picture {
+        generation,
+        target: target.clone(),
+        frame: PictureFrame::Canvas { key },
+        view: PictureView::Fit,
+        options: PictureOptions {
+            surface: PictureSurface::V,
+            grain: GrainPolicy::Skip,
+        },
+        size,
+    };
+    let (event, pixels) = viewer.ask(display)?;
+    let Event::Picture { picture } = event else {
+        return Err(format!("{event:?}").into());
+    };
+    assert_eq!(picture.origin, PictureOrigin::Canvas(key));
+    assert_eq!((picture.frame_width, picture.frame_height), (72, 32));
+    assert!(picture.output.is_none() && picture.frame_count.is_none());
+    assert_eq!(
+        picture
+            .document_info
+            .ok_or("Missing canvas geometry")?
+            .bit_depth,
+        depth
+    );
+    assert_eq!(pixels.ok_or("Missing canvas pixels")?.len(), 72 * 32 * 3);
+    assert!(matches!(
+        viewer
+            .ask(canvas_sample(target, CanvasKey { id: 4, ..key }, point))?
+            .0,
+        Event::PictureUnavailable { .. }
+    ));
+    assert!(matches!(
+        viewer
+            .ask(canvas_sample(target, key, SamplePoint { x: 72, ..point }))?
+            .0,
+        Event::PictureUnavailable {
+            code: PictureFailure::OutOfRange,
+            ..
+        }
+    ));
+    assert!(matches!(
+        viewer
+            .ask(canvas_sample(
+                target,
+                key,
+                SamplePoint {
+                    x: 0,
+                    y: 0,
+                    ..point
+                }
+            ))?
+            .0,
+        Event::CanvasSample { source: None, .. }
+    ));
+
+    Ok(())
 }

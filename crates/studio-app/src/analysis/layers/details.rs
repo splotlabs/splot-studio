@@ -18,6 +18,7 @@ pub(crate) struct Detail {
     pub context: String,
     pub origin: Option<u64>,
     pub request: Option<LayerDecodeSelection>,
+    pub canvas: Option<u8>,
 }
 
 #[expect(
@@ -158,8 +159,12 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
         }
         LayerFact::Canvas { id, status } => {
             let name = id.map_or_else(|| "Canvas check".into(), |id| format!("Atlas {id} · Canvas check"));
-            let value = canvas_status(status);
-            details.push(detail(name, value, &format!("{scope} · Selected temporal unit"), row.origin));
+            let verified = matches!(status, CanvasStatus::Verified { .. }) && row.scope == LayerScope::Global && row.origin.is_some();
+            let mut item = detail(name, canvas_status(status), &format!("{scope} · Selected temporal unit"), row.origin);
+            if verified {
+                item.canvas = id;
+            }
+            details.push(item);
         }
         LayerFact::AtlasOutput { id, layout, configuration, segment, label, output, layers, coded, sequence } => {
             let identity = format!("Extended layer {} · Embedded {} · Temporal {}", layers.extended, layers.embedded, layers.temporal);
@@ -469,6 +474,7 @@ fn detail(
         context: context.into(),
         origin,
         request: None,
+        canvas: None,
     }
 }
 

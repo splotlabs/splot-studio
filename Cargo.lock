@@ -4425,8 +4425,8 @@ dependencies = [
 
 [[package]]
 name = "splot-core"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "fearless_simd",
  "serde",
@@ -4436,8 +4436,8 @@ dependencies = [
 
 [[package]]
 name = "splot-decode"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "fearless_simd",
  "parking_lot 0.13.0",
@@ -4450,8 +4450,8 @@ dependencies = [
 
 [[package]]
 name = "splot-encode"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "fearless_simd",
  "md-5",
@@ -4464,17 +4464,26 @@ dependencies = [
 
 [[package]]
 name = "splot-parallel"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "parking_lot 0.13.0",
  "thiserror 2.0.21",
 ]
 
 [[package]]
+name = "splot-parser"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
+dependencies = [
+ "splot-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "splot-recon"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "fearless_simd",
  "splot-core",
@@ -4484,16 +4493,17 @@ dependencies = [
 
 [[package]]
 name = "splot-tables"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 
 [[package]]
 name = "splot-validate"
-version = "0.9.0"
-source = "git+https://github.com/splotlabs/splot?tag=v0.9.0#4ef84379cfdfb2388ad42973e0adfdd86470f740"
+version = "0.10.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.10.0#4173881f249a360a34a2fc3a8451aca735b1ab5f"
 dependencies = [
  "serde",
  "splot-core",
+ "splot-parser",
  "thiserror 2.0.21",
 ]
 

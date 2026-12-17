@@ -23,6 +23,8 @@ pub enum LayerInput {
     Page(i32),
     /// Show the source OBU of a visible record.
     Origin(i32),
+    /// Display a verified layout from this page.
+    Canvas(i32),
     /// Request the operating point of a visible declaration.
     Decode(i32),
     /// Request the default operating point.
@@ -149,6 +151,21 @@ impl Analysis {
     pub(super) fn layer_input(&mut self, at: usize, input: LayerInput, out: &mut Vec<Effect>) {
         let state = &mut self.documents[at].layers;
         match input {
+            LayerInput::Canvas(index)
+                if state.shown && !state.loading() && state.error.is_none() =>
+            {
+                if let Some(page) = &state.current
+                    && let Some(row) = find_row(state, index)
+                    && let (Some(id), Some(layout)) = (row.canvas, row.origin)
+                    && page.evidence.selection == state.selection
+                    && let (Ok(layout), Ok(offset)) =
+                        (u32::try_from(layout), u32::try_from(page.evidence.offset))
+                {
+                    let key = studio_domain::preview::CanvasKey { id, layout, offset };
+                    self.choose_inspect_detail(super::workbench::InspectDetail::Summary, out);
+                    self.visit_canvas(crate::preview::HistoryView::canvas(key));
+                }
+            }
             LayerInput::Origin(index) if state.shown => {
                 let origin = find_row(state, index).and_then(|row| row.origin);
                 if let Some(origin) = origin {
@@ -186,6 +203,34 @@ impl Analysis {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn visit_canvas(&mut self, view: crate::preview::HistoryView) {
+        let Some(doc) = self.documents.get_mut(self.shown) else {
+            return;
+        };
+        let document = doc.id;
+        let selection = doc.layers.selection;
+        let filter = doc.filter;
+        if let Some(place) = doc.history.get_mut(doc.at) {
+            place.reference = Some(super::references::History {
+                view: place.view,
+                selection,
+                filter,
+            });
+        }
+        doc.remember_selection();
+        if let Some(place) = doc.history.get_mut(doc.at) {
+            place.reference = Some(super::references::History {
+                view: Some(view),
+                selection,
+                filter,
+            });
+            place.view = Some(view);
+        }
+        self.set_document_playback_open(document, true);
+        self.reference_view = Some((document, view));
+        self.dirty = true;
     }
 
     pub(super) fn ensure_layers(&mut self, out: &mut Vec<Effect>) {

@@ -2267,6 +2267,11 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let opened = opened.clone();
         move |index| opened.set(Some(index))
     });
+    let canvas = Rc::new(Cell::new(None));
+    panel.on_show_canvas({
+        let canvas = canvas.clone();
+        move |index| canvas.set(Some(index))
+    });
     let label = "Show OBU at byte 37";
     panel.set_rows(
         Rc::new(VecModel::from(vec![studio_app::LayerDetail {
@@ -2274,6 +2279,7 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             value: "Verified · 144 × 64 · 8-bit · Nearest neighbor · Grain skipped".into(),
             context: "Global scope · Selected temporal unit".into(),
             origin: label.into(),
+            can_show_canvas: true,
             can_request: false,
         }]))
         .into(),
@@ -2284,6 +2290,11 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         .unwrap_or_else(|| unreachable!("Missing atlas source control"));
     click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
     assert_eq!(opened.get(), Some(0));
+    let (x, y, right, bottom) =
+        find_item_rect(window, "Show Canvas", false, Some(AccessibleRole::Button))
+            .unwrap_or_else(|| unreachable!("Missing canvas control"));
+    click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+    assert_eq!(canvas.get(), Some(0));
     panel.set_rows(slint::ModelRc::default());
     analysis.set_inspect_detail(0);
 }

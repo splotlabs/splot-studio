@@ -20,7 +20,7 @@
 //! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
-//! `analyze-atlas` shows the automatic canvas check for the first 8-bit mosaic.
+//! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -194,6 +194,7 @@ impl Scenario {
                 name,
                 "analyze-playback"
                     | "analyze-compact"
+                    | "analyze-atlas"
                     | "analyze-sample"
                     | "analyze-export-setup"
                     | "analyze-focus-viewer"
@@ -206,6 +207,9 @@ impl Scenario {
                 u32::try_from(window.get_stage_px_height()).unwrap_or(1),
             );
             self.playback(stage, name)?;
+            if name == "analyze-atlas" {
+                studio_app::render_analysis(window, self.session.analysis());
+            }
             if stages {
                 stage_region(self, window, name)?;
             }
@@ -347,6 +351,22 @@ impl Scenario {
     }
 
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        if name == "analyze-atlas" {
+            self.session.preview_input(preview::Input::Resized {
+                stage,
+                thumb: PictureBox::clamped(64, 36),
+            });
+            self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+            self.wait_until(|s| {
+                s.preview().view().picture.is_some_and(|p| {
+                    matches!(
+                        p.header.origin,
+                        studio_domain::preview::PictureOrigin::Canvas(_)
+                    )
+                })
+            })?;
+            return Ok(());
+        }
         let path = if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
