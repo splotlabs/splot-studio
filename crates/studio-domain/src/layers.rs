@@ -157,6 +157,71 @@ pub struct MetadataDeclaration {
     pub reserved: Option<u8>,
 }
 
+/// Geometry as the codec parsed it. Grid indices are not sample positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AtlasGeometry {
+    /// An enhanced grid, in columns and rows.
+    Enhanced {
+        /// Number of region columns.
+        columns: u32,
+        /// Number of region rows.
+        rows: u32,
+    },
+    /// A basic atlas, in samples.
+    Basic {
+        /// Canvas width.
+        width: u32,
+        /// Canvas height.
+        height: u32,
+    },
+    /// A single nominal region, in samples.
+    Single {
+        /// Nominal width.
+        width: u64,
+        /// Nominal height.
+        height: u64,
+    },
+    /// An Annex D layout, in samples.
+    Multistream {
+        /// Canvas width.
+        width: u32,
+        /// Canvas height.
+        height: u32,
+        /// Whether the mode permits alpha segments.
+        alpha: bool,
+    },
+}
+
+/// Result of a bounded composition check for one temporal unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CanvasStatus {
+    /// The compositor produced a complete canvas with the selected inputs.
+    Verified {
+        /// Native luma width.
+        width: u32,
+        /// Native luma height.
+        height: u32,
+        /// Native sample depth.
+        depth: u8,
+    },
+    /// A required stream has no output at this operating point and time.
+    MissingPicture {
+        /// Missing extended layer.
+        extended: u8,
+    },
+    /// A global association has no in-stream layout.
+    MissingLayout,
+    /// The layout is outside the qualified rendering family.
+    Unsupported,
+    /// The reader reached a limit or the decoder could not confirm the layout.
+    Unavailable {
+        /// Reason returned by the reader or codec.
+        reason: String,
+    },
+}
+
 /// One raw OBU declaration, observed layer, or effective metadata state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -209,9 +274,65 @@ pub enum LayerFact {
         profiles: Vec<ProfileTierLevel>,
         /// Declared dependency maps.
         dependencies: Vec<LayerDependency>,
+        /// Explicit reference in the scope of this record.
+        atlas_id: Option<u8>,
         /// Whether the native parser detected nonzero reserved bits.
         reserved_nonzero: bool,
     },
+    /// A parsed § 5.9 declaration. This alone does not establish a binding.
+    Atlas {
+        /// Scoped atlas ID.
+        id: u8,
+        /// Nominal canvas or grid.
+        geometry: AtlasGeometry,
+        /// Number of labeled segments.
+        segments: u32,
+    },
+    /// Declared rectangular segment, before clipping or scaling.
+    AtlasRegion {
+        /// Scoped atlas ID.
+        id: u8,
+        /// Segment index in layout order.
+        index: u32,
+        /// Segment label supplied by the parser.
+        label: u8,
+        /// Explicit input stream, when present.
+        stream: Option<u8>,
+        /// Declared sample rectangle. A zero extent is invalid for rendering.
+        area: crate::blocks::BlockRect,
+        /// Whether this segment supplies alpha samples.
+        alpha: bool,
+    },
+    /// A decoder association on an actual output at the selected time.
+    AtlasOutput {
+        /// Scoped atlas ID.
+        id: u8,
+        /// Layout OBU header, if present in this stream.
+        layout: Option<u64>,
+        /// Effective layer configuration record header, if any.
+        configuration: Option<u64>,
+        /// Index into this layout, when resolved.
+        segment: Option<u32>,
+        /// Segment label named by the association.
+        label: Option<u8>,
+        /// Selected output index in decoder emission order.
+        output: u64,
+        /// Layer identity of the displayed picture.
+        layers: crate::identity::DecodeLayers,
+        /// Header byte of the coded frame.
+        coded: u64,
+        /// Header byte of its sequence.
+        sequence: u64,
+    },
+    /// Capability at this temporal unit. The origin names the checked layout.
+    Canvas {
+        /// Atlas ID when a binding was available.
+        id: Option<u8>,
+        /// Actual result of the check.
+        status: CanvasStatus,
+    },
+    /// Atlas syntax that could not supply a layout.
+    InvalidAtlas,
     /// An AV2 § 5.6 multistream decoder operation declaration.
     Composition {
         /// Declared count of independent streams.
@@ -294,4 +415,32 @@ pub enum ContentState {
         /// Raw reserved bits.
         reserved: u8,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_canvas_needs_an_explicit_result_and_depth() -> Result<(), serde_json::Error> {
+        let mut row = serde_json::json!({
+            "scope": {"kind":"global"}, "origin":37,
+            "fact": {"kind":"canvas", "id":5,
+                     "status":{"status":"verified", "width":144, "height":64}}
+        });
+        assert!(serde_json::from_value::<LayerRow>(row.clone()).is_err());
+        row["fact"]["status"]["depth"] = 8.into();
+        let parsed: LayerRow = serde_json::from_value(row.clone())?;
+        assert_eq!(parsed.scope, LayerScope::Global);
+        assert!(matches!(
+            parsed.fact,
+            LayerFact::Canvas {
+                id: Some(5),
+                status: CanvasStatus::Verified { depth: 8, .. }
+            }
+        ));
+        row["fact"]["status"]["status"] = "unknown".into();
+        assert!(serde_json::from_value::<LayerRow>(row).is_err());
+        Ok(())
+    }
 }

@@ -20,6 +20,7 @@
 //! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
+//! `analyze-atlas` shows the automatic canvas check for the first 8-bit mosaic.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -132,6 +133,9 @@ impl Scenario {
     }
 
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
+        if name == "analyze-atlas" {
+            show_inspector(window);
+        }
         if name == "analyze-trace-return" {
             window
                 .global::<studio_app::EncoderDecisions>()
@@ -550,6 +554,17 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
+        "analyze-atlas" => {
+            let bytes = include_bytes!(
+                "../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
+            );
+            let path = scenario.file("mosaic.obu", bytes)?;
+            scenario.input(Input::Open(vec![path]));
+            scenario.settle()?;
+            scenario.input(Input::GoTo("37".into()));
+            scenario.input(Input::EvidenceView(3));
+            scenario.settle()?;
+        }
         "analyze-layers" => layer_evidence(&mut scenario)?,
         "analyze-buffer" => {
             use studio_app::analysis::BufferInput;

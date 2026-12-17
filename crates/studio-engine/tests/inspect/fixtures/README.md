@@ -738,3 +738,78 @@ In Validate Files, select the buffer check. Verify the same coverage in Jobs.
 Export the reset report as text. Event 12 starts empty at zero. A missing
 page or a swap across the reset must invalidate the evidence. Replacing the
 source must prevent a new page read. Cancellation must keep previous jobs.
+
+## c15-composition-facts
+
+These synthetic streams come from the Splot v0.9.0 conformance corpus
+(`4ef84379cfdfb2388ad42973e0adfdd86470f740`, PolyForm Noncommercial 1.0.0).
+Use the files under `tests/conformance/vectors/valid` and
+`needs-external-hls`. The latter contains the two global/local cases.
+
+| File | SHA-256 |
+| --- | --- |
+| syn-atlas-multistream-side-by-side-8bit.obu | `5af76bd7879d3b48009fecc06b589629ee76a38c86d622f4ead4404911f8368d` |
+| syn-atlas-multistream-side-by-side-10bit.obu | `67c565161b94bd4bcd76a3de40d0ec784ddf438838b89d310809e1b7dafa82db` |
+| syn-atlas-global-local-id-scope-8bit.obu | `49ba47fc519fcec631acd85461d37ad0cc3e1f1a043b39b008a7e2daa3f69870` |
+| syn-atlas-global-local-id-scope-10bit.obu | `65a6464fcd10909db9a00f2215a39d48cd79c2d554bb1e055dffd796d131019b` |
+| syn-atlas-mode-0.obu | `bb9f795c8e61232d26271efff8d2083902bb3a48bf7af4bcc923fd5f9101c66a` |
+
+Splot's `tools/decoder-fixtures/atlas.py` and `atlas_composition.py` use the
+fixed `syn-msdo-two-streams-{8,10}bit.obu` inputs. No random seed is needed.
+The AVM encoder revision is `a1ec4594d97028ebc34083ec8346616d697c2fc9`.
+The AVM decoder at `457cd58681a747465661baccb1f32095bc5b7774` supplied
+the native pictures for the independent Python composition oracle.
+See Splot's `tests/conformance/manifest.toml` for hashes of each layer
+and the composites. Studio checks the bindings and ability to compose.
+This test does not compare the canvas pixels.
+
+Open the side-by-side file in Analyze. Go to the first atlas header byte.
+Select Inspect and Layers. The engine automatically checks the selected
+temporal unit with Splot. It uses nearest neighbor and limited-range
+BT.709 with grain disabled. Select a source link to inspect its OBU.
+
+| Native I420 | Extended layers in label order | First atlas byte | Next key atlas byte |
+| --- | --- | --- | --- |
+| 8-bit, four pictures per layer | 3, 7 | 37 | 1876 |
+| 10-bit in little-endian words, ten pictures per layer | 2, 9 | 38 | 5262 |
+
+Global atlas 5 has a 144 × 64 canvas. Label 41 marks the 64 × 64 input.
+Label 77 marks the 80 × 64 input. Their first rectangles start at (0, 0)
+and (64, 0) at native size. The next key replaces both rectangles with
+88 × 64 at (4, 2) and 68 × 64 at (82, 8). The LCR is 25 bytes before
+each atlas. With the first two 8-bit units in separate IVF packets, output
+2 at byte 1353 still uses the layout at 81, LCR at 56 and sequence at 102.
+
+In the global/local files the second key declares global mode 4 at bytes
+1899 and 5285 respectively. Local ID 5 also exists at 1932 and 5318.
+It describes a single nominal 64 × 64 region. Start at byte 1862 or 5247
+to omit earlier local context. Expect an unavailable check and inspectable
+declarations. Studio does not fetch missing data. Mode 0 declares a
+two-column grid with one row. Studio cannot render this grid.
+
+The [process tests](../layers/atlas.rs) derive these cases. E is the
+8-bit side-by-side file. O is `tests/preview/fixtures/syn-msdo-ops-random-access.obu`.
+Ranges exclude the end byte.
+
+| Input | Expected result | SHA-256 |
+| --- | --- | --- |
+| O[0..12] + E[36..57] + O[12..345] | Default verifies. Global set 0 point 1 lacks layer 7. | `89d4698335d663330386ec18bf669042cbea21dd63e79d1280ca7d7c55d56878` |
+| E[0..36] + E[57..1293] | Missing global layout | `500301c32da32c63e29b22a39795843dddf6d7a732c36fc3d3bb1fc365924087` |
+| E[0..36] + byte 3 + E[37..40] + E[57..1293] | Invalid atlas | `cde7f6af9d62190bbfb4979011b724958cbe164c6861a16718117fcab072d92a` |
+| Replace E[36..57] in the first unit with mode 3 from atlas.py with the first width set to zero | Invalid geometry | `73e8402614407b4e37d858b41169cb2348971ffac9c2b5c8030cb0075df4b5fc` |
+| E[0..1292] | Incomplete temporal unit | `b136c7445a0511e36b25002ac5ac4f53f58120d74923bc2a84267ec2f2330d7f` |
+
+The canvas check stops at 256 units or 128 MiB of input. Each unit is
+limited to 64 MiB. The engine retains at most 32 selected pictures with
+128 MiB of plane data in total. The codec also limits each decoded frame
+and the canvas allocation to 128 MiB. Selection changes cancel the old
+request. Source changes invalidate the pages.
+
+Run these checks from the Studio root.
+
+```sh
+cargo test --locked -p studio-engine --lib inspect::layers::
+cargo test --locked -p studio-engine --test inspect layers::atlas
+cargo build --locked -p studio-engine
+cargo test --locked -p studio-app --test analyze --test shell
+```
