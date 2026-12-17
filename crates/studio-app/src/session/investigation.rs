@@ -83,6 +83,8 @@ impl Session {
                 }
                 return outcome;
             }
+            Input::OpenPair => return self.reopen_pair(),
+            Input::RemovePair => outcome = self.remove_pair(),
             Input::Notes(text) => self.investigation.set_notes(&text),
             Input::Note(index, text) => self.investigation.set_note(index, &text),
             Input::Remove(index) => self.investigation.remove(index),
@@ -368,6 +370,14 @@ impl Session {
             },
         );
         crate::render::semantic::append(&mut text, self);
+        if let Some(report) = self
+            .decisions
+            .pair()
+            .and_then(crate::decisions::pair::Browser::report)
+        {
+            text.push('\n');
+            text.push_str(&report);
+        }
         text
     }
 
@@ -523,6 +533,8 @@ impl Session {
             }
         }
 
+        self.trace_anchor = None;
+        self.detach_pair();
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;
         self.compare_dialog = None;
@@ -548,6 +560,7 @@ impl Session {
         outcome.compare |= self.compare.take_dirty();
         outcome.compare |= self.metrics.take_dirty();
         outcome.experiment = true;
+        outcome.decisions = true;
         outcome.preview = self.preview.take_dirty();
         outcome
     }

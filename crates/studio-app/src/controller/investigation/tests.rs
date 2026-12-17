@@ -13,6 +13,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn record() -> Record {
     Record {
+        trace_pair: None,
         notes: "The seam".into(),
         bookmarks: Vec::new(),
     }

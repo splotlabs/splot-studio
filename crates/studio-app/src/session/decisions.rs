@@ -33,7 +33,11 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
+        if let Some(result) = self.pair_action(&input, now) {
+            return result;
+        }
         match input {
+            Input::JobTrace(id, second) => return self.pick_trace(id, second),
             Input::OpenFromAnalyze => self.open_decisions_from_analyze(&mut outcome),
             Input::ExplainBlock => self.explain_block(&mut outcome),
             Input::ShowBytes => outcome.merge(self.show_decision_bytes(now)),
@@ -49,6 +53,9 @@ impl Session {
     /// The plain text explanation of the selection of the inspector.
     #[must_use]
     pub fn decisions_explanation(&self, app_version: &str) -> Option<String> {
+        if let Some(pair) = self.decisions.pair() {
+            return pair.report();
+        }
         let source =
             crate::trace::SourceMatch::of_item(&self.state, self.decisions.attached()?.item);
         text::explanation(&self.decisions, app_version, source)
@@ -115,7 +122,9 @@ impl Session {
         let Some(digest) = doc.digest() else {
             return false;
         };
-        self.attached_output(digest) || self.result_trace(doc).is_some()
+        self.can_return_to_pair()
+            || self.attached_output(digest)
+            || self.result_trace(doc).is_some()
     }
 
     fn open_decisions_from_analyze(&mut self, outcome: &mut Outcome) {

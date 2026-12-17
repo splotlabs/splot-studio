@@ -199,6 +199,10 @@ fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResu
                 let page = matches(&mut inspect, query(pair.id, Side::A, parent, first))?;
                 assert_eq!((page.total, page.matches.len()), (2, 1));
                 assert_eq!(page.matches[0].row.index, child);
+                assert_eq!(
+                    page.matches[0].leaves,
+                    [Some(page.selected), Some(page.matches[0].row)]
+                );
                 assert_eq!(page.matches[0].overlap, Some(area));
                 let reverse = matches(&mut inspect, query(pair.id, Side::B, child, 0))?;
                 assert_eq!(reverse.matches[0].row.index, parent);

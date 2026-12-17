@@ -261,6 +261,7 @@ fn compatible(
         id,
         source: source.clone(),
         video_stream: a.identity.video_stream,
+        output_frames: a.identity.output_frames,
         picture,
         outputs: [a.identity.output.clone(), b.identity.output.clone()],
         requests: [a.request, b.request],

@@ -326,7 +326,7 @@ fn plural(n: u64, one: &str, many: &str) -> String {
 }
 
 /// The frames and the region of a request, in words.
-fn scope(request: &TraceRequest) -> String {
+pub(crate) fn scope(request: &TraceRequest) -> String {
     let last = request.first_frame + (request.frame_count - 1);
     let frames = if request.frame_count == 1 {
         format!("Input frame {}", count(request.first_frame))

@@ -63,6 +63,7 @@ impl Session {
             return Outcome::nothing();
         };
         self.trace_worker = None;
+        self.trace_pair = None;
         self.decisions.detach();
         let request = self.trace.begin(item);
         let spawn = self.trace_workers_started;
@@ -95,6 +96,9 @@ impl Session {
             .is_none_or(|(current, _)| *current != spawn)
         {
             return Outcome::nothing();
+        }
+        if self.trace_pair.is_some() {
+            return self.deliver_pair(delivery);
         }
         let checked = match delivery {
             Delivery::Event(envelope) if self.trace.awaits(envelope.request_id) => {

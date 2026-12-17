@@ -60,6 +60,7 @@ mod record;
 mod related;
 pub(crate) mod semantic;
 mod trace;
+mod trace_pair;
 
 pub use experiment::{Input as ExperimentInput, Plan as ExperimentPlan};
 
@@ -284,6 +285,8 @@ pub struct Session {
     /// The inspect process that checks a decision trace, with its spawn
     /// number. It keeps an attached trace for the Encoder Decisions inspector.
     trace_worker: Option<(u64, Worker)>,
+    trace_pair: Option<Box<trace_pair::Link>>,
+    trace_anchor: Option<(crate::queue::ItemId, [u8; 32])>,
     decisions: crate::decisions::Decisions,
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
@@ -414,6 +417,8 @@ impl Session {
             compare_workers_started: 0,
             trace: crate::trace::Trace::default(),
             trace_worker: None,
+            trace_pair: None,
+            trace_anchor: None,
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,

@@ -83,6 +83,10 @@ pub enum Input {
     Compare,
     /// Open the selected trial in Analyze.
     Analyze,
+    /// Use the selected capture as the first trace.
+    PickTraceA,
+    /// Compare the selected capture with the first trace.
+    PairTraceB,
     /// Clone the settings of the selected trial.
     CloneSettings,
 }
@@ -307,6 +311,9 @@ impl Session {
             }
             Input::Analyze | Input::AnalyzePoint => {
                 outcome = self.analyze_trial(now, input == Input::AnalyzePoint);
+            }
+            Input::PickTraceA | Input::PairTraceB => {
+                outcome = self.pick_trial_trace(input == Input::PairTraceB);
             }
             Input::CloneSettings => {
                 if let Ok(item) = self.trial_job() {

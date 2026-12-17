@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
-//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
-//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -939,6 +939,8 @@ fn populate_experiment(window: &studio_app::AppWindow) {
     exp.set_selected(1);
     exp.set_can_open(true);
     exp.set_can_clone(true);
+    exp.set_can_trace(true);
+    exp.set_can_pair(true);
     exp.set_detail("park walk.crf34.p6.ivf · encode 11.8 s · verify 0.4 s".into());
     exp.set_plot_commands("M 24 132 L 170 72 L 336 28".into());
     exp.set_plot_caption("Size (MB) vs all-plane PSNR (dB) for ranked trials".into());
@@ -1145,6 +1147,9 @@ fn parse_scenario_flags(
             | "experiment"
             | "curves"
             | "decisions"
+            | "trace-pair"
+            | "trace-jobs"
+            | "trace-investigation"
             | "file-drag"
             | "long" => continue,
             _ => {
@@ -1171,6 +1176,11 @@ fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
         populate_updates(window, long);
     } else if rest.iter().any(|a| a == "validation-setup") {
         populate_validation_setup(window, long);
+    } else if rest.iter().any(|a| a == "trace-jobs") {
+        populate_trace_jobs(window);
+    } else if rest.iter().any(|a| a == "trace-investigation") {
+        window.global::<Investigation>().set_has_pair(true);
+        populate_investigation(window, false, long);
     } else if rest.iter().any(|a| a == "investigation-result") {
         populate_investigation(window, true, long);
     } else if rest.iter().any(|a| a == "investigation") {
@@ -1179,6 +1189,8 @@ fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
         populate_curves(window);
     } else if rest.iter().any(|a| a == "experiment") {
         populate_experiment(window);
+    } else if rest.iter().any(|a| a == "trace-pair") {
+        populate_pair(window);
     } else if rest.iter().any(|a| a == "decisions") {
         populate_decisions(window);
     } else if jobs {
@@ -1492,7 +1504,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
                 .into(),
         );
     };
@@ -1851,4 +1863,101 @@ fn write_ppm(path: &str, pixels: &SharedPixelBuffer<Rgba8Pixel>) -> std::io::Res
         file.write_all(&[p.r, p.g, p.b])?;
     }
     file.flush()
+}
+
+fn populate_trace_jobs(window: &studio_app::AppWindow) {
+    let rows = [22, 44].map(|crf| studio_app::JobRow {
+        key: format!("convert:{crf}").into(),
+        name: format!("park walk-crf{crf}-p9.ivf").into(),
+        kind: "Encode".into(),
+        state: "Completed".into(),
+        detail: format!("CRF {crf} · preset 9 · 300 frames").into(),
+        can_show: true,
+        can_remove: true,
+        can_trace: true,
+        can_open_result: true,
+        can_clone_settings: true,
+        can_reencode: true,
+        ..Default::default()
+    });
+    window.set_jobs(slint::ModelRc::new(slint::VecModel::from(Vec::from(rows))));
+    window
+        .global::<EncoderDecisions>()
+        .set_trace_anchor("convert:22".into());
+    window.invoke_show_jobs();
+}
+
+fn populate_pair(window: &studio_app::AppWindow) {
+    use slint::{ModelRc, VecModel};
+    let dec = window.global::<EncoderDecisions>();
+    dec.set_paired(true);
+    dec.set_can_filter_node(true);
+    dec.set_identity(ModelRc::new(VecModel::from(vec![
+        DecisionFact {
+            label: "Source".into(),
+            value: "b0b26bd730ea742d5006c24213ad05fe15b2549bd0a079fec7f14205f592a963".into(),
+            exact: true,
+        },
+        DecisionFact {
+            label: "Codec".into(),
+            value: "4ef84379cfdfb2388ad42973e0adfdd86470f740".into(),
+            exact: true,
+        },
+    ])));
+    dec.set_attached(true);
+    dec.set_title("Decision A/B · Browse A".into());
+    dec.set_status("Two complete captures · A CRF 22 · B CRF 44".into());
+    dec.set_match_range("Match 3 of 3".into());
+    dec.set_previous_match(true);
+    dec.set_can_analyze_a(true);
+    dec.set_can_analyze_b(true);
+    dec.set_can_compare_pair(true);
+    let list = |label: &str, detail: &str| {
+        ModelRc::new(VecModel::from(vec![DecisionRow {
+            label: label.into(),
+            detail: detail.into(),
+            selected: true,
+            position: 0,
+        }]))
+    };
+    dec.set_codings(list("Input frame 0 · coding 0", "Attempt 0 · 28016 bits"));
+    dec.set_codings_total(1);
+    dec.set_codings_range("1 of 1".into());
+    dec.set_superblocks(list("64 × 64 at 0, 0", "qindex 88"));
+    dec.set_superblocks_total(1);
+    dec.set_superblocks_range("1 of 1".into());
+    dec.set_events(list(
+        "Mode trial · intra · 8 × 8 at 16, 0",
+        "Selected · deadzone Y",
+    ));
+    dec.set_events_total(1);
+    dec.set_events_range("1 of 1".into());
+    let facts = [
+        ("Basis", "B minus A · Same frame, node, stage and planes"),
+        ("Decision", "Selected → Rejected · Same recorded choice"),
+        ("Stage", "Approximate deadzone · Y"),
+        ("Rate change", "−70400 × 1/256 bit · estimate"),
+        ("Distortion", "+50962 squared sample units · estimate"),
+        (
+            "Total cost",
+            "+2177634133842 Q24 squared sample units · estimate",
+        ),
+        ("Lambda", "+72247607 Q16 squared sample units per bit"),
+        ("A", "Event 59 · D67_PRED · 8 × 8 at x 16, y 0"),
+        ("B", "Event 60 · D67_PRED · 8 × 8 at x 16, y 0"),
+        ("Final A", "Event 1065 · D67_PRED · 32 × 32 at x 0, y 0"),
+        ("Final B", "Event 1157 · DC_PRED · 32 × 32 at x 0, y 0"),
+    ];
+    dec.set_differences(ModelRc::new(VecModel::from(
+        facts
+            .into_iter()
+            .map(|(label, value)| DecisionFact {
+                label: label.into(),
+                value: value.into(),
+                exact: false,
+            })
+            .collect::<Vec<_>>(),
+    )));
+    dec.set_explanation("B minus A · D67_PRED · Selected → Rejected".into());
+    dec.set_shown(true);
 }

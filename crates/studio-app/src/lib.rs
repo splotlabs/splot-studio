@@ -564,6 +564,8 @@ pub fn bind_experiment(
     global.on_open_compare(plain(Input::Compare));
     global.on_open_analyze(plain(Input::Analyze));
     global.on_clone_settings(plain(Input::CloneSettings));
+    global.on_pick_trace_a(plain(Input::PickTraceA));
+    global.on_pair_trace_b(plain(Input::PairTraceB));
     let curves = window.global::<Curves>();
     curves.on_keep_anchor(plain(Input::KeepAnchor));
     curves.on_clear_reference(plain(Input::ClearReference));
@@ -853,6 +855,14 @@ pub fn bind_investigation(
         let send = send.clone();
         move |forward| send(Input::StepResult(forward))
     });
+    global.on_open_pair({
+        let send = send.clone();
+        move || send(Input::OpenPair)
+    });
+    global.on_remove_pair({
+        let send = send.clone();
+        move || send(Input::RemovePair)
+    });
     global.on_add_bookmark(move || send(Input::Add));
 }
 
@@ -918,6 +928,25 @@ pub fn bind_decisions(window: &AppWindow, send: impl Fn(decisions::Input) + Clon
     global.on_open_from_analyze(simple(Input::OpenFromAnalyze));
     global.on_close(simple(Input::Close));
     global.on_explain(simple(Input::ExplainBlock));
+    global.on_job_trace({
+        let send = send.clone();
+        move |key, second| {
+            if let Some(id) = key.strip_prefix("convert:").and_then(|n| n.parse().ok()) {
+                send(Input::JobTrace(id, second));
+            }
+        }
+    });
+    global.on_swap_side(simple(Input::SwapSide));
+    global.on_compare_pair(simple(Input::ComparePair));
+    global.on_step_match({
+        let send = send.clone();
+        move |by| send(Input::StepMatch(by.into()))
+    });
+    global.on_analyze_side({
+        use studio_domain::trace::pair::Side;
+        let send = send.clone();
+        move |b| send(Input::AnalyzeSide(if b { Side::B } else { Side::A }))
+    });
     global.on_show_bytes(simple(Input::ShowBytes));
     global.on_bookmark(simple(Input::Bookmark));
     global.on_select({

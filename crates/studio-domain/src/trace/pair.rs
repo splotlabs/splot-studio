@@ -66,6 +66,8 @@ pub struct PairSummary {
     pub source: FileDigest,
     /// Video stream selected in that source.
     pub video_stream: u32,
+    /// Number of source frames in each verified output.
+    pub output_frames: u64,
     /// Visible luma rectangle of the common source grid.
     pub picture: BlockRect,
     /// Output identities in A, B order.
@@ -105,6 +107,15 @@ pub enum Read {
     Browse {
         /// A bounded query in that trace.
         query: TraceQuery,
+    },
+    /// Locate a stable selection after a filter change or a new verification.
+    Around {
+        /// Index in the superblock table.
+        superblock: u64,
+        /// Criteria for the new list.
+        filter: super::query::TraceEventFilter,
+        /// Original event number.
+        event: u64,
     },
     /// Return a page of codings for one display frame on this side.
     History {
@@ -149,6 +160,9 @@ pub struct Match {
     pub overlap: Option<BlockRect>,
     /// Differences from the selected record.
     pub difference: Difference,
+    /// Committed leaves at the first shared sample in this tree, selected side
+    /// first. A leaf can have different geometry from the trial and its peer.
+    pub leaves: [Option<TraceEventRow>; 2],
 }
 
 /// Bounded result. The coding on each side keeps its original attempt,

@@ -116,7 +116,7 @@ fn coverage(trial: &Trial) -> String {
     }
 }
 
-fn quality_name(choice: MetricChoice) -> &'static str {
+pub(crate) fn quality_name(choice: MetricChoice) -> &'static str {
     match choice {
         MetricChoice::SampleError => "PSNR",
         MetricChoice::Structural(metric) => structural_label(metric),
@@ -124,7 +124,7 @@ fn quality_name(choice: MetricChoice) -> &'static str {
     }
 }
 
-fn quality_text(value: f64, choice: MetricChoice) -> String {
+pub(crate) fn quality_text(value: f64, choice: MetricChoice) -> String {
     match choice {
         MetricChoice::Vmaf(_) => vmaf_text(value),
         MetricChoice::Structural(_) => structural_text(value),
@@ -699,6 +699,10 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let output = session.trial_output();
     global.set_can_open(output.is_ok());
     global.set_open_reason(output.err().unwrap_or_default().into());
+    let (available, current, other) = session.trial_trace_actions();
+    global.set_can_trace(available);
+    global.set_trace_a(current);
+    global.set_can_pair(other);
     let job = session.trial_job();
     global.set_can_clone(job.is_ok());
     global.set_clone_reason(job.err().unwrap_or_default().into());
