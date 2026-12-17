@@ -131,9 +131,10 @@ fn incomplete_malformed_and_mixed_depth_alpha_cannot_render() -> TestResult {
         19, 196, 31, 165, 1, 34, 4, 21, 12, 42, 38, 12, 103, 26, 192, 202, 4, 25, 74, 106,
     ];
     let invalid = [&ALPHA_8[..36], &bad_mask, &ALPHA_8[58..1294]].concat();
-    let mut mixed = [&ALPHA_8[..620], &ALPHA_10[1190..2491]].concat();
-    for header in [1192, 1219, 2481] {
-        mixed[620 + header - 1190] = 7;
+    let mut mixed = [&ALPHA_10[..59], &ALPHA_8[58..620], &ALPHA_10[1190..2491]].concat();
+    for header in [61, 88] {
+        assert_eq!(mixed[header], 3);
+        mixed[header] = 2;
     }
     for (bytes, expected) in [
         (

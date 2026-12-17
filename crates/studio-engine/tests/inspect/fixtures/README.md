@@ -887,4 +887,4 @@ Offsets start at zero. Ranges exclude the end byte.
 | --- | --- | --- |
 | A[0..620] | Missing texture 7 | `46a256d2542df4c1257eed6551402734ef666e925cf5867ed0bfb1f1e3f6efb1` |
 | Replace A[36..58] in the first unit with mode 4 from `atlas.py` with mask width zero | Invalid geometry | `af033c6fb857084454854cba526ce568ff455c7298656789d28809482a02f4f9` |
-| A[0..620] + B[1190..2491] with layer 9 changed to 7 at B offsets 1192, 1219, 2481 | Unsupported depths | `d1123a112f922afeaa5ce4fb5584f57f71d389ba0e7cc9790d65abe9a6ed61b6` |
+| B[0..59] + A[58..620] + B[1190..2491] with layer 3 changed to 2 at output offsets 61 and 88 | Unsupported depths | `453c356c7b4df130c80513bf847ecb13933f8ba0ac7be60238e35b61698890b0` |
