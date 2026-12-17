@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(analyze)* follow the texture and mask of a verified canvas sample ([#474](https://github.com/splotlabs/splot-studio/pull/474))
 - *(analyze)* show a verified atlas canvas and follow native samples ([#473](https://github.com/splotlabs/splot-studio/pull/473))
 - *(analyze)* check AV2 atlas composition in Layers ([#471](https://github.com/splotlabs/splot-studio/pull/471))
 - *(trace)* inspect and reopen verified decision pairs ([#470](https://github.com/splotlabs/splot-studio/pull/470))

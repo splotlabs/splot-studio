@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 65;
+pub const PROTOCOL_VERSION: u32 = 66;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1017,8 +1017,8 @@ pub enum Event {
         point: SamplePoint,
         /// The native sample before conversion.
         value: u16,
-        /// The input location. Only the canvas background has no source.
-        source: Option<crate::preview::CanvasSource>,
+        /// Locations and native values of the contributing samples.
+        inputs: crate::preview::CanvasInputs,
     },
     /// The pictures of one comparison row. Their pixels follow this frame
     /// on the stream; see [`PairHeader`].

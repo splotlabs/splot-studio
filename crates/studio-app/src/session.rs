@@ -578,6 +578,34 @@ impl Session {
         self.preview_outcome()
     }
 
+    /// Visits the selected blend input and saves the canvas for Back.
+    pub fn follow_canvas_input(&mut self, mask: bool) -> Outcome {
+        if self.shut_down || self.state.workspace() != Workspace::Analyze {
+            return Outcome::nothing();
+        }
+        if let Some((document, view, next)) = self.preview.choose_canvas_input(mask) {
+            self.visit_input(document, view, next);
+        }
+        self.preview_outcome()
+    }
+
+    fn visit_input(
+        &mut self,
+        document: u64,
+        view: preview::HistoryView,
+        next: preview::HistoryView,
+    ) {
+        if self
+            .analysis
+            .shown()
+            .is_some_and(|doc| doc.id() == document)
+        {
+            self.analysis.save_reference_view(Some(view));
+            self.analysis.visit_canvas(next);
+            self.sync_analysis_preview();
+        }
+    }
+
     /// Sends the startup `Hello`.
     pub fn start_hello(&mut self, client: BuildIdentity, now: Instant) -> Outcome {
         let started = self.spawn(Route::Hello).and_then(|mut worker| {
@@ -1600,7 +1628,7 @@ impl Session {
                     key,
                     point,
                     value,
-                    source,
+                    inputs,
                 } => {
                     let mut effects = Vec::new();
                     if let Some((document, view, next)) = self.preview.canvas_answer(
@@ -1608,16 +1636,10 @@ impl Session {
                         key,
                         point,
                         value,
-                        source,
+                        inputs,
                         &mut effects,
-                    ) && self
-                        .analysis
-                        .shown()
-                        .is_some_and(|doc| doc.id() == document)
-                    {
-                        self.analysis.save_reference_view(Some(view));
-                        self.analysis.visit_canvas(next);
-                        self.sync_analysis_preview();
+                    ) {
+                        self.visit_input(document, view, next);
                     }
                     effects
                 }

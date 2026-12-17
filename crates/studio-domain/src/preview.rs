@@ -280,7 +280,7 @@ pub struct CanvasKey {
     pub id: u8,
 }
 
-/// The decoded sample that the compositor placed at a canvas coordinate.
+/// The decoded sample that the compositor read for a canvas coordinate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasSource {
     /// Segment in layout order, from zero.
@@ -295,6 +295,32 @@ pub struct CanvasSource {
     pub layers: crate::identity::DecodeLayers,
     /// Sample relative to the visible input plane.
     pub point: SamplePoint,
+}
+
+/// Native inputs to a verified canvas sample, before display conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CanvasInputs {
+    /// No texture covers the coordinate.
+    Background,
+    /// An opaque sample, or a single input selected from a blend.
+    Single {
+        /// The decoded location.
+        source: CanvasSource,
+    },
+    /// One texture over the initial canvas, with a mask of the same bit depth.
+    Blend {
+        /// Texture on the selected plane.
+        texture: CanvasSource,
+        /// Native texture sample, even when its weight is zero.
+        texture_value: u16,
+        /// Mask on the Y plane.
+        mask: CanvasSource,
+        /// Numerator of the texture weight. The denominator is two to the bit depth.
+        mask_value: u16,
+        /// Initial canvas value on the selected plane.
+        background: u16,
+    },
 }
 
 /// Which frame to show.

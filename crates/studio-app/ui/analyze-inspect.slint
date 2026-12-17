@@ -584,7 +584,7 @@ export component InspectInspectorPane inherits VerticalLayout {
                     if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
                         spacing: 2px;
 
-                        if Playback.can-sample && Playback.sample-copy != "": ActionButton {
+                        if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
                             compact: true;
                             text: "Explain This Sample";
                             description: "Inspect the coded frame at this native coordinate.";
@@ -594,6 +594,21 @@ export component InspectInspectorPane inherits VerticalLayout {
                             text: Playback.sample-text;
                             wrap: word-wrap;
                             accessible-live-region: polite;
+                        }
+                        if Playback.can-choose-input: HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                compact: true;
+                                text: "Show Texture";
+                                description: "Go to the texture sample. Use Back to return to the canvas.";
+                                clicked => { Playback.follow-canvas-input(false); }
+                            }
+                            ActionButton {
+                                compact: true;
+                                text: "Show Mask";
+                                description: "Go to the Y sample that controls the texture weight.";
+                                clicked => { Playback.follow-canvas-input(true); }
+                            }
                         }
 
                         if Playback.state != StageState.loading && Playback.decode-work != "": Caption {

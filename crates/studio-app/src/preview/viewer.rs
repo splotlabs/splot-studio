@@ -5,9 +5,9 @@
 
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
-    CanvasKey, CanvasSource, DocumentPictureInfo, GrainPolicy, PictureBox, PictureFailure,
-    PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureView, SamplePlane,
-    SamplePoint, SampleRect,
+    CanvasInputs, CanvasKey, CanvasSource, DocumentPictureInfo, GrainPolicy, PictureBox,
+    PictureFailure, PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureView,
+    SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Command;
 
@@ -247,7 +247,43 @@ pub(crate) struct HistoryView {
 struct CanvasPick {
     point: SamplePoint,
     value: u16,
-    source: Option<CanvasSource>,
+    inputs: CanvasInputs,
+}
+
+impl CanvasPick {
+    fn single(self) -> Option<CanvasSource> {
+        match self.inputs {
+            CanvasInputs::Single { source } => Some(source),
+            _ => None,
+        }
+    }
+
+    fn valid(self, depth: u8) -> bool {
+        let fits = |v: u16| u32::from(v) < 1_u32 << depth.min(16);
+        let location = |s: CanvasSource, plane| s.point.plane == plane && s.output != u64::MAX;
+        fits(self.value)
+            && match self.inputs {
+                CanvasInputs::Background => true,
+                CanvasInputs::Single { source } => location(source, self.point.plane),
+                CanvasInputs::Blend {
+                    texture,
+                    mask,
+                    texture_value,
+                    mask_value,
+                    background,
+                } => {
+                    matches!(depth, 8 | 10)
+                        && [texture_value, mask_value, background]
+                            .into_iter()
+                            .all(fits)
+                        && location(texture, self.point.plane)
+                        && location(mask, SamplePlane::Y)
+                        && texture.output != mask.output
+                        && texture.layers.extended != mask.layers.extended
+                        && (mask.segment, texture.segment) == (0, 1)
+                }
+            }
+    }
 }
 
 impl HistoryView {
@@ -338,11 +374,13 @@ pub struct ViewerView {
     pub sample_point: Option<SamplePoint>,
     /// Text that copies the exact value.
     pub sample_copy: String,
+    /// A blend has separate texture and mask destinations.
+    pub can_choose_input: bool,
 }
 
 impl Viewer {
     pub(super) fn following_source(&self) -> bool {
-        self.canvas.is_none() && self.pick.is_some_and(|pick| pick.source.is_some())
+        self.canvas.is_none() && self.pick.is_some_and(|pick| pick.single().is_some())
     }
 
     fn rect(&self) -> Option<SampleRect> {
@@ -384,7 +422,7 @@ impl Viewer {
         if let Some(pick) = self.pick {
             let point = if self.canvas.is_some() {
                 pick.point
-            } else if let Some(source) = pick.source {
+            } else if let Some(source) = pick.single() {
                 source.point
             } else {
                 return;
@@ -417,7 +455,7 @@ impl Viewer {
                 && if self.canvas.is_some() {
                     ordinal == 0
                 } else {
-                    pick.source.is_some_and(|source| source.output == ordinal)
+                    pick.single().is_some_and(|source| source.output == ordinal)
                 }
         } else {
             self.sample.as_ref().is_some_and(|sample| {
@@ -850,7 +888,7 @@ impl Preview {
         key: CanvasKey,
         point: SamplePoint,
         value: u16,
-        source: Option<CanvasSource>,
+        inputs: CanvasInputs,
         effects: &mut Vec<Effect>,
     ) -> Option<(u64, HistoryView, HistoryView)> {
         let document = self.document_id()?;
@@ -864,40 +902,80 @@ impl Preview {
         let info = self.viewer.info?;
         self.document_progress.clear();
         self.dirty.view = true;
-        if u32::from(value) >= 1_u32 << info.bit_depth.min(16)
-            || source.is_some_and(|s| s.point.plane != point.plane || s.output == u64::MAX)
-        {
+        let pick = CanvasPick {
+            point,
+            value,
+            inputs,
+        };
+        if !pick.valid(info.bit_depth) {
             self.viewer.clear_sample();
             self.viewer.sample_error = "The engine returned an invalid canvas sample.".into();
             effects.extend(self.pump());
             return None;
         }
         self.viewer.sample.as_mut()?.value = Some(value);
-        self.viewer.pick = Some(CanvasPick {
-            point,
-            value,
-            source,
-        });
-        let Some(source) = source else {
+        self.viewer.pick = Some(pick);
+        let Some(source) = pick.single() else {
             effects.extend(self.pump());
             return None;
         };
+        self.follow(document, source, value, false)
+    }
+
+    pub(crate) fn choose_canvas_input(
+        &self,
+        use_mask: bool,
+    ) -> Option<(u64, HistoryView, HistoryView)> {
+        let key = self.viewer.canvas?;
+        if !self.can_sample()
+            || self.shown.as_ref()?.picture.header.origin != PictureOrigin::Canvas(key)
+        {
+            return None;
+        }
+        let CanvasInputs::Blend {
+            texture,
+            mask,
+            texture_value,
+            mask_value,
+            ..
+        } = self.viewer.pick?.inputs
+        else {
+            return None;
+        };
+        let (source, value) = if use_mask {
+            (mask, mask_value)
+        } else {
+            (texture, texture_value)
+        };
+        self.follow(self.document_id()?, source, value, use_mask)
+    }
+
+    fn follow(
+        &self,
+        document: u64,
+        source: CanvasSource,
+        value: u16,
+        mask: bool,
+    ) -> Option<(u64, HistoryView, HistoryView)> {
         let view = self.history_view(document)?;
-        Some((
-            document,
-            view,
-            HistoryView {
-                canvas: None,
-                output: Some(source.output),
-                zoom: 0,
-                origin: None,
-                ..view
-            },
-        ))
+        let mut next = view;
+        next.canvas = None;
+        next.output = Some(source.output);
+        next.zoom = 0;
+        next.origin = None;
+        if mask {
+            next.options.surface = PictureSurface::Y;
+        }
+        next.pick = Some(CanvasPick {
+            point: source.point,
+            value,
+            inputs: CanvasInputs::Single { source },
+        });
+        Some((document, view, next))
     }
 
     pub(super) fn matches_contributor(&self, header: &PictureHeader) -> bool {
-        let Some(source) = self.viewer.pick.and_then(|pick| pick.source) else {
+        let Some(source) = self.viewer.pick.and_then(CanvasPick::single) else {
             return true;
         };
         header.output.is_some_and(|event| {
@@ -1022,7 +1100,7 @@ impl Preview {
         if let Some(pick) = self.viewer.pick
             && !result.sample_text.is_empty()
         {
-            if let Some(source) = pick.source {
+            if let Some(source) = pick.single() {
                 use std::fmt::Write as _;
                 let _ = write!(
                     result.sample_text,
@@ -1034,6 +1112,33 @@ impl Preview {
                     source.output.saturating_add(1),
                     source.coded
                 );
+            } else if let CanvasInputs::Blend {
+                texture,
+                texture_value,
+                mask,
+                mask_value,
+                background,
+            } = pick.inputs
+                && let Some(info) = self.viewer.info
+            {
+                use std::fmt::Write as _;
+                let denominator = 1_u32 << info.bit_depth.min(16);
+                let _ = write!(
+                    result.sample_text,
+                    "\nTexture · Stream {} · {} ({}, {}) = {}\nMask · Stream {} · Y ({}, {}) = {}\nTexture weight {mask_value}/{denominator}\nBackground {} · Weight {}/{denominator}",
+                    texture.layers.extended,
+                    plane_label(texture.point.plane),
+                    texture.point.x,
+                    texture.point.y,
+                    texture_value,
+                    mask.layers.extended,
+                    mask.point.x,
+                    mask.point.y,
+                    mask_value,
+                    background,
+                    denominator.saturating_sub(u32::from(mask_value))
+                );
+                result.can_choose_input = result.can_sample && result.canvas;
             } else {
                 result
                     .sample_text

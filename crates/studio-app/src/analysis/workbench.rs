@@ -270,7 +270,7 @@ impl Analysis {
             return;
         };
         self.clear_frame_evidence(at, out);
-        self.restore_block_selection(place.block, out);
+        self.restore_block_selection(place.block.as_ref(), out);
         let doc = &mut self.documents[at];
         doc.at = to;
         doc.wanted = None;

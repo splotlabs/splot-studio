@@ -417,7 +417,7 @@ impl Analysis {
         };
         doc.layers.shown = false;
         self.focus_byte(at, hit.frame.coded_offset);
-        self.restore_block_selection(Some(block), out);
+        self.restore_block_selection(Some(&block), out);
         self.timeline_picture = Some((block.document, Some(output)));
         true
     }
