@@ -76,7 +76,9 @@ impl Preview {
                     self.show_reference(&key, picture);
                     return self.pump();
                 }
-                if referenced(&self.scene, &key.target) {
+                if referenced(&self.scene, &key.target)
+                    && !matches!(key.frame, PictureFrame::Canvas { .. })
+                {
                     self.cache.put(key.clone(), picture.clone());
                 }
                 if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
@@ -417,6 +419,8 @@ impl Preview {
                     index: self.compare_frame?,
                 },
             )
+        } else if let Some(key) = self.viewer.canvas {
+            (subject.target()?, PictureFrame::Canvas { key })
         } else {
             let frame = self
                 .position
@@ -507,7 +511,9 @@ impl Preview {
                     self.dirty.view = true;
                 }
                 if !shown && self.failed.as_ref() != Some(&key) {
-                    if let Some(mut picture) = self.cache.get(&key) {
+                    if !self.viewer.following_source()
+                        && let Some(mut picture) = self.cache.get(&key)
+                    {
                         if matches!(key.target, PictureTarget::Document { .. })
                             && let Some(Sent::Picture {
                                 generation,

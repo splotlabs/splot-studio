@@ -69,7 +69,7 @@ impl Preview {
     }
 
     fn block_picture_header(&self) -> Option<(&PictureHeader, u64, LayerDecodeSelection)> {
-        if !self.can_inspect_stage() {
+        if self.viewer.canvas.is_some() || !self.can_inspect_stage() {
             return None;
         }
         let shown = self.shown.as_ref()?;

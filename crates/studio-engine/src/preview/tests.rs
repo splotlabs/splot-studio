@@ -4,6 +4,72 @@
 use super::*;
 
 #[test]
+fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest as _, Sha256};
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+    use studio_domain::preview::CanvasKey;
+
+    let bytes =
+        include_bytes!("../../tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("atlas.obu");
+    std::fs::write(&path, bytes)?;
+    let fingerprint = SourceFingerprint::of(&std::fs::metadata(&path)?);
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut previews = Previews::default();
+    let request = |document, frame| Request::Picture {
+        generation: 1,
+        target: PictureTarget::Document {
+            document,
+            path: WirePath::from_path(&path),
+            fingerprint,
+            digest: Box::new(SourceDigest {
+                sha256: crate::artifact::hex(&Sha256::digest(bytes)),
+                bytes: bytes.len() as u64,
+            }),
+            selection: LayerDecodeSelection::Default,
+        },
+        frame,
+        display: Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(144, 64),
+            options: PictureOptions {
+                grain: GrainPolicy::Skip,
+                ..PictureOptions::default()
+            },
+        },
+    };
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    previews.serve(&context, request(1, PictureFrame::Canvas { key }));
+    for index in 0..OPEN_TARGETS {
+        assert!(previews.canvas.is_some());
+        previews.serve(
+            &context,
+            request(index as u64 + 2, PictureFrame::Index { index: 0 }),
+        );
+    }
+    assert!(previews.canvas.is_none());
+    previews.serve(&context, request(1, PictureFrame::Canvas { key }));
+    assert!(previews.canvas.is_some());
+    previews.close_document(1);
+    assert!(previews.canvas.is_none());
+    Ok(())
+}
+
+#[test]
 fn superseded_samples_are_not_queued() {
     let shared = Shared::default();
     let context = Context {

@@ -616,6 +616,7 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_can_zoom_out(viewer.can_zoom_out);
     playback.set_can_zoom_in(viewer.can_zoom_in);
     playback.set_grain(viewer.grain);
+    playback.set_canvas(viewer.canvas);
     playback.set_viewer_geometry(viewer.geometry.into());
     playback.set_viewer_policy(viewer.policy.into());
     playback.set_sample_plane(viewer.sample_plane.into());

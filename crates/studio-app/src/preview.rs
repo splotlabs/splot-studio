@@ -219,7 +219,13 @@ impl Shown {
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
-                PictureFrame::Index { index } => self.picture.header.frame == index,
+                PictureFrame::Canvas { key } => {
+                    self.picture.header.origin == PictureOrigin::Canvas(key)
+                }
+                PictureFrame::Index { index } => {
+                    !matches!(self.picture.header.origin, PictureOrigin::Canvas(_))
+                        && self.picture.header.frame == index
+                }
             }
     }
 }
@@ -488,6 +494,7 @@ impl Preview {
                 }
             }
             Input::Compare(on) => self.compare(on),
+            Input::Step(_) | Input::End if self.viewer.canvas.is_some() => return Vec::new(),
             Input::Step(delta) => {
                 // Stepping is frame by frame: it pauses.
                 self.playing = false;
@@ -690,6 +697,11 @@ impl Preview {
             .map_or(frame, |count| frame.min(count.saturating_sub(1)));
         if self.document_id().is_some() {
             self.promote_document_digest();
+            if self.viewer.canvas.take().is_some() {
+                self.viewer.clear_sample();
+                self.shown = None;
+                self.dirty.picture = true;
+            }
             self.before_next = None;
             if self.current_frame() != Some(frame) {
                 self.viewer.clear_sample();
@@ -719,7 +731,10 @@ impl Preview {
 
     fn show(&mut self, shown: Shown) {
         self.before_next = None;
-        if shown.picture.header.origin == PictureOrigin::Document {
+        if matches!(
+            shown.picture.header.origin,
+            PictureOrigin::Document | PictureOrigin::Canvas(_)
+        ) {
             self.viewer.accept_picture(&shown.picture.header);
             self.accept_layer_decode(&shown);
         }
@@ -749,7 +764,8 @@ impl Preview {
     }
 
     fn can_play(&self) -> bool {
-        self.navigable()
+        self.viewer.canvas.is_none()
+            && self.navigable()
             && self.play_note.is_none()
             && (self.document_id().is_some() || self.timing_known())
     }

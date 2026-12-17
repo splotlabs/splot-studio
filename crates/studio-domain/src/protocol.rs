@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -349,6 +349,17 @@ pub enum Command {
         ordinal: u64,
         /// The same film grain policy as the displayed picture.
         grain: GrainPolicy,
+        /// The visible coordinate to inspect.
+        point: SamplePoint,
+    },
+    /// Read a native canvas sample and locate its contributor.
+    CanvasSample {
+        /// The request generation.
+        generation: u64,
+        /// The inspected document and decoder policy.
+        target: PictureTarget,
+        /// The displayed atlas.
+        key: crate::preview::CanvasKey,
         /// The visible coordinate to inspect.
         point: SamplePoint,
     },
@@ -995,6 +1006,19 @@ pub enum Event {
         point: SamplePoint,
         /// The decoded sample value.
         value: u16,
+    },
+    /// One exact sample from the composed atlas.
+    CanvasSample {
+        /// The request generation.
+        generation: u64,
+        /// The displayed atlas.
+        key: crate::preview::CanvasKey,
+        /// The visible coordinate sampled.
+        point: SamplePoint,
+        /// The native sample before conversion.
+        value: u16,
+        /// The input location. Only the canvas background has no source.
+        source: Option<crate::preview::CanvasSource>,
     },
     /// The pictures of one comparison row. Their pixels follow this frame
     /// on the stream; see [`PairHeader`].

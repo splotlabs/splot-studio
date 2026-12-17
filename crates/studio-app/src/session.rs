@@ -845,6 +845,7 @@ impl Session {
             self.note_picture_view();
         }
         if let Some((_, Some(index))) = navigation
+            && !restored.is_some_and(|(_, view)| view.atlas_view())
             && let Some(output) = index.checked_add(1)
         {
             let effects = self.preview.pause_document();
@@ -1042,7 +1043,8 @@ impl Session {
         let view = if follows_hit
             || matches!(
                 input,
-                analysis::Input::FollowReference(_)
+                analysis::Input::Layer(analysis::LayerInput::Canvas(_))
+                    | analysis::Input::FollowReference(_)
                     | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
                     | analysis::Input::TimelineSelect(_)
                     | analysis::Input::Back
@@ -1593,6 +1595,32 @@ impl Session {
             },
             _ if !current => Vec::new(),
             Delivery::Event(envelope) => match envelope.body {
+                Event::CanvasSample {
+                    generation,
+                    key,
+                    point,
+                    value,
+                    source,
+                } => {
+                    let mut effects = Vec::new();
+                    if let Some((document, view, next)) = self.preview.canvas_answer(
+                        generation,
+                        key,
+                        point,
+                        value,
+                        source,
+                        &mut effects,
+                    ) && self
+                        .analysis
+                        .shown()
+                        .is_some_and(|doc| doc.id() == document)
+                    {
+                        self.analysis.save_reference_view(Some(view));
+                        self.analysis.visit_canvas(next);
+                        self.sync_analysis_preview();
+                    }
+                    effects
+                }
                 Event::PictureSample {
                     generation,
                     ordinal,

@@ -23,7 +23,7 @@ pub(crate) mod compare;
 pub mod document;
 mod headers;
 mod identity;
-mod layers;
+pub(crate) mod layers;
 mod metrics;
 mod references;
 pub(crate) mod report;
