@@ -796,13 +796,25 @@ fn canvas_pair_requires_two_current_documents_in_one_native_domain() -> TestResu
     for failed in [&other, &missing, &stale] {
         assert!(matches!(compare(failed)?, Event::PictureUnavailable { .. }));
     }
+    for (name, expected) in [("other.obu", Some(other.file.clone())), ("gone.obu", None)] {
+        let mut moved = b.clone();
+        *moved.target.path_mut() = WirePath::from_path(&dir.path().join(name));
+        assert!(matches!(compare(&moved)?, Event::PictureUnavailable {
+                code: PictureFailure::SourceChanged,
+                file,
+                side: Some(studio_domain::compare::Side::B),
+                ..
+            } if file == expected));
+    }
     fs::write(dir.path().join("b.obu"), ten)?;
     assert!(matches!(
         compare(&b)?,
         Event::PictureUnavailable {
             code: PictureFailure::SourceChanged,
+            file: Some(file),
+            side: Some(studio_domain::compare::Side::B),
             ..
-        }
+        } if file == b.file
     ));
     Ok(())
 }

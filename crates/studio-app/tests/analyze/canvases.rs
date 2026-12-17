@@ -78,30 +78,7 @@ fn bookmark(rig: &mut Rig, scratch: &Scratch, expected: &str, depth: u8) {
     std::fs::write(&wrong, json.to_string()).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(investigation::load(&wrong).is_err());
     if depth == 8 {
-        let directory = scratch.0.join("relocated");
-        std::fs::create_dir(&directory).unwrap_or_else(|e| unreachable!("{e}"));
-        let replacement = directory.join("comparison-8.obu");
-        for missing in [true, false] {
-            let mut loaded = investigation::load(&path).unwrap_or_else(|e| unreachable!("{e}"));
-            if !missing {
-                std::fs::write(&replacement, include_bytes!(
-                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-alpha-paired-10bit.obu"
-                )).unwrap_or_else(|e| unreachable!("{e}"));
-            }
-            loaded.view.documents[loaded.view.shown]
-                .path
-                .clone_from(&replacement);
-            rig.session.investigation_opened(loaded, Instant::now());
-            rig.window.global::<Investigation>().invoke_go(index);
-            deliver(rig);
-            rig.settle("rejection of the relocated source", |s| !s.canvas_pending());
-            studio_app::render_canvases(&rig.window, &rig.session);
-            let comparison = rig.window.global::<Comparison>();
-            assert!(comparison.get_canvas_status().contains("changed or closed"));
-            assert_eq!(comparison.get_canvas_sides().row_count(), 0);
-            let report = rig.session.investigation_report();
-            assert!(report.contains("Check the sequence change.") && !report.contains(expected));
-        }
+        relocated(rig, scratch, expected, &path, index, deliver);
     }
     let loaded = investigation::load(&path).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.investigation_opened(loaded, Instant::now());
@@ -125,6 +102,72 @@ fn bookmark(rig: &mut Rig, scratch: &Scratch, expected: &str, depth: u8) {
     compared(rig, expected);
     rig.window.global::<Investigation>().invoke_remove(index);
     deliver(rig);
+}
+
+fn relocated(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    expected: &str,
+    path: &std::path::Path,
+    index: i32,
+    deliver: impl Fn(&mut Rig),
+) {
+    let directory = scratch.0.join("relocated");
+    std::fs::create_dir(&directory).unwrap_or_else(|e| unreachable!("{e}"));
+    let replacement = directory.join("comparison-8.obu");
+    for missing in [true, false] {
+        let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
+        if !missing {
+            std::fs::write(
+                &replacement,
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-alpha-paired-10bit.obu"
+                ),
+            )
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        }
+        loaded.view.documents[loaded.view.shown]
+            .path
+            .clone_from(&replacement);
+        rig.session.investigation_opened(loaded, Instant::now());
+        rig.window.global::<Investigation>().invoke_go(index);
+        deliver(rig);
+        rig.settle("rejection of the relocated source", |s| !s.canvas_pending());
+        studio_app::render_canvases(&rig.window, &rig.session);
+        let comparison = rig.window.global::<Comparison>();
+        assert!(comparison.get_canvas_status().contains("changed or closed"));
+        assert_eq!(comparison.get_canvas_sides().row_count(), 0);
+        let report = rig.session.investigation_report();
+        assert!(report.contains("Check the sequence change.") && !report.contains(expected));
+    }
+    let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut first = loaded.view.documents[loaded.view.shown].clone();
+    first.path.clone_from(&replacement);
+    loaded.view.documents.insert(0, first);
+    rig.session.investigation_opened(loaded, Instant::now());
+    rig.window.global::<Investigation>().invoke_go(index);
+    deliver(rig);
+    compared(rig, expected);
+    #[cfg(unix)]
+    {
+        let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
+        let alias = directory.join("link.obu");
+        let mut first = loaded.view.documents[loaded.view.shown].clone();
+        std::os::unix::fs::symlink(&first.path, &alias).unwrap_or_else(|e| unreachable!("{e}"));
+        first.path.clone_from(&alias);
+        loaded.view.documents.insert(0, first);
+        loaded.view.shown = 0;
+        loaded.view.workspace = super::super::Workspace::Analyze;
+        rig.session.investigation_opened(loaded, Instant::now());
+        rig.idle("the original link");
+        std::fs::remove_file(&alias).unwrap_or_else(|e| unreachable!("{e}"));
+        std::os::unix::fs::symlink(&replacement, &alias).unwrap_or_else(|e| unreachable!("{e}"));
+        for _ in 0..2 {
+            rig.window.global::<Investigation>().invoke_go(index);
+            deliver(rig);
+            compared(rig, expected);
+        }
+    }
 }
 
 pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
@@ -226,6 +269,91 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
     operating_point(rig, scratch);
 }
 
+fn operation_bookmark(rig: &mut Rig, scratch: &Scratch) {
+    use investigation::{Bookmark, Input as Action, Target};
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+    rig.settle("the first operating point", |s| !s.canvas_pending());
+    let (recipe, readings) = rig
+        .session
+        .canvas_result()
+        .unwrap_or_else(|| unreachable!("Missing pair"));
+    let layer = readings[0].layers[0];
+    let default = LayerDecodeSelection::Default;
+    let other = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    // Request a fresh observation on a real coded frame with a different
+    // decoder policy. No saved operation result is needed for navigation.
+    let op = serde_json::from_value(serde_json::json!({
+        "codec": recipe.codec, "protocol": studio_domain::protocol::PROTOCOL_VERSION,
+        "build": format!("{} · {}", env!("CARGO_PKG_VERSION"), studio_app::BUILD_COMMIT.unwrap_or("local")),
+        "frame": { "coded_offset": layer.coded, "sequence_offset": layer.sequence, "layers": layer.layers },
+        "selection": other, "depth": 8, "point": recipe.point, "grain": false,
+        "pair": ["prediction", "reconstruction"], "stage": "prediction", "id": "prediction",
+        "row": 0, "read": null
+    })).unwrap_or_else(|e| unreachable!("{e}"));
+    let mark = Bookmark {
+        note: String::new(),
+        target: Target::Stream {
+            name: "atlas-points.obu".into(),
+            digest: recipe.sides[0].digest.clone(),
+            offset: layer.coded,
+            element: "Frame".into(),
+            output: None,
+            block: None,
+            operation: Some(op),
+        },
+    };
+    let index = rig.session.investigation().record().bookmarks.len();
+    rig.session.investigation_input(Action::Add, Instant::now());
+    let mut snapshot = rig.session.investigation_snapshot();
+    snapshot.view.investigation.bookmarks.push(mark);
+    let path = scratch.0.join("canvas-operation.json");
+    investigation::save(&path, snapshot, None).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut loaded = investigation::load(&path).unwrap_or_else(|e| unreachable!("{e}"));
+    loaded.view.documents[loaded.view.shown]
+        .restore
+        .as_mut()
+        .unwrap_or_else(|| unreachable!())
+        .layer = default;
+    rig.session.investigation_opened(loaded, Instant::now());
+    let go = |rig: &mut Rig, i| {
+        rig.session
+            .investigation_input(Action::Go(i), Instant::now());
+    };
+    go(rig, index);
+    rig.settle("a saved selection different from the visible policy", |s| {
+        !s.canvas_pending()
+    });
+    assert!(rig.session.canvas_result().is_some());
+    go(rig, index);
+    assert!(rig.session.canvas_pending());
+    go(rig, index + 1);
+    assert!(!rig.session.canvas_pending());
+    rig.idle("the decoder operation");
+    assert_eq!(
+        rig.session
+            .analysis()
+            .shown()
+            .map(studio_app::analysis::Document::layer_decode_selection),
+        Some(other)
+    );
+    assert!(rig.session.canvas_result().is_none());
+    rig.session.analysis_input(Input::GoTo("229".into()));
+    rig.global().invoke_evidence_view(3);
+    rig.idle("the layer controls after operation navigation");
+    rig.session
+        .analysis_input(Input::Layer(super::LayerInput::DecodeDefault));
+    rig.idle("the default operating point");
+    go(rig, index);
+    for _ in 0..2 {
+        rig.session
+            .investigation_input(Action::Remove(index), Instant::now());
+    }
+}
+
 fn operating_point(rig: &mut Rig, scratch: &Scratch) {
     use super::super::{Delivery, Intent, Route, Workspace};
     use super::{LayerInput, POINTS};
@@ -255,6 +383,7 @@ fn operating_point(rig: &mut Rig, scratch: &Scratch) {
     wait_picture(rig);
     choose(rig, false);
     choose(rig, true);
+    operation_bookmark(rig, scratch);
     assert!(rig.session.canvas_pending());
     let deadline = Instant::now() + super::super::ANSWER_TIMEOUT;
     // Hold a real response until the user has selected a different policy.

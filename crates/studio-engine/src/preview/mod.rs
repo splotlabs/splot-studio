@@ -1408,7 +1408,7 @@ impl Previews {
     /// Serves one request and sends its refusal, if it has one.
     #[allow(clippy::too_many_lines)]
     fn serve(&mut self, context: &Context<'_>, mut request: Request) {
-        let files = request.resolve();
+        let mut files = request.resolve();
         self.changed_side = None;
         // A comparison row and a single picture do not keep decoded
         // pictures for each other.
@@ -1458,7 +1458,7 @@ impl Previews {
                 )),
             },
             Request::Canvases { sides, point, .. } => {
-                canvas::compare(context, &sides, point, &mut self.changed_side)
+                canvas::compare(context, &sides, point, &mut self.changed_side, &mut files)
             }
             Request::Pair {
                 sides,

@@ -318,6 +318,7 @@ impl Session {
         let mut outcome = self.analysis_input(analysis::Input::Show(int(at)));
         let effects = go(&mut self.analysis);
         self.send_inspect(effects);
+        outcome.compare |= self.sync_canvases();
         // A selected output picture is shown, as for a timeline selection.
         self.sync_analysis_preview();
         self.sync_block_overlay();

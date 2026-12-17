@@ -31,7 +31,7 @@
 //! the digest of the whole file that a reader found, or what a verifying
 //! read confirmed, its digest or, for a side without a digest, its size.
 //! Evidence that cannot be those bytes does not apply, also after a read
-//! that verified other bytes. One rule, [`holds`], decides it: two digests
+//! that verified other bytes. One rule, [`Fact::same`], decides it: two digests
 //! must be equal, and otherwise the sizes must be equal. Newer knowledge
 //! replaces older: evidence that is consistent with it can be the bytes
 //! that the file holds now. The same rule, [`learn`], adds the bytes of a
@@ -366,8 +366,11 @@ impl ChangedFiles {
             .into_iter()
             .zip(files)
             .any(|(side, file)| {
-                file.as_ref()
-                    .is_none_or(|file| self.side_changed(side, file, since))
+                file.as_ref().is_none_or(|file| {
+                    self.side_changed(side.input.path(), file, since, |bytes| {
+                        Bytes::of(side).same(bytes)
+                    })
+                })
             })
     }
 
@@ -445,8 +448,26 @@ impl ChangedFiles {
             .and_then(|known| known.verification)
     }
 
-    fn side_changed(&self, side: &InputIdentity, file: &WirePath, since: u64) -> bool {
-        let path = spelling(side.input.path());
+    /// Check a completed document read against the latest path and content facts.
+    pub(crate) fn document_changed(
+        &self,
+        asked: &WirePath,
+        file: &WirePath,
+        digest: &SourceDigest,
+    ) -> bool {
+        self.side_changed(asked, file, 0, |bytes| {
+            Bytes::Digest(digest.clone()).same(bytes)
+        })
+    }
+
+    fn side_changed(
+        &self,
+        asked: &WirePath,
+        file: &WirePath,
+        since: u64,
+        holds: impl FnOnce(&Bytes) -> bool,
+    ) -> bool {
+        let path = spelling(asked);
         let renamed = self
             .spellings
             .iter()
@@ -467,7 +488,7 @@ impl ChangedFiles {
                         || known
                             .bytes
                             .as_ref()
-                            .is_some_and(|bytes| bytes.ended > since && !holds(side, &bytes.value))
+                            .is_some_and(|bytes| bytes.ended > since && !holds(&bytes.value))
                 })
     }
 }
@@ -518,14 +539,6 @@ const fn size(bytes: &Bytes) -> u64 {
         Bytes::Digest(digest) => digest.bytes,
         Bytes::Size(len) => *len,
     }
-}
-
-/// Whether `side` can come from the bytes that Studio knows as `known`.
-/// Two digests must be equal. When one of the two is only a size, the sizes
-/// must be equal: another size is other bytes, and the same size says
-/// nothing more.
-fn holds(side: &InputIdentity, known: &Bytes) -> bool {
-    Bytes::of(side).same(known)
 }
 
 #[cfg(test)]
@@ -687,6 +700,24 @@ mod tests {
             0,
         );
         assert!(files.changed(&evidence, &real(&evidence), read));
+    }
+
+    #[test]
+    fn a_later_read_of_the_same_file_invalidates_the_old_canvas_digest() {
+        let mut files = ChangedFiles::default();
+        let file = path("atlas.obu");
+        let other = path("copy.obu");
+        for (asked, sha) in [(&file, "aa"), (&other, "ff")] {
+            let tick = files.start();
+            files.observe_digest(asked, Some(&file), digest(sha), tick);
+        }
+        assert!(!files.reported(&file));
+        assert!(files.document_changed(&file, &file, &digest("aa")));
+        assert!(!files.document_changed(&other, &file, &digest("ff")));
+        let tick = files.start();
+        files.resolved(&other, Some(&other), tick);
+        assert!(files.document_changed(&other, &file, &digest("ff")));
+        assert!(!files.document_changed(&file, &file, &digest("ff")));
     }
 
     #[test]

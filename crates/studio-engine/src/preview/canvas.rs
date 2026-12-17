@@ -146,29 +146,48 @@ use studio_domain::compare::{
     compare_sample_domains,
 };
 
-fn check_name(request: &CanvasRequest) -> Outcome<()> {
+fn check_name(
+    request: &CanvasRequest,
+    file: &mut Option<studio_domain::job::WirePath>,
+) -> Outcome<()> {
     let PictureTarget::Document { path, .. } = &request.target else {
         return Err(invalid());
     };
-    crate::source::still_names(path, Some(&request.file))
-        .map_err(|_| Stopped::unavailable(PictureFailure::SourceChanged, crate::source::RETARGETED))
+    crate::source::still_names(path, Some(&request.file)).map_err(|now| {
+        *file = now;
+        Stopped::unavailable(PictureFailure::SourceChanged, crate::source::RETARGETED)
+    })
 }
 
 fn read(
     context: &Context<'_>,
     request: &CanvasRequest,
     point: SamplePoint,
+    file: &mut Option<studio_domain::job::WirePath>,
 ) -> Outcome<(Target, CanvasReading)> {
-    let PictureTarget::Document { selection, .. } = &request.target else {
+    let mut verified = request.target.clone();
+    let PictureTarget::Document {
+        path,
+        selection,
+        digest,
+        fingerprint,
+        ..
+    } = &mut verified
+    else {
         return Err(invalid());
     };
-    check_name(request)?;
-    let mut target = Target::open(&request.target, context)?;
+    if digest.bytes != fingerprint.len {
+        return Err(invalid());
+    }
+    let selection = *selection;
+    check_name(request, file)?;
+    path.clone_from(&request.file);
+    let mut target = Target::open(&verified, context)?;
     let Target::Result(open) = &mut target else {
         return Err(invalid());
     };
     let (file, len) = open.canvas_file()?;
-    let result = canvas::render(file, len, *selection, request.key, &|| context.superseded())
+    let result = canvas::render(file, len, selection, request.key, &|| context.superseded())
         .and_then(|image| image.reading(request.key, point));
     context.check()?;
     target.check_document()?;
@@ -184,14 +203,15 @@ pub(super) fn compare(
     sides: &[CanvasRequest; 2],
     point: SamplePoint,
     failed: &mut Option<Side>,
+    files: &mut super::SideFiles,
 ) -> Outcome<()> {
     *failed = Some(Side::A);
-    let (left, a) = read(context, &sides[0], point)?;
+    let (left, a) = read(context, &sides[0], point, &mut files[0])?;
     *failed = Some(Side::B);
-    let (right, b) = read(context, &sides[1], point)?;
+    let (right, b) = read(context, &sides[1], point, &mut files[1])?;
     for (side, target) in [(Side::A, &left), (Side::B, &right)] {
         *failed = Some(side);
-        check_name(&sides[side as usize])?;
+        check_name(&sides[side as usize], &mut files[side as usize])?;
         target.check_document()?;
     }
     *failed = None;

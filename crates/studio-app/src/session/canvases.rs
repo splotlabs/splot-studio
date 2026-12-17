@@ -36,6 +36,9 @@ pub(super) struct Canvases {
 struct Pair {
     recipe: CanvasPair,
     documents: [u64; 2],
+    // A saved recipe can request a policy different from the one visible in Analyze.
+    live: [Option<LayerDecodeSelection>; 2],
+    reopening: bool,
     readings: Option<Box<[CanvasReading; 2]>>,
 }
 
@@ -58,10 +61,13 @@ impl Session {
             matches!(doc.phase(), Phase::Open(_))
                 && doc.digest() == Some(&location.digest)
                 && !doc.changed_on_disk()
-                && !self.reports_changed_file(doc.path())
-                && doc
-                    .file()
-                    .is_some_and(|file| !self.changed_files.reported(file))
+                && doc.file().is_some_and(|file| {
+                    !self.changed_files.document_changed(
+                        &super::WirePath::from_path(doc.path()),
+                        file,
+                        &location.digest,
+                    )
+                })
         })
     }
 
@@ -122,18 +128,31 @@ impl Session {
                 point,
             },
             [first, id],
+            false,
             now,
         )
     }
 
-    pub(super) fn reopen_canvases(&mut self, recipe: CanvasPair, now: Instant) -> Outcome {
-        let indices = recipe.sides.each_ref().map(|side| {
-            self.analysis.documents().iter().position(|doc| {
-                doc.digest() == Some(&side.digest)
-                    || (matches!(doc.phase(), Phase::Unread | Phase::Opening)
-                        && doc.restore().and_then(|r| r.digest).as_ref() == Some(&side.digest))
+    fn canvas_candidate(&self, side: &CanvasLocation) -> Option<usize> {
+        let documents = self.analysis.documents();
+        documents
+            .iter()
+            .position(|doc| {
+                matches!(doc.phase(), Phase::Open(_)) && self.accepts_canvas(doc.id(), side)
             })
-        });
+            .or_else(|| {
+                documents.iter().position(|doc| {
+                    matches!(doc.phase(), Phase::Unread | Phase::Opening)
+                        && doc.restore().and_then(|r| r.digest).as_ref() == Some(&side.digest)
+                })
+            })
+    }
+
+    pub(super) fn reopen_canvases(&mut self, recipe: CanvasPair, now: Instant) -> Outcome {
+        let indices = recipe
+            .sides
+            .each_ref()
+            .map(|side| self.canvas_candidate(side));
         let [Some(a), Some(b)] = indices else {
             self.refuse_canvases(CHANGED);
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
@@ -145,15 +164,23 @@ impl Session {
             self.send_inspect(effects);
         }
         let ids = [a, b].map(|i| self.analysis.documents()[i].id());
-        self.begin_canvases(recipe, ids, now)
+        self.begin_canvases(recipe, ids, true, now)
     }
 
-    fn begin_canvases(&mut self, recipe: CanvasPair, documents: [u64; 2], now: Instant) -> Outcome {
+    fn begin_canvases(
+        &mut self,
+        recipe: CanvasPair,
+        documents: [u64; 2],
+        reopening: bool,
+        now: Instant,
+    ) -> Outcome {
         self.clear_canvases();
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
         self.canvases.pair = Some(Box::new(Pair {
             recipe,
             documents,
+            live: [None; 2],
+            reopening,
             readings: None,
         }));
         self.canvases.message = "Checking both canvas sources…".into();
@@ -211,6 +238,24 @@ impl Session {
         })
     }
 
+    // A bookmark names content. Another open copy can still supply it.
+    fn retry_canvas(&mut self, failed: u64, at: usize) -> bool {
+        self.canvases.worker = None;
+        let effects = self.analysis.read_if_unread(at);
+        self.send_inspect(effects);
+        let id = self.analysis.documents()[at].id();
+        if let Some(pair) = &mut self.canvases.pair {
+            for (document, policy) in pair.documents.iter_mut().zip(&mut pair.live) {
+                if *document == failed {
+                    *document = id;
+                    *policy = None;
+                }
+            }
+        }
+        self.sync_canvases();
+        true
+    }
+
     pub(super) fn sync_canvases(&mut self) -> bool {
         if self.shut_down {
             return false;
@@ -230,21 +275,57 @@ impl Session {
             );
             return true;
         }
-        for (&id, location) in pair.documents.iter().zip(&pair.recipe.sides) {
-            if self
-                .canvas_document(id)
-                .is_some_and(|d| matches!(d.phase(), Phase::Opening))
-            {
-                return false;
+        let mut waiting = false;
+        let mut live = pair.live;
+        for (i, (&id, location)) in pair.documents.iter().zip(&pair.recipe.sides).enumerate() {
+            let Some(doc) = self.canvas_document(id) else {
+                self.refuse_canvases(CHANGED);
+                return true;
+            };
+            if matches!(doc.phase(), Phase::Opening) {
+                waiting = true;
+                continue;
             }
             if !self.accepts_canvas(id, location) {
+                if pair.reopening
+                    && pair.readings.is_none()
+                    && matches!(
+                        doc.phase(),
+                        Phase::Open(_)
+                            | Phase::Missing
+                            | Phase::Changed { .. }
+                            | Phase::Failed {
+                                by: crate::analysis::ReadEnd::SourceChanged,
+                                ..
+                            }
+                    )
+                    && let Some(at) = self.canvas_candidate(location)
+                {
+                    return self.retry_canvas(id, at);
+                }
                 self.refuse_canvases(CHANGED);
                 return true;
             }
+            let selection = doc.layer_decode_selection();
+            if pair.readings.is_none() && *live[i].get_or_insert(selection) != selection {
+                self.refuse_canvases("The decoder selection changed. Select the canvases again.");
+                return true;
+            }
         }
-        if self.canvases.worker.is_some() || pair.readings.is_some() {
+        let Some(pair) = self.canvases.pair.as_mut() else {
+            return false;
+        };
+        pair.live = live;
+        if waiting || self.canvases.worker.is_some() || pair.readings.is_some() {
             return false;
         }
+        self.start_canvas_worker()
+    }
+
+    fn start_canvas_worker(&mut self) -> bool {
+        let Some(pair) = &self.canvases.pair else {
+            return false;
+        };
         let [Some(a), Some(b)] =
             [0, 1].map(|i| self.canvas_request(pair.documents[i], &pair.recipe.sides[i]))
         else {
@@ -272,6 +353,9 @@ impl Session {
         if self.canvases.worker.is_none() || spawn != self.canvases.sequence {
             return Outcome::nothing();
         }
+        if self.sync_canvases() {
+            return update();
+        }
         let Some(pair) = self.canvases.pair.as_mut() else {
             return Outcome::nothing();
         };
@@ -298,9 +382,6 @@ impl Session {
                     file,
                 } if generation == spawn => {
                     let document = side.map(|s| pair.documents[s as usize]);
-                    self.refuse_canvases(
-                        side.map_or_else(|| message.clone(), |s| format!("Canvas {s} · {message}")),
-                    );
                     if code == PictureFailure::SourceChanged
                         && let Some(id) = document
                         && let Some(doc) = self.canvas_document(id)
@@ -310,6 +391,9 @@ impl Session {
                         outcome.compare = true;
                         return outcome;
                     }
+                    self.refuse_canvases(
+                        side.map_or_else(|| message.clone(), |s| format!("Canvas {s} · {message}")),
+                    );
                 }
                 Event::PictureProgress { .. } => return Outcome::nothing(),
                 Event::Error { message, .. } => self.refuse_canvases(message),
