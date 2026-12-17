@@ -52,6 +52,7 @@ use crate::references::{ReferenceEvidence, ReferenceQuery};
 use crate::settings::OutputKind;
 use crate::syntax::{SyntaxEvent, SyntaxSummary};
 use crate::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
+use crate::trace::pair::{MatchPage, PairQuery, PairRequest, PairSummary};
 use crate::trace::query::{TracePage, TraceQuery};
 use crate::trace::{TraceAssociation, TraceRefusal, TraceSummary};
 use crate::validation::{
@@ -59,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 60;
+pub const PROTOCOL_VERSION: u32 = 62;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -813,6 +814,17 @@ pub enum Command {
         /// The job and its files.
         job: Box<TraceAssociation>,
     },
+    /// Verify two complete captures in the inspect process. This replaces
+    /// any single trace or pair. Closing the input stops verification.
+    TracePair {
+        /// Recorded jobs and their sidecar digests.
+        pair: Box<PairRequest>,
+    },
+    /// Read one side or find its counterparts in the last verified pair.
+    TracePairRead {
+        /// Pair, direction and local selection.
+        query: PairQuery,
+    },
     /// Inspect process only. Reads the records of the trace that the last
     /// [`Event::TraceAssociated`] of this process attached. Answered by
     /// [`Event::TracePage`], or by [`Event::Error`] when no trace is attached
@@ -1454,7 +1466,17 @@ pub enum Event {
         /// What the sidecar holds.
         summary: Box<TraceSummary>,
     },
-    /// A [`Command::TraceAssociate`] found no evidence for the job.
+    /// Two verified captures with overlapping scope.
+    TracePaired {
+        /// Pair identity for all later reads.
+        summary: Box<PairSummary>,
+    },
+    /// Correspondence for one record of the verified pair.
+    TraceMatches {
+        /// One page, including empty and unmatched results.
+        page: Box<MatchPage>,
+    },
+    /// An association or a pair check failed.
     TraceRefused {
         /// Why the sidecar does not attach.
         refusal: TraceRefusal,

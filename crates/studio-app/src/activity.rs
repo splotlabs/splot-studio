@@ -348,6 +348,8 @@ impl Activity {
             | Event::CompareMetricsExported { .. }
             | Event::TraceAssociated { .. }
             | Event::TraceRefused { .. }
+            | Event::TracePaired { .. }
+            | Event::TraceMatches { .. }
             | Event::TracePage { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }

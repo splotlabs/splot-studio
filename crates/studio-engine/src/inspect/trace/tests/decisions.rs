@@ -370,3 +370,99 @@ fn a_partial_trace_has_no_decision_after_its_stop() -> TestResult {
     assert!(found.contains(&false), "{found:?}");
     Ok(())
 }
+
+#[test]
+fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestResult {
+    use studio_domain::trace::difference::Change;
+    use studio_domain::trace::pair::{Correspondence, PairQuery, Read, Side};
+    for depth in [8, 10] {
+        let encode = Encode::new(
+            depth,
+            OutputKind::Ivf,
+            6,
+            Some(all_frames()),
+            Some(tight_rate),
+        )?;
+        let other = Encode::new(depth, OutputKind::Ivf, 6, Some(all_frames()), None)?;
+        let request = super::pair_request(&encode, &other)?;
+        let pair =
+            crate::trace::Pair::attach(&request, &|| false).map_err(|why| format!("{why:?}"))?;
+        let (decisions, compared) = pair.sides(Side::A);
+        let picture = pair.summary.picture;
+        let TracePage::Codings { total, rows, .. } = decisions.history(5, 0, 8, &|| false)? else {
+            return Err("Missing frame 5.".into());
+        };
+        let expected: &[(u32, u64, bool)] = if depth == 8 {
+            &[(164, 2968, false), (186, 1216, true)]
+        } else {
+            &[(205, 3312, false), (230, 1712, false), (233, 1384, true)]
+        };
+        assert_eq!(total, expected.len() as u64);
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.frame.qindex, row.frame.bits, row.bytes.is_some()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let mut replaced = 0;
+        for frame in encode.sidecar()?.frames() {
+            let query = PairQuery {
+                id: request.id,
+                side: Side::A,
+                read: Read::Match {
+                    event: frame.first_event,
+                    first: 0,
+                    count: 1,
+                },
+            };
+            let page = decisions.match_record(compared, query, picture, &|| false)?;
+            assert_eq!(page.coding.frame.attempt, frame.attempt);
+            let TracePage::Codings { total, rows, .. } =
+                decisions.history(frame.display_index, u64::from(frame.attempt), 1, &|| false)?
+            else {
+                return Err("Missing history.".into());
+            };
+            assert_eq!(rows, [page.coding]);
+            assert_eq!(rows[0].first_event, frame.first_event);
+            let attempt = u64::from(frame.attempt);
+            assert!(rows[0].frame.buffer_room_bits.is_some());
+            if frame.committed {
+                assert_eq!(page.correspondence, Correspondence::Matched);
+                assert!(page.coding.bytes.is_some());
+                let other = page.other.ok_or("missing committed coding")?;
+                assert_eq!(other.frame.display_index, frame.display_index);
+                assert_eq!(other.frame.attempt, 0);
+                assert_eq!(total, attempt + 1);
+                let delta = page.allocation.ok_or("Missing coding differences.")?;
+                assert_eq!(
+                    delta.recodes,
+                    if attempt == 0 {
+                        Change::Same
+                    } else {
+                        Change::Decrease(u128::from(attempt))
+                    }
+                );
+                assert_eq!(delta.buffer_room_bits, None);
+                assert_eq!(page.total, 1);
+                assert_eq!(page.matches[0].overlap, None);
+                assert!(
+                    decisions
+                        .match_record(compared, query, picture, &|| true)
+                        .is_err()
+                );
+            } else {
+                replaced += 1;
+                assert!(total > attempt + 1);
+                assert_eq!(page.allocation, None);
+                assert_eq!(page.correspondence, Correspondence::Recoded);
+                assert_eq!(page.coding.bytes, None);
+                assert_eq!(page.other, None);
+                assert_eq!(page.total, 0);
+            }
+        }
+        assert!(replaced > 0);
+        assert!(decisions.history(0, 0, 9, &|| false).is_err());
+        assert!(decisions.history(0, 0, 1, &|| true).is_err());
+    }
+    Ok(())
+}

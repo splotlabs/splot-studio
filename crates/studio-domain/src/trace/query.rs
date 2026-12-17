@@ -132,6 +132,8 @@ impl TraceQuery {
 pub struct TraceCoding {
     /// The index in the frame table.
     pub index: u64,
+    /// Local event index of this attempt.
+    pub first_event: u64,
     /// The frame event.
     pub frame: TraceFrame,
     /// The recorded events of the coding, its frame event included.
@@ -337,6 +339,7 @@ mod tests {
             total: u64::MAX,
             rows: (0..MAX_TRACE_ROWS)
                 .map(|_| TraceCoding {
+                    first_event: u64::MAX,
                     index: u64::MAX,
                     frame,
                     events: u64::MAX,
@@ -349,6 +352,7 @@ mod tests {
                 })
                 .collect(),
         };
+        check_matches(frame)?;
         for page in [page, codings] {
             let envelope = Envelope::new(
                 u64::MAX,
@@ -359,6 +363,83 @@ mod tests {
             let bytes = serde_json::to_vec(&envelope)?.len();
             assert!(bytes < MAX_MESSAGE_BYTES as usize, "{bytes}");
         }
+        Ok(())
+    }
+
+    fn check_matches(frame: TraceFrame) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::trace::pair::{
+            Correspondence, MAX_MATCHES, Match, MatchPage, PairId, PairQuery, Read, Side,
+        };
+        let coding = TraceCoding {
+            first_event: u64::MAX,
+            index: u64::MAX,
+            frame,
+            events: u64::MAX,
+            first_superblock: u64::MAX,
+            superblocks: u32::MAX,
+            bytes: Some(FileRange {
+                offset: u64::MAX,
+                len: u64::MAX,
+            }),
+        };
+        let row = TraceEventRow {
+            index: u64::MAX,
+            event: widest(),
+        };
+        let page = MatchPage {
+            query: PairQuery {
+                id: PairId {
+                    a: [255; 32],
+                    b: [255; 32],
+                },
+                side: Side::A,
+                read: Read::Match {
+                    event: u64::MAX,
+                    first: u64::MAX,
+                    count: MAX_MATCHES,
+                },
+            },
+            selected: row,
+            allocation: Some(crate::trace::difference::Allocation::between(
+                &frame, &frame,
+            )),
+            incompatible_modes: u64::MAX,
+            psy_rd: [Some(200); 2],
+            coding,
+            other: Some(coding),
+            correspondence: Correspondence::Matched,
+            total: u64::MAX,
+            matches: vec![
+                Match {
+                    row,
+                    overlap: Some(block(u32::MAX - 128).coded),
+                    difference: {
+                        use crate::trace::difference::{Change, Costs, Difference, Status};
+                        let delta = Change::Decrease(u128::MAX);
+                        Difference {
+                            choice_changed: Some(false),
+                            status: [Status::NotTried; 2],
+                            qindex: Some(delta),
+                            lambda_q16: Some(delta),
+                            costs: Costs::Comparable {
+                                rate: delta,
+                                distortion: delta,
+                                total: delta,
+                            },
+                        }
+                    }
+                };
+                MAX_MATCHES as usize
+            ],
+        };
+        let envelope = Envelope::new(
+            u64::MAX,
+            Event::TraceMatches {
+                page: Box::new(page),
+            },
+        );
+        let encoded = serde_json::to_vec(&envelope)?;
+        assert!(encoded.len() < MAX_MESSAGE_BYTES as usize);
         Ok(())
     }
 

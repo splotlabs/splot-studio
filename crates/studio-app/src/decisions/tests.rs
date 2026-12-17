@@ -20,6 +20,7 @@ use super::*;
 
 fn summary(status: TraceStatus) -> Box<TraceSummary> {
     Box::new(TraceSummary {
+        record_digest: None,
         sidecar: WirePath::from_path(Path::new("/private/clips/out.ivf.splot-trace")),
         schema: 1,
         request: TraceRequest {
@@ -64,6 +65,7 @@ fn node(x: u32) -> BlockId {
 
 fn coding(index: u64, outcome: TraceFrameOutcome) -> TraceCoding {
     TraceCoding {
+        first_event: index,
         index,
         frame: TraceFrame {
             coding_index: index,

@@ -211,13 +211,28 @@ fn execute(
     let source_path = source
         .to_path_buf()
         .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
-    let mut source = source::open(
-        &source_path,
-        Selection {
-            fingerprint: Some(job.fingerprint),
-            video_stream: Some(job.video_stream),
-        },
-    )?;
+    let mut sharing_conflict = false;
+    let mut source = if job.trace.is_some() {
+        source::open_compared(&source_path, job.fingerprint, job.video_stream, |path| {
+            match source::open_verified(path) {
+                // ERROR_SHARING_VIOLATION. A writer may allow a normal
+                // encode but prevent the read-only hold a trace needs.
+                Err(error) if cfg!(windows) && error.raw_os_error() == Some(32) => {
+                    sharing_conflict = true;
+                    source::read_options().open(path)
+                }
+                result => result,
+            }
+        })?
+    } else {
+        source::open(
+            &source_path,
+            Selection {
+                fingerprint: Some(job.fingerprint),
+                video_stream: Some(job.video_stream),
+            },
+        )?
+    };
     if job.purpose == JobPurpose::Encode
         && source.facts.omissions.any()
         && !job.omissions_acknowledged
@@ -241,7 +256,22 @@ fn execute(
             report,
         ),
         JobPurpose::Encode => {
-            execute_encode(job, source, &destination, config, policy, control, report)
+            let mut plain;
+            let job = if sharing_conflict {
+                plain = job.clone();
+                plain.trace = None;
+                &plain
+            } else {
+                job
+            };
+            let mut result =
+                execute_encode(job, source, &destination, config, policy, control, report)?;
+            if sharing_conflict {
+                result.trace = Some(studio_domain::trace::TraceOutcome::NotWritten {
+                    reason: "Another application held the source for writing or deletion. Close it before you capture a trace.".into(),
+                });
+            }
+            Ok(result)
         }
     }
 }
@@ -320,18 +350,19 @@ fn execute_encode(
         Ok::<_, Stop>((checks, output_digest(temp.as_file(), cancel)?))
     })?;
     let pass_digest = verified_identity
+        .as_ref()
         .map(|verified| final_pass(&source, verified, &mut checks, cancel))
         .transpose()?;
     let pending = capture
         .zip(trace_temp)
         .map(|(capture, trace_temp)| {
             timed(&mut timing.trace_us, || {
-                let taken = encoder.take_decision_trace();
-                let output = (digest.clone(), frames);
                 write_trace(
                     job,
-                    (capture, taken, trace_temp),
-                    output,
+                    (capture, encoder.take_decision_trace(), trace_temp),
+                    &source,
+                    verified_identity.as_ref().map(|(_, identity)| identity),
+                    (digest.clone(), frames),
                     destination,
                     control,
                 )
@@ -360,18 +391,18 @@ fn execute_encode(
 /// and adds that check. Returns the digest of the first-pass artifact.
 fn final_pass(
     source: &Source,
-    (digest, identity): (String, crate::artifact::SourceIdentity),
+    (digest, identity): &(String, crate::artifact::SourceIdentity),
     checks: &mut Vec<Check>,
     cancel: &AtomicBool,
 ) -> Result<String, Stop> {
-    if source.pass_identity(cancel)? != identity {
+    if &source.pass_identity(cancel)? != identity {
         return Err(Stop::failed(
             FailureCode::SourceChanged,
             "The source changed during the final pass.",
         ));
     }
     checks.push(pass::check());
-    Ok(digest)
+    Ok(digest.clone())
 }
 
 /// The microseconds since `start`.
@@ -415,12 +446,40 @@ fn write_trace(
         Option<DecisionTrace>,
         Result<tempfile::NamedTempFile, String>,
     ),
+    source: &Source,
+    verified: Option<&crate::artifact::SourceIdentity>,
     (output, frames): (FileDigest, u64),
     destination: &Path,
     control: &dyn Control,
 ) -> Result<Result<trace::Pending, String>, Stop> {
     stop_if(control.cancel_flag())?;
+    let temp = match temp {
+        Ok(temp) => temp,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    // A final pass already verified its source digest after encoding.
+    let digest = if let Some(identity) = verified {
+        source.check_verified()?;
+        FileDigest {
+            sha256: identity.sha256.clone(),
+            bytes: identity.facts.fingerprint.len,
+        }
+    } else {
+        let cancelled = || control.cancel_flag().load(Ordering::Relaxed);
+        match source.read_verified(|file| trace::digest(file, &cancelled)) {
+            Ok(digest) => digest,
+            Err(
+                error @ Stop::Failed(Failure {
+                    code: FailureCode::SourceChanged,
+                    ..
+                }),
+            ) => return Err(error),
+            Err(_) if cancelled() => return Err(Stop::Cancelled),
+            Err(error) => return Ok(Err(error.to_string())),
+        }
+    };
     let capture = trace::Capture {
+        pairing: trace::binding(&source.facts, digest),
         request,
         identity: TraceIdentity {
             output,
@@ -432,7 +491,7 @@ fn write_trace(
         },
         effective,
     };
-    Ok(temp.and_then(|temp| trace::prepare(taken, capture, temp, destination)))
+    Ok(trace::prepare(taken, capture, temp, destination))
 }
 
 /// The digest of all bytes of the verified temporary file.
