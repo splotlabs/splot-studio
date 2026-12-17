@@ -1937,6 +1937,71 @@ fn a_changed_document_file_names_its_path_once() {
     assert_eq!(preview.take_changed_file(), None);
 }
 
+fn canvas_picture(generation: u64, key: studio_domain::preview::CanvasKey) -> Picture {
+    picture(PictureHeader {
+        time: None,
+        frame_count: None,
+        document_info: Some(Box::new(DocumentPictureInfo {
+            film_grain: false,
+            ..test_picture_info()
+        })),
+        options: PictureOptions {
+            grain: GrainPolicy::Skip,
+            ..PictureOptions::default()
+        },
+        ..header(generation, PictureOrigin::Canvas(key), 0, 2, 2)
+    })
+}
+
+#[test]
+fn change_grain_while_following_a_canvas_sample() {
+    use studio_domain::identity::DecodeLayers;
+    use studio_domain::preview::{CanvasKey, CanvasSource};
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas_picture(next, key));
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    });
+    let source = CanvasSource {
+        segment: 1,
+        output: 1,
+        coded: 15,
+        display: 22,
+        layers: DecodeLayers {
+            extended: 0,
+            embedded: 0,
+            temporal: 1,
+        },
+        point,
+    };
+    let (_, _, view) = preview
+        .canvas_answer(only(&read).request_id, key, point, 512, Some(source))
+        .unwrap_or_else(|| unreachable!("expected a contributor"));
+    let pending = only(&preview.restore_history_view(7, view)).request_id;
+    let latest = only(&preview.input(Input::Grain(GrainPolicy::Apply))).request_id;
+    let mut stale = output_picture(pending, 1, None);
+    stale.header.options.grain = GrainPolicy::Skip;
+    preview.picture(stale);
+    preview.picture(output_picture(latest, 1, None));
+    let view = preview.view();
+    assert_eq!(view.output.map(|output| output.ordinal), Some(1));
+    assert!(view.viewer.grain);
+    assert_eq!(view.viewer.sample_point, None);
+}
+
 #[test]
 fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
     use studio_domain::preview::CanvasKey;
@@ -1945,21 +2010,7 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         layout: 37,
         offset: 37,
     };
-    let canvas = |generation| {
-        picture(PictureHeader {
-            time: None,
-            frame_count: None,
-            document_info: Some(Box::new(DocumentPictureInfo {
-                film_grain: false,
-                ..test_picture_info()
-            })),
-            options: PictureOptions {
-                grain: GrainPolicy::Skip,
-                ..PictureOptions::default()
-            },
-            ..header(generation, PictureOrigin::Canvas(key), 0, 2, 2)
-        })
-    };
+    let canvas = |generation| canvas_picture(generation, key);
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let first = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;

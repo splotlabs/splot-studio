@@ -125,8 +125,7 @@ impl Previews {
             .image;
         let value = image
             .frame()
-            .and_then(|frame| frame.plane(point.plane))
-            .and_then(|plane| plane.sample(point.x, point.y))
+            .and_then(|frame| frame.plane(point.plane)?.sample(point.x, point.y))
             .ok_or_else(|| {
                 Stopped::unavailable(
                     PictureFailure::OutOfRange,

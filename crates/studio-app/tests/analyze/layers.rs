@@ -163,6 +163,10 @@ fn follow_canvas(rig: &mut Rig, depth: u8) {
     );
     rig.session.preview_input(PreviewInput::Zoom(2));
     wait_picture(rig);
+    assert_eq!(
+        rig.session.preview().view().viewer.sample_point,
+        source.viewer.sample_point
+    );
     rig.session.preview_input(PreviewInput::PickSample {
         x: 128,
         y: 0,

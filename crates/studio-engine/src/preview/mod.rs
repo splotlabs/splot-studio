@@ -134,27 +134,17 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
         let Some(frame) = read_frame(input)? else {
             return Ok(());
         };
-        let envelope = match decode::<Command>(&frame) {
-            Ok(envelope) => envelope,
-            Err(error) => {
-                let code = match error {
-                    ProtocolError::IncompatibleVersion { .. } => ErrorCode::IncompatibleVersion,
-                    _ => ErrorCode::Malformed,
-                };
-                shared.reply(request_id_of(&frame), refusal(code, error.to_string()));
-                continue;
-            }
+        let Some(envelope) = command(&frame, shared) else {
+            continue;
         };
         let id = envelope.request_id;
         let request = match envelope.body {
             Command::Hello { .. } => {
-                shared.reply(
-                    id,
-                    Event::Hello {
-                        engine: build_identity(),
-                        capabilities: capabilities(),
-                    },
-                );
+                let hello = Event::Hello {
+                    engine: build_identity(),
+                    capabilities: capabilities(),
+                };
+                shared.reply(id, hello);
                 continue;
             }
             Command::Picture {
@@ -239,6 +229,20 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
             }
         };
         shared.submit(id, request);
+    }
+}
+
+fn command(frame: &[u8], shared: &Shared) -> Option<Envelope<Command>> {
+    match decode::<Command>(frame) {
+        Ok(envelope) => Some(envelope),
+        Err(error) => {
+            let code = match error {
+                ProtocolError::IncompatibleVersion { .. } => ErrorCode::IncompatibleVersion,
+                _ => ErrorCode::Malformed,
+            };
+            shared.reply(request_id_of(frame), refusal(code, error.to_string()));
+            None
+        }
     }
 }
 

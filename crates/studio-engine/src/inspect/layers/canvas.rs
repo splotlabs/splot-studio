@@ -103,6 +103,7 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
     let mut group = Group::default();
     let mut submitted = 0;
     let mut output = 0;
+    let mut selected = None;
     for _ in 0..UNITS {
         if cancelled() {
             return Err("Canvas check stopped.".into());
@@ -116,7 +117,9 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
         if base + len >= INPUT_BYTES && query.source_len > INPUT_BYTES {
             return Err("The canvas check stops at 128 MiB.".into());
         }
-        let selected = (base..base + len).contains(&query.offset);
+        if (base..base + len).contains(&query.offset) {
+            selected = Some(base);
+        }
         if unit.pts.is_some() {
             let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
             let mut seen = false;
@@ -146,7 +149,10 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
         {
             return Err("The decoder did not accept a unit for the canvas check.".into());
         }
-        if selected {
+        // Draining a prefix can change the ordinal of a delayed display.
+        // Feed subsequent units until the selected inputs arrive or the file ends.
+        let end = base + len == query.source_len;
+        if end {
             decoder.drain();
         }
         loop {
@@ -156,12 +162,12 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
             let Some(picture) = decoder.wait_picture().map_err(|e| e.to_string())? else {
                 break;
             };
-            if selected && picture.provenance().display.user_data == base {
+            if Some(picture.provenance().display.user_data) == selected {
                 group.keep(output, picture)?;
             }
             output += 1;
         }
-        if selected {
+        if selected.is_some() && (end || group.complete()) {
             return Ok(group);
         }
     }
@@ -169,6 +175,25 @@ fn replay(mut file: File, query: Query, cancelled: &dyn Fn() -> bool) -> Result<
 }
 
 impl Group {
+    fn complete(&self) -> bool {
+        !self.pictures.is_empty()
+            && self.pictures.iter().all(|(_, picture)| {
+                picture.atlas_associations().iter().all(|a| {
+                    let Some(layout) = a.layout.as_deref() else {
+                        return true;
+                    };
+                    let AtlasModeInfo::Multistream(info) = &layout.atlas.mode_info else {
+                        return true;
+                    };
+                    info.segments.iter().all(|s| {
+                        self.pictures
+                            .iter()
+                            .any(|(_, p)| p.extended_layer_id().get() == s.input_stream_id)
+                    })
+                })
+            })
+    }
+
     fn keep(&mut self, output: u64, picture: Picture) -> Result<(), String> {
         for plane in [PlaneId::Y, PlaneId::U, PlaneId::V]
             .into_iter()
@@ -367,17 +392,19 @@ mod tests {
         ] {
             let mut file = tempfile::tempfile()?;
             file.write_all(bytes)?;
-            let mut units =
-                TemporalUnitReader::with_max_unit_bytes(BufReader::new(bytes), MAX_UNIT_BYTES);
+            // Presentation order from the AVM fixture recipe. In each five-unit
+            // group the second temporal unit displays after the fourth.
+            let order: &[u32] = if count == 4 {
+                &[1, 1294, 1840, 3296]
+            } else {
+                &[1, 3637, 4221, 2491, 4620, 5225, 8862, 9446, 7716, 9845]
+            };
             let mut hash = Sha256::new();
-            let mut frames = 0;
-            while let Some(unit) = units.next_temporal_unit()? {
-                let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
-                let offset = cursor.next_obu()?.ok_or("Missing OBU")?.offset.get();
-                let layout = if frames < count / 2 { first } else { second };
+            for (index, &offset) in order.iter().enumerate() {
+                let layout = if index < count / 2 { first } else { second };
                 let key = CanvasKey {
                     id: 5,
-                    offset: u32::try_from(offset)?,
+                    offset,
                     layout,
                 };
                 let image = render(
@@ -387,6 +414,19 @@ mod tests {
                     key,
                     &|| false,
                 )?;
+                if offset == 2491 {
+                    // The delayed group interleaves with both outputs of the preceding display.
+                    for (x, expected) in [(0, 5), (64, 7)] {
+                        let source = image
+                            .source(SamplePoint {
+                                plane: SamplePlane::Y,
+                                x,
+                                y: 0,
+                            })?
+                            .ok_or("Missing delayed input")?;
+                        assert_eq!(source.output, expected);
+                    }
+                }
                 let frame = image.frame().ok_or("Missing canvas")?;
                 assert_eq!(frame.size(), (144, 64));
                 for id in [SamplePlane::Y, SamplePlane::U, SamplePlane::V] {
@@ -402,9 +442,8 @@ mod tests {
                         }
                     }
                 }
-                frames += 1;
             }
-            assert_eq!(frames, count);
+            assert_eq!(order.len(), count);
             assert_eq!(crate::artifact::hex(&hash.finalize()), expected);
         }
         Ok(())

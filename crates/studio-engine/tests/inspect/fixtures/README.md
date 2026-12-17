@@ -800,7 +800,10 @@ starts there at (0, 0). Its right edge is clipped. Luma (143, 63) maps
 to (71, 55) and V (71, 31) maps to (35, 27).
 
 The independent nearest-neighbor oracle above gives these SHA-256 values
-for all 144 × 64 canvases in order, packed Y, U, V, with no film grain.
+for all 144 × 64 canvases in display order, packed Y, U, V, with no film grain.
+For each five-unit group at 10 bits, the second unit displays after the
+fourth. At byte 2491, expect decoder ordinals 5 and 7 (zero-based).
+The decoder can need later units to resolve the selected display.
 
 | I420 | Frames | SHA-256 |
 | --- | --- | --- |

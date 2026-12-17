@@ -410,12 +410,23 @@ impl Viewer {
         surface: PictureSurface,
         grain: GrainPolicy,
     ) {
-        let keep = self.sample.as_ref().is_some_and(|sample| {
-            sample.ordinal == ordinal
-                && sample.point.plane == plane(surface)
-                && sample.grain == grain
-        });
-        if !keep && (self.sample.is_some() || self.pick.is_none()) {
+        let keep = if let Some(pick) = self.pick {
+            // History can restore a pick before the first matching picture arrives.
+            grain == GrainPolicy::Skip
+                && pick.point.plane == plane(surface)
+                && if self.canvas.is_some() {
+                    ordinal == 0
+                } else {
+                    pick.source.is_some_and(|source| source.output == ordinal)
+                }
+        } else {
+            self.sample.as_ref().is_some_and(|sample| {
+                sample.ordinal == ordinal
+                    && sample.point.plane == plane(surface)
+                    && sample.grain == grain
+            })
+        };
+        if !keep {
             self.clear_sample();
         }
     }
@@ -619,7 +630,9 @@ impl Preview {
     }
 
     fn refresh_document_view(&mut self) {
-        if let Some(ordinal) = self.active_output_ordinal() {
+        if let Some(ordinal) = self.current_frame()
+            && (self.viewer.canvas.is_none() || self.viewer.pick.is_some())
+        {
             self.viewer.retain_sample_for(
                 ordinal,
                 self.viewer.options.surface,
