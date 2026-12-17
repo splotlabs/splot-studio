@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Retain one native canvas and its Splot map. Release all decoder pictures.
+//! Retain one canvas and its map. Keep native input pictures only for a verified alpha pair.
 
 use splot_decode::{
-    AtlasCompositor, AtlasLayout, AtlasSourceMap, PictureSamples, PixelFormat, PlaneId,
+    AtlasCompositor, AtlasLayout, AtlasSampleSource, AtlasSourceMap, Picture, PictureSamples,
+    PixelFormat, PlaneId,
 };
 use studio_domain::identity::DecodeLayers;
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
-    CanvasSource, DocumentPictureInfo, SamplePlane, SamplePoint, SampleRect,
+    CanvasInputs, CanvasSource, DocumentPictureInfo, SamplePlane, SamplePoint, SampleRect,
 };
 
 use super::{Group, limits};
@@ -79,6 +80,7 @@ struct Input {
     coded: u64,
     display: u64,
     layers: DecodeLayers,
+    native: Option<Picture>,
 }
 
 pub(crate) struct Image {
@@ -90,33 +92,24 @@ pub(crate) struct Image {
 
 impl Image {
     pub(super) fn compose(
-        group: &Group,
+        group: Group,
         layout: &AtlasLayout,
         pts: i64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, String> {
-        let (inputs, pictures): (Vec<_>, Vec<_>) = group
-            .inputs(layout)
-            .map(|(output, picture)| {
-                let p = picture.provenance();
-                (
-                    Input {
-                        output: *output,
-                        coded: p.coded.user_data + p.coded.offset.get(),
-                        display: p.display.user_data + p.display.offset.get(),
-                        layers: DecodeLayers {
-                            extended: picture.extended_layer_id().get(),
-                            embedded: picture.embedded_layer_id().get(),
-                            temporal: picture.temporal_layer_id().get(),
-                        },
-                    },
-                    picture,
-                )
-            })
-            .unzip();
+        let info = group
+            .qualified(layout)
+            .ok_or("This canvas configuration is unsupported.")?;
+        let alpha = info.segments.iter().any(|s| s.alpha_segment_flag);
+        let selected: Vec<_> = group
+            .pictures
+            .into_iter()
+            .filter(|(_, p)| super::belongs(info, p))
+            .collect();
+        let pictures: Vec<_> = selected.iter().map(|(_, p)| p).collect();
         let mut compositor = AtlasCompositor::new(limits());
         let (canvas, map) = compositor
-            .compose_with_sources(layout, pts, &pictures)
+            .compose_with_inputs(layout, pts, &pictures)
             .map_err(|e| e.to_string())?;
         let copy = |id| {
             if cancelled() {
@@ -147,6 +140,23 @@ impl Image {
             chroma_position: None,
             film_grain: false,
         };
+        let inputs = selected
+            .into_iter()
+            .map(|(output, picture)| {
+                let p = picture.provenance();
+                Input {
+                    output,
+                    coded: p.coded.user_data + p.coded.offset.get(),
+                    display: p.display.user_data + p.display.offset.get(),
+                    layers: DecodeLayers {
+                        extended: picture.extended_layer_id().get(),
+                        embedded: picture.embedded_layer_id().get(),
+                        temporal: picture.temporal_layer_id().get(),
+                    },
+                    native: alpha.then_some(picture),
+                }
+            })
+            .collect();
         Ok(Self {
             planes,
             map,
@@ -163,34 +173,69 @@ impl Image {
         })
     }
 
-    pub(crate) fn source(&self, point: SamplePoint) -> Result<Option<CanvasSource>, String> {
+    pub(crate) fn inputs(&self, point: SamplePoint) -> Result<CanvasInputs, String> {
         let plane = match point.plane {
             SamplePlane::Y => PlaneId::Y,
             SamplePlane::U => PlaneId::U,
             SamplePlane::V => PlaneId::V,
         };
-        let Some(source) = self
+        let mut layers = self
             .map
-            .source(plane, point.x, point.y)
-            .map_err(|e| e.to_string())?
-        else {
-            return Ok(None);
+            .inputs(plane, point.x, point.y)
+            .map_err(|e| e.to_string())?;
+        let Some(layer) = layers.next() else {
+            return Ok(CanvasInputs::Background);
         };
+        if layers.next().is_some() {
+            return Err("The sample has more than one texture.".into());
+        }
+        let (texture, input) = self.source(layer.texture, point.plane)?;
+        let Some(alpha) = layer.alpha else {
+            return Ok(CanvasInputs::Single { source: texture });
+        };
+        let (mask, weight) = self.source(alpha, SamplePlane::Y)?;
+        Ok(CanvasInputs::Blend {
+            texture,
+            texture_value: input.sample(texture.point)?,
+            mask,
+            mask_value: weight.sample(mask.point)?,
+            background: self.map.background(plane),
+        })
+    }
+
+    fn source(
+        &self,
+        source: AtlasSampleSource,
+        plane: SamplePlane,
+    ) -> Result<(CanvasSource, &Input), String> {
         let input = self
             .inputs
             .get(source.picture_index)
             .ok_or("The input picture is unavailable.")?;
-        Ok(Some(CanvasSource {
-            segment: u32::try_from(source.segment_index).map_err(|e| e.to_string())?,
-            output: input.output,
-            coded: input.coded,
-            display: input.display,
-            layers: input.layers,
-            point: SamplePoint {
-                plane: point.plane,
-                x: source.x,
-                y: source.y,
+        Ok((
+            CanvasSource {
+                segment: u32::try_from(source.segment_index).map_err(|e| e.to_string())?,
+                output: input.output,
+                coded: input.coded,
+                display: input.display,
+                layers: input.layers,
+                point: SamplePoint {
+                    plane,
+                    x: source.x,
+                    y: source.y,
+                },
             },
-        }))
+            input,
+        ))
+    }
+}
+
+impl Input {
+    fn sample(&self, point: SamplePoint) -> Result<u16, String> {
+        self.native
+            .as_ref()
+            .and_then(crate::stream::frame)
+            .and_then(|frame| frame.plane(point.plane)?.sample(point.x, point.y))
+            .ok_or_else(|| "The blend input is unavailable.".into())
     }
 }

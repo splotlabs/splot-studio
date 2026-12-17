@@ -11,8 +11,8 @@ use studio_domain::job::{
     SourceReader, Stage, WirePath,
 };
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent, PictureHeader,
-    SamplePlane, SamplePoint, SampleRect,
+    CanvasInputs, ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent,
+    PictureHeader, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
@@ -1993,7 +1993,7 @@ fn change_grain_while_following_a_canvas_sample() {
             key,
             point,
             512,
-            Some(source),
+            CanvasInputs::Single { source },
             &mut Vec::new(),
         )
         .unwrap_or_else(|| unreachable!("expected a contributor"));
@@ -2051,11 +2051,18 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
     let mut effects = Vec::new();
     assert!(
         preview
-            .canvas_answer(old, key, point, 11, None, &mut effects)
+            .canvas_answer(old, key, point, 11, CanvasInputs::Background, &mut effects)
             .is_none()
     );
     assert!(preview.waiting());
-    preview.canvas_answer(latest, key, point, 512, None, &mut effects);
+    preview.canvas_answer(
+        latest,
+        key,
+        point,
+        512,
+        CanvasInputs::Background,
+        &mut effects,
+    );
     assert!(preview.view().viewer.sample_text.contains("background"));
     let pending = only(&preview.input(read)).request_id;
     let mut subject = document_subject(7);
@@ -2067,7 +2074,14 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         };
     }
     preview.sync(stage(subject));
-    preview.canvas_answer(pending, key, point, 27, None, &mut effects);
+    preview.canvas_answer(
+        pending,
+        key,
+        point,
+        27,
+        CanvasInputs::Background,
+        &mut effects,
+    );
     none(effects);
     preview.picture(canvas(next));
     assert!(preview.view().picture.is_none());
@@ -2104,7 +2118,14 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
     preview.picture(canvas_picture(only(&resize).request_id, key));
     assert!(!preview.waiting());
     let mut effects = Vec::new();
-    preview.canvas_answer(pending, key, point, 42, None, &mut effects);
+    preview.canvas_answer(
+        pending,
+        key,
+        point,
+        42,
+        CanvasInputs::Background,
+        &mut effects,
+    );
     none(effects);
     assert_eq!(preview.view().viewer.sample_text, "");
     let mut thumbs = preview.sync_filmstrip_timeline(7, Some(3), true, Vec::new());
@@ -2123,7 +2144,14 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
         thumbs.clear();
         assert!(
             preview
-                .canvas_answer(ask[1].request_id, key, point, value, None, &mut thumbs)
+                .canvas_answer(
+                    ask[1].request_id,
+                    key,
+                    point,
+                    value,
+                    CanvasInputs::Background,
+                    &mut thumbs
+                )
                 .is_none()
         );
         assert!(matches!(

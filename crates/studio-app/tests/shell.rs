@@ -2297,6 +2297,26 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert_eq!(canvas.get(), Some(0));
     panel.set_rows(slint::ModelRc::default());
     analysis.set_inspect_detail(0);
+    let playback = window.global::<studio_app::Playback>();
+    let selected = Rc::new(Cell::new(None));
+    playback.on_follow_canvas_input({
+        let selected = selected.clone();
+        move |mask| selected.set(Some(mask))
+    });
+    playback.set_canvas(true);
+    playback.set_can_choose_input(true);
+    playback.set_sample_text("Y (20, 8) = 47".into());
+    let _ = pixels(platform, window);
+    for (label, mask) in [("Show Texture", false), ("Show Mask", true)] {
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, false, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("Missing {label}"));
+        click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+        assert_eq!(selected.take(), Some(mask));
+    }
+    playback.set_can_choose_input(false);
+    playback.set_canvas(false);
+    playback.set_sample_text(slint::SharedString::new());
 }
 
 fn assert_analyze_trigger_restores_focus(

@@ -8,9 +8,9 @@ use std::path::Path;
 
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
-    CanvasKey, GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame, PictureHeader,
-    PictureOptions, PictureOrigin, PictureSurface, PictureTarget, PictureView, SamplePlane,
-    SamplePoint, SampleRect,
+    CanvasInputs, CanvasKey, GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame,
+    PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureTarget, PictureView,
+    SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::{Command, Event};
 
@@ -486,7 +486,7 @@ fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
         let (sample, _) = viewer.ask(ask)?;
         let Event::CanvasSample {
             value,
-            source: Some(source),
+            inputs: CanvasInputs::Single { source },
             ..
         } = sample
         else {
@@ -543,6 +543,110 @@ fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
                 }
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn blend_inputs_refer_to_native_planes_in_the_same_document() -> TestResult {
+    for (bytes, layout, depth, blend, tex, alpha, bg) in [
+        (
+            include_bytes!("../inspect/fixtures/syn-atlas-alpha-paired-8bit.obu").as_slice(),
+            37,
+            8,
+            202,
+            212,
+            227,
+            128,
+        ),
+        (
+            include_bytes!("../inspect/fixtures/syn-atlas-alpha-paired-10bit.obu").as_slice(),
+            38,
+            10,
+            789,
+            823,
+            912,
+            512,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let target = fixture(dir.path(), 1, "alpha.obu", bytes)?;
+        let other = fixture(dir.path(), 2, "other.obu", bytes)?;
+        let mut viewer = Viewer::open()?;
+        let key = CanvasKey {
+            layout,
+            offset: layout,
+            id: 5,
+        };
+        let size = PictureBox::clamped(256, 128);
+        check_canvas(&mut viewer, &target, key, size, depth)?;
+        let point = SamplePoint {
+            plane: SamplePlane::V,
+            x: 41,
+            y: 19,
+        };
+        assert!(matches!(
+            viewer.ask(canvas_sample(&other, key, point))?.0,
+            Event::PictureUnavailable { .. }
+        ));
+        let (sample, _) = viewer.ask(canvas_sample(&target, key, point))?;
+        let Event::CanvasSample {
+            value,
+            inputs:
+                CanvasInputs::Blend {
+                    texture,
+                    texture_value,
+                    mask,
+                    mask_value,
+                    background,
+                },
+            ..
+        } = sample
+        else {
+            return Err(format!("{sample:?}").into());
+        };
+        assert_eq!(
+            (value, texture_value, mask_value, background),
+            (blend, tex, alpha, bg)
+        );
+        assert_eq!(
+            mask.point,
+            SamplePoint {
+                plane: SamplePlane::Y,
+                x: 62,
+                y: 40
+            }
+        );
+        assert_eq!(
+            texture.point,
+            SamplePoint {
+                x: 28,
+                y: 18,
+                ..point
+            }
+        );
+        for (input, expected) in [(mask, alpha), (texture, tex)] {
+            assert_eq!(
+                viewer.sample(&target, input.output, GrainPolicy::Skip, input.point)?,
+                Ok(expected)
+            );
+        }
+        let (x, y) = if depth == 8 { (26, 33) } else { (45, 55) };
+        let y_point = |x, y| SamplePoint {
+            plane: SamplePlane::Y,
+            x,
+            y,
+        };
+        let zero = viewer.ask(canvas_sample(&target, key, y_point(x, y)))?.0;
+        assert!(
+            matches!(zero,Event::CanvasSample{value,inputs:CanvasInputs::Blend{mask_value:0,background,..},..} if value == background)
+        );
+        let full = viewer.ask(canvas_sample(&target, key, y_point(12, 2)))?.0;
+        let expected = if depth == 8 { 83 } else { 404 };
+        assert!(
+            matches!(full,Event::CanvasSample{value,inputs:CanvasInputs::Single {source},..} if value == expected && source.point == y_point(0,0))
+        );
+        viewer.worker.finish()?;
     }
     Ok(())
 }
@@ -625,7 +729,10 @@ fn check_canvas(
                 }
             ))?
             .0,
-        Event::CanvasSample { source: None, .. }
+        Event::CanvasSample {
+            inputs: CanvasInputs::Background,
+            ..
+        }
     ));
 
     Ok(())

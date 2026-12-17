@@ -124,8 +124,8 @@ impl Previews {
                     "The coordinate is outside the canvas plane.",
                 )
             })?;
-        let source = image
-            .source(point)
+        let inputs = image
+            .inputs(point)
             .map_err(|reason| Stopped::unavailable(PictureFailure::Unreadable, reason))?;
         context.check()?;
         entry.target.check_document()?;
@@ -134,7 +134,7 @@ impl Previews {
             key,
             point,
             value,
-            source,
+            inputs,
         });
         Ok(())
     }

@@ -793,6 +793,13 @@ impl Controller {
             });
         });
         let ctl = Rc::downgrade(self);
+        playback.on_follow_canvas_input(move |mask| {
+            with(&ctl, |ctl| {
+                let outcome = ctl.session.borrow_mut().follow_canvas_input(mask);
+                ctl.handle(outcome);
+            });
+        });
+        let ctl = Rc::downgrade(self);
         playback.on_read_sample(move |x, y| {
             let x = x.trim().parse().ok();
             let y = y.trim().parse().ok();
