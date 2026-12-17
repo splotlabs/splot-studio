@@ -87,6 +87,16 @@ pub(super) fn read_pair(
         let (source, target) = pair.sides(query.side);
         let event = match query.read {
             Read::Browse { query } => browse(source, &query),
+            Read::Around {
+                superblock,
+                filter,
+                event,
+            } => match source.around(superblock, filter, event, cancelled) {
+                Ok(page) => Event::TracePage {
+                    page: Box::new(page),
+                },
+                Err(message) => super::refusal(ErrorCode::Malformed, message),
+            },
             Read::History {
                 display_index,
                 first,

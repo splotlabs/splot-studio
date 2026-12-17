@@ -67,6 +67,18 @@ pub(crate) fn encode_report(item: &Item) -> Option<&studio_domain::job::JobRepor
     }
 }
 
+pub(crate) fn trace_digest(item: &Item) -> Option<[u8; 32]> {
+    let TraceOutcome::Written { summary } = encode_report(item)?.trace.as_ref()? else {
+        return None;
+    };
+    if summary.status != studio_domain::trace::TraceStatus::Complete
+        || summary.schema != studio_domain::trace::TRACE_SCHEMA_VERSION
+    {
+        return None;
+    }
+    summary.record_digest
+}
+
 /// The stream a completed encode published, with what its job recorded.
 fn published(item: &Item) -> Option<StreamInput> {
     let report = encode_report(item)?;
@@ -1320,7 +1332,7 @@ impl AppState {
 
     // Lookups.
 
-    fn item(&self, id: ItemId) -> Option<&Item> {
+    pub(crate) fn item(&self, id: ItemId) -> Option<&Item> {
         self.items.iter().find(|i| i.id == id)
     }
 

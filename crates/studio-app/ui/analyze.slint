@@ -6,6 +6,7 @@
 // filmstrip + bit-distribution navigation dock, and linked hex bytes.
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
+import { EncoderDecisions } from "decisions.slint";
 import { FirstDifference } from "difference.slint";
 import { References } from "references.slint";
 import { BufferPane, BufferUi } from "buffer.slint";
@@ -1227,6 +1228,13 @@ export component AnalyzeView inherits Rectangle {
                         description: "Restore default Analyze pane visibility and sizes.";
                         clicked => { Analysis.reset-layout(); }
                     }
+                }
+
+                if Analysis.task != 0 && EncoderDecisions.back-to-pair: ActionButton {
+                    compact: true;
+                    text: "Back to A/B";
+                    description: "Check and reopen the same decision pair.";
+                    clicked => { EncoderDecisions.open-from-analyze(); }
                 }
 
                 if Analysis.documents.length > 0: ActionButton {

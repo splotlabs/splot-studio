@@ -719,7 +719,7 @@ fn cell(cell: &ConfigCell) -> String {
     }
 }
 
-fn setting_rows(pair: &ConfigPair) -> Vec<SettingText> {
+pub(crate) fn setting_rows(pair: &ConfigPair) -> Vec<SettingText> {
     let base = |key: &str, a: String, b: String| SettingText {
         key: key.to_owned(),
         a,

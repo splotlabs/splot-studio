@@ -128,6 +128,7 @@ fn bookmark(name: &str, note: &str) -> Bookmark {
 
 fn record() -> Record {
     Record {
+        trace_pair: None,
         notes: "The second frame has a seam.\nCheck the tile edge.".into(),
         bookmarks: vec![bookmark("a.ivf", "Seam starts here")],
     }
@@ -345,6 +346,7 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
     }
     assert!(forged.applies(&ScanRequest::of(session(&compare))?));
     let record = Record {
+        trace_pair: None,
         notes: String::new(),
         bookmarks: vec![Bookmark {
             note: String::new(),
@@ -1323,6 +1325,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
     };
     *element = "el\u{202e}ement\nNotes".into();
     let hostile = Record {
+        trace_pair: None,
         notes: forged.into(),
         bookmarks: vec![mark],
     };

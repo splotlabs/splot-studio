@@ -58,6 +58,9 @@ export global Investigation {
     in property <bool> result-relinking;
 
     callback edit-notes(string);
+    in property <bool> has-pair;
+    callback open-pair();
+    callback remove-pair();
     callback add-bookmark();
     callback go(int);
     callback remove(int);
@@ -342,6 +345,34 @@ export component InvestigationPanel inherits Rectangle {
 
                     if Investigation.result-verdict == "" && Investigation.offline-status == "": Caption {
                         text: "Studio keeps the notes and bookmarks with this window. Save them to an investigation file to keep or share them. The file names your media files. It does not contain them.";
+                    }
+
+                    if Investigation.has-pair: VerticalLayout {
+                        spacing: Tokens.space-1;
+                        Caption {
+                            text: "This investigation keeps the last verified trace pair and selection. Check the files again to inspect the decisions.";
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Tokens.space-2;
+
+                            ActionButton {
+                                compact: true;
+                                text: "Verify and open A/B";
+                                description: "Check both captures, sources and outputs. Return to the recorded selection.";
+                                clicked => {
+                                    root.close();
+                                    Investigation.open-pair();
+                                }
+                            }
+
+                            ActionButton {
+                                compact: true;
+                                text: "Remove pair";
+                                description: "Remove the trace link. Keep the notes and all files.";
+                                clicked => { Investigation.remove-pair(); }
+                            }
+                        }
                     }
 
                     if Investigation.status != "" && Investigation.status-problem: InlineNotice {

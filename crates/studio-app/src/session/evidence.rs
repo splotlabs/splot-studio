@@ -101,6 +101,7 @@ impl Session {
     pub(super) fn sync_evidence(&mut self) -> Outcome {
         let _ = self.changed_files.take_dirty();
         let mut outcome = self.sync_comparison();
+        outcome.decisions |= self.invalidate_changed_pair();
         if self.metrics.take_dirty() {
             outcome.compare = true;
             self.persist();

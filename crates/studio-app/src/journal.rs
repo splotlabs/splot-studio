@@ -46,6 +46,7 @@
 //! Version 27 adds the top-level reduce-motion preference (`reduce_motion`).
 //! Version 28 adds sample operation bookmarks.
 //! Version 29 adds the BD-rate method and trial selection.
+//! Version 30 adds one encoder trace pair to the investigation.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -111,7 +112,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -177,8 +178,10 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.view.curves.is_some() {
+        if self.view.investigation.trace_pair.is_some() {
             VERSION
+        } else if self.view.curves.is_some() {
+            29
         } else if self.view.investigation.has_operation() {
             SAMPLE_OPERATION_VERSION
         } else if self.reduce_motion.is_some() {
@@ -219,6 +222,14 @@ impl Journal {
             return Err(serde::de::Error::custom(
                 "A stage export requires journal version 26.",
             ));
+        }
+        if let Some(pair) = &self.view.investigation.trace_pair {
+            if version < 30 {
+                return Err(serde::de::Error::custom(
+                    "A trace pair requires journal version 30.",
+                ));
+            }
+            pair.validate().map_err(serde::de::Error::custom)?;
         }
         if let Some(curves) = &self.view.curves {
             if version < 29 {
@@ -1716,6 +1727,7 @@ mod tests {
                 ],
                 comparison: Some(comparison()),
                 investigation: Record {
+                    trace_pair: None,
                     notes: "The second frame has a seam.\nCheck the tile edge.".into(),
                     bookmarks: vec![crate::investigation::Bookmark {
                         note: "Seam starts here".into(),

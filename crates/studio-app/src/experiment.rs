@@ -500,7 +500,7 @@ impl Experiment {
     }
 
     /// Why trial `trial` cannot be ranked by itself, or its measurement.
-    fn measured<'a>(&self, trial: &'a Trial) -> Result<&'a SavedMetrics, String> {
+    pub(crate) fn measured<'a>(&self, trial: &'a Trial) -> Result<&'a SavedMetrics, String> {
         let frames = match &trial.outcome {
             None => return Err("The trial has not ended.".into()),
             Some(TrialOutcome::Completed { result, .. }) => {

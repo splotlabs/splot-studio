@@ -22,6 +22,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     let investigation = session.investigation();
     let record = investigation.record();
     let global = window.global::<Investigation>();
+    global.set_has_pair(record.trace_pair.is_some());
     render_result(&global, session);
     render_offline(&global, session);
     global.set_label(

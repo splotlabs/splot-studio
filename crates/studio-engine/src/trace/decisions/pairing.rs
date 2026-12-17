@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use studio_domain::blocks::BlockRect;
+use studio_domain::blocks::{BlockRect, BlockTree};
 use studio_domain::trace::difference::{Allocation, Difference};
 use studio_domain::trace::pair::{
     Alignment, Correspondence, MAX_MATCHES, Match, MatchPage, PairQuery, Read, counterpart,
@@ -16,6 +16,7 @@ use studio_domain::trace::record::{FrameEntry, TraceEvent, TraceFrameOutcome, Tr
 use studio_domain::trace::{TraceManifest, TraceRefusal, TraceRequest};
 
 use super::{Decisions, outside};
+use studio_domain::trace::record::TraceCommittedData;
 
 fn requested(scope: TraceRequest, event: TraceEvent) -> bool {
     match event {
@@ -128,6 +129,41 @@ impl Decisions {
         Ok(found)
     }
 
+    /// Reapply a filter without treating a different row as the selected event.
+    pub(crate) fn around(
+        &self,
+        superblock: u64,
+        filter: studio_domain::trace::query::TraceEventFilter,
+        event: u64,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<TracePage, String> {
+        use studio_domain::trace::query::{MAX_TRACE_ROWS, TraceQuery};
+        let mut position = 0;
+        for row in self.block_events(superblock)? {
+            if stopped() {
+                return Err("Studio stopped the trace query.".into());
+            }
+            if row.index == event {
+                let count = MAX_TRACE_ROWS;
+                let first = if filter.admits(&row.event) {
+                    position - position % u64::from(count)
+                } else {
+                    0
+                };
+                return self.read(&TraceQuery::Events {
+                    superblock,
+                    filter,
+                    first,
+                    count,
+                });
+            }
+            if filter.admits(&row.event) {
+                position += 1;
+            }
+        }
+        Err(outside())
+    }
+
     pub(crate) fn history(
         &self,
         display_index: u64,
@@ -169,6 +205,94 @@ impl Decisions {
             return Err(outside());
         }
         Ok(Some(sb.search))
+    }
+
+    // A trial can span several final leaves. Use one explicit sample in
+    // both outputs. A repeated or absent leaf cannot establish a link.
+    fn leaf(
+        &self,
+        coding: &TraceCoding,
+        tree: BlockTree,
+        area: BlockRect,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Option<TraceEventRow>, String> {
+        if !self.summary.request.kinds.committed_blocks || coding.bytes.is_none() {
+            return Ok(None);
+        }
+        let end = coding
+            .first_event
+            .checked_add(coding.events)
+            .ok_or_else(outside)?;
+        let mut found = None;
+        for index in coding.first_event..end {
+            if stopped() {
+                return Err("Studio stopped the trace query.".into());
+            }
+            let event = self.event(index)?;
+            if let TraceEvent::Committed(node) = event
+                && matches!(node.data, TraceCommittedData::Block(_))
+                && node.block.tree == tree
+                && super::holds(node.block.coded, area)
+            {
+                if found.is_some() {
+                    return Err("Two committed leaves cover the same sample in one tree.".into());
+                }
+                found = Some(TraceEventRow {
+                    index,
+                    event: *event,
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    fn final_leaves(
+        &self,
+        other: &Self,
+        page: &mut MatchPage,
+        target: &TraceCoding,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        let Some(block) = page.selected.event.block() else {
+            return Ok(());
+        };
+        let mut previous = None;
+        for hit in &mut page.matches {
+            if let Some(area) = hit.overlap {
+                if let Some((point, leaves)) = previous
+                    && point == (area.x, area.y)
+                {
+                    hit.leaves = leaves;
+                    continue;
+                }
+                hit.leaves = [
+                    self.leaf(&page.coding, block.tree, area, stopped)?,
+                    other.leaf(target, block.tree, area, stopped)?,
+                ];
+                previous = Some(((area.x, area.y), hit.leaves));
+            }
+        }
+        Ok(())
+    }
+
+    fn shared_region(
+        &self,
+        other: &Self,
+        picture: BlockRect,
+        selected: TraceEvent,
+    ) -> Option<BlockRect> {
+        let scope = other.summary.request;
+        if !requested(scope, selected) {
+            return None;
+        }
+        // Only samples inside both captures can establish correspondence.
+        let common = picture
+            .intersection(self.summary.request.region.unwrap_or(picture))?
+            .intersection(scope.region.unwrap_or(picture))?;
+        if let Some(block) = selected.block() {
+            block.coded.intersection(common)?;
+        }
+        Some(common)
     }
 
     pub(crate) fn match_record(
@@ -219,25 +343,9 @@ impl Decisions {
         }
         page.other = Some(target);
         page.allocation = Some(Allocation::between(&coding.frame, &target.frame));
-        let scope = other.summary.request;
-        if !requested(scope, selected.event) {
-            return Ok(page);
-        }
-        // Capture admits any block that overlaps the region. Restrict
-        // overlap to samples covered by both captures, even for a split.
-        let Some(common) = picture
-            .intersection(self.summary.request.region.unwrap_or(picture))
-            .and_then(|area| area.intersection(scope.region.unwrap_or(picture)))
-        else {
+        let Some(common) = self.shared_region(other, picture, selected.event) else {
             return Ok(page);
         };
-        if selected
-            .event
-            .block()
-            .is_some_and(|b| b.coded.intersection(common).is_none())
-        {
-            return Ok(page);
-        }
         let end = entry
             .first_event
             .checked_add(entry.events)
@@ -270,10 +378,12 @@ impl Decisions {
                     row: candidate,
                     overlap,
                     difference,
+                    leaves: [None; 2],
                 });
             }
             page.total += 1;
         }
+        self.final_leaves(other, &mut page, &target, stopped)?;
         page.correspondence = if page.total == 0 {
             Correspondence::Unmatched
         } else {

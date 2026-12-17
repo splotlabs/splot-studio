@@ -72,18 +72,30 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     let selected_trace = session.state().trace_outcome().map(|(item, _)| item);
     let attached = decisions.attached();
     global.set_can_open(attached.is_some_and(|a| Some(a.item) == selected_trace));
+    global.set_trace_anchor(
+        session
+            .trace_a()
+            .map_or_else(String::new, |(id, _)| format!("convert:{id}"))
+            .into(),
+    );
+    global.set_back_to_pair(session.can_return_to_pair());
     global.set_can_open_in_analyze(session.can_open_decisions_in_analyze());
     global.set_block_selected(session.analysis().selected_block().is_some());
     let refusal = session.explain_refusal();
     global.set_can_explain(refusal.is_none());
     global.set_explain_hint(refusal.unwrap_or_default().into());
 
+    global.set_paired(decisions.pair().is_some());
     global.set_shown(decisions.is_open());
     global.set_attached(attached.is_some());
     let (notice, problem) = decisions.notice().unwrap_or_default();
     global.set_notice(notice.into());
     global.set_notice_problem(problem);
     global.set_not_recorded(text::NOT_RECORDED.into());
+    if let Some(pair) = decisions.pair() {
+        render_pair(&global, decisions, pair);
+        return;
+    }
     let Some(attached) = attached else {
         clear(&global, decisions.waiting());
         return;
@@ -107,7 +119,7 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     global.set_located(located.into());
     global.set_located_problem(problem);
     lists(&global, decisions);
-    selection(&global, decisions, summary);
+    selection(&global, decisions, Some(summary));
     let explanation = session.decisions_explanation(env!("CARGO_PKG_VERSION"));
     global.set_explanation(explanation.unwrap_or_default().into());
 }
@@ -134,6 +146,7 @@ fn clear(global: &EncoderDecisions<'_>, waiting: bool) {
         }
         for set in [
             EncoderDecisions::set_identity,
+            EncoderDecisions::set_differences,
             EncoderDecisions::set_coding_facts,
             EncoderDecisions::set_superblock_facts,
             EncoderDecisions::set_event_facts,
@@ -172,7 +185,7 @@ fn lists(global: &EncoderDecisions<'_>, decisions: &Decisions) {
 }
 
 /// The facts of the selection, the filter and the actions.
-fn selection(global: &EncoderDecisions<'_>, decisions: &Decisions, summary: &TraceSummary) {
+fn selection(global: &EncoderDecisions<'_>, decisions: &Decisions, summary: Option<&TraceSummary>) {
     let coding = decisions.codings.current();
     let superblock = decisions
         .superblocks
@@ -185,7 +198,7 @@ fn selection(global: &EncoderDecisions<'_>, decisions: &Decisions, summary: &Tra
     global.set_coding_facts(facts(coding.map_or_else(Vec::new, |coding| {
         text::coding_facts(
             coding,
-            text::stopped_in(summary, &decisions.codings, coding),
+            summary.is_some_and(|summary| text::stopped_in(summary, &decisions.codings, coding)),
         )
     })));
     global.set_superblock_facts(facts(
@@ -215,4 +228,46 @@ fn selection(global: &EncoderDecisions<'_>, decisions: &Decisions, summary: &Tra
     );
     global.set_can_show_bytes(coding.is_some_and(|coding| coding.bytes.is_some()));
     global.set_can_bookmark(decisions.place().is_some());
+}
+
+fn render_pair(
+    global: &EncoderDecisions<'_>,
+    decisions: &Decisions,
+    pair: &crate::decisions::pair::Browser,
+) {
+    use studio_domain::trace::pair::Side;
+    lists(global, decisions);
+    selection(global, decisions, None);
+    global.set_attached(true);
+    let forward = pair.cursor.side == Side::A;
+    let side = if forward { "A" } else { "B" };
+    global.set_title(format!("Decision A/B · Browse {side}").into());
+    global.set_status("Two complete captures · Verified native Y4M source".into());
+    global.set_status_problem(false);
+    global.set_located("".into());
+    global.set_identity(facts(pair.identity()));
+    global.set_differences(facts(pair.facts()));
+    global.set_explanation(pair.report().unwrap_or_default().into());
+    let rank = pair.cursor.rank;
+    let page = pair.page.as_deref();
+    let matches = page.map_or(0, |p| p.total);
+    let label = if page.is_none() {
+        if decisions.notice().is_some() {
+            "No selection".to_owned()
+        } else {
+            "Reading…".to_owned()
+        }
+    } else if matches == 0 {
+        "No match".to_owned()
+    } else {
+        format!("Match {} of {matches}", rank.saturating_add(1))
+    };
+    global.set_match_range(label.into());
+    global.set_previous_match(rank > 0 && page.is_some());
+    global.set_next_match(rank.saturating_add(1) < matches);
+    let selected = page.is_some_and(|p| p.coding.bytes.is_some());
+    let other = page.is_some_and(|p| p.other.is_some_and(|c| c.bytes.is_some()));
+    global.set_can_analyze_a(pair.ready() && if forward { selected } else { other });
+    global.set_can_analyze_b(pair.ready() && if forward { other } else { selected });
+    global.set_can_compare_pair(pair.ready() && selected && other);
 }
