@@ -1125,7 +1125,7 @@ impl Preview {
                 let denominator = 1_u32 << info.bit_depth.min(16);
                 let _ = write!(
                     result.sample_text,
-                    "\nTexture · Stream {} · {} ({}, {}) = {}\nMask · Stream {} · Y ({}, {}) = {}\nTexture weight {mask_value}/{denominator} · Background {} with weight {}/{denominator}",
+                    "\nTexture · Stream {} · {} ({}, {}) = {}\nMask · Stream {} · Y ({}, {}) = {}\nTexture weight {mask_value}/{denominator}\nBackground {} · Weight {}/{denominator}",
                     texture.layers.extended,
                     plane_label(texture.point.plane),
                     texture.point.x,
