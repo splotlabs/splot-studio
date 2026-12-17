@@ -367,16 +367,16 @@ impl IdentityIndex {
                 }
             };
             let Some(unit) = unit else {
+                if let Some(header) = reader.ivf_header() {
+                    self.state()
+                        .timeline
+                        .start_unit(u64::from(header.header_len));
+                }
                 if let Some(warning) = reader.ivf_warning() {
                     return Err(format!(
                         "The IVF file ends inside a record. ({})",
                         warning.rule_id()
                     ));
-                }
-                if let Some(header) = reader.ivf_header() {
-                    self.state()
-                        .timeline
-                        .start_unit(u64::from(header.header_len));
                 }
                 decoder.drain();
                 return self.receive(&mut decoder, cancelled);
@@ -932,6 +932,20 @@ mod tests {
             (bytes.obu, bytes.framing, bytes.unclassified),
             (1313, 10, 2)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cut_ivf_file_without_a_unit_keeps_its_header_as_framing() -> TestResult {
+        use studio_domain::timeline::TimelineView;
+
+        // An empty record and a part of the next record header follow the file header.
+        let index = scanned(&[&BRIDGE_IVF[..32], &[0; 12 + 10]].concat())?;
+        let bytes = index
+            .timeline(None, TimelineView::Coded, 0, 1, 1)
+            .map_err(refusal)?
+            .file_bytes;
+        assert_eq!((bytes.framing, bytes.unclassified), (32, 22));
         Ok(())
     }
 
