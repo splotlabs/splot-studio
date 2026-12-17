@@ -40,7 +40,7 @@ jobs:
   gate:
     name: ${{ matrix.task == 'example' && 'linux-x86_64-cli-example' || matrix.name }}
     runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","windows-x86_64":"windows-2025","macos-arm64":"macos-15"}')[matrix.name] }}
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 90 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || matrix.name == 'windows-x86_64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
