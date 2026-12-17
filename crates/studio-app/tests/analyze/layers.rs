@@ -26,7 +26,31 @@ const POINTS: &[u8] =
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     effective_metadata_and_origin(rig, scratch);
     inherited_unspecified_metadata(rig, scratch);
+    atlas_outputs(rig, scratch);
     requested_selection_and_visible_filter(rig, scratch);
+}
+
+fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
+    for (bytes, offset, depth, lcr) in [
+        (include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu").as_slice(), 37, 8, 12),
+        (include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-10bit.obu").as_slice(), 38, 10, 13),
+    ] {
+        open(rig, scratch, &format!("mosaic-{depth}.obu"), bytes, offset);
+        let rows = rig.window.global::<Layers>().get_rows();
+        let canvas = rows.row_data(0).unwrap_or_else(|| unreachable!());
+        assert_eq!(canvas.label, "Atlas 5 · Canvas check");
+        assert!(canvas.value.contains(&format!("Verified · 144 × 64 · {depth}-bit")));
+        assert!(canvas.context.contains("Global scope"));
+        let label = format!("Show OBU at byte {lcr}");
+        assert!((0..80).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, &label)
+        }), "Keyboard focus did not reach {label}");
+        rig.press(Key::Return);
+        rig.idle("the layer configuration of the first output");
+        assert_eq!(selected_header(rig), Some(lcr));
+        assert_eq!(rig.global().get_evidence_tab(), 1);
+    }
 }
 
 fn effective_metadata_and_origin(rig: &mut Rig, scratch: &Scratch) {
