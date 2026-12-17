@@ -833,6 +833,58 @@ Run these checks from the Studio root.
 ```sh
 cargo test --locked -p studio-engine --lib inspect::layers::
 cargo test --locked -p studio-engine --test inspect layers::atlas
+cargo test --locked -p studio-engine --test preview samples::blend_inputs
 cargo build --locked -p studio-engine
 cargo test --locked -p studio-app --test analyze --test shell
 ```
+
+### c15-alpha-lifetime
+
+Copy the two `syn-atlas-alpha-paired` streams from the
+[Splot v0.10.0 corpus](https://github.com/splotlabs/splot/tree/v0.10.0/tests/conformance/vectors/valid).
+They use the same project licence, seeds, AVM revisions and generator as
+`c15-canvas`. Select the `alpha-paired` layout. The Python oracle uses
+the native AVM samples and the nearest-neighbor policy.
+
+| Native I420 | File SHA-256 | Packed canvas SHA-256 in presentation order |
+| --- | --- | --- |
+| 8-bit | `4e2ad0f22db22a557db1d058a3c44da6384ab84fce4dd03d849fa80867175af8` | `20a8e51779232b000421884c4b7e4b8f8fa74780d7c1fa93f9f1259dfe159d2d` |
+| 10-bit little-endian | `d78175fbf6ad90435a9d1d24077c0062433619e99cc6ae2291aa25688e5ab7cb` | `2286b9dc5c613cf1da66d598a6a67bc2da6ad37095006fd3a19ce4124f49adb4` |
+
+Studio verifies a global mode 4 pair in one document. Both inputs must
+use I420 at the same depth. Splot must accept the texture for limited-range
+BT.709 composition. The mask uses Y only. The engine keeps these two
+pictures with the selected canvas within the group limit above. It does
+not accept an external mask or texture. Other alpha configurations remain
+available for metadata inspection.
+
+| Depth and units in file order | Mask and texture layers | Configuration byte | Layout byte | Sequence bytes |
+| --- | --- | --- | --- | --- |
+| 8-bit, 0–1 | 3, 7 | 12 | 37 | 59, 621 |
+| 8-bit, 2–3 | 3, 7 | 1852 | 1877 | 1899, 2576 |
+| 10-bit, 0–4 | 2, 9 | 13 | 38 | 60, 1191 |
+| 10-bit, 5–9 | 2, 9 | 5238 | 5263 | 5285, 6416 |
+
+Select **Show Canvas** for atlas 5. At the first key the 64 × 48 mask
+starts at (20, 8). The 100 × 64 texture starts at (12, 2).
+At Y (20, 8), expect 47 or 265 at 8 or 10 bits, respectively.
+At V (41, 19), expect 202 or 789. **Show Mask** goes to Y (62, 40)
+with value 227 or 912. Use **Back** and select **Show Texture**.
+Expect V (28, 18) with value 212 or 823.
+
+The mask is zero at Y (26, 33) for 8 bits and Y (45, 55) for 10 bits.
+Expect background 16 or 64. The denominator is 256 or 1024, so maximum
+coded alpha still leaves some background weight. At Y (12, 2) the
+texture lies outside the mask. Expect full weight and value 83 or 404.
+The second key replaces both sequences and the layout. The 48 × 50 mask
+starts at (66, 14) and the 108 × 68 texture at (48, 0). Y (20, 8) becomes
+background. Expect 66 or 77 at Y (66, 14).
+
+The tests derive three failures from the 8-bit file A and 10-bit file B.
+Offsets start at zero. Ranges exclude the end byte.
+
+| Input | Expected result | SHA-256 |
+| --- | --- | --- |
+| A[0..620] | Missing texture 7 | `46a256d2542df4c1257eed6551402734ef666e925cf5867ed0bfb1f1e3f6efb1` |
+| Replace A[36..58] in the first unit with mode 4 from `atlas.py` with mask width zero | Invalid geometry | `af033c6fb857084454854cba526ce568ff455c7298656789d28809482a02f4f9` |
+| A[0..620] + B[1190..2491] with layer 9 changed to 7 at B offsets 1192, 1219, 2481 | Unsupported depths | `d1123a112f922afeaa5ce4fb5584f57f71d389ba0e7cc9790d65abe9a6ed61b6` |

@@ -495,7 +495,7 @@ impl Analysis {
         self.select_byte_at(at, block.frame.coded_offset, &mut out);
         let document = self.documents[at].id;
         self.restore_block_selection(
-            Some(History {
+            Some(&History {
                 document,
                 frame: block.frame,
                 output: block.output,
@@ -1170,13 +1170,13 @@ impl Analysis {
 
     pub(super) fn restore_block_selection(
         &mut self,
-        selected: Option<History>,
+        selected: Option<&History>,
         out: &mut Vec<Effect>,
     ) {
-        if self.overlay.selected != selected {
+        if self.overlay.selected.as_ref() != selected {
             self.cancel_overlay(out);
             self.overlay.end();
-            self.overlay.selected = selected;
+            self.overlay.selected = selected.copied();
             if let Some(selected) = selected {
                 self.overlay.mode = selected.mode;
                 self.overlay.plane = selected.plane;

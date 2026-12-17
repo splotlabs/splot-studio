@@ -262,7 +262,7 @@ fn canvas_status(status: CanvasStatus) -> String {
         CanvasStatus::MissingLayout => {
             "No layout in the stream. An external atlas may be required.".into()
         }
-        CanvasStatus::Unsupported => "Studio does not render this atlas mode.".into(),
+        CanvasStatus::Unsupported => "Studio does not render this atlas configuration.".into(),
         CanvasStatus::Unavailable { reason } => format!("Unavailable · {reason}"),
     }
 }
