@@ -74,6 +74,7 @@ pub(crate) struct LayerInspector {
     key: Option<Anchor>,
     pending: Option<(u64, Request)>,
     cancelling: bool,
+    destination: Option<(u64, crate::preview::HistoryView, Option<bool>)>,
 }
 
 impl LayerInspector {
@@ -108,6 +109,7 @@ impl LayerInspector {
         if selection == self.selection {
             return false;
         }
+        self.destination = None;
         self.selection = selection;
         self.decode = None;
         true
@@ -202,6 +204,45 @@ impl Analysis {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn restore_canvas(
+        &mut self,
+        selection: LayerDecodeSelection,
+        key: studio_domain::preview::CanvasKey,
+        view: crate::preview::HistoryView,
+        input: Option<bool>,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let at = self.shown;
+        if self.documents[at].layers.select(selection) {
+            self.invalidate_timeline_policy(at, &mut out);
+        }
+        self.choose_inspect_detail(super::workbench::InspectDetail::Summary, &mut out);
+        out.extend(self.go_to_place(u64::from(key.offset), None));
+        let doc = &mut self.documents[at];
+        doc.layers.destination = doc.locating.map(|id| (id, view, input));
+        out
+    }
+
+    // Commit the canvas and its source to history only after the selected
+    // OBU has arrived. Back must restore the canvas at that exact byte.
+    pub(super) fn finish_canvas_link(&mut self, at: usize, id: u64) {
+        let doc = &mut self.documents[at];
+        let Some((request, view, input)) = doc.layers.destination else {
+            return;
+        };
+        if request != id {
+            return;
+        }
+        doc.layers.destination = None;
+        if self.shown != at {
+            return;
+        }
+        self.visit_canvas(view);
+        if let Some(next) = input.and_then(|mask| view.contributor(mask)) {
+            self.visit_canvas(next);
         }
     }
 

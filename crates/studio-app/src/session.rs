@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 
 mod advanced;
 mod batch;
+mod canvases;
 mod compare;
 mod compare_pictures;
 mod decisions;
@@ -98,6 +99,8 @@ pub enum Route {
     Semantic(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
+    /// A one-shot comparison of two verified atlas samples.
+    Canvases(u64),
     /// The process that checks a decision trace, by spawn number.
     Trace(u64),
     /// The export worker for this job ID.
@@ -310,6 +313,7 @@ pub struct Session {
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
     compare_pictures: crate::compare::pictures::Pictures,
+    canvases: canvases::Canvases,
     /// The preview process of the comparison, with its spawn number.
     compare_previewer: Option<(u64, Worker)>,
     compare_previewers_started: u64,
@@ -437,6 +441,7 @@ impl Session {
             difference_worker: None,
             difference_workers_started: 0,
             compare_pictures: crate::compare::pictures::Pictures::default(),
+            canvases: canvases::Canvases::default(),
             compare_previewer: None,
             compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
@@ -1100,7 +1105,9 @@ impl Session {
         {
             self.mismatch_navigated();
         }
+        let policy = self.canvas_policy();
         let effects = self.analysis.input_with_view(input, view);
+        outcome.compare |= self.update_canvases(policy);
         if let Some((id, save)) = self.analysis.take_entropy_dialog() {
             outcome.ui.push(UiEffect::ShowEntropyDialog { id, save });
         }
@@ -1367,6 +1374,7 @@ impl Session {
         let announced = record::announced(&delivery);
         let mut outcome = self.deliver_to(route, delivery, now);
         outcome.merge(self.sync_written_evidence());
+        outcome.compare |= self.sync_canvases();
         outcome.compare |= self.take_difference_dirty();
         if !self.shut_down && matches!(route, Route::Batch(_) | Route::Metrics(_)) {
             self.persist_staged();
@@ -1430,6 +1438,7 @@ impl Session {
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
+            Route::Canvases(spawn) => self.deliver_canvases(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
@@ -1988,6 +1997,7 @@ impl Session {
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
             || self.semantic_worker().is_some()
+            || self.canvases.worker.is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -2102,6 +2112,7 @@ impl Session {
             self.metrics_worker.take().map(|(_, w)| w),
             self.semantic_worker.take().map(|(_, w)| w),
             self.difference_worker.take().map(|(_, w)| w),
+            self.canvases.worker.take(),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
             self.lab_worker.take().map(|(_, w)| w),

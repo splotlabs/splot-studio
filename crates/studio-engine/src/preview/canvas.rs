@@ -139,3 +139,75 @@ impl Previews {
         Ok(())
     }
 }
+
+use studio_domain::compare::{
+    Compatibility, Side,
+    canvas::{CanvasReading, CanvasRequest},
+    compare_sample_domains,
+};
+
+fn check_name(request: &CanvasRequest) -> Outcome<()> {
+    let PictureTarget::Document { path, .. } = &request.target else {
+        return Err(invalid());
+    };
+    crate::source::still_names(path, Some(&request.file))
+        .map_err(|_| Stopped::unavailable(PictureFailure::SourceChanged, crate::source::RETARGETED))
+}
+
+fn read(
+    context: &Context<'_>,
+    request: &CanvasRequest,
+    point: SamplePoint,
+) -> Outcome<(Target, CanvasReading)> {
+    let PictureTarget::Document { selection, .. } = &request.target else {
+        return Err(invalid());
+    };
+    check_name(request)?;
+    let mut target = Target::open(&request.target, context)?;
+    let Target::Result(open) = &mut target else {
+        return Err(invalid());
+    };
+    let (file, len) = open.canvas_file()?;
+    let result = canvas::render(file, len, *selection, request.key, &|| context.superseded())
+        .and_then(|image| image.reading(request.key, point));
+    context.check()?;
+    target.check_document()?;
+    Ok((
+        target,
+        result.map_err(|why| Stopped::unavailable(PictureFailure::Unsupported, why))?,
+    ))
+}
+
+/// Keep both verified handles until publication, but only one decoded group at a time.
+pub(super) fn compare(
+    context: &Context<'_>,
+    sides: &[CanvasRequest; 2],
+    point: SamplePoint,
+    failed: &mut Option<Side>,
+) -> Outcome<()> {
+    *failed = Some(Side::A);
+    let (left, a) = read(context, &sides[0], point)?;
+    *failed = Some(Side::B);
+    let (right, b) = read(context, &sides[1], point)?;
+    for (side, target) in [(Side::A, &left), (Side::B, &right)] {
+        *failed = Some(side);
+        check_name(&sides[side as usize])?;
+        target.check_document()?;
+    }
+    *failed = None;
+    if let Compatibility::Refused { .. } =
+        compare_sample_domains(Some(a.domain), Some(b.domain), GrainPolicy::Skip)
+    {
+        return Err(Stopped::unavailable(
+            PictureFailure::Unsupported,
+            "The canvas size, depth, chroma or color interpretation differs.",
+        ));
+    }
+    context.check()?;
+    context.event(Event::ComparedCanvases {
+        generation: context.generation,
+        point,
+        readings: Box::new([a, b]),
+    });
+    Ok(())
+}

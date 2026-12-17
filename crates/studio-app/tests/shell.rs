@@ -2315,6 +2315,26 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         assert_eq!(selected.take(), Some(mask));
     }
     playback.set_can_choose_input(false);
+    let choice = Rc::new(Cell::new(None));
+    playback.on_set_canvas({
+        let choice = choice.clone();
+        move |second| choice.set(Some(second))
+    });
+    playback.set_can_set_canvas(true);
+    playback.set_canvas_anchor("Select a sample for A.".into());
+    for (label, second) in [("Set A", false), ("Compare as B", true)] {
+        let _ = pixels(platform, window);
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, false, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("Missing {label}"));
+        click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+        assert_eq!(choice.take(), Some(second));
+        playback.set_canvas_anchor("A · Atlas 5 · Y (20, 8)".into());
+        playback.set_can_compare_canvas(true);
+    }
+    playback.set_canvas_anchor(slint::SharedString::new());
+    playback.set_can_set_canvas(false);
+    playback.set_can_compare_canvas(false);
     playback.set_canvas(false);
     playback.set_sample_text(slint::SharedString::new());
 }

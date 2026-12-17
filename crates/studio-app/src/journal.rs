@@ -112,7 +112,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 30;
+pub const VERSION: u32 = 31;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -178,8 +178,10 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.view.investigation.trace_pair.is_some() {
+        if self.view.investigation.has_canvases() {
             VERSION
+        } else if self.view.investigation.trace_pair.is_some() {
+            30
         } else if self.view.curves.is_some() {
             29
         } else if self.view.investigation.has_operation() {
@@ -222,6 +224,15 @@ impl Journal {
             return Err(serde::de::Error::custom(
                 "A stage export requires journal version 26.",
             ));
+        }
+        for bookmark in &self.view.investigation.bookmarks {
+            if let crate::investigation::Target::Canvases { pair, .. } = &bookmark.target
+                && (version < 31 || !pair.valid())
+            {
+                return Err(serde::de::Error::custom(
+                    "A valid canvas bookmark requires journal version 31.",
+                ));
+            }
         }
         if let Some(pair) = &self.view.investigation.trace_pair {
             if version < 30 {

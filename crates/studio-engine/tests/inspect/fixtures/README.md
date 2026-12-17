@@ -896,3 +896,35 @@ from `atlas.py`. SHA-256 is
 `973d5fa5a9e19dc1f7202d6212cbe7b2de3b89b87cb0f2b6228f9456d5341f99`.
 Atlas 5 renders at byte 13. Atlas 6 lacks stream 9. A malformed later
 unit interrupts the search for that stream.
+
+### c15-canvas comparison
+
+Run the compiled Analyze and Compare window test above. Use the same
+two alpha streams and the AVM plus Python oracle from `c15-alpha-lifetime`.
+Select the V plane at (41, 19). Use **Set A** on the first layout and
+**Compare as B** on the replacement layout. Compare native values before
+display conversion. Both sides use nearest sampling with film grain off.
+
+| I420 | Layout A | Layout B | A | B | B − A |
+| --- | --- | --- | --- | --- | --- |
+| 8-bit | 37 | 1877 | 202 | 72 | −130 |
+| 10-bit | 38 | 5263 | 789 | 871 | +82 |
+
+Add a bookmark, save the investigation and open it again. The saved
+comparison contains both SHA-256 digests, the Splot revision, decoder
+selections, global atlas IDs, selected OBU and layout offsets and the
+native coordinate. **Go to** checks both streams and recomputes both
+samples. **Mask A** reaches Y (62, 40). **Back** restores the V sample
+at the original layout. A missing texture, a different bit depth, a
+replaced file and a stale layout must each prevent comparison.
+
+Use the O + E operating-point fixture from `c15-canvas` at file byte 229.
+Global set 0, point 0 supplies both pictures. Hold the comparison response.
+Changing the row filter leaves it valid. Select point 1 before delivering
+the response. Stream 7 is missing. The late result must remain hidden.
+
+```sh
+cargo test --locked -p studio-engine --test preview canvas_pair_requires
+cargo build --locked -p studio-engine
+cargo test --locked -p studio-app --test analyze
+```

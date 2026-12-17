@@ -89,10 +89,10 @@ use crate::state::{AppState, JournalProblem, Startup};
 
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
-    render, render_analysis, render_compare, render_compare_actions, render_compare_pictures,
-    render_counters, render_decisions, render_experiment, render_filmstrip,
-    render_first_difference, render_investigation, render_jobs, render_metrics, render_preview,
-    render_trace,
+    render, render_analysis, render_canvases, render_compare, render_compare_actions,
+    render_compare_pictures, render_counters, render_decisions, render_experiment,
+    render_filmstrip, render_first_difference, render_investigation, render_jobs, render_metrics,
+    render_preview, render_trace,
 };
 pub use ui::{
     AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BlockMotionView,

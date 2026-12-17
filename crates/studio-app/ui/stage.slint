@@ -531,6 +531,10 @@ export global Playback {
     in property <bool> has-sample-selection;
     in property <string> sample-text;
     in property <bool> can-choose-input;
+    in property <string> canvas-anchor;
+    in property <bool> can-set-canvas;
+    in property <bool> can-compare-canvas;
+    callback set-canvas(bool);
     in property <string> sample-x;
     in property <string> sample-y;
     in property <string> sample-copy;

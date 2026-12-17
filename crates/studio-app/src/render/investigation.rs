@@ -61,6 +61,17 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                         },
                     )
                 }
+                Target::Canvases { pair, .. } => {
+                    let verified = session
+                        .canvas_result()
+                        .is_some_and(|(current, _)| current == pair.as_ref());
+                    let state = if verified {
+                        "Verified in Compare. Open to check both sources again."
+                    } else {
+                        "Open to verify both canvases and compare the sample."
+                    };
+                    (pair.label(), true, state)
+                }
                 Target::Mismatch { name, result } => {
                     // The saved locator is evidence only after a new scan
                     // confirms it, as in the report.
@@ -97,7 +108,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                 state: state.into(),
                 note: mark.note.as_str().into(),
                 workspace: match mark.target {
-                    Target::Mismatch { .. } => "Compare",
+                    Target::Mismatch { .. } | Target::Canvases { .. } => "Compare",
                     Target::Stream { .. } | Target::Decision { .. } => "Analyze",
                 }
                 .into(),

@@ -549,8 +549,11 @@ impl Analysis {
     /// [`Phase::Missing`] when nothing is at its path, and [`Phase::Changed`]
     /// without a scan when the file is not the one its restored view expects.
     pub fn read_shown(&mut self) -> Vec<Effect> {
+        self.read_if_unread(self.shown)
+    }
+
+    pub(crate) fn read_if_unread(&mut self, at: usize) -> Vec<Effect> {
         let mut out = Vec::new();
-        let at = self.shown;
         if self
             .documents
             .get(at)
@@ -1835,6 +1838,7 @@ impl Analysis {
                     return;
                 }
                 self.select(at, found, position, from_list, out);
+                self.finish_canvas_link(at, request_id);
                 if let Some(offset) = syntax {
                     let doc = &mut self.documents[at];
                     doc.history[doc.at].statistics = Some(statistics::History::Syntax(offset));

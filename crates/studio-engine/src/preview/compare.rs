@@ -171,6 +171,15 @@ pub(super) fn request(command: Command) -> Option<Request> {
                 options: PictureOptions { surface, grain },
             },
         }),
+        Command::CompareCanvases {
+            generation,
+            sides,
+            point,
+        } => Some(Request::Canvases {
+            generation,
+            sides,
+            point,
+        }),
         Command::ComparePlay { request } => Some(Request::PairPlay { request }),
         Command::CompareSample {
             generation,
