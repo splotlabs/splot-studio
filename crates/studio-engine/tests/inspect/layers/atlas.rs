@@ -347,13 +347,31 @@ fn ivf_locations_include_packet_headers_and_expire_with_the_source() -> TestResu
             ..
         }
     ));
-    fs::write(&path, TEN)?;
+    let replace = || fs::write(&path, TEN);
+    #[cfg(windows)]
+    {
+        let error = replace()
+            .err()
+            .ok_or("A verified reader allowed a write.")?;
+        assert_eq!(error.raw_os_error(), Some(32)); // ERROR_SHARING_VIOLATION
+        assert!(matches!(
+            inspect.ask(page(current))?,
+            Event::AnalysisLayerPage { inspection, .. } if inspection == current
+        ));
+        assert!(matches!(
+            inspect.ask(Command::AnalysisClose { document: 1 })?,
+            Event::AnalysisClosed { document: 1 }
+        ));
+    }
+    replace()?;
+    let expected = if cfg!(windows) {
+        AnalysisFailure::UnknownDocument
+    } else {
+        AnalysisFailure::SourceChanged
+    };
     assert!(matches!(
         inspect.ask(page(current))?,
-        Event::AnalysisFailed {
-            code: AnalysisFailure::SourceChanged,
-            ..
-        }
+        Event::AnalysisFailed { code, .. } if code == expected
     ));
     Ok(())
 }
