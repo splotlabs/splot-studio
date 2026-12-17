@@ -213,6 +213,11 @@ impl Trace {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// The pair reader replaces the worker for the individual trace.
+    pub(crate) fn clear_check(&mut self) {
+        self.check = None;
+    }
+
     /// Starts the check of `item` and returns its request ID. An earlier
     /// check has no answer after this.
     pub fn begin(&mut self, item: ItemId) -> u64 {
@@ -326,7 +331,7 @@ fn plural(n: u64, one: &str, many: &str) -> String {
 }
 
 /// The frames and the region of a request, in words.
-fn scope(request: &TraceRequest) -> String {
+pub(crate) fn scope(request: &TraceRequest) -> String {
     let last = request.first_frame + (request.frame_count - 1);
     let frames = if request.frame_count == 1 {
         format!("Input frame {}", count(request.first_frame))

@@ -413,6 +413,7 @@ mod tests {
                 Match {
                     row,
                     overlap: Some(block(u32::MAX - 128).coded),
+                    leaves: [Some(row); 2],
                     difference: {
                         use crate::trace::difference::{Change, Costs, Difference, Status};
                         let delta = Change::Decrease(u128::MAX);

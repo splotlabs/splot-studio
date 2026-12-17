@@ -18,6 +18,53 @@ available for individual inspection.
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
+## Compare two jobs or trials
+
+1. Enable **Capture encoder decisions** for a native Y4M input.
+2. Encode twice or queue two trials in **Experiment**. Wait for both results.
+3. In **Jobs** or **Experiment**, select **Set trace A** for the first run.
+4. Select **Compare as B** for the second run.
+5. Select a frame, a superblock and an event. Use **Previous** or **Next**
+   to inspect other matches at the same node.
+
+The inspector checks both captures before it shows the comparison.
+**Swap** changes the side you browse and the direction of the differences.
+If a filter hides the selected event, restore the filter to see that event
+and its match again. The event index belongs to the original capture.
+
+For a block match, **Final A** and **Final B** identify the committed leaves
+at the top left sample of the common area in the selected tree. Each leaf
+has its own position and size. An absent leaf provides no evidence of a
+final decision. A trial can win a local search and still have a different
+final block.
+
+Select **Analyze A** or **Analyze B** to inspect the bytes of that output
+frame. The byte position identifies the frame. The trace gives the block
+position within that frame. Select **Back to A/B** to check the files
+again and return to the same decision. **Compare** opens the two outputs.
+
+The report includes the capture limits, source and output digests, requested
+settings and available measurements for the same source and output.
+The quantities from the search are estimates. A decision difference alone
+cannot explain a change in measured quality.
+
+## Keep a comparison
+
+Studio keeps one pair with the investigation. A new verified selection
+replaces the previous one. Close the inspector and save the investigation.
+The file includes local paths, the requested settings, the file identities
+and your position in the comparison. Keep the sources, outputs and adjacent
+trace files. The investigation contains no copy of their bytes.
+
+Open the investigation and select **Verify and open A/B**. Studio checks
+the files and the build before it reads the selected event and match again.
+If verification fails, the notes stay available. **Remove pair** removes
+the link and keeps the files.
+
+An investigation with a pair uses format 16. The corresponding queue journal
+uses format 30. Older versions of Studio cannot read these formats. Saving
+without a pair retains the earlier format required by the other data.
+
 ## Inspection protocol
 
 Send `TracePair` to the inspect process with two job associations and the
@@ -86,6 +133,10 @@ A frame match has no spatial rectangle and returns `overlap` as `None`.
   its own frame event index. A replaced attempt has no output byte range.
 
 ## c14-trace-pair
+
+Build the engine with `cargo build --locked -p studio-engine`. Run
+`cargo test --locked -p studio-app --test decisions` with the same profile
+to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect

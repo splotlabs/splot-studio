@@ -63,6 +63,9 @@ export global Experiment {
     in property <bool> can-continue;
     in property <bool> can-open;
     in property <bool> can-clone;
+    in property <bool> can-trace;
+    in property <bool> trace-a;
+    in property <bool> can-pair;
     in property <string> open-reason;
     in property <string> clone-reason;
     // The output name and the full timing of the selected trial.
@@ -89,6 +92,29 @@ export global Experiment {
     callback open-compare();
     callback open-analyze();
     callback clone-settings();
+    callback pick-trace-a();
+    callback pair-trace-b();
+}
+
+component TraceActions inherits HorizontalLayout {
+    alignment: start;
+    spacing: Tokens.space-2;
+
+    ActionButton {
+        compact: true;
+        text: Experiment.trace-a ? "Trace A" : "Set trace A";
+        description: "Use the selected trial as the first trace.";
+        enabled: !Experiment.trace-a;
+        clicked => { Experiment.pick-trace-a(); }
+    }
+
+    ActionButton {
+        compact: true;
+        text: "Compare as B";
+        description: "Check both traces and compare their encoder decisions.";
+        enabled: Experiment.can-pair;
+        clicked => { Experiment.pair-trace-b(); }
+    }
 }
 
 component Cell inherits Caption {
@@ -544,7 +570,11 @@ export component ExperimentPanel inherits Rectangle {
                                 Experiment.clone-settings();
                             }
                         }
+
+                        if !root.compact-table && Experiment.can-trace: TraceActions { }
                     }
+
+                    if root.compact-table && Experiment.rows.length > 0 && Experiment.can-trace: TraceActions { }
 
                     if Experiment.detail != "": Caption {
                         text: Experiment.detail;

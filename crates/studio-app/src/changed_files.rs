@@ -395,6 +395,46 @@ impl ChangedFiles {
             })
     }
 
+    /// A trace check has a path and a full digest. Only newer reports
+    /// can invalidate that check. A new pair check starts a new interval.
+    pub(crate) fn trace_changed(
+        &self,
+        asked: &WirePath,
+        file: &WirePath,
+        expected: &studio_domain::trace::FileDigest,
+        since: u64,
+    ) -> bool {
+        let path = spelling(asked);
+        if self
+            .spellings
+            .iter()
+            .find(|k| k.path == path)
+            .is_some_and(|known| {
+                known.changed > since
+                    || known.names.as_ref().is_some_and(|names| {
+                        names.ended > since && names.value.as_ref() != Some(file)
+                    })
+            })
+        {
+            return true;
+        }
+        self.files
+            .iter()
+            .find(|f| f.path == *file)
+            .is_some_and(|f| {
+                f.changed > since
+                    || f.bytes.as_ref().is_some_and(|bytes| {
+                        bytes.ended > since
+                            && match &bytes.value {
+                                Bytes::Size(len) => *len != expected.bytes,
+                                Bytes::Digest(d) => {
+                                    d.bytes != expected.bytes || d.sha256 != expected.sha256
+                                }
+                            }
+                    })
+            })
+    }
+
     /// The tick at which the last read that verified the file at the
     /// canonical path `file` ended, and the size and modification time that
     /// it found.
@@ -540,6 +580,30 @@ mod tests {
             grain,
             basis: AlignmentBasis::Timestamps,
         }
+    }
+
+    #[test]
+    fn trace_checks_ignore_older_reports_and_require_a_new_check_after_a_change() {
+        let mut files = ChangedFiles::default();
+        let asked = path("result");
+        let file = path("actual");
+        let other = path("other");
+        let original = digest("aa");
+        let expected = studio_domain::trace::FileDigest {
+            bytes: original.bytes,
+            sha256: original.sha256.clone(),
+        };
+        files.observe(&asked, None, None, 0);
+        let first = files.start();
+        files.observe_digest(&asked, Some(&file), original, first);
+        files.observe(&other, Some(&other), None, first);
+        assert!(!files.trace_changed(&asked, &file, &expected, first));
+        files.observe(&asked, Some(&file), Some(&file), 0);
+        assert!(files.trace_changed(&asked, &file, &expected, first));
+        let second = files.start();
+        assert!(!files.trace_changed(&asked, &file, &expected, second));
+        files.observe_digest(&path("alias"), Some(&file), digest("bb"), second);
+        assert!(files.trace_changed(&asked, &file, &expected, second));
     }
 
     #[test]

@@ -2906,7 +2906,7 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
         compact_h,
     );
 
-    decisions.set_attached(false);
+    trace_pair_keyboard(platform, window, &decisions);
     decisions.set_can_show_bytes(false);
     decisions.set_can_bookmark(false);
     decisions.set_can_open_in_analyze(false);
@@ -4263,4 +4263,43 @@ fn reduce_motion_mode_persists_and_controls_motion_freeze(platform: &MinimalSoft
     }
 
     platform.set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn trace_pair_keyboard(
+    platform: &MinimalSoftwareWindow,
+    window: &studio_app::AppWindow,
+    decisions: &studio_app::EncoderDecisions<'_>,
+) {
+    let moves = Rc::new(Cell::new(0));
+    decisions.on_step_match({
+        let moves = moves.clone();
+        move |by| moves.set(moves.get() + by)
+    });
+    let sides = Rc::new(Cell::new(0));
+    decisions.on_analyze_side({
+        let sides = sides.clone();
+        move |b| sides.set(sides.get() | if b { 2 } else { 1 })
+    });
+    decisions.set_paired(true);
+    decisions.set_next_match(true);
+    decisions.set_can_analyze_a(true);
+    decisions.set_can_analyze_b(true);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    decisions.set_shown(true);
+    let _ = pixels(platform, window);
+    // The coding list gets focus first. Match navigation precedes it.
+    press(window, Key::Backtab);
+    press(window, Key::Return);
+    for _ in 0..28 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        if !decisions.get_shown() {
+            break;
+        }
+    }
+    assert_eq!(moves.get(), 1);
+    assert_eq!(sides.get(), 3);
+    decisions.set_shown(false);
+    decisions.set_paired(false);
+    decisions.set_attached(false);
 }

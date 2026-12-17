@@ -132,6 +132,11 @@ impl Scenario {
     }
 
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
+        if name == "analyze-trace-return" {
+            window
+                .global::<studio_app::EncoderDecisions>()
+                .set_back_to_pair(true);
+        }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();
             ui.set_previous("0".into());
@@ -566,13 +571,17 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             let path = scenario.file("park walk.ivf", &ivf())?;
             scenario.input(Input::Open(vec![path]));
         }
-        "analyze-ivf" | "analyze-filtered" => {
+        "analyze-ivf" | "analyze-filtered" | "analyze-trace-return" => {
             let path = scenario.file("park walk.ivf", &ivf())?;
             scenario.input(Input::Open(vec![path]));
             scenario.settle()?;
             scenario.input(Input::ChooseTask(1));
             scenario.input(Input::RowClicked(7));
             scenario.settle()?;
+            if name == "analyze-trace-return" {
+                scenario.input(Input::EvidenceView(1));
+                scenario.settle()?;
+            }
             if name == "analyze-filtered" {
                 let td = scenario
                     .session

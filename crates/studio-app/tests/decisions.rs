@@ -746,6 +746,17 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     stop_the_trace_process(&mut rig, &launcher);
     check_header_close_icon_and_focus_restoration(&mut rig);
     let _ = rig.session.shutdown();
+    drop(rig);
+    for depth in [8, 10] {
+        let mut rig = Rig::open(&platform, &window, &scratch, engine());
+        pair::paired_decisions(&mut rig, &scratch, depth);
+        for rate in [false, true] {
+            let mut other = Rig::open(&platform, &window, &scratch, engine());
+            pair::attempts(&mut other, &scratch, depth, rate);
+            let _ = other.session.shutdown();
+        }
+        let _ = rig.session.shutdown();
+    }
 }
 
 /// Ctrl+C in a list and Copy write the explanation of the selection with its
@@ -914,40 +925,41 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
     assert_eq!(rig.global().get_codings_total(), codings);
 }
 
-fn find_decisions_close_button(window: &AppWindowHandle) -> Option<(f32, f32, f32, f32, String)> {
-    fn visit(item: &ItemRc) -> Option<(f32, f32, f32, f32, String)> {
-        if !item.is_visible() {
-            return None;
-        }
-        if item
-            .accessible_string_property(AccessibleStringProperty::Label)
-            .as_deref()
-            == Some("Close")
-            && item.accessible_role() == AccessibleRole::Button
-        {
-            let rect = item.geometry();
-            let start = item.map_to_native_window(rect.origin);
-            let end = item.map_to_native_window(rect.max());
-            if end.x > start.x && end.y > start.y {
-                let description = item
-                    .accessible_string_property(AccessibleStringProperty::Description)
-                    .map_or_else(String::new, |s| s.to_string());
-                return Some((start.x, start.y, end.x, end.y, description));
-            }
-        }
-        let mut child = item.first_child();
-        while let Some(node) = child {
-            if let Some(found) = visit(&node) {
-                return Some(found);
-            }
-            child = node.next_sibling();
-        }
-        None
+fn button(item: &ItemRc, label: &str) -> Option<(f32, f32, f32, f32, String)> {
+    if !item.is_visible() {
+        return None;
     }
+    if item
+        .accessible_string_property(AccessibleStringProperty::Label)
+        .as_deref()
+        == Some(label)
+        && item.accessible_role() == AccessibleRole::Button
+    {
+        let rect = item.geometry();
+        let start = item.map_to_native_window(rect.origin);
+        let end = item.map_to_native_window(rect.max());
+        if end.x > start.x && end.y > start.y {
+            let description = item
+                .accessible_string_property(AccessibleStringProperty::Description)
+                .map_or_else(String::new, |s| s.to_string());
+            return Some((start.x, start.y, end.x, end.y, description));
+        }
+    }
+    let mut child = item.first_child();
+    while let Some(node) = child {
+        if let Some(found) = button(&node, label) {
+            return Some(found);
+        }
+        child = node.next_sibling();
+    }
+    None
+}
+
+fn find_decisions_close_button(window: &AppWindowHandle) -> Option<(f32, f32, f32, f32, String)> {
     let inner = WindowInner::from_pub(window.window());
     for popup in inner.active_popups().iter() {
         let root = ItemRc::new_root(popup.component.clone());
-        if let Some(found) = visit(&root) {
+        if let Some(found) = button(&root, "Close") {
             return Some(found);
         }
     }
@@ -1117,3 +1129,6 @@ fn check_long_unbroken_title_compact_close(rig: &mut Rig) {
     );
     rig.global().set_title(prev_title);
 }
+
+#[path = "decisions/pair.rs"]
+mod pair;

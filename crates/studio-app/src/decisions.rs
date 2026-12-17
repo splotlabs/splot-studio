@@ -36,6 +36,8 @@ use studio_domain::trace::query::{
 
 use crate::queue::ItemId;
 
+pub mod pair;
+mod pair_text;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -87,6 +89,16 @@ impl List {
 /// Something the user did in the inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
+    /// Select a counterpart in the other trace.
+    StepMatch(i64),
+    /// Change which side supplies the lists.
+    SwapSide,
+    /// Follow the recorded coding into Analyze.
+    AnalyzeSide(studio_domain::trace::pair::Side),
+    /// Select a completed encode from Jobs. The second choice starts verification.
+    JobTrace(crate::queue::ItemId, bool),
+    /// Open Compare with the verified streams.
+    ComparePair,
     /// Open the inspector of the attached trace at its first coding.
     Open,
     /// Open the inspector for the currently shown Analyze document, attaching
@@ -162,7 +174,8 @@ const fn page_of(position: u64) -> u64 {
 }
 
 /// A place in the trace, as a bookmark keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Place {
     /// The coding, by its index in the frame table.
     pub coding: u64,
@@ -201,6 +214,7 @@ impl Attached {
 #[derive(Debug, Default)]
 pub struct Decisions {
     attached: Option<Attached>,
+    paired: Option<Box<pair::Browser>>,
     open: bool,
     /// Frame codings.
     pub codings: Listing<TraceCoding>,
@@ -222,6 +236,19 @@ pub struct Decisions {
 }
 
 impl Decisions {
+    pub(crate) fn set_pair_configuration(&mut self, configuration: Vec<text::Fact>) {
+        if let Some(pair) = &mut self.paired {
+            pair.configuration = configuration;
+        }
+    }
+
+    pub(crate) fn checking_pair(&mut self) {
+        self.detach();
+        self.open = true;
+        self.next_request = self.next_request.max(1);
+        self.say("Studio checks both traces, outputs and sources…", false);
+    }
+
     /// The attached trace, when there is one.
     #[must_use]
     pub const fn attached(&self) -> Option<&Attached> {
@@ -267,7 +294,7 @@ impl Decisions {
     /// Whether a read waits for its answer.
     #[must_use]
     pub fn busy(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || self.paired.as_ref().is_some_and(|p| p.reading())
     }
 
     /// The selected coding, superblock and event.
@@ -356,9 +383,13 @@ impl Decisions {
         self.pending.retain(|_, earlier| *earlier != asked);
         self.next_request += 1;
         self.pending.insert(self.next_request, asked);
+        let command = self.paired.as_ref().map_or_else(
+            || Command::TraceRead { query },
+            |browser| browser.browse(query, self.target),
+        );
         Effect {
             request_id: self.next_request,
-            command: Command::TraceRead { query },
+            command,
         }
     }
 
@@ -458,11 +489,43 @@ impl Decisions {
     /// Applies a user input. [`Input::ExplainBlock`], [`Input::ShowBytes`]
     /// and [`Input::Bookmark`] need the session: they change nothing here.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
+        if self.paired.is_some() {
+            self.notice = None;
+        }
+        match input {
+            Input::StepMatch(step) => return self.step_match(step),
+            Input::SwapSide => {
+                if let Some(pair) = &self.paired {
+                    use studio_domain::trace::pair::Side;
+                    let side = if pair.cursor.side == Side::A {
+                        Side::B
+                    } else {
+                        Side::A
+                    };
+                    let configuration = pair.configuration.clone();
+                    let effects = self.open_pair(
+                        pair.summary.clone(),
+                        pair::Cursor {
+                            side,
+                            ..pair::Cursor::default()
+                        },
+                    );
+                    self.set_pair_configuration(configuration);
+                    return effects;
+                }
+            }
+            _ => {}
+        }
+        let effects = self.navigate(input);
+        self.compare_selection(effects)
+    }
+
+    fn navigate(&mut self, input: Input) -> Vec<Effect> {
         if input == Input::Close {
             self.open = false;
             return Vec::new();
         }
-        if self.attached.is_none() {
+        if self.attached.is_none() && self.paired.is_none() {
             return Vec::new();
         }
         match input {
@@ -503,8 +566,12 @@ impl Decisions {
                 self.filter.block = if on { node } else { None };
                 self.refilter()
             }
-            // Close is answered above.
-            Input::Close
+            Input::JobTrace(_, _)
+            | Input::StepMatch(_)
+            | Input::SwapSide
+            | Input::AnalyzeSide(_)
+            | Input::ComparePair
+            | Input::Close
             | Input::OpenFromAnalyze
             | Input::ExplainBlock
             | Input::ShowBytes
@@ -517,6 +584,12 @@ impl Decisions {
         let Some(superblock) = self.superblocks.current().map(|sb| sb.index) else {
             return Vec::new();
         };
+        if self.paired.is_some() {
+            self.target = self
+                .place()
+                .filter(|place| place.event.is_some())
+                .or(self.target);
+        }
         self.events = Listing::default();
         vec![self.read_events(superblock, 0)]
     }
@@ -532,6 +605,15 @@ impl Decisions {
         };
         let position = u64::try_from(position.max(0)).unwrap_or(0).min(end);
         self.target = None;
+        // A key can move back to the current page before the worker replies.
+        self.pending.retain(|_, asked| {
+            !matches!(
+                (list, *asked),
+                (List::Codings, Asked::Codings)
+                    | (List::Superblocks, Asked::Superblocks(_))
+                    | (List::Events, Asked::Events(_))
+            )
+        });
         let listing_first = match list {
             List::Codings => {
                 self.codings.selected = Some(position);
@@ -609,13 +691,20 @@ impl Decisions {
 
     /// Takes an answer of the process. Returns whether it changed the state.
     pub fn event(&mut self, request: u64, event: Event) -> (bool, Vec<Effect>) {
+        if let Some(result) = self.pair_answer(request, &event) {
+            return result;
+        }
         let Some(asked) = self.pending.remove(&request) else {
             return (false, Vec::new());
         };
         let page = match event {
             Event::TracePage { page } => *page,
             Event::Error { message, .. } => {
-                self.say(format!("Studio cannot read the trace. {message}"), true);
+                if self.paired.is_some() {
+                    self.refused(message);
+                } else {
+                    self.say(format!("Studio cannot read the trace. {message}"), true);
+                }
                 return (true, Vec::new());
             }
             _ => return (false, Vec::new()),
@@ -634,6 +723,10 @@ impl Decisions {
                 if let Some(wanted) = wanted {
                     self.codings.selected = Some(wanted);
                     if self.codings.current().is_none() {
+                        if self.paired.is_some() {
+                            self.refused("The saved coding is outside the trace.".into());
+                            return (true, Vec::new());
+                        }
                         self.target = None;
                         self.say("The trace has no coding at the bookmarked place.", true);
                     }
@@ -656,6 +749,12 @@ impl Decisions {
                     Some(wanted) => {
                         self.superblocks.selected = wanted.checked_sub(start);
                         if self.superblocks.current().is_none() {
+                            if self.paired.is_some() {
+                                self.refused(
+                                    "The saved superblock belongs to another coding.".into(),
+                                );
+                                return (true, Vec::new());
+                            }
                             self.target = None;
                             self.superblocks.selected = None;
                             self.say("The trace has no superblock at the bookmarked place.", true);
@@ -677,30 +776,41 @@ impl Decisions {
                 self.events.first = first;
                 self.events.total = Some(total);
                 self.events.rows = rows;
-                let wanted = self
-                    .target
-                    .take()
-                    .and_then(|place| place.event)
-                    .map(|(index, _)| index);
-                if let Some(wanted) = wanted {
-                    let position = self.events.rows.iter().position(|row| row.index == wanted);
-                    self.events.selected = position.map(|at| first + at as u64);
-                    if position.is_none() {
-                        self.say(
-                            "The event of this place is not in the first rows of the list. \
-                             Move through the list to find it.",
-                            true,
-                        );
-                    }
-                } else if self.events.selected.is_none() && total > 0 {
-                    self.events.selected = Some(first);
-                }
+                self.restore_event(first, total);
                 Vec::new()
             }
             (Asked::Locate, TracePage::Located(location)) => self.located_answer(&location),
             _ => Vec::new(),
         };
-        (true, out)
+        (true, self.compare_selection(out))
+    }
+
+    fn restore_event(&mut self, first: u64, total: u64) {
+        let requested = self.target.take();
+        let wanted = requested
+            .and_then(|place| place.event)
+            .map(|(index, _)| index);
+        if let Some(wanted) = wanted {
+            let position = self.events.rows.iter().position(|row| row.index == wanted);
+            self.events.selected = position.map(|at| first + at as u64);
+            if self.paired.is_some() && position.is_some() && self.place() != requested {
+                self.refused("The saved event belongs to another block.".into());
+            } else if position.is_none() && self.paired.is_some() {
+                self.say(
+                    "The filter hides the selected event. Change the filter or select another row.",
+                    false,
+                );
+                self.target = requested;
+            } else if position.is_none() {
+                self.say(
+                    "The event of this place is not in the first rows of the list. \
+                             Move through the list to find it.",
+                    true,
+                );
+            }
+        } else if self.events.selected.is_none() && total > 0 {
+            self.events.selected = Some(first);
+        }
     }
 
     fn located_answer(&mut self, location: &TraceLocation) -> Vec<Effect> {

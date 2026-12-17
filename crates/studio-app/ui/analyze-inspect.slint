@@ -853,8 +853,8 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
                     compact: true;
-                    text: "Decisions";
-                    description: "Inspect encoder decision traces for this stream.";
+                    text: EncoderDecisions.back-to-pair ? "Back to A/B" : "Decisions";
+                    description: EncoderDecisions.back-to-pair ? "Check and reopen the same decision pair." : "Inspect encoder decision traces for this stream.";
                     clicked => {
                         EncoderDecisions.invoker-kind = 1;
                         EncoderDecisions.invoker-ring = self.ring;
