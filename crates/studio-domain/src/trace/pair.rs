@@ -56,6 +56,15 @@ pub struct PairRequest {
     pub b: TraceAssociation,
 }
 
+/// Paths checked by the inspection process. Keep these local to the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairFiles {
+    /// File key of the verified native input.
+    pub source: crate::job::WirePath,
+    /// File key of the verified output.
+    pub output: crate::job::WirePath,
+}
+
 /// Verified scope of two traces. A pair admits only the current codec and
 /// trace schema, with the same preprocessing and cost definitions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +79,8 @@ pub struct PairSummary {
     pub output_frames: u64,
     /// Visible luma rectangle of the common source grid.
     pub picture: BlockRect,
+    /// Canonical input and output paths in A, B order.
+    pub files: [PairFiles; 2],
     /// Output identities in A, B order.
     pub outputs: [FileDigest; 2],
     /// Capture scope and limits in A, B order.

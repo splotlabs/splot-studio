@@ -142,6 +142,8 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     rig.settle("restored event", ready);
     assert_eq!(rig.global().get_explanation(), report);
     round_trip(rig, scratch, &format!("trials-{depth}"));
+    #[cfg(unix)]
+    changed_alias(rig, &streams, &report);
     follow_outputs(rig, &streams, &report);
     rejected_output(rig, &streams, &report);
     compare_outputs(rig, &streams, &report);
@@ -241,6 +243,50 @@ fn compare_outputs(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
     assert_eq!(rig.global().get_explanation(), report);
 }
 
+#[cfg(unix)]
+fn changed_alias(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
+    rig.global().invoke_close();
+    rig.settle("closed pair", |s| !s.decisions().is_open());
+    let path = |s: &StreamInput| s.path.to_path_buf().unwrap_or_else(|e| unreachable!("{e}"));
+    let b = path(&streams[1]);
+    let saved = b.with_extension("before-alias");
+    let alias = b.with_extension("alias.ivf");
+    std::os::unix::fs::symlink(&b, &alias).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::rename(&b, &saved).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::copy(path(&streams[0]), &b).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(AnalysisInput::Open(vec![alias]));
+    rig.settle("alias read", |s| {
+        s.analysis().shown().is_some_and(|d| d.digest().is_some())
+    });
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Encoder decision A/B")
+    );
+    assert_eq!(
+        rig.session.investigation().record().notes,
+        "Keep this note."
+    );
+    rig.session.analysis_input(AnalysisInput::Close);
+    fs::remove_file(&b).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::rename(saved, &b).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session
+        .investigation_input(InvestigationInput::OpenPair, Instant::now());
+    rig.settle("recheck original file", ready);
+    assert_eq!(rig.global().get_explanation(), report);
+}
+
+// The pair worker holds the output without delete sharing on Windows.
+#[cfg(windows)]
+fn rejected_output(_rig: &mut Rig, streams: &[StreamInput; 2], _report: &str) {
+    let b = streams[1]
+        .path
+        .to_path_buf()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(fs::rename(&b, b.with_extension("original")).is_err());
+}
+
+#[cfg(not(windows))]
 fn rejected_output(rig: &mut Rig, streams: &[StreamInput; 2], report: &str) {
     let path = |s: &StreamInput| s.path.to_path_buf().unwrap_or_else(|e| unreachable!("{e}"));
     let b = path(&streams[1]);

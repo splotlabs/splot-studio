@@ -400,22 +400,24 @@ impl ChangedFiles {
     pub(crate) fn trace_changed(
         &self,
         asked: &WirePath,
+        file: &WirePath,
         expected: &studio_domain::trace::FileDigest,
         since: u64,
     ) -> bool {
         let path = spelling(asked);
-        let Some(known) = self.spellings.iter().find(|k| k.path == path) else {
-            return false;
-        };
-        if known.changed > since {
+        if self
+            .spellings
+            .iter()
+            .find(|k| k.path == path)
+            .is_some_and(|known| {
+                known.changed > since
+                    || known.names.as_ref().is_some_and(|names| {
+                        names.ended > since && names.value.as_ref() != Some(file)
+                    })
+            })
+        {
             return true;
         }
-        let Some(names) = &known.names else {
-            return false;
-        };
-        let Some(file) = &names.value else {
-            return names.ended > since;
-        };
         self.files
             .iter()
             .find(|f| f.path == *file)
@@ -595,13 +597,13 @@ mod tests {
         let first = files.start();
         files.observe_digest(&asked, Some(&file), original, first);
         files.observe(&other, Some(&other), None, first);
-        assert!(!files.trace_changed(&asked, &expected, first));
+        assert!(!files.trace_changed(&asked, &file, &expected, first));
         files.observe(&asked, Some(&file), Some(&file), 0);
-        assert!(files.trace_changed(&asked, &expected, first));
+        assert!(files.trace_changed(&asked, &file, &expected, first));
         let second = files.start();
-        assert!(!files.trace_changed(&asked, &expected, second));
-        files.observe_digest(&asked, Some(&file), digest("bb"), second);
-        assert!(files.trace_changed(&asked, &expected, second));
+        assert!(!files.trace_changed(&asked, &file, &expected, second));
+        files.observe_digest(&path("alias"), Some(&file), digest("bb"), second);
+        assert!(files.trace_changed(&asked, &file, &expected, second));
     }
 
     #[test]

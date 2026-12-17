@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use studio_domain::blocks::BlockRect;
 use studio_domain::job::{SourceFingerprint, SourceReader, WirePath};
 use studio_domain::options::OptionValue;
-use studio_domain::trace::pair::{Binding, COST_SCHEMA, PairId, PairRequest, PairSummary, Side};
+use studio_domain::trace::pair::{
+    Binding, COST_SCHEMA, PairFiles, PairId, PairRequest, PairSummary, Side,
+};
 use studio_domain::trace::{TraceAssociation, TraceManifest, TraceRefusal, TraceStatus};
 
 use super::{Decisions, Sidecar, digest, stopped, unreadable};
@@ -18,6 +20,8 @@ use crate::output::FileId;
 use crate::source::{self, FileChangeStamp};
 
 struct Held {
+    asked: WirePath,
+    key: WirePath,
     path: PathBuf,
     file: File,
     id: FileId,
@@ -26,8 +30,10 @@ struct Held {
 }
 
 impl Held {
-    fn open(path: &WirePath, what: &str) -> Result<Self, TraceRefusal> {
-        let path = path
+    fn open(asked: &WirePath, what: &str) -> Result<Self, TraceRefusal> {
+        let mut key = asked.clone();
+        source::resolve(&mut key).ok_or_else(|| unreadable(what, &"Cannot resolve the path."))?;
+        let path = key
             .to_path_buf()
             .map_err(|error| unreadable(what, &error))?;
         let read = |error| unreadable(what, &error);
@@ -40,6 +46,8 @@ impl Held {
             return Err(unreadable(what, &"Select a regular file."));
         }
         Ok(Self {
+            asked: asked.clone(),
+            key,
             id: FileId::of_file(&file, &path).map_err(read)?,
             stamp: FileChangeStamp::of(&metadata),
             fingerprint: SourceFingerprint::of(&metadata),
@@ -49,14 +57,15 @@ impl Held {
     }
 
     fn unchanged(&self) -> bool {
-        source::verified_file(
-            &self.path,
-            &self.id,
-            self.fingerprint,
-            &self.file,
-            self.stamp,
-        )
-        .is_ok()
+        source::still_names(&self.asked, Some(&self.key)).is_ok()
+            && source::verified_file(
+                &self.path,
+                &self.id,
+                self.fingerprint,
+                &self.file,
+                self.stamp,
+            )
+            .is_ok()
     }
 }
 
@@ -177,7 +186,11 @@ impl Pair {
     ) -> Result<Self, TraceRefusal> {
         let (a, left) = Run::open(&request.a, request.id.a, cancelled)?;
         let (b, right) = Run::open(&request.b, request.id.b, cancelled)?;
-        let summary = compatible(request.id, &left, &right)?;
+        let files = [&a, &b].map(|run| PairFiles {
+            source: run.source.key.clone(),
+            output: run.output.key.clone(),
+        });
+        let summary = compatible(request.id, &left, &right, files)?;
         for (run, manifest) in [(&a, &left), (&b, &right)] {
             run.decisions.validate_scope(manifest, cancelled)?;
         }
@@ -206,6 +219,7 @@ fn compatible(
     id: PairId,
     a: &TraceManifest,
     b: &TraceManifest,
+    files: [PairFiles; 2],
 ) -> Result<PairSummary, TraceRefusal> {
     let Some(Binding {
         source,
@@ -259,6 +273,7 @@ fn compatible(
     }
     Ok(PairSummary {
         id,
+        files,
         source: source.clone(),
         video_stream: a.identity.video_stream,
         output_frames: a.identity.output_frames,

@@ -282,20 +282,21 @@ impl Session {
                     )
             })
         });
-        let changed = |path, digest| {
+        let changed = |path, file, digest| {
             self.changed_files
-                .trace_changed(path, digest, self.trace_pair_started)
+                .trace_changed(path, file, digest, self.trace_pair_started)
         };
         if !failed
             && !saved
                 .streams
                 .iter()
                 .zip(&browser.summary.outputs)
-                .any(|(s, digest)| {
-                    changed(&s.path, digest)
-                        || s.encode
-                            .as_ref()
-                            .is_some_and(|e| changed(&e.source.path, &browser.summary.source))
+                .zip(&browser.summary.files)
+                .any(|((s, digest), files)| {
+                    changed(&s.path, &files.output, digest)
+                        || s.encode.as_ref().is_some_and(|e| {
+                            changed(&e.source.path, &files.source, &browser.summary.source)
+                        })
                 })
         {
             return false;
@@ -318,6 +319,22 @@ impl Session {
                         match link.saved.verify(&summary, &self.lab) {
                             Ok(facts) => {
                                 link.checking = false;
+                                for (stream, files) in link.saved.streams.iter().zip(&summary.files)
+                                {
+                                    let since = self.trace_pair_started;
+                                    self.changed_files.resolved(
+                                        &stream.path,
+                                        Some(&files.output),
+                                        since,
+                                    );
+                                    if let Some(job) = &stream.encode {
+                                        self.changed_files.resolved(
+                                            &job.source.path,
+                                            Some(&files.source),
+                                            since,
+                                        );
+                                    }
+                                }
                                 let effects = self.decisions.open_pair(summary, link.saved.cursor);
                                 self.decisions.set_pair_configuration(facts);
                                 if !self.invalidate_changed_pair() {

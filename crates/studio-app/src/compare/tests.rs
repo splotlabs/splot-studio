@@ -1796,6 +1796,27 @@ fn fixture_job() -> EncodeProvenance {
 }
 
 #[test]
+fn an_unreadable_published_output_invalidates_the_trace_pair() {
+    let mut compare = Compare::default();
+    let setup = ComparisonSetup::new(
+        Reference::Stream(stream("a.obu", Some(fixture_job()))),
+        stream("b.obu", Some(fixture_job())),
+    );
+    let effects = compare.open_published(setup);
+    let [_, b] = requests(&effects[1..]);
+    let response = compare.reply(
+        b,
+        Event::CompareFailed {
+            code: AnalysisFailure::Io,
+            message: "Cannot open the file.".into(),
+            file: None,
+        },
+    );
+    assert!(response.iter().any(|e| matches!(e, Effect::Changed { .. })));
+    assert!(matches!(compare.status(), Status::Failed { .. }));
+}
+
+#[test]
 fn trace_comparison_requires_both_published_digests() {
     for changed in [Some(0), Some(1), None] {
         let mut compare = Compare::default();

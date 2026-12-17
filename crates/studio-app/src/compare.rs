@@ -1055,7 +1055,7 @@ impl Compare {
                 let source =
                     matches!(operation.setup.a, Reference::EncodeSource) && side == Side::A;
                 let source_changed = code == AnalysisFailure::SourceChanged;
-                let changed = source_changed
+                let changed = (source_changed || operation.require_published)
                     .then(|| operation.setup.describe(side).ok())
                     .flatten()
                     .map(|input| Effect::Changed {
