@@ -10,6 +10,7 @@ export struct LayerDetail {
     context: string,
     origin: string,
     can-request: bool,
+    can-show-canvas: bool,
 }
 
 export global Layers {
@@ -25,6 +26,7 @@ export global Layers {
     callback move-page(int);
     callback open-origin(int);
     callback request-point(int);
+    callback show-canvas(int);
     callback reset-point();
 }
 
@@ -101,6 +103,16 @@ export component LayerPanel inherits VerticalLayout {
                     }
                     Caption { text: row.value; color: Tokens.text; }
                     if row.context != "": Caption { text: row.context; }
+                    if row.can-show-canvas: ActionButton {
+                        compact: true;
+                        primary: true;
+                        text: "Show Canvas";
+                        description: "Open the verified canvas. Select a sample to show its source.";
+                        changed has-focus => {
+                            if self.has-focus { scroller.reveal(entry.y + self.y, self.height); }
+                        }
+                        clicked => { Layers.show-canvas(index); }
+                    }
                     actions := HorizontalLayout {
                         alignment: start;
                         spacing: Tokens.space-2;

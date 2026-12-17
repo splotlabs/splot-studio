@@ -222,6 +222,7 @@ fn serve<'scope>(
             Command::Picture { .. }
             | Command::Play { .. }
             | Command::PictureSample { .. }
+            | Command::CanvasSample { .. }
             | Command::ComparePictures { .. }
             | Command::ComparePlay { .. }
             | Command::CompareSample { .. }

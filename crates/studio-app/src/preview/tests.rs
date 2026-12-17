@@ -140,6 +140,7 @@ fn answer(effect: &Effect) -> Picture {
     };
     let index = match frame {
         PictureFrame::Poster => 42,
+        PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
         PictureFrame::Index { index } => *index,
     };
     picture(PictureHeader {
@@ -1934,4 +1935,78 @@ fn a_changed_document_file_names_its_path_once() {
         Some((document, path.clone(), Some(path)))
     );
     assert_eq!(preview.take_changed_file(), None);
+}
+
+#[test]
+fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
+    use studio_domain::preview::CanvasKey;
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let canvas = |generation| {
+        picture(PictureHeader {
+            time: None,
+            frame_count: None,
+            document_info: Some(Box::new(DocumentPictureInfo {
+                film_grain: false,
+                ..test_picture_info()
+            })),
+            options: PictureOptions {
+                grain: GrainPolicy::Skip,
+                ..PictureOptions::default()
+            },
+            ..header(generation, PictureOrigin::Canvas(key), 0, 2, 2)
+        })
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    assert_eq!(
+        only(&preview.input(Input::CancelDecode)).command,
+        Command::StopPlayback
+    );
+    none(preview.picture(canvas(first)));
+    assert!(preview.view().picture.is_none());
+    let request = preview.input(Input::SeekOutput(1));
+    let mut output = output_picture(only(&request).request_id, 0, None);
+    output.header.options.grain = GrainPolicy::Skip;
+    preview.picture(output);
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas(next));
+    assert!(preview.view().viewer.canvas);
+    assert!(preview.view().output.is_none());
+    assert_eq!(preview.active_output_ordinal(), None);
+    assert!(preview.block_picture().is_none());
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    };
+    let old = only(&preview.input(read)).request_id;
+    let latest = only(&preview.input(read)).request_id;
+    assert!(preview.canvas_answer(old, key, point, 11, None).is_none());
+    assert!(preview.waiting());
+    preview.canvas_answer(latest, key, point, 512, None);
+    assert!(preview.view().viewer.sample_text.contains("background"));
+    let pending = only(&preview.input(read)).request_id;
+    let mut subject = document_subject(7);
+    if let Subject::Document { selection, .. } = &mut subject {
+        *selection = LayerDecodeSelection::OperatingPoint {
+            scope: studio_domain::layers::LayerScope::Global,
+            set: 0,
+            point: 1,
+        };
+    }
+    preview.sync(stage(subject));
+    preview.canvas_answer(pending, key, point, 27, None);
+    preview.picture(canvas(next));
+    assert!(preview.view().picture.is_none());
+    assert!(!preview.view().viewer.canvas);
+    assert_eq!(preview.view().viewer.sample_text, "");
 }

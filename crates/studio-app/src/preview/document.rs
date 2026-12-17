@@ -135,6 +135,26 @@ impl Preview {
         if generation != header.generation {
             return true;
         }
+        if let Some(Sent::Picture {
+            key,
+            purpose: super::Purpose::Stage,
+            ..
+        }) = &self.inflight
+        {
+            if let PictureFrame::Canvas { key: canvas } = key.frame {
+                return header.origin == PictureOrigin::Canvas(canvas)
+                    && header.output.is_none()
+                    && header.frame == 0
+                    && header.time.is_none()
+                    && header.frame_count.is_none()
+                    && key.options == header.options
+                    && header.options.grain == studio_domain::preview::GrainPolicy::Skip
+                    && super::viewer::valid_geometry(header, key.view, key.size);
+            }
+            if !self.matches_contributor(header) {
+                return false;
+            }
+        }
         let Some(event) = header.output else {
             return false;
         };
@@ -317,6 +337,18 @@ impl Preview {
 
     pub(super) fn document_view(&self, view: &mut StageView) {
         view.seek_error.clone_from(&self.document_notice);
+        if let Some(key) = self.viewer.canvas {
+            view.frame_text = format!("Canvas · Atlas {}", key.id);
+            view.time_text.clear();
+            view.navigable = false;
+            if self.document_decoding() {
+                view.decode_work = "Reading canvas…".into();
+                if self.shown.is_none() {
+                    view.message.clone_from(&view.decode_work);
+                }
+            }
+            return;
+        }
         view.position = self.current_frame().unwrap_or(0);
         view.frames = self.frames.unwrap_or(0);
         view.frame_text = format!(
@@ -340,6 +372,9 @@ impl Preview {
     }
 
     pub(super) fn document_play_note(&self) -> String {
+        if self.viewer.canvas.is_some() {
+            return "Select a sample to show its source. Use Back to return.".into();
+        }
         if let Some(shown) = &self.shown {
             let header = &shown.picture.header;
             if header.time.is_some_and(|time| time.den > 0)

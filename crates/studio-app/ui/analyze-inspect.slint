@@ -200,7 +200,7 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-selection(); }
                     }
 
-                    if root.single-row-toolbar: ToggleChip {
+                    if root.single-row-toolbar && !Playback.canvas: ToggleChip {
                         text: "Grain";
                         label: "Apply film grain";
                         description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
@@ -296,7 +296,7 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-selection(); }
                     }
 
-                    ToggleChip {
+                    if !Playback.canvas: ToggleChip {
                         text: "Grain";
                         label: "Apply film grain";
                         description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
@@ -506,8 +506,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             if !root.narrow-sample: ActionButton {
                                 compact: true;
-                                text: "Sample";
-                                description: "Read the decoded sample at the entered coordinates.";
+                                text: Playback.canvas ? "Source" : "Sample";
+                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
                                 enabled: Playback.can-sample;
                                 clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
                             }
@@ -526,8 +526,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             ActionButton {
                                 compact: true;
-                                text: "Sample";
-                                description: "Read the decoded sample at the entered coordinates.";
+                                text: Playback.canvas ? "Source" : "Sample";
+                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
                                 enabled: Playback.can-sample;
                                 clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
                             }

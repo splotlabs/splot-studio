@@ -291,6 +291,7 @@ impl Activity {
             | Event::PictureUnavailable { .. }
             | Event::PictureProgress { .. }
             | Event::PictureSample { .. }
+            | Event::CanvasSample { .. }
             | Event::ComparePictures { .. }
             | Event::CompareSample { .. }
             | Event::ComparePlaybackStatus { .. }

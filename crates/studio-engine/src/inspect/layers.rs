@@ -37,7 +37,7 @@ use studio_domain::layers::{
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 
 mod atlas;
-mod canvas;
+pub(crate) mod canvas;
 
 const REPLAY_BYTES: u64 = 512 << 20;
 const REPLAY_OBUS: u64 = 1 << 20;

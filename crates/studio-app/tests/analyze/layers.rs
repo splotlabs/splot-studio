@@ -41,6 +41,10 @@ fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
         assert_eq!(canvas.label, "Atlas 5 · Canvas check");
         assert!(canvas.value.contains(&format!("Verified · 144 × 64 · {depth}-bit")));
         assert!(canvas.context.contains("Global scope"));
+        assert!(canvas.can_show_canvas);
+        follow_canvas(rig, depth);
+        rig.session.analysis_input(Input::ChooseInspectDetail(3));
+        rig.idle("the layer evidence after the canvas visit");
         let label = format!("Show OBU at byte {lcr}");
         assert!((0..80).any(|_| {
             rig.press(Key::Tab);
@@ -51,6 +55,151 @@ fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
         assert_eq!(selected_header(rig), Some(lcr));
         assert_eq!(rig.global().get_evidence_tab(), 1);
     }
+}
+
+fn wait_picture(rig: &mut Rig) {
+    rig.settle("the selected picture", |s| {
+        !s.analysis().waiting() && !s.preview().waiting()
+    });
+    let view = rig.session.preview().view();
+    assert!(
+        view.picture.is_some(),
+        "{} {}",
+        view.message,
+        view.decode_work
+    );
+    studio_app::render_preview(
+        &rig.window,
+        rig.session.state(),
+        rig.session.preview(),
+        studio_app::preview::Dirty {
+            picture: true,
+            view: true,
+            thumbs: false,
+        },
+    );
+}
+
+fn select_canvas_origin(rig: &mut Rig) {
+    use std::{cell::RefCell, rc::Rc};
+    use studio_app::preview::Input as PreviewInput;
+    let sample = Rc::new(RefCell::new(None));
+    rig.window.global::<studio_app::Playback>().on_read_sample({
+        let sample = sample.clone();
+        move |x, y| {
+            *sample.borrow_mut() = Some(PreviewInput::ReadSample {
+                x: x.parse().ok(),
+                y: y.parse().ok(),
+            });
+        }
+    });
+    assert!(
+        (0..100).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, "Source")
+        }),
+        "The keyboard did not reach the canvas sample action."
+    );
+    rig.press(Key::Return);
+    let input = sample
+        .borrow_mut()
+        .take()
+        .unwrap_or_else(|| unreachable!("Missing sample request"));
+    rig.session.preview_input(input);
+}
+
+fn follow_canvas(rig: &mut Rig, depth: u8) {
+    use studio_app::preview::Input as PreviewInput;
+    use studio_domain::preview::{GrainPolicy, PictureOrigin, SamplePlane, SamplePoint};
+
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(320, 192),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    assert!(
+        (0..100).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, "Show Canvas")
+        }),
+        "The keyboard did not reach Show Canvas."
+    );
+    rig.press(Key::Return);
+    wait_picture(rig);
+    let canvas = rig.session.preview().view();
+    assert!(canvas.output.is_none() && canvas.viewer.can_sample && !canvas.can_play);
+    let picture = canvas.picture.unwrap_or_else(|| unreachable!());
+    assert!(matches!(picture.header.origin, PictureOrigin::Canvas(key) if key.id == 5));
+    assert_eq!(picture.header.options.grain, GrainPolicy::Skip);
+    assert_eq!(
+        (picture.header.frame_width, picture.header.frame_height),
+        (144, 64)
+    );
+    assert_eq!(
+        picture.header.document_info.as_ref().map(|i| i.bit_depth),
+        Some(depth)
+    );
+
+    select_canvas_origin(rig);
+    wait_picture(rig);
+    let source = rig.session.preview().view();
+    assert_eq!(
+        source.output.map(|o| o.extended_layer),
+        Some(if depth == 8 { 3 } else { 2 })
+    );
+    assert_eq!(
+        source.viewer.sample_point,
+        Some(SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0
+        })
+    );
+    assert!(source.viewer.sample_text.contains("Segment 0"));
+    rig.session.analysis_input(Input::Back);
+    wait_picture(rig);
+    assert_eq!(
+        rig.session.preview().view().viewer.sample_text,
+        source.viewer.sample_text
+    );
+    rig.session.preview_input(PreviewInput::Zoom(2));
+    wait_picture(rig);
+    rig.session.preview_input(PreviewInput::PickSample {
+        x: 128,
+        y: 0,
+        width: 288,
+        height: 128,
+    });
+    wait_picture(rig);
+    let source = rig.session.preview().view();
+    assert_eq!(
+        source.output.map(|o| o.extended_layer),
+        Some(if depth == 8 { 7 } else { 9 })
+    );
+    assert!(source.viewer.sample_text.contains("Segment 1"));
+    assert_eq!(
+        source.viewer.sample_point,
+        Some(SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0
+        })
+    );
+    rig.session.analysis_input(Input::Back);
+    wait_picture(rig);
+    let restored = rig.session.preview().view();
+    assert!(restored.viewer.canvas);
+    assert_eq!(restored.viewer.magnification, 2);
+    assert_eq!(
+        restored.viewer.sample_point,
+        Some(SamplePoint {
+            plane: SamplePlane::Y,
+            x: 64,
+            y: 0
+        })
+    );
+    rig.session.analysis_input(Input::Forward);
+    wait_picture(rig);
+    assert_eq!(rig.session.preview().view().output, source.output);
 }
 
 fn effective_metadata_and_origin(rig: &mut Rig, scratch: &Scratch) {

@@ -36,6 +36,7 @@
 //! A media source runs `ffprobe` with a timeout.
 
 mod cache;
+mod canvas;
 mod compare;
 mod document;
 mod result;
@@ -199,8 +200,20 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
             } => Request::Sample {
                 generation,
                 target,
-                ordinal,
+                frame: PictureFrame::Index { index: ordinal },
                 grain,
+                point,
+            },
+            Command::CanvasSample {
+                generation,
+                target,
+                key,
+                point,
+            } => Request::Sample {
+                generation,
+                target,
+                frame: PictureFrame::Canvas { key },
+                grain: GrainPolicy::Skip,
                 point,
             },
             command @ (Command::ComparePictures { .. }
@@ -254,7 +267,7 @@ enum Request {
     Sample {
         generation: u64,
         target: PictureTarget,
-        ordinal: u64,
+        frame: PictureFrame,
         grain: GrainPolicy,
         point: SamplePoint,
     },
@@ -703,11 +716,12 @@ impl State {
 
     fn discard_document_update(&mut self) {
         self.progress = None;
-        if self
-            .picture
-            .as_ref()
-            .is_some_and(|(_, header, _)| header.origin == PictureOrigin::Document)
-        {
+        if self.picture.as_ref().is_some_and(|(_, header, _)| {
+            matches!(
+                header.origin,
+                PictureOrigin::Document | PictureOrigin::Canvas(_)
+            )
+        }) {
             self.picture = None;
         }
     }
@@ -1303,6 +1317,7 @@ struct Previews {
     targets: Vec<Entry>,
     cache: cache::Cache<PictureTarget>,
     recent: Recent,
+    canvas: Option<canvas::Retained>,
     /// The decoded outputs of the comparison row last asked for.
     pair: compare::Pair,
     /// The side of the current comparison row whose file changed.
@@ -1420,11 +1435,18 @@ impl Previews {
             }
             Request::Sample {
                 target,
-                ordinal,
+                frame,
                 grain,
                 point,
                 ..
-            } => self.sample(context, &target, ordinal, grain, point),
+            } => match frame {
+                PictureFrame::Index { index } => self.sample(context, &target, index, grain, point),
+                PictureFrame::Canvas { key } => self.canvas_sample(context, &target, key, point),
+                PictureFrame::Poster => Err(Stopped::unavailable(
+                    PictureFailure::InvalidRequest,
+                    "Select a document picture.",
+                )),
+            },
             Request::Pair {
                 sides,
                 content,
@@ -1510,6 +1532,13 @@ impl Previews {
         self.cache.forget_matching(matches);
         self.recent.forget_matching(matches);
         self.pair.forget_matching(matches);
+        if self
+            .canvas
+            .as_ref()
+            .is_some_and(|canvas| canvas.document == document)
+        {
+            self.canvas = None;
+        }
     }
 
     fn picture(
@@ -1523,18 +1552,21 @@ impl Previews {
         self.recent.prepare(target, grain);
         display.check(target)?;
         let entry = open(&mut self.targets, &mut self.cache, target, context)?;
-        let open = &mut entry.target;
-        open.prepare(grain);
+        entry.target.prepare(grain);
         let (index, decoded) = match (frame, entry.poster) {
+            (PictureFrame::Canvas { key }, _) => {
+                return canvas::show(&mut self.canvas, context, entry, key, display);
+            }
             (PictureFrame::Index { index }, _) | (PictureFrame::Poster, Some(index)) => {
                 (index, None)
             }
             (PictureFrame::Poster, None) => {
-                let (index, decoded) = open.poster(context, grain)?;
+                let (index, decoded) = entry.target.poster(context, grain)?;
                 entry.poster = Some(index);
                 (index, decoded)
             }
         };
+        let open = &mut entry.target;
         if let Some((mut header, pixels)) = self.cache.get(target, index, display) {
             open.verify_cached_frame(index, context)?;
             header.generation = context.generation;
@@ -1837,29 +1869,13 @@ fn elapsed(start: MediaTime, time: Option<MediaTime>) -> Duration {
     })
 }
 
-fn render(
-    open: &Target,
-    index: u64,
-    decoded: &Decoded,
+fn render_surface(
+    frame: &Frame<'_>,
     display: Display,
-    generation: u64,
-) -> Outcome<(PictureHeader, Vec<u8>)> {
-    let frame = decoded.frame().ok_or_else(|| {
-        Stopped::unavailable(
-            PictureFailure::Unreadable,
-            "the frame's planes are inconsistent",
-        )
-    })?;
-    let Display {
-        view,
-        size,
-        mut options,
-    } = display;
-    // The default request reads the one imported variant. Report that variant.
-    if let Target::Reference(reference) = open {
-        options.grain = reference.grain;
-    }
-    let (rendered, (w, h), basis) = if let Some(channel) = display.plane() {
+    rgb: impl FnOnce() -> Outcome<ColorBasis>,
+) -> Outcome<(picture::Rendered, (usize, usize), ColorBasis)> {
+    let Display { view, size, .. } = display;
+    Ok(if let Some(channel) = display.plane() {
         let plane = frame.plane(channel).ok_or_else(|| {
             Stopped::unavailable(
                 PictureFailure::Unsupported,
@@ -1873,13 +1889,35 @@ fn render(
         };
         (rendered, plane.size(), basis)
     } else {
-        let basis = open.basis(&frame, decoded)?;
+        let basis = rgb()?;
         (
-            picture::render(&frame, basis, view, size),
+            picture::render(frame, basis, view, size),
             frame.size(),
             basis,
         )
-    };
+    })
+}
+
+fn render(
+    open: &Target,
+    index: u64,
+    decoded: &Decoded,
+    display: Display,
+    generation: u64,
+) -> Outcome<(PictureHeader, Vec<u8>)> {
+    let frame = decoded.frame().ok_or_else(|| {
+        Stopped::unavailable(
+            PictureFailure::Unreadable,
+            "the frame's planes are inconsistent",
+        )
+    })?;
+    let mut options = display.options;
+    // The default request reads the one imported variant. Report that variant.
+    if let Target::Reference(reference) = open {
+        options.grain = reference.grain;
+    }
+    let (rendered, (w, h), basis) =
+        render_surface(&frame, display, || open.basis(&frame, decoded))?;
     let (time, output, document_info) = match decoded {
         Decoded::Document(picture) => {
             let info = picture.info().ok_or_else(|| {

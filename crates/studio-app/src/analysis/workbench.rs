@@ -292,22 +292,14 @@ impl Analysis {
         let mut filter = None;
         let mut policy_changed = false;
         if let Some(reference) = place.reference {
-            doc.layers.shown = false;
-            if doc.layer_decode_selection() != reference.selection {
-                doc.layers.selection = reference.selection;
-                doc.layers.decode = None;
-                policy_changed = true;
-            }
+            doc.layers.shown = place.evidence_tab == super::layers::TAB;
+            policy_changed = doc.layers.select(reference.selection);
             self.reference_view = reference.view.map(|view| (doc.id, view));
             filter = Some(reference.filter).filter(|filter| *filter != doc.filter);
         }
         if let Some(block) = place.block {
             doc.layers.shown = false;
-            if doc.layer_decode_selection() != block.policy {
-                doc.layers.selection = block.policy;
-                doc.layers.decode = None;
-                policy_changed = true;
-            }
+            policy_changed |= doc.layers.select(block.policy);
         }
         if policy_changed {
             self.invalidate_timeline_policy(at, out);
@@ -317,7 +309,13 @@ impl Analysis {
             .timeline
             .filter(|(scan, _)| Some(*scan) == doc.timeline.scan());
         doc.timeline.restore_selection(timeline);
-        if let Some(
+        if let Some(view) = place.view.filter(|view| view.atlas_view()) {
+            self.timeline_picture = None;
+            self.reference_view = Some((doc.id, view));
+            doc.playback = super::document::ViewerVisibility::Open;
+            doc.layers.shown = false;
+            self.workbench.inspect_detail = InspectDetail::Summary;
+        } else if let Some(
             statistics::History::Query { playback, .. }
             | statistics::History::Buffer { playback, .. },
         ) = place.statistics

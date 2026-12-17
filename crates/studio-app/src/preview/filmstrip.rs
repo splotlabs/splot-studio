@@ -127,7 +127,7 @@ impl FilmstripFailures {
     fn from_key(key: &Key) -> Option<FailureKey> {
         match key.frame {
             PictureFrame::Index { index } => Some((index, key.options, key.size)),
-            PictureFrame::Poster => None,
+            PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
         }
     }
 
@@ -354,10 +354,16 @@ impl Preview {
     }
 
     pub(crate) fn active_output_ordinal(&self) -> Option<u64> {
+        if self.viewer.canvas.is_some() {
+            return None;
+        }
         self.position.or_else(|| self.committed_output_ordinal())
     }
 
     pub(super) fn committed_output_ordinal(&self) -> Option<u64> {
+        if self.viewer.canvas.is_some() {
+            return None;
+        }
         let shown = self.shown.as_ref()?;
         if !matches!(shown.target, Some(PictureTarget::Document { .. })) {
             return None;
@@ -453,7 +459,7 @@ impl Preview {
                 ..
             }) => match key.frame {
                 PictureFrame::Index { index } => Some(index),
-                PictureFrame::Poster => None,
+                PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
             },
             _ => None,
         };

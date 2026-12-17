@@ -1684,6 +1684,7 @@ fn answer(preview: &mut Preview, mut effects: Vec<preview::Effect>, timed: bool)
             };
             let index = match frame {
                 PictureFrame::Poster => 42,
+                PictureFrame::Canvas { .. } => continue,
                 PictureFrame::Index { index } => index,
             };
             effects.extend(preview.picture(paint(generation, origin, index, view, size, timed)));
