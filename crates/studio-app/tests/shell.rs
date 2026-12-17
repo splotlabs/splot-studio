@@ -2256,6 +2256,36 @@ fn assert_analyze_modal_invokers_restore_focus(
         },
         "Decisions",
     );
+    atlas_origin(platform, window);
+}
+
+fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let analysis = window.global::<studio_app::Analysis>();
+    let panel = window.global::<studio_app::Layers>();
+    let opened = Rc::new(Cell::new(None));
+    panel.on_open_origin({
+        let opened = opened.clone();
+        move |index| opened.set(Some(index))
+    });
+    let label = "Show OBU at byte 37";
+    panel.set_rows(
+        Rc::new(VecModel::from(vec![studio_app::LayerDetail {
+            label: "Atlas 5 · Canvas check".into(),
+            value: "Verified · 144 × 64 · 8-bit · Nearest neighbor · Grain skipped".into(),
+            context: "Global scope · Selected temporal unit".into(),
+            origin: label.into(),
+            can_request: false,
+        }]))
+        .into(),
+    );
+    analysis.set_inspect_detail(3);
+    let _ = pixels(platform, window);
+    let (x, y, right, bottom) = find_item_rect(window, label, false, Some(AccessibleRole::Button))
+        .unwrap_or_else(|| unreachable!("Missing atlas source control"));
+    click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+    assert_eq!(opened.get(), Some(0));
+    panel.set_rows(slint::ModelRc::default());
+    analysis.set_inspect_detail(0);
 }
 
 fn assert_analyze_trigger_restores_focus(

@@ -6,8 +6,9 @@
 use std::fmt::Write as _;
 
 use studio_domain::layers::{
-    ContentState, LayerDecodeSelection, LayerFact, LayerRow, LayerScope, MetadataDeclaration,
-    OperatingPointLayerSource, OperatingPointLayers, ProfileTierLevel,
+    AtlasGeometry, CanvasStatus, ContentState, LayerDecodeSelection, LayerFact, LayerRow,
+    LayerScope, MetadataDeclaration, OperatingPointLayerSource, OperatingPointLayers,
+    ProfileTierLevel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             xlayer_map,
             profiles,
             dependencies,
+            atlas_id,
             reserved_nonzero,
         } => {
             details.push(detail(
@@ -115,6 +117,7 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
                     &[
                         Some(format!("Global ID {global_id}")),
                         optional("Local ID", local_id),
+                        optional("Atlas ID", atlas_id),
                         optional_hex("Extended-layer map", xlayer_map),
                         reserved_nonzero.then(|| "Nonzero reserved bits".into()),
                     ],
@@ -140,6 +143,42 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
                 )
             }));
         }
+        LayerFact::Atlas { id, geometry, segments } => {
+            let layout = atlas_geometry(geometry);
+            details.push(detail(format!("Declared atlas {id}"), format!("{layout} · Segments {segments}"), &scope, row.origin));
+        }
+        LayerFact::AtlasRegion { id, index, label, stream, area, alpha } => {
+            let source = stream.map_or_else(|| "No stream ID".into(), |x| format!("Stream {x}"));
+            let role = if alpha { "Alpha" } else { "Texture" };
+            details.push(detail(
+                format!("Atlas {id} · Segment {index} · Label {label}"),
+                format!("{source} · {role} · {} × {} at x {}, y {}", area.width, area.height, area.x, area.y),
+                &format!("{scope} · Declared rectangle"), row.origin,
+            ));
+        }
+        LayerFact::Canvas { id, status } => {
+            let name = id.map_or_else(|| "Canvas check".into(), |id| format!("Atlas {id} · Canvas check"));
+            let value = canvas_status(status);
+            details.push(detail(name, value, &format!("{scope} · Selected temporal unit"), row.origin));
+        }
+        LayerFact::AtlasOutput { id, layout, configuration, segment, label, output, layers, coded, sequence } => {
+            let identity = format!("Extended layer {} · Embedded {} · Temporal {}", layers.extended, layers.embedded, layers.temporal);
+            details.push(detail(format!("Output {output} · Atlas {id}"),
+                with_codes(&identity, &[optional("Segment", segment), optional("Label", label)]), &scope, row.origin));
+            for (name, offset) in [
+                ("Active layout", layout),
+                ("Layer configuration", configuration),
+                ("Sequence header", Some(sequence)),
+                ("Coded frame", Some(coded)),
+            ] {
+                if let Some(byte) = offset {
+                    details.push(detail(name, format!("Output {output} · Extended layer {}", layers.extended), &scope, Some(byte)));
+                }
+            }
+        }
+        LayerFact::InvalidAtlas => details.push(detail(
+            "Atlas unavailable", "Studio cannot read this layout. Check the OBU in Syntax.", &scope, row.origin,
+        )),
         LayerFact::Composition {
             streams,
             profile,
@@ -177,6 +216,50 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
         }
     }
     details
+}
+
+fn atlas_geometry(geometry: AtlasGeometry) -> String {
+    match geometry {
+        AtlasGeometry::Enhanced { columns, rows } => {
+            format!("Enhanced grid · {columns} columns × {rows} rows")
+        }
+        AtlasGeometry::Basic { width, height } => format!("Basic · {width} × {height}"),
+        AtlasGeometry::Single { width, height } => {
+            format!("Single · Nominal size {width} × {height}")
+        }
+        AtlasGeometry::Multistream {
+            width,
+            height,
+            alpha,
+        } => {
+            let mode = if alpha {
+                "Multistream with alpha"
+            } else {
+                "Multistream"
+            };
+            format!("{mode} · {width} × {height}")
+        }
+    }
+}
+
+fn canvas_status(status: CanvasStatus) -> String {
+    match status {
+        CanvasStatus::Verified {
+            width,
+            height,
+            depth,
+        } => format!(
+            "Verified · {width} × {height} · {depth}-bit · Nearest neighbor · Grain skipped"
+        ),
+        CanvasStatus::MissingPicture { extended } => format!(
+            "Missing picture from extended layer {extended}. Check the operating point and input."
+        ),
+        CanvasStatus::MissingLayout => {
+            "No layout in the stream. An external atlas may be required.".into()
+        }
+        CanvasStatus::Unsupported => "Studio does not render this atlas mode.".into(),
+        CanvasStatus::Unavailable { reason } => format!("Unavailable · {reason}"),
+    }
 }
 
 fn point_layers(layer: &OperatingPointLayers, scope: &str, origin: Option<u64>) -> Detail {
