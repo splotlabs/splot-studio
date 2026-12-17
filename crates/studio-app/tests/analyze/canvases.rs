@@ -140,14 +140,16 @@ fn relocated(
         let report = rig.session.investigation_report();
         assert!(report.contains("Check the sequence change.") && !report.contains(expected));
     }
-    let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
-    let mut first = loaded.view.documents[loaded.view.shown].clone();
-    first.path.clone_from(&replacement);
-    loaded.view.documents.insert(0, first);
-    rig.session.investigation_opened(loaded, Instant::now());
-    rig.window.global::<Investigation>().invoke_go(index);
-    deliver(rig);
-    compared(rig, expected);
+    for bad in [&replacement, &directory] {
+        let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
+        let mut first = loaded.view.documents[loaded.view.shown].clone();
+        first.path.clone_from(bad);
+        loaded.view.documents.insert(0, first);
+        rig.session.investigation_opened(loaded, Instant::now());
+        rig.window.global::<Investigation>().invoke_go(index);
+        deliver(rig);
+        compared(rig, expected);
+    }
     #[cfg(unix)]
     {
         let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
@@ -160,6 +162,11 @@ fn relocated(
         loaded.view.workspace = super::super::Workspace::Analyze;
         rig.session.investigation_opened(loaded, Instant::now());
         rig.idle("the original link");
+        rig.window.global::<Investigation>().invoke_go(index);
+        deliver(rig);
+        unreadable_first_copy(rig);
+        compared(rig, expected);
+        assert!(!rig.session.reports_changed_file(&alias));
         std::fs::remove_file(&alias).unwrap_or_else(|e| unreachable!("{e}"));
         std::os::unix::fs::symlink(&replacement, &alias).unwrap_or_else(|e| unreachable!("{e}"));
         for _ in 0..2 {
@@ -168,6 +175,32 @@ fn relocated(
             compared(rig, expected);
         }
     }
+}
+
+#[cfg(unix)]
+fn unreadable_first_copy(rig: &mut Rig) {
+    use super::super::{Delivery, Route};
+    use studio_domain::preview::PictureFailure;
+    use studio_domain::protocol::{Envelope, Event};
+    let generation = rig
+        .session
+        .canvas_generation()
+        .unwrap_or_else(|| unreachable!());
+    // Inject a permission error without depending on the test user's privileges.
+    let event = Event::PictureUnavailable {
+        generation,
+        code: PictureFailure::Unreadable,
+        side: Some(Side::A),
+        file: None,
+        message: "Cannot read the file.".into(),
+    };
+    rig.session.deliver(
+        Route::Canvases(generation),
+        Delivery::Event(Envelope::new(generation, event)),
+        Instant::now(),
+    );
+    assert!(rig.session.canvas_pending());
+    assert_ne!(rig.session.canvas_generation(), Some(generation));
 }
 
 pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
@@ -385,6 +418,10 @@ fn operating_point(rig: &mut Rig, scratch: &Scratch) {
     choose(rig, true);
     operation_bookmark(rig, scratch);
     assert!(rig.session.canvas_pending());
+    let active = rig
+        .session
+        .canvas_generation()
+        .unwrap_or_else(|| unreachable!("Missing canvas worker"));
     let deadline = Instant::now() + super::super::ANSWER_TIMEOUT;
     // Hold a real response until the user has selected a different policy.
     let (route, answer) = loop {
@@ -392,8 +429,9 @@ fn operating_point(rig: &mut Rig, scratch: &Scratch) {
             .rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|e| unreachable!("{e}"));
-        if matches!(route, Route::Canvases(_))
+        if matches!(route, Route::Canvases(generation) if generation == active)
             && let Delivery::Event(event) = &answer
+            && event.request_id == active
         {
             if let Event::ComparedCanvases { readings, .. } = &event.body {
                 assert_eq!(readings[0].value, readings[1].value);

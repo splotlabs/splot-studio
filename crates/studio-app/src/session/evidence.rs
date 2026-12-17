@@ -132,7 +132,7 @@ impl Session {
 
     /// The tick at which the session sent Analyze read `read`. A read that
     /// the session did not see start can be from any time: `0`.
-    fn analyze_read_tick(&self, read: u64) -> u64 {
+    pub(super) fn analyze_read_tick(&self, read: u64) -> u64 {
         self.analyze_reads
             .iter()
             .find(|(id, _)| *id == read)

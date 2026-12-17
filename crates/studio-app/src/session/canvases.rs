@@ -29,6 +29,7 @@ pub(super) struct Canvases {
     anchor: Option<(u64, CanvasLocation, SamplePoint)>,
     pair: Option<Box<Pair>>,
     sequence: u64,
+    started: u64,
     pub(super) worker: Option<Worker>,
     message: String,
 }
@@ -39,6 +40,7 @@ struct Pair {
     // A saved recipe can request a policy different from the one visible in Analyze.
     live: [Option<LayerDecodeSelection>; 2],
     reopening: bool,
+    attempted: Vec<u64>,
     readings: Option<Box<[CanvasReading; 2]>>,
 }
 
@@ -66,6 +68,7 @@ impl Session {
                         &super::WirePath::from_path(doc.path()),
                         file,
                         &location.digest,
+                        self.analyze_read_tick(id),
                     )
                 })
         })
@@ -133,16 +136,19 @@ impl Session {
         )
     }
 
-    fn canvas_candidate(&self, side: &CanvasLocation) -> Option<usize> {
+    fn canvas_candidate(&self, side: &CanvasLocation, attempted: &[u64]) -> Option<usize> {
         let documents = self.analysis.documents();
         documents
             .iter()
             .position(|doc| {
-                matches!(doc.phase(), Phase::Open(_)) && self.accepts_canvas(doc.id(), side)
+                matches!(doc.phase(), Phase::Open(_))
+                    && !attempted.contains(&doc.id())
+                    && self.accepts_canvas(doc.id(), side)
             })
             .or_else(|| {
                 documents.iter().position(|doc| {
                     matches!(doc.phase(), Phase::Unread | Phase::Opening)
+                        && !attempted.contains(&doc.id())
                         && doc.restore().and_then(|r| r.digest).as_ref() == Some(&side.digest)
                 })
             })
@@ -152,7 +158,7 @@ impl Session {
         let indices = recipe
             .sides
             .each_ref()
-            .map(|side| self.canvas_candidate(side));
+            .map(|side| self.canvas_candidate(side, &[]));
         let [Some(a), Some(b)] = indices else {
             self.refuse_canvases(CHANGED);
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
@@ -181,6 +187,7 @@ impl Session {
             documents,
             live: [None; 2],
             reopening,
+            attempted: Vec::new(),
             readings: None,
         }));
         self.canvases.message = "Checking both canvas sources…".into();
@@ -239,12 +246,30 @@ impl Session {
     }
 
     // A bookmark names content. Another open copy can still supply it.
-    fn retry_canvas(&mut self, failed: u64, at: usize) -> bool {
+    fn retry_canvas(&mut self, failed: u64) -> bool {
+        let Some(pair) = &self.canvases.pair else {
+            return false;
+        };
+        if !pair.reopening
+            || pair.readings.is_some()
+            || pair.attempted.len() >= crate::analysis::MAX_DOCUMENTS
+        {
+            return false;
+        }
+        let Some(index) = pair.documents.iter().position(|&id| id == failed) else {
+            return false;
+        };
+        let mut skipped = pair.attempted.clone();
+        skipped.push(failed);
+        let Some(at) = self.canvas_candidate(&pair.recipe.sides[index], &skipped) else {
+            return false;
+        };
         self.canvases.worker = None;
         let effects = self.analysis.read_if_unread(at);
         self.send_inspect(effects);
         let id = self.analysis.documents()[at].id();
         if let Some(pair) = &mut self.canvases.pair {
+            pair.attempted = skipped;
             for (document, policy) in pair.documents.iter_mut().zip(&mut pair.live) {
                 if *document == failed {
                     *document = id;
@@ -287,21 +312,19 @@ impl Session {
                 continue;
             }
             if !self.accepts_canvas(id, location) {
-                if pair.reopening
-                    && pair.readings.is_none()
-                    && matches!(
-                        doc.phase(),
-                        Phase::Open(_)
-                            | Phase::Missing
-                            | Phase::Changed { .. }
-                            | Phase::Failed {
-                                by: crate::analysis::ReadEnd::SourceChanged,
-                                ..
-                            }
-                    )
-                    && let Some(at) = self.canvas_candidate(location)
+                if matches!(
+                    doc.phase(),
+                    Phase::Open(_)
+                        | Phase::Missing
+                        | Phase::Changed { .. }
+                        | Phase::Failed {
+                            by: crate::analysis::ReadEnd::SourceChanged
+                                | crate::analysis::ReadEnd::Failure,
+                            ..
+                        }
+                ) && self.retry_canvas(id)
                 {
-                    return self.retry_canvas(id, at);
+                    return true;
                 }
                 self.refuse_canvases(CHANGED);
                 return true;
@@ -333,6 +356,7 @@ impl Session {
             return true;
         };
         self.canvases.sequence = self.canvases.sequence.wrapping_add(1);
+        self.canvases.started = self.changed_files.start();
         let generation = self.canvases.sequence;
         let command = Command::CompareCanvases {
             generation,
@@ -381,15 +405,27 @@ impl Session {
                     code,
                     file,
                 } if generation == spawn => {
-                    let document = side.map(|s| pair.documents[s as usize]);
-                    if code == PictureFailure::SourceChanged
-                        && let Some(id) = document
-                        && let Some(doc) = self.canvas_document(id)
+                    if let Some(id) = side.map(|s| pair.documents[s as usize])
+                        && matches!(
+                            code,
+                            PictureFailure::SourceChanged | PictureFailure::Unreadable
+                        )
                     {
-                        let path = super::WirePath::from_path(doc.path());
-                        let mut outcome = self.file_changed(id, &path, file.as_ref());
-                        outcome.compare = true;
-                        return outcome;
+                        if code == PictureFailure::SourceChanged
+                            && let Some(doc) = self.canvas_document(id)
+                            && let Some(expected) = doc.file().cloned()
+                        {
+                            let path = super::WirePath::from_path(doc.path());
+                            self.changed_files.canvas_changed(
+                                &path,
+                                &expected,
+                                file.as_ref(),
+                                self.canvases.started,
+                            );
+                        }
+                        if self.retry_canvas(id) {
+                            return update();
+                        }
                     }
                     self.refuse_canvases(
                         side.map_or_else(|| message.clone(), |s| format!("Canvas {s} · {message}")),
@@ -406,6 +442,15 @@ impl Session {
 
     pub(crate) fn canvas_message(&self) -> &str {
         &self.canvases.message
+    }
+
+    /// Generation of the active canvas worker, if both documents are ready.
+    #[must_use]
+    pub fn canvas_generation(&self) -> Option<u64> {
+        self.canvases
+            .worker
+            .as_ref()
+            .map(|_| self.canvases.sequence)
     }
     /// Whether a comparison is waiting for document verification or native sampling.
     #[must_use]
