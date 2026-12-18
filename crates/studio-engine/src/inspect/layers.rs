@@ -4,14 +4,15 @@
 //! Scoped declarations and native metadata resolved at the selected temporal unit.
 //! Splot reads AV2 v1.0.0 multistream operations (§ 5.6), layer configuration
 //! records (§ 5.8), operating points (§ 5.10–5.11), content interpretation
-//! (§ 5.15), and metadata scope (§ 5.17). Splot tracks the content interpretation
-//! lifetime and inheritance at the boundary in § 7.3.8.11.
+//! (§ 5.15), and metadata scope (§ 5.17). The Splot parser reads each payload once
+//! and tracks the content interpretation lifetime and inheritance at the boundary
+//! in § 7.3.8.11.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 
-use splot_core::annexb::{AnnexBObuCursor, ObuEnvelope};
+use splot_core::annexb::ObuEnvelope;
 use splot_core::headers::layer_config_record::{
     LayerConfigurationRecord, LcrSeqProfileTierLevelInfo, LcrXlayerInfo,
 };
@@ -21,12 +22,12 @@ use splot_core::headers::operating_point_set::{
 };
 use splot_core::headers::sequence::Tier;
 use splot_core::hls::MultistreamDecoderOperation;
-use splot_core::obu::{ParsedObu, PayloadStatus};
+use splot_core::obu::{ObuPayload, ParsedObu, PayloadStatus};
 use splot_core::span::ByteOffset;
 use splot_core::stream_reader::{StreamUnit, TemporalUnitReader};
 use splot_core::types::{EmbeddedLayerId, ExtendedLayerId, ObuType, TemporalLayerId};
 use splot_decode::OperatingPointTracker;
-use splot_validate::{EffectiveContentInterpretation, LayerMetadataTracker, ValidationOptions};
+use splot_parser::{EffectiveContentInterpretation, Obus, Parser};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::layers::{
     ContentState, LayerDecodeSelection, LayerDependency, LayerEvidence, LayerFact, LayerRow,
@@ -96,14 +97,14 @@ fn inspect_input(
     let mut evidence = Replay {
         query,
         selection,
-        metadata: LayerMetadataTracker::new(ValidationOptions::default()),
+        parser: Parser::new(),
         presence: BTreeMap::new(),
         declarations: BTreeMap::new(),
         declaration_rows: 0,
         catalog_limited: false,
-        seen_anchor: false,
+        anchor_unit: None,
+        unit_complete: false,
         observed: 0,
-        unit: None,
     };
     let read = Checked::new(input, cancelled).take(REPLAY_BYTES);
     let mut units = TemporalUnitReader::with_max_unit_bytes(BufReader::new(read), MAX_UNIT_BYTES);
@@ -129,12 +130,10 @@ fn inspect_input(
                 break;
             }
         };
-        let mut obus = AnnexBObuCursor::new(bytes, offset);
-        loop {
+        for obu in Obus::new(bytes, offset) {
             check_cancel(cancelled)?;
-            let obu = match obus.next_obu() {
-                Ok(Some(obu)) => obu,
-                Ok(None) => break,
+            let obu = match obu {
+                Ok(obu) => obu,
                 Err(error) => {
                     framing_error = Some(error.to_string());
                     break 'replay;
@@ -146,8 +145,9 @@ fn inspect_input(
         }
     }
     let capped = query.source_len > REPLAY_BYTES && units.get_ref().get_ref().limit() == 0;
-    if clean_end && !capped && evidence.seen_anchor {
-        evidence.unit = evidence.metadata.finish();
+    if clean_end && !capped && evidence.anchor_unit.is_some() {
+        evidence.parser.end_temporal_unit();
+        evidence.unit_complete = true;
     }
     evidence.finish(capped, framing_error)
 }
@@ -158,14 +158,15 @@ type DeclarationKey = (LayerScope, u8, u32, u8);
 struct Replay {
     query: Query,
     selection: OperatingPointTracker,
-    metadata: LayerMetadataTracker,
+    parser: Parser,
     presence: BTreeMap<Triple, (u64, u64, u64)>,
     declarations: BTreeMap<DeclarationKey, Vec<LayerRow>>,
     declaration_rows: usize,
     catalog_limited: bool,
-    seen_anchor: bool,
+    /// Number of the temporal unit that has the selected OBU, from one.
+    anchor_unit: Option<u64>,
+    unit_complete: bool,
     observed: u64,
-    unit: Option<u64>,
 }
 
 impl Replay {
@@ -175,18 +176,13 @@ impl Replay {
         }
         self.observed += 1;
         let offset = obu.offset.get();
-        if let Some(tu) = self.metadata.observe(obu)
-            && self.seen_anchor
-            && offset > self.query.offset
-        {
-            self.unit = Some(tu);
-            return true;
-        }
+        let facts = self.parser.observe(obu);
         if offset > self.query.offset {
-            return !self.seen_anchor;
+            self.unit_complete = self.anchor_unit.is_some() && facts.previous_unit.is_some();
+            return self.unit_complete || self.anchor_unit.is_none();
         }
         if offset == self.query.offset {
-            self.seen_anchor = true;
+            self.anchor_unit = Some(facts.temporal_unit + 1);
         }
         let _ = self.selection.observe(obu);
         let scope = scope(obu.header.extended_layer_id);
@@ -198,11 +194,16 @@ impl Replay {
         let (_, last, count) = self.presence.entry(key).or_insert((offset, offset, 0));
         *last = offset;
         *count += 1;
-        self.declare(scope, obu);
+        self.declare(scope, obu, facts.payload.ok());
         false
     }
 
-    fn declare(&mut self, scope: LayerScope, obu: &ObuEnvelope<'_>) {
+    fn declare(
+        &mut self,
+        scope: LayerScope,
+        obu: &ObuEnvelope<'_>,
+        payload: Option<ObuPayload<'_>>,
+    ) {
         let kind = obu.header.obu_type;
         if !matches!(
             kind,
@@ -222,8 +223,15 @@ impl Replay {
             origin,
             fact,
         };
-        let (id, sub_id, rows) = match obu.payload_status() {
-            Ok(PayloadStatus::Parsed(ParsedObu::OperatingPointSet(ops))) => {
+        let parsed = payload.and_then(|payload| match payload {
+            ObuPayload {
+                syntax: PayloadStatus::Parsed(parsed),
+                tail: None | Some(Ok(())),
+            } => Some(parsed),
+            _ => None,
+        });
+        let (id, sub_id, rows) = match parsed {
+            Some(ParsedObu::OperatingPointSet(ops)) => {
                 let rows = if ops.payloads.is_empty() {
                     vec![row(operating_point(&ops, None))]
                 } else {
@@ -234,28 +242,24 @@ impl Replay {
                 };
                 (u32::from(ops.ops_id), 0, rows)
             }
-            Ok(PayloadStatus::Parsed(ParsedObu::LayerConfigurationRecord(lcr))) => {
-                configuration(&lcr).map_or_else(
-                    || (0, 0, vec![row(metadata_fact(kind, None))]),
-                    |(global_id, local_id, fact)| {
-                        (
-                            u32::from(global_id),
-                            local_id.unwrap_or_default(),
-                            vec![row(fact)],
-                        )
-                    },
-                )
-            }
-            Ok(PayloadStatus::Parsed(ParsedObu::AtlasSegment(layout))) => (
+            Some(ParsedObu::LayerConfigurationRecord(lcr)) => configuration(&lcr).map_or_else(
+                || (0, 0, vec![row(metadata_fact(kind, None))]),
+                |(global_id, local_id, fact)| {
+                    (
+                        u32::from(global_id),
+                        local_id.unwrap_or_default(),
+                        vec![row(fact)],
+                    )
+                },
+            ),
+            Some(ParsedObu::AtlasSegment(layout)) => (
                 u32::from(layout.atlas_segment_id),
                 0,
                 atlas::declarations(&layout).into_iter().map(row).collect(),
             ),
             _ if kind == ObuType::AtlasSegment => (u32::MAX, 0, vec![row(LayerFact::InvalidAtlas)]),
-            Ok(PayloadStatus::Parsed(ParsedObu::Msdo(msdo))) => {
-                (0, 0, vec![row(composition(msdo))])
-            }
-            Ok(PayloadStatus::Parsed(ParsedObu::SequenceHeader(sh))) => {
+            Some(ParsedObu::Msdo(msdo)) => (0, 0, vec![row(composition(msdo))]),
+            Some(ParsedObu::SequenceHeader(sh)) => {
                 let general = &sh.general;
                 let id = general.seq_header_id.get();
                 (
@@ -271,7 +275,7 @@ impl Replay {
                     })],
                 )
             }
-            Ok(PayloadStatus::Parsed(ParsedObu::MetadataShort(metadata))) => {
+            Some(ParsedObu::MetadataShort(metadata)) => {
                 let metadata = short_metadata(&metadata);
                 let type_id = metadata.type_id;
                 let suffix = u8::from(metadata.suffix);
@@ -281,7 +285,7 @@ impl Replay {
                     vec![row(metadata_fact(kind, Some(metadata)))],
                 )
             }
-            Ok(PayloadStatus::Parsed(ParsedObu::MetadataGroup(group))) => {
+            Some(ParsedObu::MetadataGroup(group)) => {
                 const MAX_GROUP_ROWS: usize = 64;
                 self.catalog_limited |= group.units.len() > MAX_GROUP_ROWS;
                 let rows = group_metadata(&group)
@@ -310,7 +314,7 @@ impl Replay {
     }
 
     fn finish(self, capped: bool, framing_error: Option<String>) -> Result<Report, Refusal> {
-        if !self.seen_anchor {
+        if self.anchor_unit.is_none() {
             return Err(if capped || self.observed == REPLAY_OBUS {
                 Refusal::new(
                     AnalysisFailure::LimitReached,
@@ -354,8 +358,8 @@ impl Replay {
         // Include inherited state for layers that have not yet emitted an OBU.
         for xlayer in 0..31 {
             for embedded in 0..8 {
-                let native = if self.unit.is_some() {
-                    self.metadata.content_interpretation(
+                let native = if self.unit_complete {
+                    self.parser.content_interpretation(
                         ExtendedLayerId::from_bits(xlayer),
                         EmbeddedLayerId::from_bits(embedded),
                     )
@@ -378,10 +382,10 @@ impl Replay {
             LayerEvidence {
                 element: self.query.element,
                 offset: self.query.offset,
-                temporal_unit: self.unit,
+                temporal_unit: self.anchor_unit.filter(|_| self.unit_complete),
                 selection: self.query.selection,
                 membership_reason: self.selection.unavailable_reason().map(str::to_owned),
-                metadata_complete: self.unit.is_some(),
+                metadata_complete: self.unit_complete,
                 catalog_limited: self.catalog_limited,
             },
             rows,

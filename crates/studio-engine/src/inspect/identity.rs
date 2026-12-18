@@ -9,13 +9,12 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use splot_core::annexb::AnnexBObuCursor;
-use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader, is_random_access_point};
 use splot_core::types::ObuType;
 use splot_decode::{
     BaseQuantizer, BaseQuantizerOrigin, CodedFrameEvent, DataProps, DecodeLimits, Decoder,
     ObuLocation, Picture, SendStatus,
 };
+use splot_parser::{Parser, Unit, UnitReader};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::identity::{
     DecodeLayers, IDENTITY_SCHEMA, IdentityCompletion, IdentityKind, IdentityPage, IdentityRow,
@@ -355,27 +354,34 @@ impl IdentityIndex {
             observed.observe(event);
         })
         .map_err(|error| format!("Cannot start the identity decoder. {error}"))?;
-        let mut reader = TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
+        let mut reader = UnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
+        let mut parser = Parser::new();
         while !self.stopped(cancelled) {
-            let Some(unit) = reader
-                .next_temporal_unit()
-                .map_err(|error| error.to_string())?
-            else {
+            let unit = match reader.next_unit() {
+                Ok(unit) => unit,
+                Err(error) => {
+                    if let Some(unit) = reader.valid_prefix() {
+                        self.index_unit(&unit, &mut parser, cancelled)?;
+                    }
+                    return Err(error.to_string());
+                }
+            };
+            let Some(unit) = unit else {
+                if let Some(header) = reader.ivf_header() {
+                    self.state()
+                        .timeline
+                        .start_unit(u64::from(header.header_len));
+                }
                 if let Some(warning) = reader.ivf_warning() {
                     return Err(format!(
                         "The IVF file ends inside a record. ({})",
                         warning.rule_id()
                     ));
                 }
-                if let Some(header) = reader.ivf_header() {
-                    self.state()
-                        .timeline
-                        .start_unit(u64::from(header.header_len));
-                }
                 decoder.drain();
                 return self.receive(&mut decoder, cancelled);
             };
-            self.index_unit(&unit, cancelled)?;
+            self.index_unit(&unit, &mut parser, cancelled)?;
             if self.stopped(cancelled) {
                 return Ok(());
             }
@@ -395,46 +401,43 @@ impl IdentityIndex {
 
     fn index_unit(
         &self,
-        unit: &TemporalUnit<'_>,
+        unit: &Unit<'_>,
+        parser: &mut Parser,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
-        let ambiguous = unit.pts.is_some() && multiple_temporal_units(unit, cancelled);
-        let pts = unit.pts.filter(|_| !ambiguous);
-        let mut prefix = 0;
-        let mut temporal_prefix = None;
+        let ambiguous = shares_record(unit);
+        let pts = unit.record.map(|record| record.pts).filter(|_| !ambiguous);
+        let mut first_frame = None;
         self.state().timeline.start_unit(unit.offset.get());
-        while !self.stopped(cancelled) {
-            let Some(obu) = cursor.next_obu().map_err(|error| error.to_string())? else {
-                break;
-            };
-            let offset = obu.offset.get();
-            let kind = obu.header.obu_type;
-            let bytes = u64::from(obu.size);
-            let end = usize::try_from(offset - unit.offset.get() + bytes)
-                .map_err(|_| "The OBU exceeds the supported input size.")?;
-            let delimiter = kind == ObuType::TemporalDelimiter;
-            if delimiter {
-                temporal_prefix = Some(prefix);
+        for item in parser.obus(unit.bytes, unit.offset) {
+            if self.stopped(cancelled) {
+                return Ok(());
             }
-            // Probe once per temporal unit. The prefix ends at this frame OBU,
-            // so a following delimiter cannot turn this unit into a candidate.
-            let marked = matches!(
-                kind,
-                ObuType::ClosedLoopKey | ObuType::OpenLoopKey | ObuType::RasFrame
-            ) && temporal_prefix
-                .take()
-                .is_some_and(|start| is_random_access_point(&unit.bytes[start..end]));
+            let (obu, facts) = item.map_err(|error| error.to_string())?;
+            let offset = obu.offset.get();
+            if facts.frame.is_some() {
+                first_frame.get_or_insert((offset, obu.header.extended_layer_id));
+            }
             let mut state = self.state();
-            if delimiter {
+            if obu.header.obu_type == ObuType::TemporalDelimiter {
                 state.append(IdentityKind::Temporal, [offset, 0, 0, 0]);
             }
-            // The cursor reports the header offset after the length prefix.
-            state.prefix_bytes += offset - unit.offset.get() - prefix as u64;
-            state.header_bytes += u64::from(obu.header.header_size_bytes);
-            let result = state.timeline.obu(offset, bytes, pts, ambiguous, marked);
+            state.prefix_bytes += obu.prefix_span().len;
+            state.header_bytes += obu.header_span().len;
+            let result = state
+                .timeline
+                .obu(offset, u64::from(obu.size), pts, ambiguous);
             state.timeline_result(result);
-            prefix = end;
+        }
+        let access = parser.end_temporal_unit().random_access;
+        if let Some((offset, layer)) = first_frame
+            && access
+                .iter()
+                .any(|access| access.layer == layer && access.is_sufficient() == Some(true))
+        {
+            let mut state = self.state();
+            let result = state.timeline.random_access(offset);
+            state.timeline_result(result);
         }
         Ok(())
     }
@@ -534,23 +537,11 @@ fn timeline_quantizer(native: Option<BaseQuantizer>) -> TimelineQuantizer {
     }
 }
 
-pub(super) fn multiple_temporal_units(
-    unit: &TemporalUnit<'_>,
-    cancelled: &dyn Fn() -> bool,
-) -> bool {
-    let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
-    let mut delimiter = false;
-    while !cancelled() {
-        let Ok(Some(obu)) = cursor.next_obu() else {
-            break;
-        };
-        if obu.header.obu_type == ObuType::TemporalDelimiter
-            && std::mem::replace(&mut delimiter, true)
-        {
-            return true;
-        }
-    }
-    false
+/// Whether the IVF record of `unit` contains more than this unit. The record
+/// has only one timestamp, so it does not belong to one of its units.
+pub(super) fn shares_record(unit: &Unit<'_>) -> bool {
+    unit.record
+        .is_some_and(|record| record.len != unit.bytes.len())
 }
 
 fn picture_interval(picture: &Picture) -> Option<(u64, u64)> {
@@ -703,23 +694,22 @@ mod tests {
 
     #[test]
     fn delimiter_only_packets_preserve_partial_framing() -> TestResult {
-        use splot_core::span::ByteOffset;
+        use splot_core::ivf::{IvfHeader, write_ivf_frame, write_ivf_header};
         use studio_domain::timeline::TimelineView;
 
-        let delimiters = [1, 8].repeat(16_384);
-        let unit = TemporalUnit {
-            index: 0,
-            pts: Some(0),
-            offset: ByteOffset::new(44),
-            bytes: &delimiters,
-        };
+        let mut file = Vec::new();
+        write_ivf_header(&mut file, &IvfHeader::new(*b"AV02", 64, 64, 30, 1, 1))?;
+        write_ivf_frame(&mut file, 0, &[1, 8].repeat(16_384))?;
         let source = SourceFingerprint {
-            len: unit.offset.get() + unit.bytes.len() as u64,
+            len: file.len() as u64,
             modified: None,
         };
         let index = IdentityIndex::new(GrainPolicy::Skip, source, LayerDecodeSelection::Default)
             .map_err(refusal)?;
-        index.index_unit(&unit, &|| false)?;
+        let (mut reader, mut parser) = (UnitReader::new(&file[..]), Parser::new());
+        while let Some(unit) = reader.next_unit()? {
+            index.index_unit(&unit, &mut parser, &|| false)?;
+        }
         let page = index
             .timeline(None, TimelineView::Coded, 0, 1, 1)
             .map_err(refusal)?;
@@ -902,6 +892,80 @@ mod tests {
             ),
             (787, Some(1328), None)
         );
+        Ok(())
+    }
+
+    fn scanned(bytes: &[u8]) -> Result<IdentityIndex, Box<dyn std::error::Error>> {
+        let (_directory, source) = source_fixture(bytes)?;
+        let mut file = File::open(&source)?;
+        let fingerprint = SourceFingerprint::of(&file.metadata()?);
+        let index = IdentityIndex::new(
+            GrainPolicy::Skip,
+            fingerprint,
+            LayerDecodeSelection::Default,
+        )
+        .map_err(refusal)?;
+        index.scan(&mut file, None, &|| false).map_err(refusal)?;
+        Ok(index)
+    }
+
+    #[test]
+    fn a_truncated_unit_keeps_the_obus_before_the_cut() -> TestResult {
+        use studio_domain::timeline::TimelineView;
+
+        let source =
+            include_bytes!("../../tests/preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
+        // The cut is in the payload of the third OBU of the second unit.
+        let index = scanned(&source[..1325])?;
+        let summary = index.summary();
+        assert!(
+            matches!(&summary.completion, IdentityCompletion::Stopped { message } if message.contains("truncated")),
+            "{:?}",
+            summary.completion
+        );
+        assert_eq!(summary.temporal, 2);
+        let bytes = index
+            .timeline(None, TimelineView::Coded, 0, 1, 1)
+            .map_err(refusal)?
+            .file_bytes;
+        assert_eq!(
+            (bytes.obu, bytes.framing, bytes.unclassified),
+            (1313, 10, 2)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_cut_ivf_file_without_a_unit_keeps_its_header_as_framing() -> TestResult {
+        use studio_domain::timeline::TimelineView;
+
+        // An empty record and a part of the next record header follow the file header.
+        let index = scanned(&[&BRIDGE_IVF[..32], &[0; 12 + 10]].concat())?;
+        let bytes = index
+            .timeline(None, TimelineView::Coded, 0, 1, 1)
+            .map_err(refusal)?
+            .file_bytes;
+        assert_eq!((bytes.framing, bytes.unclassified), (32, 22));
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_frame_without_its_layer_configuration_is_not_a_start() -> TestResult {
+        use studio_domain::timeline::TimelineView;
+
+        for (bytes, expected) in [
+            (LAYERED_10_BIT, true),
+            (
+                include_bytes!("../../tests/inspect/fixtures/syn-lcr-64x64.ivf"),
+                false,
+            ),
+        ] {
+            let page = scanned(bytes)?
+                .timeline(None, TimelineView::Coded, 0, 1, 1)
+                .map_err(refusal)?;
+            let entry = page.buckets[0].entry.ok_or("Missing first frame.")?;
+            assert_eq!(entry.random_access, expected);
+        }
         Ok(())
     }
 

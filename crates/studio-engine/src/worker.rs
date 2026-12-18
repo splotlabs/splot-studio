@@ -45,7 +45,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
-use splot_encode::CancelToken;
+use splot_encode::{CancelToken, Packet};
 use studio_domain::job::{Failure, FailureCode, JobPurpose, JobSpec, SourceFacts, WirePath};
 use studio_domain::options::OptionRequest;
 use studio_domain::preview::{
@@ -1094,9 +1094,9 @@ impl Control for Outbox {
         }
     }
 
-    fn packet_written(&self, unit: &[u8]) {
+    fn packet_written(&self, packet: &Packet) {
         if let Some(feed) = self.feed().as_mut() {
-            feed.packet(unit);
+            feed.packet(&packet.data, packet.random_access);
         }
     }
 }

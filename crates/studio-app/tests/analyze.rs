@@ -635,7 +635,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     assert_eq!(
         legend,
         [
-            "Length prefix (derived)",
+            "Length prefix (located)",
             "Header (located)",
             "Payload (located)"
         ]
