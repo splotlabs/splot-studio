@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use slint::ComponentHandle;
 use studio_domain::export::{
-    ExportFormat, ExportLayer, ExportRange, ExportRequest, ExportSampleFormat,
+    BenchmarkSettings, BenchmarkSink, ExportFormat, ExportLayer, ExportRange, ExportRequest,
+    ExportSampleFormat,
 };
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -65,6 +66,7 @@ enum Format {
     Y4m,
     Raw,
     Hashes,
+    Benchmark(BenchmarkSettings),
 }
 
 const DEPTHS: [u8; 2] = [8, 10];
@@ -224,7 +226,10 @@ impl Draft {
     /// # Errors
     /// Returns the field or source that needs a valid choice.
     pub fn plan(&self, form: &ExportForm) -> Result<Plan, String> {
-        let format = if self.purpose == ExportPurpose::Hashes {
+        let benchmark = self.purpose == ExportPurpose::Benchmark;
+        let format = if benchmark {
+            Format::Benchmark(benchmark_settings(form)?)
+        } else if self.purpose == ExportPurpose::Hashes {
             Format::Hashes
         } else if form.raw {
             Format::Raw
@@ -242,7 +247,7 @@ impl Draft {
             ),
             None => (
                 output_range(form)?,
-                output_layer(form)?,
+                if benchmark { None } else { output_layer(form)? },
                 if format == Format::Hashes || !form.apply_grain {
                     GrainPolicy::Skip
                 } else {
@@ -250,7 +255,7 @@ impl Draft {
                 },
             ),
         };
-        let frame_rate = if form.use_rate && format != Format::Hashes {
+        let frame_rate = if form.use_rate && !benchmark && format != Format::Hashes {
             Some(Rational {
                 num: positive(&form.numerator).ok_or("Enter a positive frame-rate numerator.")?,
                 den: positive(&form.denominator)
@@ -264,6 +269,9 @@ impl Draft {
             .iter()
             .filter(|source| source.selected)
             .map(|source| {
+                if benchmark && source.snapshot.source.digest.bytes > 64 << 20 {
+                    return Err("Select a benchmark source of 64 MiB or less.".to_owned());
+                }
                 let expected = source.sample_format().ok_or_else(|| {
                     format!(
                         "Select the decoded bit depth and chroma layout for {}.",
@@ -315,7 +323,7 @@ impl Plan {
         match self.format {
             Format::Y4m => "y4m",
             Format::Raw => "yuv",
-            Format::Hashes => "json",
+            Format::Hashes | Format::Benchmark(_) => "json",
         }
     }
 
@@ -324,6 +332,7 @@ impl Plan {
             Format::Y4m => "Y4M video",
             Format::Raw => "Raw samples",
             Format::Hashes => "Frame hashes",
+            Format::Benchmark(_) => "Decode benchmark",
         }
     }
 
@@ -343,6 +352,7 @@ impl Plan {
                 name.push(format!(" - frame {}", first.saturating_add(1)));
             }
             (ExportPurpose::Hashes, _) => name.push(" - frame hashes"),
+            (ExportPurpose::Benchmark, _) => name.push(" - decode benchmark"),
             _ => name.push(" - decoded"),
         }
         if duplicate > 1 {
@@ -377,6 +387,7 @@ impl Plan {
                 let format = match self.format {
                     Format::Y4m => ExportFormat::Y4m { path },
                     Format::Hashes => ExportFormat::Hashes { path },
+                    Format::Benchmark(settings) => ExportFormat::Benchmark { path, settings },
                     Format::Raw => {
                         let mut layout = destination.into_os_string();
                         layout.push(".layout.json");
@@ -399,6 +410,33 @@ impl Plan {
             })
             .collect()
     }
+}
+
+fn benchmark_settings(form: &ExportForm) -> Result<BenchmarkSettings, String> {
+    let threads = form
+        .threads
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (1..=64).contains(n))
+        .ok_or("Set decoder threads from 1 to 64.")?;
+    let repetitions = form
+        .runs
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|n| (3..=31).contains(n))
+        .ok_or("Set timed runs from 3 to 31.")?;
+    let sink = if form.hash_output {
+        BenchmarkSink::Sha256
+    } else {
+        BenchmarkSink::Null
+    };
+    Ok(BenchmarkSettings {
+        threads,
+        repetitions,
+        sink,
+    })
 }
 
 fn positive(text: &str) -> Option<u32> {
@@ -561,6 +599,48 @@ mod tests {
                 point: 0,
             },
         }
+    }
+
+    #[test]
+    fn benchmark_freezes_the_display_range_and_validates_the_limits() -> Result<(), String> {
+        let input = source("/input.ivf", 1);
+        let mut draft = Draft::new(ExportPurpose::Benchmark, vec![input], Some(1), None)?;
+        draft.choose_depth(0, 1);
+        draft.choose_chroma(0, 1);
+        let mut form = ExportForm {
+            use_range: true,
+            first: "2".into(),
+            last: "3".into(),
+            threads: "0".into(),
+            runs: "7".into(),
+            hash_output: true,
+            ..Default::default()
+        };
+        assert!(draft.plan(&form).is_err());
+        form.threads = "4".into();
+        form.runs = "2".into();
+        assert!(draft.plan(&form).is_err());
+        form.runs = "7".into();
+        let jobs = draft
+            .plan(&form)?
+            .requests(&crate::testing::abs("/results.json"));
+        let [job] = jobs.as_slice() else {
+            return Err("Missing benchmark".into());
+        };
+        assert_eq!(job.range, ExportRange::Inclusive { first: 1, last: 2 });
+        assert!(matches!(
+            job.format,
+            ExportFormat::Benchmark {
+                settings: BenchmarkSettings {
+                    sink: BenchmarkSink::Sha256,
+                    threads: 4,
+                    repetitions: 7
+                },
+                ..
+            }
+        ));
+        assert_eq!(job.validate(), Ok(()));
+        Ok(())
     }
 
     #[test]

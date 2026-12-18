@@ -336,6 +336,8 @@ impl Controller {
             .set_parent(&window.window().window_handle())
             .set_title(if batch {
                 "Choose Export Folder"
+            } else if export.get_purpose() == ExportPurpose::Benchmark {
+                "Save Decode Benchmark"
             } else {
                 "Save Decoded Export"
             });

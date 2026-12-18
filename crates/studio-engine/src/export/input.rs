@@ -6,6 +6,7 @@
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use splot_core::annexb::AnnexBObuCursor;
 use splot_core::ivf::IvfHeader;
@@ -221,19 +222,14 @@ impl<'a> Source<'a> {
         let file = (&mut self.primary.file).take(self.declared.digest.bytes);
         let mut hashed = HashReader::new(Checked::new(file, &cancelled));
         let read = (|| {
-            let count = {
-                let reader = BufReader::new(&mut hashed);
-                let mut decoding = Decoding {
-                    reader: TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES),
-                    decoder,
-                    units: Vec::new(),
-                    count: 0,
-                    framing: self.declared.framing,
-                };
-                decoding.read(control, &mut on_output)?;
-                decoding.count
-            };
-
+            let count = decode_reader(
+                BufReader::new(&mut hashed),
+                self.declared.framing,
+                decoder,
+                control,
+                || Ok(Duration::ZERO),
+                |output, _| on_output(output),
+            )?;
             control.stage(ExportStage::Verifying);
             // The demuxer may have read beyond the last submitted unit. Read-ahead
             // bytes already passed through the hash reader.
@@ -254,7 +250,32 @@ impl<'a> Source<'a> {
     }
 }
 
-struct Decoding<R: Read> {
+/// Run the same demuxer and decoder for streaming exports and in-memory measurements.
+/// The callback receives cumulative wall time inside the public decoder calls.
+pub(super) fn decode_reader(
+    reader: impl Read,
+    framing: Framing,
+    decoder: Decoder,
+    control: &dyn ExportControl,
+    clock: impl Fn() -> Result<Duration, Stop>,
+    mut on_output: impl FnMut(Output, Duration) -> Result<bool, Stop>,
+) -> Result<u64, Stop> {
+    let mut decoding = Decoding {
+        reader: TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES),
+        decoder,
+        units: Vec::new(),
+        count: 0,
+        framing,
+        clock,
+        calls: Duration::ZERO,
+    };
+    decoding.read(control, &mut on_output)?;
+    Ok(decoding.count)
+}
+
+struct Decoding<R: Read, C> {
+    clock: C,
+    calls: Duration,
     reader: TemporalUnitReader<R>,
     decoder: Decoder,
     units: Vec<Unit>,
@@ -262,11 +283,11 @@ struct Decoding<R: Read> {
     framing: Framing,
 }
 
-impl<R: Read> Decoding<R> {
+impl<R: Read, C: Fn() -> Result<Duration, Stop>> Decoding<R, C> {
     fn read(
         &mut self,
         control: &dyn ExportControl,
-        on_output: &mut impl FnMut(Output) -> Result<bool, Stop>,
+        on_output: &mut impl FnMut(Output, Duration) -> Result<bool, Stop>,
     ) -> Result<(), Stop> {
         loop {
             check_cancelled(control)?;
@@ -282,7 +303,9 @@ impl<R: Read> Decoding<R> {
                         warning.rule_id()
                     )));
                 }
+                let start = (self.clock)()?;
                 self.decoder.drain();
+                self.calls += (self.clock)()?.saturating_sub(start);
                 self.receive(control, on_output)?;
                 return Ok(());
             };
@@ -304,12 +327,13 @@ impl<R: Read> Decoding<R> {
             check_cancelled(control)?;
             // get_picture below takes every available output before another
             // unit is read. The driver cannot fill the input queue meanwhile.
-            if self
+            let start = (self.clock)()?;
+            let status = self
                 .decoder
                 .send_data(unit.bytes, props)
-                .map_err(|e| decode_failed(&e))?
-                != SendStatus::Accepted
-            {
+                .map_err(|e| decode_failed(&e))?;
+            self.calls += (self.clock)()?.saturating_sub(start);
+            if status != SendStatus::Accepted {
                 return Err(invalid("The decoder refused a pending temporal unit."));
             }
             if self.receive(control, on_output)? {
@@ -329,12 +353,15 @@ impl<R: Read> Decoding<R> {
     fn receive(
         &mut self,
         control: &dyn ExportControl,
-        on_output: &mut impl FnMut(Output) -> Result<bool, Stop>,
+        on_output: &mut impl FnMut(Output, Duration) -> Result<bool, Stop>,
     ) -> Result<bool, Stop> {
         let ivf_base = self.ivf_base()?;
         loop {
             check_cancelled(control)?;
-            let Some(picture) = self.decoder.get_picture().map_err(|e| decode_failed(&e))? else {
+            let start = (self.clock)()?;
+            let picture = self.decoder.get_picture().map_err(|e| decode_failed(&e))?;
+            self.calls += (self.clock)()?.saturating_sub(start);
+            let Some(picture) = picture else {
                 return Ok(false);
             };
             let token = picture.provenance().display.user_data;
@@ -345,12 +372,15 @@ impl<R: Read> Decoding<R> {
                 .ok_or_else(|| invalid("The decoder returned an unknown temporal unit."))?;
             let ordinal = self.count;
             self.count += 1;
-            if on_output(Output {
-                ordinal,
-                picture,
-                unit,
-                ivf_base,
-            })? {
+            if on_output(
+                Output {
+                    ordinal,
+                    picture,
+                    unit,
+                    ivf_base,
+                },
+                self.calls,
+            )? {
                 return Ok(true);
             }
         }

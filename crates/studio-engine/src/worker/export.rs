@@ -9,17 +9,18 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{MutexGuard, PoisonError};
 use std::thread::{self, Scope, ScopedJoinHandle};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use studio_domain::export::{
-    ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome, ExportProgress,
-    ExportRequest, ExportStage, ExportTemp,
+    BenchmarkStats, ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome,
+    ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
 use studio_domain::job::{Failure, FailureCode, WirePath};
 use studio_domain::protocol::{Envelope, ErrorCode, Event};
 use tempfile::NamedTempFile;
 
 use super::{JobState, Outbox, State, refusal};
+use crate::export::benchmark;
 use crate::job::{JOB_STACK_BYTES, Stop};
 use crate::output::{self, ExportControl, FileId, Publication};
 
@@ -87,6 +88,7 @@ impl Destination {
 #[derive(Debug)]
 pub(super) struct ExportRun {
     phase: Phase,
+    deadline: Option<Instant>,
     destinations: Vec<Destination>,
     published: Vec<ExportArtifact>,
 }
@@ -135,6 +137,11 @@ impl ExportRun {
         }
         Ok(Self {
             phase: Phase::Preparing,
+            deadline: matches!(
+                request.format,
+                studio_domain::export::ExportFormat::Benchmark { .. }
+            )
+            .then(|| Instant::now() + benchmark::LIMIT),
             destinations,
             published: Vec::new(),
         })
@@ -183,7 +190,10 @@ impl ExportRun {
         };
         let mut temp = if matches!(
             kind,
-            ExportArtifactKind::Stage | ExportArtifactKind::Mapping | ExportArtifactKind::Extract
+            ExportArtifactKind::Benchmark
+                | ExportArtifactKind::Stage
+                | ExportArtifactKind::Mapping
+                | ExportArtifactKind::Extract
         ) {
             output::check_destination(destination, source)?;
             output::prepare_private(destination)?
@@ -243,10 +253,13 @@ impl ExportRun {
                 "The output folder or temporary file changed.",
             ));
         }
+        if let Some(deadline) = self.deadline {
+            benchmark::remaining(deadline)?;
+        }
         Ok(plan.wire.clone())
     }
 
-    fn complete(self, result: Result<u64, Stop>) -> ExportOutcome {
+    fn complete(self, result: Result<(u64, Option<BenchmarkStats>), Stop>) -> ExportOutcome {
         for plan in &self.destinations {
             if let Some(temp) = &plan.temp {
                 temp.remove();
@@ -257,7 +270,7 @@ impl ExportRun {
             _ => 0,
         };
         let failure = match result {
-            Ok(reported)
+            Ok((reported, benchmark))
                 if frames != 0
                     && reported == frames
                     && self.published.len() == self.destinations.len()
@@ -268,6 +281,7 @@ impl ExportRun {
             {
                 return ExportOutcome::Completed {
                     frames,
+                    benchmark,
                     files: self.published,
                 };
             }
@@ -337,6 +351,7 @@ pub(super) fn start<'scope>(
             return;
         }
     };
+    let deadline = export.deadline;
     {
         let mut state = outbox.lock();
         state.job = JobState::Running;
@@ -348,8 +363,10 @@ pub(super) fn start<'scope>(
         .name("studio-export".into())
         .stack_size(JOB_STACK_BYTES)
         .spawn_scoped(scope, move || {
-            let result = catch_unwind(AssertUnwindSafe(|| crate::export::run(&request, &control)))
-                .unwrap_or_else(|_| Err(output::output("The export stopped unexpectedly.")));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                crate::export::run(&request, &control, deadline)
+            }))
+            .unwrap_or_else(|_| Err(output::output("The export stopped unexpectedly.")));
             control.finish(result);
         }) {
         Ok(thread) => *job = Some(thread),
@@ -419,17 +436,26 @@ impl Worker<'_> {
     }
 
     fn wait(&self, mut state: MutexGuard<'_, State>, pending: Phase) -> Result<(), Stop> {
-        while self.active(&mut state)?.phase == pending {
-            state = self
-                .outbox
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let export = self.active(&mut state)?;
+            // A late journal response can change the phase before we regain the lock.
+            let remaining = export.deadline.map(benchmark::remaining).transpose()?;
+            if export.phase != pending {
+                return Ok(());
+            }
+            let changed = &self.outbox.changed;
+            state = if let Some(timeout) = remaining {
+                changed
+                    .wait_timeout(state, timeout)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            } else {
+                changed.wait(state).unwrap_or_else(PoisonError::into_inner)
+            };
         }
-        Ok(())
     }
 
-    fn finish(&self, result: Result<u64, Stop>) {
+    fn finish(&self, result: Result<(u64, Option<BenchmarkStats>), Stop>) {
         let mut state = self.outbox.lock();
         if let Some(export) = state.export.take() {
             let outcome = export.complete(result);
@@ -703,6 +729,58 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_deadline_covers_registration_and_late_publication_permission() {
+        use studio_domain::export::{BenchmarkSettings, BenchmarkSink};
+        for phase in [
+            Phase::Waiting,
+            Phase::AwaitingPublish(1),
+            Phase::Publishing(1),
+        ] {
+            let fixture = Fixture::new();
+            let outbox = Outbox::default();
+            let control = fixture.control(&outbox);
+            let path = fixture.path("result.json");
+            let request = ExportRequest {
+                format: ExportFormat::Benchmark {
+                    path: WirePath::from_path(&path),
+                    settings: BenchmarkSettings {
+                        sink: BenchmarkSink::Null,
+                        threads: 1,
+                        repetitions: 3,
+                    },
+                },
+                ..fixture.request()
+            };
+            let run = ExportRun::new(&request).unwrap();
+            assert!(run.deadline.is_some());
+            outbox.lock().export = Some(run);
+            let mut temp = fixture.stage(&control, ExportArtifactKind::Benchmark, "result.json");
+            fill(&mut temp);
+            let expire = || outbox.lock().export.as_mut().unwrap().deadline = Some(Instant::now());
+            let result = if phase == Phase::Waiting {
+                outbox.lock().export.as_mut().unwrap().deadline =
+                    Some(Instant::now() + Duration::from_millis(5));
+                control.await_prepared()
+            } else {
+                outbox.lock().export.as_mut().unwrap().phase = Phase::Ready;
+                if phase == Phase::AwaitingPublish(1) {
+                    after_verified(&control, 1, || {
+                        expire();
+                        permit(&outbox, ID);
+                    })
+                } else {
+                    permit_after_verified(&control, 1);
+                    expire();
+                    control.publish(ExportArtifactKind::Benchmark, temp, &path)
+                }
+            };
+            assert!(matches!(&result, Err(Stop::Failed(f)) if f.code == FailureCode::TooLarge));
+            control.finish(result.map(|()| (1, None)));
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn cancellation_at_publish_barrier_never_renames() {
         let fixture = Fixture::new();
         let outbox = Outbox::default();
@@ -720,7 +798,7 @@ mod tests {
         assert!(matches!(result, Err(Stop::Cancelled)));
         drop(layout);
         drop(samples);
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert!(!fixture.path("samples.yuv").exists());
         assert!(!fixture.path("layout.json").exists());
         assert!(matches!(
@@ -759,7 +837,7 @@ mod tests {
             samples,
             &fixture.path("samples.yuv"),
         );
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert_eq!(
             fs::read(fixture.path("samples.yuv")).unwrap(),
             b"other user's output"
@@ -795,7 +873,7 @@ mod tests {
             },
         );
         drop(samples);
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert!(path.is_file());
         assert!(!fixture.path("samples.yuv").exists());
         let state = outbox.lock();
@@ -825,7 +903,7 @@ mod tests {
             &fixture.source,
         );
         drop(layout);
-        control.finish(result.map(|_| 1));
+        control.finish(result.map(|_| (1, None)));
         assert!(!partial.exists());
         let state = outbox.lock();
         assert!(matches!(state.queue.front().map(|envelope| &envelope.body),

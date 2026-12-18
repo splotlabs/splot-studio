@@ -43,7 +43,8 @@ impl<'a> Writers<'a> {
     ) -> Result<Self, Stop> {
         let output =
             match &request.format {
-                ExportFormat::Reproducer { .. }
+                ExportFormat::Benchmark { .. }
+                | ExportFormat::Reproducer { .. }
                 | ExportFormat::Extract { .. }
                 | ExportFormat::Stage { .. } => {
                     return Err(unsupported(

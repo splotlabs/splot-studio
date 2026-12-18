@@ -108,7 +108,7 @@ export component JobList inherits VerticalLayout {
 
                     if job.can-show: ActionButton {
                         compact: true;
-                        property <bool> export-file: job.kind == "Export Y4M" || job.kind == "Export raw" || job.kind == "Frame hashes";
+                        property <bool> export-file: job.kind == "Export Y4M" || job.kind == "Export raw" || job.kind == "Frame hashes" || job.kind == "Decode benchmark";
                         primary: job.kind == "Validate" || self.export-file;
                         text: job.kind == "Validate" ? "Open in Analyze" : self.export-file ? "Show in Folder" : "Show";
                         description: job.kind == "Validate" ? "Open validation for " + job.name + " in Analyze"

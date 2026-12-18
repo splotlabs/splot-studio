@@ -36,6 +36,31 @@ import { FilmstripBar, FilmstripUi } from "filmstrip.slint";
 import { TimelineGraph, TimelineUi } from "timeline.slint";
 import { Analysis, ByteWindowCard } from "analyze-state.slint";
 
+component ExportAction inherits ActionButton {
+    in property <int> kind;
+    in property <ExportPurpose> purpose;
+    property <int> restore-seq: DecodeExport.restore-seq;
+    changed restore-seq => {
+        if DecodeExport.invoker-kind == root.kind {
+            DecodeExport.invoker-kind = 0;
+            if DecodeExport.invoker-ring {
+                root.focus-visible();
+            } else {
+                root.focus();
+            }
+        }
+    }
+    compact: true;
+    icon: Icons.export;
+    icon-stroked: true;
+    enabled: DecodeExport.can-start;
+    clicked => {
+        DecodeExport.invoker-kind = root.kind;
+        DecodeExport.invoker-ring = root.ring;
+        DecodeExport.open(root.purpose);
+    }
+}
+
 // Primary Picture & Overlay Stage Card in Inspect. No fixed picture-height ceiling.
 export component ViewerPane inherits PanelCard {
     in property <bool> playback-open;
@@ -747,79 +772,30 @@ export component InspectInspectorPane inherits VerticalLayout {
                             spacing-horizontal: Tokens.space-1;
                             spacing-vertical: Tokens.space-1;
 
-                            ActionButton {
-                                property <int> restore-seq: DecodeExport.restore-seq;
-                                changed restore-seq => {
-                                    if DecodeExport.invoker-kind == 1 {
-                                        DecodeExport.invoker-kind = 0;
-                                        if DecodeExport.invoker-ring {
-                                            self.focus-visible();
-                                        } else {
-                                            self.focus();
-                                        }
-                                    }
-                                }
-                                compact: true;
-                                icon: Icons.export;
-                                icon-stroked: true;
+                            ExportAction {
+                                kind: 1;
+                                purpose: ExportPurpose.video;
                                 text: "Export Video…";
                                 description: "Export native decoded samples from the open streams.";
-                                enabled: DecodeExport.can-start;
-                                clicked => {
-                                    DecodeExport.invoker-kind = 1;
-                                    DecodeExport.invoker-ring = self.ring;
-                                    DecodeExport.open(ExportPurpose.video);
-                                }
                             }
-
-                            ActionButton {
-                                property <int> restore-seq: DecodeExport.restore-seq;
-                                changed restore-seq => {
-                                    if DecodeExport.invoker-kind == 2 {
-                                        DecodeExport.invoker-kind = 0;
-                                        if DecodeExport.invoker-ring {
-                                            self.focus-visible();
-                                        } else {
-                                            self.focus();
-                                        }
-                                    }
-                                }
-                                compact: true;
-                                icon: Icons.export;
-                                icon-stroked: true;
+                            ExportAction {
+                                kind: 2;
+                                purpose: ExportPurpose.frame;
                                 text: "Frame…";
                                 description: "Export the displayed output picture. Pause playback to select a picture.";
                                 enabled: DecodeExport.can-frame;
-                                clicked => {
-                                    DecodeExport.invoker-kind = 2;
-                                    DecodeExport.invoker-ring = self.ring;
-                                    DecodeExport.open(ExportPurpose.frame);
-                                }
                             }
-
-                            ActionButton {
-                                property <int> restore-seq: DecodeExport.restore-seq;
-                                changed restore-seq => {
-                                    if DecodeExport.invoker-kind == 3 {
-                                        DecodeExport.invoker-kind = 0;
-                                        if DecodeExport.invoker-ring {
-                                            self.focus-visible();
-                                        } else {
-                                            self.focus();
-                                        }
-                                    }
-                                }
-                                compact: true;
-                                icon: Icons.export;
-                                icon-stroked: true;
+                            ExportAction {
+                                kind: 3;
+                                purpose: ExportPurpose.hashes;
                                 text: "Hashes…";
                                 description: "Export a SHA-256 report for decoded samples.";
-                                enabled: DecodeExport.can-start;
-                                clicked => {
-                                    DecodeExport.invoker-kind = 3;
-                                    DecodeExport.invoker-ring = self.ring;
-                                    DecodeExport.open(ExportPurpose.hashes);
-                                }
+                            }
+                            ExportAction {
+                                kind: 4;
+                                purpose: ExportPurpose.benchmark;
+                                text: "Benchmark…";
+                                description: "Measure repeated decoding and save the timing report.";
                             }
                         }
                     }
