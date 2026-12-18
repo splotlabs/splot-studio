@@ -4,7 +4,7 @@
 import { ActionButton, Caption, CheckField, DialogCard, InlineNotice, Label, ModalScrim, ScrollContainer, SelectField, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
-export enum ExportPurpose { video, frame, hashes }
+export enum ExportPurpose { video, frame, hashes, benchmark }
 
 export struct ExportSourceRow {
     name: string,
@@ -16,6 +16,9 @@ export struct ExportSourceRow {
 
 export struct ExportForm {
     raw: bool,
+    threads: string,
+    runs: string,
+    hash-output: bool,
     use-range: bool,
     first: string,
     last: string,
@@ -73,7 +76,11 @@ export component ExportSetup inherits Rectangle {
     property <bool> compact-layout: root.width < 520px;
     property <bool> frame: DecodeExport.purpose == ExportPurpose.frame;
     property <bool> hashes: DecodeExport.purpose == ExportPurpose.hashes;
-    property <string> title: root.frame ? "Export Frame" : root.hashes ? "Frame Hashes" : "Export Decoded Video";
+    property <bool> benchmark: DecodeExport.purpose == ExportPurpose.benchmark;
+    property <string> threads: "1";
+    property <string> runs: "5";
+    property <bool> hash-output;
+    property <string> title: root.benchmark ? "Decode Benchmark" : root.frame ? "Export Frame" : root.hashes ? "Frame Hashes" : "Export Decoded Video";
     property <int> format-index: root.frame ? 1 : 0;
     property <int> range-index;
     property <bool> layer-selected;
@@ -141,7 +148,7 @@ export component ExportSetup inherits Rectangle {
                                     horizontal-stretch: 1;
                                     compact: true;
                                     text: source.name;
-                                    accessible-label: "Export " + source.name;
+                                    accessible-label: (root.benchmark ? "Benchmark " : "Export ") + source.name;
                                     description: source.path;
                                     checked: source.selected;
                                     enabled: !DecodeExport.busy;
@@ -175,7 +182,7 @@ export component ExportSetup inherits Rectangle {
                                 CheckField {
                                     compact: true;
                                     text: source.name;
-                                    accessible-label: "Export " + source.name;
+                                    accessible-label: (root.benchmark ? "Benchmark " : "Export ") + source.name;
                                     description: source.path;
                                     checked: source.selected;
                                     enabled: !DecodeExport.busy;
@@ -213,7 +220,7 @@ export component ExportSetup inherits Rectangle {
                     HorizontalLayout {
                         spacing: Tokens.space-2;
 
-                        if !root.hashes: SelectField {
+                        if !root.hashes && !root.benchmark: SelectField {
                             compact: true;
                             width: 168px;
                             model: ["Y4M", "Raw planes + layout"];
@@ -243,13 +250,41 @@ export component ExportSetup inherits Rectangle {
                             min-width: 0px;
                             preferred-width: 0px;
                             horizontal-stretch: 1;
-                            text: "Output numbers start at 1, before the layer filter.";
+                            text: root.benchmark ? "Output numbers start at 1. Studio times earlier outputs separately." : "Output numbers start at 1, before the layer filter.";
                             vertical-alignment: center;
                             wrap: word-wrap;
                         }
                     }
 
-                    if !root.frame: CheckField {
+                    if root.benchmark: VerticalLayout {
+                        spacing: Tokens.space-2;
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+                            VerticalLayout {
+                                spacing: Tokens.space-1;
+                                Label { text: "Threads"; }
+                                ExportTextField { label: "Decoder threads"; text <=> root.threads; }
+                            }
+                            VerticalLayout {
+                                spacing: Tokens.space-1;
+                                Label { text: "Timed runs"; }
+                                ExportTextField { label: "Timed runs"; text <=> root.runs; }
+                            }
+                        }
+                        CheckField {
+                            text: "Hash samples during timed runs";
+                            description: "Include SHA-256 work in the selected interval.";
+                            checked <=> root.hash-output;
+                            enabled: !DecodeExport.busy;
+                        }
+                        Caption {
+                            text: root.hash-output ? "Each timed run hashes native samples." : "Timed runs discard pictures. Studio verifies sample hashes before and after the runs.";
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if !root.frame && !root.benchmark: CheckField {
                         text: "Export one layer";
                         description: "Filter by extended, embedded and temporal layer IDs.";
                         checked <=> root.layer-selected;
@@ -271,21 +306,22 @@ export component ExportSetup inherits Rectangle {
                     }
 
                     Caption {
-                        text: root.hashes ? "The report uses canonical SHA-256 hashes of samples before film grain."
+                        text: root.benchmark ? "New decoder per run · Default operating point · Up to 64 MiB per source. Parallel work can cross range boundaries. JSON includes CPU and build details."
+                            : root.hashes ? "The report uses canonical SHA-256 hashes of samples before film grain."
                             : root.format-index == 1
                                 ? "Studio writes packed native planes and a layout JSON file beside each raw file."
                                 : "Y4M requires a constant frame rate and consistent dimensions.";
                         wrap: word-wrap;
                     }
 
-                    if !root.hashes: CheckField {
+                    if !root.hashes && !root.benchmark: CheckField {
                         text: "Set a fallback frame rate";
                         description: "Apply this rate only if stream timing is unavailable.";
                         checked <=> root.fallback-selected;
                         enabled: !DecodeExport.busy;
                     }
 
-                    if !root.hashes && root.fallback-selected: HorizontalLayout {
+                    if !root.hashes && !root.benchmark && root.fallback-selected: HorizontalLayout {
                         spacing: Tokens.space-2;
                         alignment: start;
                         ExportTextField { label: "Numerator"; text <=> root.numerator; }
@@ -346,6 +382,9 @@ export component ExportSetup inherits Rectangle {
                             DecodeExport.restore-on-close = false;
                             DecodeExport.choose-destination({
                                 raw: root.format-index == 1,
+                                threads: root.threads,
+                                runs: root.runs,
+                                hash-output: root.hash-output,
                                 use-range: root.range-index == 1,
                                 first: root.first,
                                 last: root.last,

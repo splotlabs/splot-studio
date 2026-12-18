@@ -19,6 +19,7 @@
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
 //! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
+//! `analyze-benchmark` configures a repeated in-memory decode.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
 //! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
 //! `analyze-canvas-pair` compares the same coordinate across an atlas reset.
@@ -279,9 +280,13 @@ impl Scenario {
                 self.input(Input::ChooseTask(2));
                 self.settle()?;
             }
-            if name == "analyze-export-setup" {
+            if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
                 studio_app::export_setup::Draft::new(
-                    studio_app::ExportPurpose::Frame,
+                    if name == "analyze-benchmark" {
+                        studio_app::ExportPurpose::Benchmark
+                    } else {
+                        studio_app::ExportPurpose::Frame
+                    },
                     self.session.export_sources(),
                     self.session
                         .analysis()
@@ -660,6 +665,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-compact"
         | "analyze-sample"
         | "analyze-export-setup"
+        | "analyze-benchmark"
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
@@ -798,6 +804,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-compact"
                 | "analyze-sample"
                 | "analyze-export-setup"
+                | "analyze-benchmark"
                 | "analyze-focus-viewer"
                 | "analyze-statistics"
         )

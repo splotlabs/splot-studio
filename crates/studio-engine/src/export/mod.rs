@@ -4,6 +4,7 @@
 //! Export the selected native decoder outputs through the Jobs publication service.
 
 mod artifact;
+mod benchmark;
 mod extraction;
 mod input;
 pub(crate) mod reduction;
@@ -13,7 +14,7 @@ mod timing;
 mod writers;
 
 use studio_domain::export::{
-    ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportStage,
+    BenchmarkStats, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportStage,
 };
 use studio_domain::job::FailureCode;
 
@@ -27,7 +28,10 @@ use crate::output::ExportControl;
 use crate::stream::{MAX_DOCUMENT_UNITS, PREVIEW_DECODE_THREADS, document_decoder};
 
 /// Prepares, writes, and verifies a batch before claiming publication.
-pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Result<u64, Stop> {
+pub(crate) fn run(
+    request: &ExportRequest,
+    control: &dyn ExportControl,
+) -> Result<(u64, Option<BenchmarkStats>), Stop> {
     check_cancelled(control)?;
     request
         .validate()
@@ -46,11 +50,21 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
             reduction::check_request(case)?;
             Source::open(&request.source, crate::source::open_verified)?
         }
+        ExportFormat::Benchmark { .. } => {
+            Source::open(&request.source, crate::source::open_verified)?
+        }
         _ => Source::open(&request.source, |path| {
             crate::source::read_options().open(path)
         })?,
     };
+    let mut stats = None;
     let (verified, frames) = match &request.format {
+        ExportFormat::Benchmark { path, settings } => {
+            let (file, count, summary) =
+                benchmark::write(&mut source, request, path, *settings, control)?;
+            stats = Some(summary);
+            (vec![file], count)
+        }
         ExportFormat::Extract { media, mapping, .. }
         | ExportFormat::Reproducer { media, mapping, .. } => {
             extraction::write(&mut source, &request.format, media, mapping, control)?
@@ -70,7 +84,7 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     for artifact in verified {
         artifact.publish(control)?;
     }
-    Ok(frames)
+    Ok((frames, stats))
 }
 
 fn decoded(

@@ -252,8 +252,17 @@ impl ExportJob {
         let same_files = reported.len() == self.published.len()
             && self.published.iter().all(|file| reported.contains(file));
         let complete = match &outcome {
-            ExportOutcome::Completed { frames, .. } => {
+            ExportOutcome::Completed {
+                frames, benchmark, ..
+            } => {
+                let expected = matches!(
+                    self.request.format,
+                    studio_domain::export::ExportFormat::Benchmark { .. }
+                );
                 self.verified_frames == Some(*frames)
+                    && benchmark.is_some() == expected
+                    && benchmark
+                        .is_none_or(|stats| stats.median_ns > 0 && stats.median_ns <= stats.p95_ns)
                     && reported.len() == self.request.format.destinations().count()
                     && reported
                         .iter()
@@ -746,6 +755,7 @@ mod tests {
         assert_eq!(job.authorize_publication(1, true), Ok(true));
         job.published.push(file.clone());
         job.finish(ExportOutcome::Completed {
+            benchmark: None,
             frames: 2,
             files: vec![file],
         });
@@ -806,6 +816,7 @@ mod tests {
             ),
             (
                 Phase::Finished(ExportOutcome::Completed {
+                    benchmark: None,
                     frames: 1,
                     files: Vec::new(),
                 }),

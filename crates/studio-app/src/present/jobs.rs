@@ -70,6 +70,7 @@ pub fn line(job: &Job<'_>) -> Line {
                 ExportFormat::Y4m { .. } => "Export Y4M",
                 ExportFormat::Raw { .. } => "Export raw",
                 ExportFormat::Hashes { .. } => "Frame hashes",
+                ExportFormat::Benchmark { .. } => "Decode benchmark",
                 ExportFormat::Stage { .. } => "Export stage",
                 ExportFormat::Extract { .. } => "Extract AV2",
                 ExportFormat::Reproducer { ref request, .. } => match request.predicate {
@@ -154,6 +155,28 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
     (label, description)
 }
 
+fn benchmark_result(
+    frames: u64,
+    settings: studio_domain::export::BenchmarkSettings,
+    stats: studio_domain::export::BenchmarkStats,
+) -> String {
+    let ms = |ns| std::time::Duration::from_nanos(ns).as_secs_f64() * 1000.0;
+    let sink = match settings.sink {
+        studio_domain::export::BenchmarkSink::Null => "Null",
+        studio_domain::export::BenchmarkSink::Sha256 => "SHA-256",
+    };
+    format!(
+        "{sink} · {} · {} runs · {}
+Selected interval including output · Median {:.3} ms · P95 {:.3} ms · MAD {:.3} ms",
+        plural(frames, "output", "outputs"),
+        settings.repetitions,
+        plural(settings.threads.into(), "thread", "threads"),
+        ms(stats.median_ns),
+        ms(stats.p95_ns),
+        ms(stats.mad_ns)
+    )
+}
+
 fn export_state(file: &ExportJob) -> String {
     let region = match &file.request.format {
         ExportFormat::Stage { capture, .. } => Some(capture),
@@ -168,6 +191,15 @@ fn export_state(file: &ExportJob) -> String {
             if matches!(file.request.format, ExportFormat::Reproducer { .. }) =>
         {
             "Checking the selected failure twice.".to_owned()
+        }
+        ExportPhase::Running(ExportStage::Decoding)
+            if let ExportFormat::Benchmark { settings, .. } = &file.request.format =>
+        {
+            let done = file.progress.map_or(0, |p| p.exported);
+            format!(
+                "Completed {done} of {} timed runs. Studio verifies the samples before and after.",
+                settings.repetitions
+            )
         }
         ExportPhase::Running(ExportStage::Decoding) if let Some(capture) = region => {
             format!(
@@ -219,6 +251,13 @@ fn export_state(file: &ExportJob) -> String {
                 target,
                 mapped
             )
+        }
+        ExportPhase::Finished(ExportOutcome::Completed {
+            frames,
+            benchmark: Some(stats),
+            ..
+        }) if let ExportFormat::Benchmark { settings, .. } = &file.request.format => {
+            benchmark_result(*frames, *settings, *stats)
         }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. }) => {
             format!("Exported {}.", plural(*frames, "frame", "frames"))

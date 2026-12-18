@@ -12,8 +12,8 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::SystemTime;
 
 use studio_domain::export::{
-    ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome, ExportProgress,
-    ExportRequest, ExportStage, ExportTemp,
+    BenchmarkStats, ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome,
+    ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
 use studio_domain::job::{Failure, FailureCode, WirePath};
 use studio_domain::protocol::{Envelope, ErrorCode, Event};
@@ -183,7 +183,10 @@ impl ExportRun {
         };
         let mut temp = if matches!(
             kind,
-            ExportArtifactKind::Stage | ExportArtifactKind::Mapping | ExportArtifactKind::Extract
+            ExportArtifactKind::Benchmark
+                | ExportArtifactKind::Stage
+                | ExportArtifactKind::Mapping
+                | ExportArtifactKind::Extract
         ) {
             output::check_destination(destination, source)?;
             output::prepare_private(destination)?
@@ -246,7 +249,7 @@ impl ExportRun {
         Ok(plan.wire.clone())
     }
 
-    fn complete(self, result: Result<u64, Stop>) -> ExportOutcome {
+    fn complete(self, result: Result<(u64, Option<BenchmarkStats>), Stop>) -> ExportOutcome {
         for plan in &self.destinations {
             if let Some(temp) = &plan.temp {
                 temp.remove();
@@ -257,7 +260,7 @@ impl ExportRun {
             _ => 0,
         };
         let failure = match result {
-            Ok(reported)
+            Ok((reported, benchmark))
                 if frames != 0
                     && reported == frames
                     && self.published.len() == self.destinations.len()
@@ -268,6 +271,7 @@ impl ExportRun {
             {
                 return ExportOutcome::Completed {
                     frames,
+                    benchmark,
                     files: self.published,
                 };
             }
@@ -429,7 +433,7 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn finish(&self, result: Result<u64, Stop>) {
+    fn finish(&self, result: Result<(u64, Option<BenchmarkStats>), Stop>) {
         let mut state = self.outbox.lock();
         if let Some(export) = state.export.take() {
             let outcome = export.complete(result);
@@ -720,7 +724,7 @@ mod tests {
         assert!(matches!(result, Err(Stop::Cancelled)));
         drop(layout);
         drop(samples);
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert!(!fixture.path("samples.yuv").exists());
         assert!(!fixture.path("layout.json").exists());
         assert!(matches!(
@@ -759,7 +763,7 @@ mod tests {
             samples,
             &fixture.path("samples.yuv"),
         );
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert_eq!(
             fs::read(fixture.path("samples.yuv")).unwrap(),
             b"other user's output"
@@ -795,7 +799,7 @@ mod tests {
             },
         );
         drop(samples);
-        control.finish(result.map(|()| 6));
+        control.finish(result.map(|()| (6, None)));
         assert!(path.is_file());
         assert!(!fixture.path("samples.yuv").exists());
         let state = outbox.lock();
@@ -825,7 +829,7 @@ mod tests {
             &fixture.source,
         );
         drop(layout);
-        control.finish(result.map(|_| 1));
+        control.finish(result.map(|_| (1, None)));
         assert!(!partial.exists());
         let state = outbox.lock();
         assert!(matches!(state.queue.front().map(|envelope| &envelope.body),

@@ -20,7 +20,7 @@ use slint::{
 use studio_app::analysis::{Document, Input as AnalysisInput};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::export_setup::Draft;
-use studio_app::journal::Writer;
+use studio_app::journal::{self, Loaded, Writer};
 use studio_app::preview::{self, Dirty};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent};
@@ -85,7 +85,7 @@ fn press(window: &AppWindow, key: Key) {
         .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
 }
 
-fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf) {
+fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf, target: ExportPurpose) {
     let export = window.global::<DecodeExport>();
     let draft = Rc::new(RefCell::new(None::<Draft>));
     export.on_open({
@@ -93,7 +93,7 @@ fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf) {
         let draft = draft.clone();
         let session = rig.session.clone();
         move |purpose| {
-            if purpose != ExportPurpose::Frame {
+            if purpose != target {
                 return;
             }
             let session = session.borrow();
@@ -237,7 +237,7 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     export.set_can_frame(true);
     export.set_can_start(true);
     let destination = scratch.0.join("output.yuv");
-    wire_window(&window, &rig, destination.clone());
+    wire_window(&window, &rig, destination.clone(), ExportPurpose::Frame);
     for _ in 0..48 {
         press(&window, Key::Tab);
         press(&window, Key::Return);
@@ -278,16 +278,55 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert_eq!(layout["endianness"], "little");
     assert_eq!(std::fs::read(source)?, CLIP);
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
+    check_benchmark(&scratch, &window, &mut rig)?;
     check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
+    let queue = scratch.0.join("queue.json");
+    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==34));
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
+    data["version"] = 33.into();
+    std::fs::write(&queue, serde_json::to_vec(&data)?)?;
+    assert!(!matches!(journal::load(&queue), Loaded::Found(_)));
     check_extract(&scratch, &window)?;
     check_case(&scratch, &window)?;
     check_mismatch(&scratch, &window)
 }
 
-fn check_extract(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
-    use studio_app::journal::{self, Loaded};
+fn check_benchmark(
+    scratch: &Scratch,
+    window: &AppWindow,
+    rig: &mut Rig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = scratch.0.join("benchmark.json");
+    wire_window(window, rig, path.clone(), ExportPurpose::Benchmark);
+    rig.prepared = false;
+    rig.saved = false;
+    let export = window.global::<DecodeExport>();
+    export.invoke_open(ExportPurpose::Benchmark);
+    assert!(window.get_export_open());
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert!(!window.get_export_open());
+    rig.wait(|s| !s.export_active())?;
+    assert!(rig.saved && rig.prepared);
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    let row = window
+        .get_jobs()
+        .iter()
+        .find(|row| row.kind == "Decode benchmark")
+        .ok_or("Missing benchmark")?;
+    assert_eq!(row.state, "Completed", "{}", row.detail);
+    assert!(row.detail.contains("Median") && row.detail.contains("5 runs"));
+    let bytes = std::fs::read_to_string(path)?;
+    assert!(!bytes.contains("decoded samples"));
+    let report: serde_json::Value = serde_json::from_str(&bytes)?;
+    assert_eq!(report["settings"]["sink"], "null");
+    assert_eq!(report["settings"]["threads"], 1);
+    assert_eq!(report["runs"].as_array().map(Vec::len), Some(5));
+    Ok(())
+}
 
+fn check_extract(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
     let bytes = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
     let source = scratch.0.join("original.ivf");
     std::fs::write(&source, bytes)?;
@@ -642,7 +681,6 @@ fn check_compact_export_setup_scrollable_dialog(
 }
 
 fn check_case(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
-    use studio_app::journal::{self, Loaded};
     let bytes = [1, 8, 2, 8, 0, 1, 8];
     let source = scratch.0.join("private.obu");
     std::fs::write(&source, bytes)?;
