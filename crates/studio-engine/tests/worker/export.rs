@@ -22,6 +22,8 @@ use studio_engine::inspect::document::Document;
 
 use super::{Live, TestResult, leftovers};
 
+#[path = "export/benchmark.rs"]
+mod benchmark;
 #[path = "export/extraction.rs"]
 mod extraction;
 #[path = "export/reduction.rs"]
@@ -269,7 +271,7 @@ fn operating_point_export_uses_the_filtered_output_ordinal() -> TestResult {
 
 fn done(outcome: &ExportOutcome, frames: u64, files: usize) {
     assert!(
-        matches!(outcome, ExportOutcome::Completed { frames: count, files: published }
+        matches!(outcome, ExportOutcome::Completed { frames: count, files: published, .. }
             if *count == frames && published.len() == files),
         "{outcome:?}"
     );

@@ -24,6 +24,20 @@ fn main() -> io::Result<()> {
 
     configure_vmaf()?;
 
+    let rustc = env::var_os("RUSTC").ok_or_else(|| io::Error::other("Missing RUSTC."))?;
+    let version = Command::new(rustc).arg("-V").output()?;
+    if !version.status.success() {
+        return Err(io::Error::other("Cannot identify the Rust compiler."));
+    }
+    println!(
+        "cargo:rustc-env=STUDIO_RUSTC={}",
+        String::from_utf8_lossy(&version.stdout).trim()
+    );
+    for name in ["TARGET", "PROFILE", "OPT_LEVEL"] {
+        let value = env::var(name).map_err(io::Error::other)?;
+        println!("cargo:rustc-env=STUDIO_{name}={value}");
+    }
+
     println!("cargo:rerun-if-changed={LOCKFILE}");
     let lock = fs::read_to_string(LOCKFILE)?;
     let mut revisions = lock

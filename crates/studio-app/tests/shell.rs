@@ -2187,25 +2187,10 @@ fn assert_analyze_modal_invokers_restore_focus(
     export.set_can_start(true);
     export.set_can_frame(true);
     export.set_selected_count(1);
-    let frame_hits = Rc::new(Cell::new(0_usize));
-    export.on_open({
-        let weak = window.as_weak();
-        let hits = frame_hits.clone();
-        move |purpose| {
-            if purpose == studio_app::ExportPurpose::Frame {
-                hits.set(hits.get() + 1);
-                if let Some(w) = weak.upgrade() {
-                    w.invoke_show_export_setup();
-                }
-            }
-        }
-    });
-    export.on_cancel({
-        let weak = window.as_weak();
-        move || {
-            if let Some(w) = weak.upgrade() {
-                w.invoke_close_export_setup();
-            }
+    let weak = window.as_weak();
+    export.on_cancel(move || {
+        if let Some(w) = weak.upgrade() {
+            w.invoke_close_export_setup();
         }
     });
 
@@ -2213,37 +2198,50 @@ fn assert_analyze_modal_invokers_restore_focus(
     decisions.set_can_open_in_analyze(true);
     decisions.set_attached(false);
     let decisions_hits = Rc::new(Cell::new(0_usize));
-    decisions.on_open_from_analyze({
-        let weak = window.as_weak();
-        let hits = decisions_hits.clone();
-        move || {
-            hits.set(hits.get() + 1);
-            if let Some(w) = weak.upgrade() {
-                w.global::<studio_app::EncoderDecisions>().set_shown(true);
-            }
+    let hits = decisions_hits.clone();
+    let weak = window.as_weak();
+    decisions.on_open_from_analyze(move || {
+        hits.set(hits.get() + 1);
+        if let Some(w) = weak.upgrade() {
+            w.global::<studio_app::EncoderDecisions>().set_shown(true);
         }
     });
-    decisions.on_close({
-        let weak = window.as_weak();
-        move || {
-            if let Some(w) = weak.upgrade() {
-                w.global::<studio_app::EncoderDecisions>().set_shown(false);
-            }
+    let weak = window.as_weak();
+    decisions.on_close(move || {
+        if let Some(w) = weak.upgrade() {
+            w.global::<studio_app::EncoderDecisions>().set_shown(false);
         }
     });
 
-    assert_analyze_trigger_restores_focus(
-        platform,
-        window,
-        &frame_hits,
-        || window.get_export_open(),
-        || {
-            if decisions.get_shown() {
-                press(window, Key::Escape);
+    for (target, name) in [
+        (studio_app::ExportPurpose::Frame, "Frame…"),
+        (studio_app::ExportPurpose::Benchmark, "Benchmark…"),
+    ] {
+        let hits = Rc::new(Cell::new(0_usize));
+        let weak = window.as_weak();
+        let opened = hits.clone();
+        export.on_open(move |purpose| {
+            if purpose == target
+                && let Some(w) = weak.upgrade()
+            {
+                opened.set(opened.get() + 1);
+                w.global::<studio_app::DecodeExport>().set_purpose(target);
+                w.invoke_show_export_setup();
             }
-        },
-        "Frame…",
-    );
+        });
+        assert_analyze_trigger_restores_focus(
+            platform,
+            window,
+            &hits,
+            || window.get_export_open(),
+            || {
+                if decisions.get_shown() {
+                    press(window, Key::Escape);
+                }
+            },
+            name,
+        );
+    }
     assert_analyze_trigger_restores_focus(
         platform,
         window,

@@ -49,6 +49,7 @@
 //! Version 30 adds one encoder trace pair to the investigation.
 //! Version 31 adds canvas bookmarks. Version 32 adds verified extract jobs.
 //! Version 33 records the selected failure and the approved case for reproducer jobs.
+//! Version 34 records decode benchmark jobs and their timing summaries.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -85,6 +86,7 @@ use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::compare::{DescribeInput, EvidenceIdentity, ExternalReference, Reference};
 
 mod compat;
+mod version;
 use studio_domain::job::{
     Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile, SourceFacts,
     SourceFingerprint, WirePath,
@@ -114,7 +116,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 33;
+pub const VERSION: u32 = 34;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -159,145 +161,6 @@ pub struct Journal {
     /// matching default (`system`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<crate::motion::ReduceMotionPref>,
-}
-
-impl Journal {
-    fn has_external_reference(&self) -> bool {
-        self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics)
-    }
-
-    fn has_vmaf_metrics(&self) -> bool {
-        self.view.has_vmaf_metrics() || self.earlier_metrics.iter().any(vmaf_metrics)
-    }
-
-    fn has_stage_export(&self) -> bool {
-        self.exports.rows().iter().any(|job| {
-            matches!(
-                job.request.format,
-                studio_domain::export::ExportFormat::Stage { .. }
-            )
-        })
-    }
-
-    fn has_extract(&self) -> bool {
-        self.exports.rows().iter().any(|job| {
-            matches!(
-                job.request.format,
-                studio_domain::export::ExportFormat::Extract { .. }
-            )
-        })
-    }
-
-    fn has_reproducer(&self) -> bool {
-        self.exports.rows().iter().any(|job| {
-            matches!(
-                job.request.format,
-                studio_domain::export::ExportFormat::Reproducer { .. }
-            )
-        })
-    }
-
-    fn write_version(&self) -> u32 {
-        if self.has_reproducer() {
-            VERSION
-        } else if self.has_extract() {
-            32
-        } else if self.view.investigation.has_canvases() {
-            31
-        } else if self.view.investigation.trace_pair.is_some() {
-            30
-        } else if self.view.curves.is_some() {
-            29
-        } else if self.view.investigation.has_operation() {
-            SAMPLE_OPERATION_VERSION
-        } else if self.reduce_motion.is_some() {
-            REDUCE_MOTION_VERSION
-        } else if self.has_stage_export() {
-            STAGE_EXPORT_VERSION
-        } else if self.has_vmaf_metrics() {
-            VMAF_METRICS_VERSION
-        } else if self.view.investigation.has_mismatch_bookmark() {
-            MISMATCH_BOOKMARK_VERSION
-        } else if self.has_external_reference() {
-            EXTERNAL_REFERENCE_VERSION
-        } else {
-            PRE_REFERENCE_VERSION
-        }
-    }
-
-    /// Refuses fields and variants introduced after a journal's declared format.
-    /// For damaged data, keep the queue without the view when possible.
-    /// A newer version stops the load before this check.
-    fn in_format(self, version: u32) -> serde_json::Result<Self> {
-        if version < EXTERNAL_REFERENCE_VERSION && self.has_external_reference() {
-            return Err(serde::de::Error::custom(
-                "an external reference in a format that has none",
-            ));
-        }
-        if version < MISMATCH_BOOKMARK_VERSION && self.view.investigation.has_mismatch_bookmark() {
-            return Err(serde::de::Error::custom(
-                "a first-difference bookmark in a format that has none",
-            ));
-        }
-        if version < VMAF_METRICS_VERSION && self.has_vmaf_metrics() {
-            return Err(serde::de::Error::custom(
-                "a VMAF measurement in a format that has none",
-            ));
-        }
-        if version < 33 && self.has_reproducer() {
-            return Err(serde::de::Error::custom(
-                "A reproducer requires journal version 33.",
-            ));
-        }
-        if version < 32 && self.has_extract() {
-            return Err(serde::de::Error::custom(
-                "A media extract requires journal version 32.",
-            ));
-        }
-        if version < STAGE_EXPORT_VERSION && self.has_stage_export() {
-            return Err(serde::de::Error::custom(
-                "A stage export requires journal version 26.",
-            ));
-        }
-        for bookmark in &self.view.investigation.bookmarks {
-            if let crate::investigation::Target::Canvases { pair, .. } = &bookmark.target
-                && (version < 31 || !pair.valid())
-            {
-                return Err(serde::de::Error::custom(
-                    "A valid canvas bookmark requires journal version 31.",
-                ));
-            }
-        }
-        if let Some(pair) = &self.view.investigation.trace_pair {
-            if version < 30 {
-                return Err(serde::de::Error::custom(
-                    "A trace pair requires journal version 30.",
-                ));
-            }
-            pair.validate().map_err(serde::de::Error::custom)?;
-        }
-        if let Some(curves) = &self.view.curves {
-            if version < 29 {
-                return Err(serde::de::Error::custom(
-                    "BD-rate requires journal version 29.",
-                ));
-            }
-            curves
-                .validate(self.view.experiment.as_ref())
-                .map_err(serde::de::Error::custom)?;
-        }
-        if version < SAMPLE_OPERATION_VERSION && self.view.investigation.has_operation() {
-            return Err(serde::de::Error::custom(
-                "A sample operation requires journal version 28.",
-            ));
-        }
-        if version < REDUCE_MOTION_VERSION && self.reduce_motion.is_some() {
-            return Err(serde::de::Error::custom(
-                "A reduce-motion preference requires journal version 27.",
-            ));
-        }
-        Ok(self)
-    }
 }
 
 /// Persisted Analyze workbench layout preferences (top-level journal only,

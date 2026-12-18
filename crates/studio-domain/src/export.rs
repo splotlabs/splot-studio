@@ -88,10 +88,49 @@ pub struct ExportSampleFormat {
     pub chroma: ChromaLayout,
 }
 
+/// What the decoder benchmark does with each measured output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkSink {
+    /// Release each picture. Separate verification runs hash the samples.
+    Null,
+    /// Hash the native visible samples during each run.
+    Sha256,
+}
+
+/// Fixed workload for the timed runs and two independent hash passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkSettings {
+    /// Action for the selected pictures.
+    pub sink: BenchmarkSink,
+    /// Requested decoder thread count.
+    pub threads: u8,
+    /// Timed runs, excluding verification.
+    pub repetitions: u8,
+}
+
+/// Elapsed time across runs for the selected outputs, including sink work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkStats {
+    /// Median elapsed nanoseconds.
+    pub median_ns: u64,
+    /// Nearest-rank 95th percentile.
+    pub p95_ns: u64,
+    /// Median absolute deviation in nanoseconds.
+    pub mad_ns: u64,
+}
+
 /// Output format and all destination paths for one export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExportFormat {
+    /// A path-free report of repeated decoder measurements.
+    Benchmark {
+        /// Local JSON file.
+        path: WirePath,
+        /// Measurement policy.
+        settings: BenchmarkSettings,
+    },
     /// A smaller case with explicit consent to include media.
     Reproducer {
         /// Original failure and replay policy.
@@ -148,6 +187,7 @@ impl ExportFormat {
     /// The files required by this format.
     pub fn destinations(&self) -> impl Iterator<Item = (ExportArtifactKind, &WirePath)> {
         let (first, second) = match self {
+            Self::Benchmark { path, .. } => ((ExportArtifactKind::Benchmark, path), None),
             Self::Reproducer { media, mapping, .. } | Self::Extract { media, mapping, .. } => (
                 (ExportArtifactKind::Mapping, mapping),
                 Some((ExportArtifactKind::Extract, media)),
@@ -189,6 +229,9 @@ pub struct ExportRequest {
 /// A request field contains an unsupported value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ExportRequestError {
+    /// A benchmark needs a bounded workload and every output in the range.
+    #[error("Select all layers, 1–64 threads, 3–31 runs and a source of at most 64 MiB.")]
+    Benchmark,
     /// The export does not match the preview.
     #[error("Preview the extraction again. Check the source, range and output format.")]
     Extract,
@@ -343,7 +386,21 @@ impl ExportRequest {
         {
             return Err(ExportRequestError::FrameRate);
         }
+        self.check_format(expected)
+    }
+
+    fn check_format(&self, expected: ExportSampleFormat) -> Result<(), ExportRequestError> {
+        let digest = &self.source.digest;
         match &self.format {
+            ExportFormat::Benchmark { settings, .. }
+                if !(1..=64).contains(&settings.threads)
+                    || !(3..=31).contains(&settings.repetitions)
+                    || self.layer.is_some()
+                    || self.frame_rate.is_some()
+                    || digest.bytes > 64 << 20 =>
+            {
+                Err(ExportRequestError::Benchmark)
+            }
             ExportFormat::Extract {
                 plan,
                 media,
@@ -396,6 +453,8 @@ impl ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportArtifactKind {
+    /// Decode benchmark JSON report.
+    Benchmark,
     /// An IVF or Annex B extract or a labelled reproducer.
     Extract,
     /// The extract's original and new unit identities.
@@ -491,7 +550,7 @@ pub enum ExportStage {
 pub struct ExportProgress {
     /// Output pictures decoded, or verified tiles for a stage export.
     pub decoded: u64,
-    /// Selected output pictures, retained clip units or one stage region.
+    /// Selected pictures, retained units, one stage region or completed timed runs.
     pub exported: u64,
     /// Bytes written to the temporary files.
     pub bytes_written: u64,
@@ -503,6 +562,9 @@ pub struct ExportProgress {
 pub enum ExportOutcome {
     /// All requested files were published and synced.
     Completed {
+        /// Present only for a complete and verified benchmark.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        benchmark: Option<BenchmarkStats>,
         /// Selected output pictures, retained clip units or one stage region.
         frames: u64,
         /// Every published file.

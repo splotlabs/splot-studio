@@ -1055,3 +1055,26 @@ at (0, 0). Both decoded case pictures match the first two source pictures.
 | --- | --- | --- | --- |
 | 8 | 136 | 128 | `8336df3aea80e037c36c3122dea4eee5fb08ed320e859996898d010db0401d72` |
 | 10 | 497 | 411 | `01e586e49586ff522cce0cd4fc034eec8a4f199cef6d2035265fc6a6fae5237e` |
+
+### c17-decode-baseline
+
+Use the two [prediction operands](#prediction-operands) intra streams and
+the two [c16-closure](#c16-closure) inter streams. Those sections give the
+input hashes and generation steps. The same project licence applies.
+No random seed is necessary. Use the default operating point. Skip film grain.
+
+For each input, run AVM `a1ec4594d97028ebc34083ec8346616d697c2fc9` twice
+with `avmdec --rawvideo --i420 --skip-film-grain -o - INPUT`. Compare the
+bytes from both runs. Hash all visible Y, U and V samples in display order,
+without headers or padding. Use one byte per 8-bit sample and a little-endian
+16-bit word per 10-bit sample.
+
+| Input | Native I420 | Outputs | Bytes | SHA-256 of all outputs |
+| --- | --- | ---: | ---: | --- |
+| `syn-2sb-intra-128x64-q80.ivf` | 128 × 64, 8-bit | 1 | 12288 | `18ba32ffb8d818689cbded3dbd5c44602bb091c1f9750c1bb062e6f80498540f` |
+| `syn-2sb-intra-128x64-10bit-q80.ivf` | 128 × 64, 10-bit | 1 | 24576 | `ceff974fde25c8d05c9010d2a7f414845dc3a626ab3c45a9dabb08634c29dd66` |
+| `c16-closure-8.ivf` | 64 × 64, 8-bit | 3 | 18432 | `2b4f716243d9f5c30a244ecc6f7fdcb5bef804d2ba353a21d670d686cfe63ff4` |
+| `c16-closure-10.ivf` | 64 × 32, 10-bit | 3 | 18432 | `7b63416de76f67af781247f878bebc9ad42bc5eabb043eda15a0fdde7eca5a9f` |
+
+These short clips check sample identity and timing boundaries.
+Decoder setup can dominate these runs. Use longer clips for speed comparisons.

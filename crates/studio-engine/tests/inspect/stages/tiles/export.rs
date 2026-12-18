@@ -79,7 +79,12 @@ pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, V
         assert!(!path.exists());
         Ok(Command::ExportPublish)
     })?;
-    let ExportOutcome::Completed { frames: 1, files } = outcome else {
+    let ExportOutcome::Completed {
+        frames: 1,
+        files,
+        benchmark: None,
+    } = outcome
+    else {
         return Err(format!("{outcome:?}").into());
     };
     let bytes = fs::read(&path)?;

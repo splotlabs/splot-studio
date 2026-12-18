@@ -221,14 +221,14 @@ pub(super) fn failed(control: &dyn ExportControl, error: impl std::fmt::Display)
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
 
     use studio_domain::export::{ExportProgress, ExportStage};
 
     use super::*;
 
-    struct Control;
+    pub(in crate::export) struct Control;
 
     impl ExportControl for Control {
         fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {

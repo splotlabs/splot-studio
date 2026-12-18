@@ -61,6 +61,22 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
+| **Decode Benchmark** | Time repeated decoding in memory and save a local JSON report without media or file paths |
+
+### Measure decoder time
+
+1. Open a stream in **Analyze → Inspect → Summary**. Select **Benchmark…**.
+2. Check the sample depth and chroma layout. Select a whole stream or an inclusive output range. The form counts from 1. The JSON indices start at 0.
+3. Set 1–64 decoder threads and 3–31 timed runs. Select the film grain policy. To include SHA-256 work in each run, select **Hash samples during timed runs**.
+4. Choose a new JSON destination. For multiple inputs, choose a folder. Check **Jobs** for the selected interval's median, 95th percentile and median absolute deviation (MAD). Stop a running job in **Jobs**.
+
+Studio reads and verifies up to 64 MiB per stream once. It uses the default operating point, all output layers and a frame delay of one. Each pass starts a new decoder. The warmup and final verification passes hash the selected native samples. A null run releases pictures and checks the output count. A hash run also checks the digest. The report includes CPU and build details when available. It contains no media.
+
+Each run records nanoseconds. The selected interval starts after decoder setup or after release of the last prerequisite picture. It ends after release of the last selected picture. It includes memory input handling, decoder calls and output work. The report gives the time inside decoder calls and the time spent hashing and releasing pictures separately. The pass total also includes setup, earlier outputs, hash finalization and teardown. Reading the source, writing the report and updating the display are outside the timed passes.
+
+Parallel work can cross output boundaries. A short interval can show a large timing variation. Compare runs with the same input hash, range, sample hash, settings, hardware and build policy. Record concurrent activity and thermal conditions separately. The benchmark does not change affinity or priority. A five-minute cooperative limit applies per job. A stopped or incomplete job gives no complete timing summary.
+
+Benchmark jobs require queue version 34. Before you return to the previous build, finish or cancel these jobs, clear their temporary files and remove all benchmark rows. Wait for a successful queue save. The previous build cannot restore any part of a version 34 queue.
 
 ### Preview and export a range for one output
 
@@ -102,9 +118,9 @@ The preview writes no files. Jobs repeats the search before writing. The clip pr
 
 The mapping records the source and result hashes, codec, predicate, range, checks and limits. Unit indices start at zero. Subtract `mapping.first` from each retained source index to get the case index. The local queue stores the input paths.
 
-If any case row remains, Studio saves the **whole Jobs queue** in journal version 33. The previous build cannot restore any jobs or clean up their temporary files from this journal. It leaves the journal intact and disables saving.
+Any case row requires journal version 33 or later for the **whole Jobs queue**. A build that cannot read the journal version cannot restore jobs or clean up their temporary files. It leaves the journal intact and disables saving.
 
-Before you switch to the previous build, finish or cancel all case jobs. Use **Jobs** to clear their temporary files and remove all case rows, including interrupted jobs. Wait for Studio to save the queue successfully. If saving fails, keep using a compatible build until you can save the queue without case rows.
+Before you switch to a build without case support, finish or cancel all case jobs. Use **Jobs** to clear their temporary files and remove all case rows, including interrupted jobs. Wait for Studio to save the queue successfully. If saving fails, keep using a compatible build until you can save the queue without case rows.
 
 ### Inspect the coded-data buffer
 
