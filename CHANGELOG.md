@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(app)* expect a refused write to a held stream on Windows ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#389](https://github.com/splotlabs/splot-studio/pull/389))
 - *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
 - Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
+- *(preview)* use Studio file keys for canvas comparisons on Windows ([#477](https://github.com/splotlabs/splot-studio/pull/477))
 - *(engine)* verify the Windows reader lock in atlas inspection ([#472](https://github.com/splotlabs/splot-studio/pull/472))
 - *(inspect)* resolve the statistics fixture before opening it ([#417](https://github.com/splotlabs/splot-studio/pull/417))
 - *(metrics)* qualify C04.1 VMAF runtime/model contract and reference vector ([#290](https://github.com/splotlabs/splot-studio/pull/290)) ([#399](https://github.com/splotlabs/splot-studio/pull/399))
