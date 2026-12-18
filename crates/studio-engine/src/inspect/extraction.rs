@@ -38,7 +38,7 @@ pub(super) fn preview(
     let mut input = Vec::new();
     reader.read_to_end(&mut input).map_err(|error| {
         if cancelled() {
-            refusal(ExtractionError::Cancelled)
+            refusal(&ExtractionError::Cancelled)
         } else {
             Refusal::new(
                 AnalysisFailure::Io,
@@ -53,8 +53,8 @@ pub(super) fn preview(
         ));
     }
     let limits = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip).limits;
-    let evidence =
-        inspect_output(&input, query.coded_offset, limits, cancelled).map_err(refusal)?;
+    let evidence = inspect_output(&input, query.coded_offset, limits, cancelled)
+        .map_err(|error| refusal(&error))?;
     let retained = &evidence.units[evidence.verified_start..];
     if retained.len() > MAX_RETAINED {
         return Err(Refusal::new(
@@ -106,7 +106,7 @@ pub(super) fn preview(
     Ok(Box::new(plan))
 }
 
-fn refusal(error: ExtractionError) -> Refusal {
+fn refusal(error: &ExtractionError) -> Refusal {
     let code = match error {
         ExtractionError::Cancelled => AnalysisFailure::Cancelled,
         ExtractionError::Limit => AnalysisFailure::LimitReached,
