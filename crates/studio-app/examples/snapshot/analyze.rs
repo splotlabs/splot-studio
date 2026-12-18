@@ -24,6 +24,7 @@
 //! `analyze-canvas-pair` compares the same coordinate across an atlas reset.
 //! `analyze-alpha` offers both native inputs to a blended luma sample.
 //! `analyze-extraction` shows output 2 with its two earlier references.
+//! `analyze-extract-consent` shows the media confirmation for that range.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -138,7 +139,7 @@ impl Scenario {
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
         if matches!(
             name,
-            "analyze-atlas" | "analyze-alpha" | "analyze-extraction"
+            "analyze-atlas" | "analyze-alpha" | "analyze-extraction" | "analyze-extract-consent"
         ) {
             show_inspector(window);
         }
@@ -208,8 +209,14 @@ impl Scenario {
                 studio_app::render_analysis(window, self.session.analysis());
                 studio_app::render_canvases(window, &self.session);
             }
-            if name == "analyze-extraction" {
+            if matches!(name, "analyze-extraction" | "analyze-extract-consent") {
                 self.extraction(window)?;
+                if name == "analyze-extract-consent" {
+                    let (_, plan) = self.session.extraction().ok_or("Missing verified range")?;
+                    let summary =
+                        studio_app::export_setup::extract_summary(plan).ok_or("Missing target")?;
+                    window.invoke_show_extract(summary.into());
+                }
             }
             if stages {
                 stage_region(self, window, name)?;
@@ -421,7 +428,7 @@ impl Scenario {
         if canvas_scenario(name) {
             return self.show_canvas(stage, name);
         }
-        let path = if name == "analyze-extraction" {
+        let path = if matches!(name, "analyze-extraction" | "analyze-extract-consent") {
             self.file(
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
@@ -628,6 +635,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         "analyze-empty"
         | "analyze-playback"
         | "analyze-extraction"
+        | "analyze-extract-consent"
         | "analyze-compact"
         | "analyze-sample"
         | "analyze-export-setup"
@@ -760,6 +768,7 @@ fn playback_scenario(name: &str) -> bool {
             name,
             "analyze-playback"
                 | "analyze-extraction"
+                | "analyze-extract-consent"
                 | "analyze-compact"
                 | "analyze-sample"
                 | "analyze-export-setup"

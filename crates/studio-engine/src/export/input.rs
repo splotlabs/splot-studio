@@ -66,6 +66,24 @@ impl<'a> Source<'a> {
         Ok(source)
     }
 
+    pub(super) fn extraction_bytes(
+        &mut self,
+        control: &dyn ExportControl,
+    ) -> Result<Vec<u8>, Stop> {
+        let result =
+            crate::inspect::extraction::read(&mut self.file, &self.declared.digest, &|| {
+                control.cancelled()
+            });
+        self.check_at_end(control.cancelled())?;
+        result.map_err(|error| match error.code {
+            studio_domain::analysis::AnalysisFailure::SourceChanged => changed(),
+            studio_domain::analysis::AnalysisFailure::LimitReached => {
+                Stop::failed(FailureCode::TooLarge, error.message)
+            }
+            _ => invalid(error.message),
+        })
+    }
+
     pub fn check(&self) -> Result<(), Stop> {
         crate::source::still_the_same(&self.path, &self.id, self.declared.fingerprint).map_err(
             |stop| match stop {

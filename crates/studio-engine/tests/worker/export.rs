@@ -22,6 +22,9 @@ use studio_engine::inspect::document::Document;
 
 use super::{Live, TestResult, leftovers};
 
+#[path = "export/extraction.rs"]
+mod extraction;
+
 type Answer<T> = Result<T, Box<dyn Error>>;
 
 const REQUEST: u64 = 51;

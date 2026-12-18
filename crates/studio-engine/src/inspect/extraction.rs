@@ -6,7 +6,7 @@
 use std::io::Read;
 
 use splot_decode::DecodeLimits;
-use splot_decode::extraction::{ExtractionError, MAX_SOURCE_BYTES, inspect_output};
+use splot_decode::extraction::{ExtractionError, MAX_SOURCE_BYTES, OutputEvidence, inspect_output};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::extraction::{DisplayTiming, ExtractionPlan, MAX_RETAINED, RetainedUnit};
 use studio_domain::layers::LayerDecodeSelection;
@@ -28,6 +28,17 @@ pub(super) fn preview(
             "Select the default operating point. Preview supports only direct outputs on layer 0.",
         ));
     }
+    let input = read(file, &source, cancelled)?;
+    let evidence = inspect_output(&input, query.coded_offset, limits(), cancelled)
+        .map_err(|error| refusal(&error))?;
+    plan(&evidence, query, source)
+}
+
+pub(crate) fn read(
+    file: impl Read,
+    source: &SourceDigest,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, Refusal> {
     if source.bytes > MAX_SOURCE_BYTES as u64 {
         return Err(Refusal::new(
             AnalysisFailure::LimitReached,
@@ -46,15 +57,24 @@ pub(super) fn preview(
             )
         }
     })?;
-    if reader.finish() != source {
+    if &reader.finish() != source {
         return Err(Refusal::new(
             AnalysisFailure::SourceChanged,
             "The source changed. Open it again.",
         ));
     }
-    let limits = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip).limits;
-    let evidence = inspect_output(&input, query.coded_offset, limits, cancelled)
-        .map_err(|error| refusal(&error))?;
+    Ok(input)
+}
+
+pub(crate) fn limits() -> DecodeLimits {
+    preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip).limits
+}
+
+pub(crate) fn plan(
+    evidence: &OutputEvidence,
+    query: ReferenceQuery,
+    source: SourceDigest,
+) -> Result<Box<ExtractionPlan>, Refusal> {
     let retained = &evidence.units[evidence.verified_start..];
     if retained.len() > MAX_RETAINED {
         return Err(Refusal::new(
@@ -79,6 +99,7 @@ pub(super) fn preview(
         query,
         source,
         codec_revision: env!("SPLOT_CODEC_REVISION").to_owned(),
+        samples: crate::export::sample_format(&evidence.target),
         first: retained[0].index as u64,
         sequence: retained[0].sequence,
         interpretation: retained[0].content_interpretation,
@@ -86,16 +107,7 @@ pub(super) fn preview(
             .ivf
             .map(|h| (h.timebase_numerator, h.timebase_denominator)),
         timing,
-        units: retained
-            .iter()
-            .map(|u| RetainedUnit {
-                payload: u.payload.clone(),
-                pts: u.pts,
-                coded: u.coded,
-                display: u.display,
-                candidates: u.candidates.clone(),
-            })
-            .collect(),
+        units: retained.iter().map(retained_unit).collect(),
     };
     if !plan.matches(query, &plan.source) {
         return Err(Refusal::new(
@@ -104,6 +116,16 @@ pub(super) fn preview(
         ));
     }
     Ok(Box::new(plan))
+}
+
+pub(crate) fn retained_unit(u: &splot_decode::extraction::OutputUnit) -> RetainedUnit {
+    RetainedUnit {
+        payload: u.payload.clone(),
+        pts: u.pts,
+        coded: u.coded,
+        display: u.display,
+        candidates: u.candidates.clone(),
+    }
 }
 
 fn refusal(error: &ExtractionError) -> Refusal {

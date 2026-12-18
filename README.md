@@ -62,7 +62,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 
-### Preview a range for one output
+### Preview and export a range for one output
 
 1. Select a picture in **Analyze**. Open **Inspect → Refs → Preview extraction**.
 2. Check the picture number and the source and range indices. Picture numbers start at 1. Indices and byte offsets start at 0.
@@ -70,7 +70,17 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 
 Studio keeps all units from the verified independent start for reference state and metadata. A reference candidate can supply samples to a block. This list cannot prove which samples the block uses.
 
-The preview supports direct outputs on layer 0 with the default operating point and no film grain. It requires a complete source hash. The limits are 64 MiB per file, 4,096 units per replay and 128 units per retained range. Studio writes no file.
+The preview supports direct outputs on layer 0 with the default operating point and no film grain. It requires a complete source hash. The limits are 64 MiB per file, 4,096 units per replay and 128 units per retained range. The preview writes no file.
+
+4. Select **Export clip…**. Check the source hash prefix, format and range.
+5. The clip can contain earlier pictures and confidential metadata. To include them, select **Include Media…**. Choose a new file.
+6. Check **Jobs** for the result. Studio saves both files locally. It never uploads them or replaces an existing file.
+
+Studio keeps the source format (IVF or Annex B) and the original IVF timestamps. It checks the source hash and range again, validates both streams and compares the native target samples and output context. Validation errors stop the export. Studio does not repair malformed input.
+
+For `clip.ivf`, the file `clip.ivf.mapping.json` contains the source and clip hashes, codec revision, decode settings, timing, validation results and unit locations. The `requested` flag identifies the target. Other units supply context. Studio writes the mapping first. If the clip cannot be published, **Jobs** identifies the partial export.
+
+Finish clip exports before you update Studio. If the codec changes, preview the range again. Clip jobs require queue journal version 32. Before you switch to an earlier build, finish or cancel these jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
 ### Inspect the coded-data buffer
 

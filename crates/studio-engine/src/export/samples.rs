@@ -213,14 +213,21 @@ impl Metadata {
     }
 }
 
-pub(super) fn check_format(picture: &Picture, expected: ExportSampleFormat) -> Result<(), Stop> {
+pub(crate) fn sample_format(picture: &Picture) -> ExportSampleFormat {
     let chroma = match picture.pixel_format() {
         PixelFormat::Monochrome => ChromaLayout::Monochrome,
         PixelFormat::Yuv420 => ChromaLayout::Yuv420,
         PixelFormat::Yuv422 => ChromaLayout::Yuv422,
         PixelFormat::Yuv444 => ChromaLayout::Yuv444,
     };
-    if expected.bit_depth == picture.bit_depth().bits() && expected.chroma == chroma {
+    ExportSampleFormat {
+        bit_depth: picture.bit_depth().bits(),
+        chroma,
+    }
+}
+
+pub(super) fn check_format(picture: &Picture, expected: ExportSampleFormat) -> Result<(), Stop> {
+    if expected == sample_format(picture) {
         Ok(())
     } else {
         Err(unsupported(

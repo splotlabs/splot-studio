@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 68;
+pub const PROTOCOL_VERSION: u32 = 69;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -260,7 +260,7 @@ pub enum Command {
     /// Confirms the complete policy from [`Event::JobPolicy`] on the same request ID.
     /// The worker resumes the job without a separate acknowledgement.
     ConfirmPolicy,
-    /// Worker only. Prepare to export decoded samples or hashes.
+    /// Worker only. Prepare the selected export and its local destinations.
     ExportPrepare {
         /// The immutable export request.
         export: Box<ExportRequest>,

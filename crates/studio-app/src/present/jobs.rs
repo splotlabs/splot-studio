@@ -71,6 +71,7 @@ pub fn line(job: &Job<'_>) -> Line {
                 ExportFormat::Raw { .. } => "Export raw",
                 ExportFormat::Hashes { .. } => "Frame hashes",
                 ExportFormat::Stage { .. } => "Export stage",
+                ExportFormat::Extract { .. } => "Extract AV2",
             },
             file.request
                 .source
@@ -188,6 +189,18 @@ fn export_detail(file: &ExportJob) -> String {
             format!(
                 "Exported {:?} · {:?} · {} × {} native samples.",
                 capture.stage, capture.plane, capture.region.width, capture.region.height
+            )
+        }
+        ExportPhase::Finished(ExportOutcome::Completed { frames, .. })
+            if let ExportFormat::Extract { plan, .. } = &file.request.format
+                && let Some(target) = plan.last_index()
+                && let Some(mapped) = frames.checked_sub(1) =>
+        {
+            format!(
+                "Verified {}. Source output {} maps to output {}.",
+                plural(*frames, "unit", "units"),
+                target,
+                mapped
             )
         }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. }) => {
