@@ -451,6 +451,24 @@ fn entry(sources: &mut [Source], index: i32) -> Option<&mut Source> {
     sources.get_mut(usize::try_from(index).ok()?)
 }
 
+/// The range and source identity for explicit media consent.
+#[must_use]
+pub fn extract_summary(plan: &studio_domain::extraction::ExtractionPlan) -> Option<String> {
+    let last = plan.last_index()?;
+    let format = if plan.ivf_tick.is_some() {
+        "IVF"
+    } else {
+        "Annex B"
+    };
+    Some(format!(
+        "Picture #{} · {format} · {}-bit\nKeep units {}–{last} · Source SHA-256 {:.12}…",
+        u128::from(last) + 1,
+        plan.samples.bit_depth,
+        plan.first,
+        plan.source.sha256
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

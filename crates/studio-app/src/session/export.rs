@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use studio_domain::export::{ExportFormat, ExportOutcome, ExportRequest, ExportStage};
+use studio_domain::extraction::ExtractionPlan;
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::stages::StageRegion;
@@ -64,6 +65,44 @@ impl Session {
     pub fn export_frame_source(&self) -> Option<ExportFrameSource> {
         let source = ExportSource::from_document(self.analysis.shown()?)?;
         self.preview.export_frame_source(source)
+    }
+
+    /// The currently verified source document and range for media consent.
+    #[must_use]
+    pub fn extraction(&self) -> Option<(u64, &ExtractionPlan)> {
+        let doc = self.analysis.shown()?;
+        Some((doc.id(), doc.extraction()?.0))
+    }
+
+    /// Check the confirmed preview again after the destination picker closes.
+    pub fn export_extract(
+        &mut self,
+        document: u64,
+        plan: &ExtractionPlan,
+        path: &std::path::Path,
+    ) -> Outcome {
+        let current = self.analysis.shown().and_then(ExportSource::from_document);
+        let Some(source) = current
+            .filter(|_| self.extraction() == Some((document, plan)) && !self.export_active())
+        else {
+            self.export_notice =
+                Some("The selection or active job changed. Preview the extraction again.".into());
+            return export_changed();
+        };
+        let mut mapping = path.as_os_str().to_owned();
+        mapping.push(".mapping.json");
+        match ExportRequest::extract(
+            source.source,
+            Box::new(plan.clone()),
+            WirePath::from_path(path),
+            WirePath::from_path(mapping.as_ref()),
+        ) {
+            Ok(request) => self.export_start(vec![request]),
+            Err(error) => {
+                self.export_notice = Some(error.to_string());
+                export_changed()
+            }
+        }
     }
 
     /// Rechecks the selected operand when the native save dialog returns.
@@ -133,6 +172,9 @@ impl Session {
                 source.source == request.source
                     && match &request.format {
                         ExportFormat::Stage { capture, .. } => capture.document == source.document,
+                        ExportFormat::Extract { plan, .. } => {
+                            self.extraction() == Some((source.document, plan.as_ref()))
+                        }
                         _ => true,
                     }
             })
@@ -439,9 +481,17 @@ impl Session {
         {
             return self.release_export(now);
         }
-        // A failed save does not stop the export. The row shows the caution,
-        // and after a failed save of the temporary files also their caution.
+        // A clip must never write media without a recovery record.
+        // Other formats can continue with the existing Jobs caution.
         if let (Err(why), Some(job)) = (result, self.exports.job(id)) {
+            if matches!(job.request.format, ExportFormat::Extract { .. }) {
+                self.fail_export(id, format!(
+                    "Studio could not save the export queue. Check the storage and retry the clip export. {why}"
+                ));
+                let mut outcome = export_changed();
+                outcome.merge(self.release_export(now));
+                return outcome;
+            }
             if matches!(save, Save::Proceed) {
                 job.unrecorded = Some(why.clone());
             }

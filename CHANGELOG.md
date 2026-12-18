@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(analyze)* export a verified AV2 clip and its source mapping ([#480](https://github.com/splotlabs/splot-studio/pull/480))
 - *(analyze)* preview the independent range for a selected output ([#479](https://github.com/splotlabs/splot-studio/pull/479))
 - *(compare)* verify and bookmark native atlas samples ([#476](https://github.com/splotlabs/splot-studio/pull/476))
 - *(analyze)* follow the texture and mask of a verified canvas sample ([#474](https://github.com/splotlabs/splot-studio/pull/474))

@@ -21,7 +21,7 @@ pub(crate) mod blocks;
 mod buffer;
 pub(crate) mod compare;
 pub mod document;
-mod extraction;
+pub(crate) mod extraction;
 mod headers;
 mod identity;
 pub(crate) mod layers;
