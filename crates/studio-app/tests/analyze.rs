@@ -1529,12 +1529,7 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     );
 
     assert!(references.get_output().contains("records no output"));
-    references.invoke_preview_extraction();
-    rig.idle("unsupported bridge extraction");
-    let panel = rig.window.global::<studio_app::References>();
-    assert!(panel.get_range().is_empty());
-    assert!(panel.get_status().contains("unavailable"));
-    assert_eq!(panel.get_links().row_count(), 1);
+    check_unsupported_bridge(rig);
 
     activate_analyze_key(rig, &Input::FollowReference(0));
     rig.idle("keyboard follows Bridge source");
@@ -2087,4 +2082,14 @@ fn compact_hidpi_and_focus_viewer_escape(rig: &mut Rig) {
     rig.window
         .window()
         .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn check_unsupported_bridge(rig: &mut Rig) {
+    let references = rig.window.global::<studio_app::References>();
+    references.invoke_preview_extraction();
+    rig.idle("unsupported bridge extraction");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_range().is_empty());
+    assert!(panel.get_status().contains("unavailable"));
+    assert_eq!(panel.get_links().row_count(), 1);
 }
