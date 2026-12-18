@@ -866,7 +866,7 @@ impl Control for CancelAt {
         &self.flag
     }
 
-    fn packet_written(&self, _: &[u8]) {
+    fn packet_written(&self, _: &splot_encode::Packet) {
         if self.packets.fetch_add(1, Ordering::Relaxed) == 0 {
             self.flag.store(true, Ordering::Relaxed);
         }

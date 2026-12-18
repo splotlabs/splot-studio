@@ -54,7 +54,7 @@ pub struct LayerEvidence {
     pub element: u64,
     /// Source file offset of the selected OBU header.
     pub offset: u64,
-    /// Native temporal-unit index, when the selected unit could be completed.
+    /// Number of the temporal unit, from one, when the selected unit could be completed.
     pub temporal_unit: Option<u64>,
     /// Requested decoder operating point.
     pub selection: LayerDecodeSelection,

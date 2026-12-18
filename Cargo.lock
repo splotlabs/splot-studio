@@ -4591,6 +4591,7 @@ dependencies = [
  "splot-core",
  "splot-decode",
  "splot-encode",
+ "splot-parser",
  "splot-recon",
  "splot-validate",
  "studio-domain",

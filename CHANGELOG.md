@@ -78,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(engine)* take stream structure from splot-parser ([#478](https://github.com/splotlabs/splot-studio/pull/478))
 - *(analyze)* verify the Windows source lock during trace comparison ([#457](https://github.com/splotlabs/splot-studio/pull/457))
 - *(ui)* track the validation checkbox outside the scroll viewport ([#451](https://github.com/splotlabs/splot-studio/pull/451))
 - *(compare)* verify side B buffering with controlled deadlines ([#438](https://github.com/splotlabs/splot-studio/pull/438))

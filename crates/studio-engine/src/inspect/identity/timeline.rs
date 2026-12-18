@@ -70,16 +70,22 @@ impl TimelineIndex {
         bytes: u64,
         pts: Option<u64>,
         ambiguous: bool,
-        random_access: bool,
     ) -> io::Result<()> {
-        let flags = (if pts.is_some() { IVF_PTS } else { 0 })
-            | (if random_access { RANDOM_ACCESS } else { 0 })
-            | (if ambiguous { AMBIGUOUS_PTS } else { 0 });
+        let flags =
+            (if pts.is_some() { IVF_PTS } else { 0 }) | (if ambiguous { AMBIGUOUS_PTS } else { 0 });
         self.budget(Table::<4>::BYTES)?;
         self.obus.append([offset, bytes, pts.unwrap_or(0), flags])?;
         self.obu_bytes += bytes;
         self.through = offset + bytes;
         Ok(())
+    }
+
+    /// Marks the first frame OBU of a unit at which a decoder can start. Call
+    /// it before the decoder reports the frame.
+    pub(super) fn random_access(&mut self, offset: u64) -> io::Result<()> {
+        let (row, mut obu) = self.find_obu(offset)?;
+        obu[3] |= RANDOM_ACCESS;
+        self.obus.write(row, obu)
     }
 
     pub(super) fn frame(&mut self, offset: u64, quantizer: TimelineQuantizer) -> io::Result<()> {
@@ -664,8 +670,8 @@ mod tests {
     #[test]
     fn reverse_joins_keep_order_even_when_coded_offsets_do_not_increase() -> io::Result<()> {
         let mut timeline = TimelineIndex::new()?;
-        timeline.obu(12, 3, Some(0), false, false)?;
-        timeline.obu(24, 6, Some(1), false, false)?;
+        timeline.obu(12, 3, Some(0), false)?;
+        timeline.obu(24, 6, Some(1), false)?;
         timeline.frame(24, TimelineQuantizer::Unavailable)?;
         timeline.frame(12, TimelineQuantizer::Unavailable)?;
         timeline.output(12, 24, None)?;
@@ -681,8 +687,8 @@ mod tests {
     fn decreasing_presentation_timestamps_make_the_clock_discontinuous() -> io::Result<()> {
         let clock = Some(IvfClock { num: 1, den: 30 });
         let mut timeline = TimelineIndex::new()?;
-        timeline.obu(12, 3, Some(8), false, false)?;
-        timeline.obu(24, 6, Some(7), false, false)?;
+        timeline.obu(12, 3, Some(8), false)?;
+        timeline.obu(24, 6, Some(7), false)?;
         timeline.frame(12, TimelineQuantizer::Unavailable)?;
         timeline.frame(24, TimelineQuantizer::Unavailable)?;
         timeline.output(12, 12, None)?;
