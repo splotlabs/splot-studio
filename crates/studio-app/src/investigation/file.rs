@@ -80,8 +80,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// Format 14 adds a sample operation to stream bookmarks.
 /// Format 15 adds the BD-rate method and trial selection.
 /// Format 16 adds a link to one encoder trace pair.
+/// Format 17 adds native canvas comparison bookmarks.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -286,8 +287,10 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.investigation.trace_pair.is_some() {
+        version: if view.investigation.has_canvases() {
             VERSION
+        } else if view.investigation.trace_pair.is_some() {
+            16
         } else if view.curves.is_some() {
             15
         } else if view.investigation.has_operation() {
@@ -671,6 +674,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a first-difference result or bookmark in a format that has none",
         ));
     }
+    if version < 17 && file.view.investigation.has_canvases() {
+        return Err(FileError::Limit(
+            "a canvas comparison in a format that has none",
+        ));
+    }
     if version < 16 && file.view.investigation.trace_pair.is_some() {
         return Err(FileError::Limit("a trace pair in a format that has none"));
     }
@@ -1042,6 +1050,9 @@ fn experiment_paths(experiment: &mut Experiment) -> Vec<&mut WirePath> {
 /// The limits of the evidence identity of a bookmark.
 fn check_target(target: &Target) -> Result<(), FileError> {
     match target {
+        Target::Canvases { pair, .. } if !pair.valid() => {
+            Err(FileError::Limit("an invalid canvas bookmark"))
+        }
         Target::Decision { block, request, .. }
             if block.is_some_and(|block| !block.coded.is_valid()) || !request.is_valid() =>
         {

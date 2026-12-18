@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 66;
+pub const PROTOCOL_VERSION: u32 = 67;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -361,6 +361,15 @@ pub enum Command {
         /// The displayed atlas.
         key: crate::preview::CanvasKey,
         /// The visible coordinate to inspect.
+        point: SamplePoint,
+    },
+    /// Reopen two complete documents and sample their independent canvases.
+    CompareCanvases {
+        /// Generation of the comparison.
+        generation: u64,
+        /// Side A and side B.
+        sides: Box<[crate::compare::canvas::CanvasRequest; 2]>,
+        /// The same native coordinate on both sides.
         point: SamplePoint,
     },
     /// Preview process only. Asks for the pictures of one comparison row.
@@ -1019,6 +1028,15 @@ pub enum Event {
         value: u16,
         /// Locations and native values of the contributing samples.
         inputs: crate::preview::CanvasInputs,
+    },
+    /// Compatible compositions. Neither side contains preview RGB.
+    ComparedCanvases {
+        /// Generation of the comparison.
+        generation: u64,
+        /// The requested coordinate.
+        point: SamplePoint,
+        /// Side A and side B in one sample domain.
+        readings: Box<[crate::compare::canvas::CanvasReading; 2]>,
     },
     /// The pictures of one comparison row. Their pixels follow this frame
     /// on the stream; see [`PairHeader`].

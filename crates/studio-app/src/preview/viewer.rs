@@ -301,6 +301,71 @@ impl HistoryView {
         }
     }
 
+    pub(crate) fn valid_canvas_reading(
+        reading: &studio_domain::compare::canvas::CanvasReading,
+        point: SamplePoint,
+    ) -> bool {
+        CanvasPick {
+            point,
+            value: reading.value,
+            inputs: reading.inputs,
+        }
+        .valid(reading.domain.bit_depth)
+    }
+
+    pub(crate) fn compared(
+        reading: &studio_domain::compare::canvas::CanvasReading,
+        point: SamplePoint,
+    ) -> Self {
+        let mut view = Self::canvas(reading.key);
+        view.options.surface = match point.plane {
+            SamplePlane::Y => PictureSurface::Y,
+            SamplePlane::U => PictureSurface::U,
+            SamplePlane::V => PictureSurface::V,
+        };
+        view.pick = Some(CanvasPick {
+            point,
+            value: reading.value,
+            inputs: reading.inputs,
+        });
+        view
+    }
+
+    pub(crate) fn contributor(self, use_mask: bool) -> Option<Self> {
+        let pick = self.pick?;
+        let (source, value) = match pick.inputs {
+            CanvasInputs::Single { source } if !use_mask => (source, pick.value),
+            CanvasInputs::Blend {
+                texture,
+                mask,
+                texture_value,
+                mask_value,
+                ..
+            } => {
+                if use_mask {
+                    (mask, mask_value)
+                } else {
+                    (texture, texture_value)
+                }
+            }
+            _ => return None,
+        };
+        let mut next = self;
+        next.canvas = None;
+        next.output = Some(source.output);
+        next.zoom = 0;
+        next.origin = None;
+        if use_mask {
+            next.options.surface = PictureSurface::Y;
+        }
+        next.pick = Some(CanvasPick {
+            point: source.point,
+            value,
+            inputs: CanvasInputs::Single { source },
+        });
+        Some(next)
+    }
+
     pub(crate) const fn atlas_view(self) -> bool {
         self.canvas.is_some() || self.pick.is_some()
     }
@@ -891,7 +956,6 @@ impl Preview {
         inputs: CanvasInputs,
         effects: &mut Vec<Effect>,
     ) -> Option<(u64, HistoryView, HistoryView)> {
-        let document = self.document_id()?;
         if self.viewer.canvas != Some(key)
             || self.viewer.pending_sample() != Some(generation)
             || self.viewer.sample.as_ref()?.point != point
@@ -915,11 +979,19 @@ impl Preview {
         }
         self.viewer.sample.as_mut()?.value = Some(value);
         self.viewer.pick = Some(pick);
-        let Some(source) = pick.single() else {
+        if pick.single().is_none() {
             effects.extend(self.pump());
             return None;
-        };
-        self.follow(document, source, value, false)
+        }
+        self.choose_canvas_input(false)
+    }
+
+    pub(crate) fn current_canvas(&self, document: u64) -> Option<(CanvasKey, Option<SamplePoint>)> {
+        let key = self.viewer.canvas?;
+        (self.document_id() == Some(document)
+            && self.can_sample()
+            && self.shown.as_ref()?.picture.header.origin == PictureOrigin::Canvas(key))
+        .then_some((key, self.viewer.pick.map(|pick| pick.point)))
     }
 
     pub(crate) fn choose_canvas_input(
@@ -932,46 +1004,9 @@ impl Preview {
         {
             return None;
         }
-        let CanvasInputs::Blend {
-            texture,
-            mask,
-            texture_value,
-            mask_value,
-            ..
-        } = self.viewer.pick?.inputs
-        else {
-            return None;
-        };
-        let (source, value) = if use_mask {
-            (mask, mask_value)
-        } else {
-            (texture, texture_value)
-        };
-        self.follow(self.document_id()?, source, value, use_mask)
-    }
-
-    fn follow(
-        &self,
-        document: u64,
-        source: CanvasSource,
-        value: u16,
-        mask: bool,
-    ) -> Option<(u64, HistoryView, HistoryView)> {
+        let document = self.document_id()?;
         let view = self.history_view(document)?;
-        let mut next = view;
-        next.canvas = None;
-        next.output = Some(source.output);
-        next.zoom = 0;
-        next.origin = None;
-        if mask {
-            next.options.surface = PictureSurface::Y;
-        }
-        next.pick = Some(CanvasPick {
-            point: source.point,
-            value,
-            inputs: CanvasInputs::Single { source },
-        });
-        Some((document, view, next))
+        Some((document, view, view.contributor(use_mask)?))
     }
 
     pub(super) fn matches_contributor(&self, header: &PictureHeader) -> bool {

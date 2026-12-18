@@ -30,6 +30,7 @@ use std::fmt;
 
 mod align;
 pub mod baseline;
+pub mod canvas;
 mod config;
 pub mod headers;
 pub mod metrics;

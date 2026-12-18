@@ -206,18 +206,16 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 grain: GrainPolicy::Skip,
                 point,
             },
-            command @ (Command::ComparePictures { .. }
-            | Command::ComparePlay { .. }
-            | Command::CompareSample { .. }) => match compare::request(command) {
-                Some(request) => request,
-                None => continue,
-            },
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);
                 continue;
             }
-            _ => {
+            command => {
+                if let Some(request) = compare::request(command) {
+                    shared.submit(id, request);
+                    continue;
+                }
                 shared.reply(
                     id,
                     refusal(
@@ -275,6 +273,11 @@ enum Request {
         grain: GrainPolicy,
         point: SamplePoint,
     },
+    Canvases {
+        generation: u64,
+        sides: Box<[studio_domain::compare::canvas::CanvasRequest; 2]>,
+        point: SamplePoint,
+    },
     /// The pictures of one comparison row, side A then side B.
     Pair {
         generation: u64,
@@ -312,6 +315,7 @@ impl Request {
                         .and_then(|side| crate::source::resolve(side.target.path_mut()))
                 })
             }
+            Self::Canvases { sides, .. } => sides.each_ref().map(|s| Some(s.file.clone())),
             Self::PairPlay { request } => [
                 crate::source::resolve(request.a.path_mut()),
                 crate::source::resolve(request.b.path_mut()),
@@ -333,6 +337,7 @@ impl Request {
             Self::Pair { sides, .. } | Self::PairSample { sides, .. } => sides
                 .each_ref()
                 .map(|side| side.as_ref().and_then(|s| single(&s.target))),
+            Self::Canvases { sides, .. } => sides.each_ref().map(|s| single(&s.target)),
             Self::PairPlay { request } => [single(&request.a), single(&request.b)],
             Self::Stop => [None, None],
         }
@@ -995,6 +1000,7 @@ fn work(shared: &Shared) {
             | Request::Play { generation, .. }
             | Request::Sample { generation, .. }
             | Request::Pair { generation, .. }
+            | Request::Canvases { generation, .. }
             | Request::PairSample { generation, .. } => *generation,
             Request::PairPlay { request } => request.generation,
             Request::Stop => continue,
@@ -1402,7 +1408,7 @@ impl Previews {
     /// Serves one request and sends its refusal, if it has one.
     #[allow(clippy::too_many_lines)]
     fn serve(&mut self, context: &Context<'_>, mut request: Request) {
-        let files = request.resolve();
+        let mut files = request.resolve();
         self.changed_side = None;
         // A comparison row and a single picture do not keep decoded
         // pictures for each other.
@@ -1451,6 +1457,9 @@ impl Previews {
                     "Select a document picture.",
                 )),
             },
+            Request::Canvases { sides, point, .. } => {
+                canvas::compare(context, &sides, point, &mut self.changed_side, &mut files)
+            }
             Request::Pair {
                 sides,
                 content,

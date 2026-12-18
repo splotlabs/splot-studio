@@ -52,7 +52,19 @@ global SetupFocus {
     in-out property <bool> held;
 }
 
+export struct CanvasSide {
+    value: string,
+    details: string,
+    texture: bool,
+    mask: bool,
+}
+
 export global Comparison {
+    in property <string> canvas-status;
+    in property <[CanvasSide]> canvas-sides;
+    in property <bool> canvas-pending;
+    callback show-canvas(bool, int);
+    callback close-canvases();
     in property <CompareState> state;
     // The reading and failed states, and the empty state's guidance.
     in property <string> message;
@@ -641,6 +653,13 @@ export component CompareView inherits Rectangle {
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
     property <bool> compact-cards: scroller.visible-width < 680px;
     property <CompareState> compare-state: Comparison.state;
+    private property <string> canvas-status: Comparison.canvas-status;
+    changed canvas-status => {
+        if self.canvas-status != "" {
+            ComparePictures.focus-viewer = false;
+            scroller.content-y = 0px;
+        }
+    }
     changed compare-state => {
         if self.compare-state == CompareState.empty {
             scroller.content-y = 0px;
@@ -676,6 +695,85 @@ export component CompareView inherits Rectangle {
         alignment: start;
         padding: Tokens.space-3;
         spacing: root.focus-active ? 0px : Tokens.space-3;
+
+        if !root.focus-active && Comparison.canvas-status != "": VerticalLayout {
+            spacing: Tokens.space-2;
+            PanelCard {
+                HorizontalLayout {
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-3;
+                    VerticalLayout {
+                        spacing: Tokens.space-1;
+                        horizontal-stretch: 1;
+                        SectionTitle { text: "Canvas sample"; }
+                        Label {
+                            text: Comparison.canvas-status;
+                            color: Comparison.canvas-sides.length == 0 && !Comparison.canvas-pending ? Tokens.error : Tokens.text;
+                            font-weight: Tokens.weight-semibold;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                    }
+                    ActionButton {
+                        compact: true;
+                        width: self.preferred-width;
+                        text: Comparison.canvas-pending ? "Stop" : "Close Comparison";
+                        description: "Clear the canvas comparison. Keep the stream comparison and bookmarks.";
+                        clicked => { Comparison.close-canvases(); }
+                    }
+                }
+            }
+
+            if Comparison.canvas-sides.length > 0: FlexboxLayout {
+                spacing-horizontal: Tokens.space-3;
+                spacing-vertical: Tokens.space-2;
+                for side[i] in Comparison.canvas-sides: PanelCard {
+                    width: root.compact-cards ? parent.width : (parent.width - Tokens.space-3) / 2;
+                    accessible-role: groupbox;
+                    accessible-label: side.value;
+                    VerticalLayout {
+                        padding: Tokens.space-3;
+                        spacing: Tokens.space-2;
+                        Label {
+                            text: side.value;
+                            font-weight: Tokens.weight-semibold;
+                            wrap: word-wrap;
+                        }
+                        Caption {
+                            text: side.details;
+                            wrap: word-wrap;
+                        }
+                        FlexboxLayout {
+                            spacing-horizontal: Tokens.space-2;
+                            spacing-vertical: Tokens.space-1;
+                            ActionButton {
+                                compact: true;
+                                text: i == 0 ? "Show Canvas A" : "Show Canvas B";
+                                description: "Open the compared sample in Analyze.";
+                                clicked => { Comparison.show-canvas(i == 1, 0); }
+                            }
+                            if side.texture: ActionButton {
+                                compact: true;
+                                text: i == 0 ? "Texture A" : "Texture B";
+                                description: "Go to the input sample. Use Back to return to its canvas.";
+                                clicked => { Comparison.show-canvas(i == 1, 1); }
+                            }
+                            if side.mask: ActionButton {
+                                compact: true;
+                                text: i == 0 ? "Mask A" : "Mask B";
+                                description: "Show the Y sample that controls the texture weight.";
+                                clicked => { Comparison.show-canvas(i == 1, 2); }
+                            }
+                        }
+                    }
+                }
+            }
+            if Comparison.canvas-sides.length > 0: Caption {
+                text: "Native codes · Nearest sampling · Film grain off. Add a bookmark to save this comparison.";
+                wrap: word-wrap;
+            }
+            SectionTitle { text: "Stream comparison"; }
+        }
 
         if Comparison.drop-notice != "": InlineNotice {
             tone: Comparison.drop-notice-problem ? Tone.warning : Tone.neutral;
