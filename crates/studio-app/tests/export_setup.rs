@@ -651,6 +651,7 @@ fn check_compact_export_setup_scrollable_dialog(
         "ExportSetup footer must remain pinned outside ScrollContainer while scrolling"
     );
 
+    check_benchmark_hides_layer_filter(platform, window);
     click_bounds_center(window, folder_bounds);
     assert_eq!(*chooses.borrow(), 1);
     assert!(!window.get_export_open());
@@ -678,6 +679,21 @@ fn check_compact_export_setup_scrollable_dialog(
     press(window, Key::Escape);
     assert_eq!(*cancels.borrow(), before_cancel + 1);
     assert!(!window.get_export_open());
+}
+
+fn check_benchmark_hides_layer_filter(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let export = window.global::<DecodeExport>();
+    let layer = find_popup_item_bounds(window, "Export one layer")
+        .unwrap_or_else(|| unreachable!("Missing layer filter"));
+    click_bounds_center(window, layer);
+    render_compact_460x540(platform, window);
+    assert!(find_popup_item_bounds(window, "Extended").is_some());
+    export.set_purpose(ExportPurpose::Benchmark);
+    render_compact_460x540(platform, window);
+    assert!(find_popup_item_bounds(window, "Export one layer").is_none());
+    assert!(find_popup_item_bounds(window, "Extended").is_none());
+    export.set_purpose(ExportPurpose::Video);
+    render_compact_460x540(platform, window);
 }
 
 fn check_case(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {

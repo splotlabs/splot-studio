@@ -291,7 +291,7 @@ export component ExportSetup inherits Rectangle {
                         enabled: !DecodeExport.busy;
                     }
 
-                    if !root.frame && root.layer-selected: HorizontalLayout {
+                    if !root.frame && !root.benchmark && root.layer-selected: HorizontalLayout {
                         spacing: Tokens.space-2;
                         alignment: start;
                         ExportTextField { label: "Extended"; text <=> root.extended; }

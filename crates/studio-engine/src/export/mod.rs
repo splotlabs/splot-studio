@@ -4,7 +4,7 @@
 //! Export the selected native decoder outputs through the Jobs publication service.
 
 mod artifact;
-mod benchmark;
+pub(crate) mod benchmark;
 mod extraction;
 mod input;
 pub(crate) mod reduction;
@@ -31,6 +31,7 @@ use crate::stream::{MAX_DOCUMENT_UNITS, PREVIEW_DECODE_THREADS, document_decoder
 pub(crate) fn run(
     request: &ExportRequest,
     control: &dyn ExportControl,
+    deadline: Option<std::time::Instant>,
 ) -> Result<(u64, Option<BenchmarkStats>), Stop> {
     check_cancelled(control)?;
     request
@@ -60,8 +61,9 @@ pub(crate) fn run(
     let mut stats = None;
     let (verified, frames) = match &request.format {
         ExportFormat::Benchmark { path, settings } => {
+            let deadline = deadline.ok_or_else(|| unsupported("Missing benchmark deadline."))?;
             let (file, count, summary) =
-                benchmark::write(&mut source, request, path, *settings, control)?;
+                benchmark::write(&mut source, request, path, *settings, control, deadline)?;
             stats = Some(summary);
             (vec![file], count)
         }

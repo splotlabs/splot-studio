@@ -21,7 +21,22 @@ use crate::job::Stop;
 use crate::output::ExportControl;
 use crate::stream::{MAX_DOCUMENT_UNITS, document_decoder};
 
-const LIMIT: Duration = Duration::from_secs(300);
+pub(crate) const LIMIT: Duration = Duration::from_secs(300);
+
+pub(crate) fn remaining(deadline: Instant) -> Result<Duration, Stop> {
+    remaining_at(deadline, Instant::now())
+}
+
+fn remaining_at(deadline: Instant, now: Instant) -> Result<Duration, Stop> {
+    let remaining = deadline.saturating_duration_since(now);
+    if remaining.is_zero() {
+        return Err(Stop::failed(
+            FailureCode::TooLarge,
+            "The benchmark exceeded five minutes. No result was saved.",
+        ));
+    }
+    Ok(remaining)
+}
 
 fn elapsed(end: Duration, start: Duration) -> Result<u64, Stop> {
     end.checked_sub(start)
@@ -175,24 +190,21 @@ pub(super) fn write(
     path: &WirePath,
     settings: BenchmarkSettings,
     control: &dyn ExportControl,
+    deadline: Instant,
 ) -> Result<(Verified, u64, BenchmarkStats), Stop> {
     if matches!(request.range,ExportRange::Inclusive{last,..} if last >= MAX_DOCUMENT_UNITS as u64)
     {
         return Err(unsupported("Select an output within the document limit."));
     }
+    remaining(deadline)?;
     let mut file = Artifact::create(control, ExportArtifactKind::Benchmark, path, source.id())?;
     control.await_prepared()?;
     let cpu = cpu_name();
     let start = Instant::now();
     let now = || {
-        let elapsed = start.elapsed();
-        if elapsed >= LIMIT {
-            return Err(Stop::failed(
-                FailureCode::TooLarge,
-                "The benchmark exceeded five minutes. No result was saved.",
-            ));
-        }
-        Ok(elapsed)
+        let current = Instant::now();
+        remaining_at(deadline, current)?;
+        Ok(current.duration_since(start))
     };
     let input = source.extraction_bytes(&|| control.cancelled() || now().is_err());
     let read = now()?;
