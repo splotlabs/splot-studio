@@ -43,8 +43,10 @@ impl<'a> Writers<'a> {
     ) -> Result<Self, Stop> {
         let output =
             match &request.format {
-                ExportFormat::Stage { .. } => {
-                    return Err(unsupported("Use coded frame replay for stage samples."));
+                ExportFormat::Extract { .. } | ExportFormat::Stage { .. } => {
+                    return Err(unsupported(
+                        "Use the selected export procedure for this format.",
+                    ));
                 }
                 ExportFormat::Y4m { path } => Self::Y4m(Box::new(Video {
                     file: Some(Artifact::create(

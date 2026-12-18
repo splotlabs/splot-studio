@@ -297,7 +297,13 @@ impl ExportJob {
     }
 
     pub(crate) fn reveal_path(&self) -> Option<PathBuf> {
-        self.published.first()?.path.to_path_buf().ok()
+        self.published
+            .iter()
+            .find(|f| f.kind == studio_domain::export::ExportArtifactKind::Extract)
+            .or_else(|| self.published.first())?
+            .path
+            .to_path_buf()
+            .ok()
     }
 
     /// Cleans up what this ended job left, on `disk`. See [`Self::sweep`].

@@ -999,3 +999,21 @@ produce samples, but validation reports `lcr/global-lcr-unavailable`.
 Use `syn-xlayer3-7-global-lcr-10bit.obu` for multiple extended layers
 and `syn-bridge-celu-64x64.ivf` for a bridge frame. None of these cases
 establishes an independent single-layer extraction boundary.
+
+### c16-extract
+
+Use the six-packet reset above with both timing declarations.
+For Annex B, concatenate the payloads without the 32-byte IVF header
+and the 12-byte packet headers. Request output 5. Retain units 3 through
+5 and map the requested output to 2. Keep the IVF timestamps 3, 4 and 5
+and set the IVF packet count to three.
+
+| Bits | IVF extract SHA-256 | Annex B extract SHA-256 |
+| --- | --- | --- |
+| 8 | `f47bf412e15a5aa7e003ddd45aee8746eb94f3e793c34443e4b5a7f0b6a5c416` | `f256c50649a4c33dfa232f46cfda7ff47020192be1c5ad13cb28afcc9e18f44a` |
+| 10 | `1bac45c699d0d6a3ba162277877f496a1ecc54ba6fc24ea237140e7674e81f17` | `7b621a03272707340bf4fc3b36027fcb4c685d89f92de27a7d3014cf9dff86f2` |
+
+For the AVM check, put the unchanged Annex B payloads back in the
+three-packet IVF wrapper. Use the same AVM revision, command and
+native layouts as for c16-closure. All three pictures must match the
+original three. The target hashes are in the output 2 table above.

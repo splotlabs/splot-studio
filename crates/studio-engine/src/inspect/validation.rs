@@ -5,6 +5,7 @@
 
 mod context;
 
+#[cfg(test)]
 use std::fs::File;
 use std::io::BufReader;
 
@@ -26,8 +27,8 @@ pub(crate) fn check_settings(
     context::options(settings.external_hls.as_deref()).map(|(_, identity)| identity)
 }
 
-pub(super) fn validate(
-    file: &mut File,
+pub(crate) fn validate(
+    file: &mut impl std::io::Read,
     settings: &ValidationSettings,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(ValidationEvidence, SourceDigest), Refusal> {

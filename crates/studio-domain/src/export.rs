@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::analysis::{Framing, SourceDigest};
+use crate::extraction::ExtractionPlan;
 use crate::job::{ChromaLayout, Failure, Rational, SourceFingerprint, WirePath};
 use crate::stages::StageRegion;
 use crate::{layers::LayerDecodeSelection, preview::GrainPolicy};
@@ -90,6 +91,15 @@ pub struct ExportSampleFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExportFormat {
+    /// The user confirmed inclusion of all media and metadata in this range.
+    Extract {
+        /// The preview that the worker must reproduce.
+        plan: Box<ExtractionPlan>,
+        /// A new stream in the original framing.
+        media: WirePath,
+        /// The source mapping and verification record.
+        mapping: WirePath,
+    },
     /// One native plane region at a coded frame boundary.
     Stage {
         /// A single file with the layout and exact sample records.
@@ -120,6 +130,10 @@ impl ExportFormat {
     /// The files required by this format.
     pub fn destinations(&self) -> impl Iterator<Item = (ExportArtifactKind, &WirePath)> {
         let (first, second) = match self {
+            Self::Extract { media, mapping, .. } => (
+                (ExportArtifactKind::Mapping, mapping),
+                Some((ExportArtifactKind::Extract, media)),
+            ),
             Self::Stage { path, .. } => ((ExportArtifactKind::Stage, path), None),
             Self::Y4m { path } => ((ExportArtifactKind::Video, path), None),
             Self::Raw { samples, layout } => (
@@ -132,7 +146,7 @@ impl ExportFormat {
     }
 }
 
-/// An immutable request to export decoded samples or their hashes.
+/// An immutable request to export media or sample evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportRequest {
     /// The inspected source identity.
@@ -157,6 +171,9 @@ pub struct ExportRequest {
 /// A request field contains an unsupported value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum ExportRequestError {
+    /// The export does not match the preview.
+    #[error("Preview the extraction again. Check the source, range and output format.")]
+    Extract,
     /// The selection is inconsistent or exceeds the stage replay budget.
     #[error("Select a matching stage region with 65,536 tiles or fewer.")]
     Stage,
@@ -182,11 +199,48 @@ pub enum ExportRequestError {
     #[error("Turn off film grain to export canonical frame hashes.")]
     HashGrain,
     /// Two outputs name the same path.
-    #[error("Select different paths for the samples and layout.")]
+    #[error("Select different paths for the two output files.")]
     DuplicateDestination,
 }
 
+impl ExtractionPlan {
+    fn range(&self) -> Result<ExportRange, ExportRequestError> {
+        Ok(ExportRange::Inclusive {
+            first: self.first,
+            last: self.last_index().ok_or(ExportRequestError::Extract)?,
+        })
+    }
+}
+
 impl ExportRequest {
+    /// Freeze the complete preview after the user confirms media inclusion.
+    ///
+    /// # Errors
+    /// Returns an error if the range or source does not match the preview.
+    pub fn extract(
+        source: ExportSource,
+        plan: Box<ExtractionPlan>,
+        media: WirePath,
+        mapping: WirePath,
+    ) -> Result<Self, ExportRequestError> {
+        let request = Self {
+            source,
+            range: plan.range()?,
+            layer: None,
+            selection: plan.query.selection,
+            grain: GrainPolicy::Skip,
+            frame_rate: None,
+            expected: plan.samples,
+            format: ExportFormat::Extract {
+                plan,
+                media,
+                mapping,
+            },
+        };
+        request.validate()?;
+        Ok(request)
+    }
+
     /// Captures one coded frame region without selecting any display ordinals.
     #[must_use]
     pub fn stage(source: ExportSource, capture: StageRegion, path: WirePath) -> Self {
@@ -247,6 +301,27 @@ impl ExportRequest {
             return Err(ExportRequestError::FrameRate);
         }
         match &self.format {
+            ExportFormat::Extract {
+                plan,
+                media,
+                mapping,
+            } => {
+                if media == mapping {
+                    return Err(ExportRequestError::DuplicateDestination);
+                }
+                if !plan.matches(plan.query, digest)
+                    || (self.source.framing == Framing::Ivf) != plan.ivf_tick.is_some()
+                    || self.range != plan.range()?
+                    || self.selection != plan.query.selection
+                    || self.expected != plan.samples
+                    || self.grain != GrainPolicy::Skip
+                    || self.layer.is_some()
+                    || self.frame_rate.is_some()
+                {
+                    return Err(ExportRequestError::Extract);
+                }
+                Ok(())
+            }
             ExportFormat::Stage { capture, .. } => {
                 capture.export_replay_limit()?;
                 if &capture.digest != digest
@@ -278,6 +353,10 @@ impl ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportArtifactKind {
+    /// A verified IVF or Annex B stream.
+    Extract,
+    /// The extract's original and new unit identities.
+    Mapping,
     /// One native stage region with its layout.
     Stage,
     /// YUV4MPEG2 video.

@@ -345,6 +345,10 @@ fn extraction_drops_old_results_and_keeps_reference_evidence_on_stop() {
             query,
             source,
             codec_revision: "c".repeat(40),
+            samples: studio_domain::export::ExportSampleFormat {
+                bit_depth: 8,
+                chroma: studio_domain::job::ChromaLayout::Yuv420,
+            },
             first: 0,
             sequence: 2,
             interpretation: None,

@@ -2274,7 +2274,16 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let action = action.clone();
         move |step| action.set(Some(step))
     });
-    for (label, step) in [("Preview extraction", 0), ("Previous", -1), ("Next", 1)] {
+    panel.on_export_media({
+        let action = action.clone();
+        move || action.set(Some(2))
+    });
+    for (label, step) in [
+        ("Preview extraction", 0),
+        ("Previous", -1),
+        ("Next", 1),
+        ("Export clip…", 2),
+    ] {
         let _ = pixels(platform, window);
         let (x, y, right, bottom) =
             find_item_rect(window, label, false, Some(AccessibleRole::Button))
@@ -2297,6 +2306,26 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         panel.set_previous(true);
         panel.set_next(true);
     }
+    let confirmed = Rc::new(Cell::new(false));
+    window.on_confirm_extract({
+        let confirmed = confirmed.clone();
+        move || confirmed.set(true)
+    });
+    for first in [false, true] {
+        window.set_confirm_first(first);
+        for (key, allow) in [(Key::Escape, false), (Key::Return, false), (Key::Tab, true)] {
+            window.invoke_show_extract(panel.get_range());
+            let _ = pixels(platform, window);
+            assert!(window.get_modal_open());
+            press(window, key);
+            if allow {
+                press(window, Key::Return);
+            }
+            assert_eq!(confirmed.take(), allow);
+            assert!(!window.get_modal_open());
+        }
+    }
+    window.set_confirm_first(cfg!(windows));
     panel.set_range(slint::SharedString::new());
     panel.set_can_preview(false);
     analysis.set_inspect_detail(0);

@@ -33,6 +33,10 @@ export global References {
     in property <string> policy;
     in property <bool> previous;
     in property <bool> next;
+    in property <bool> export-blocked;
+    in-out property <bool> choosing-file;
+    in-out property <int> restore-seq;
+    callback export-media();
     callback preview-extraction();
     callback step(int);
     callback inspect();
@@ -95,6 +99,7 @@ export component ReferencePane inherits VerticalLayout {
             spacing: Tokens.space-2;
 
             if References.can-preview: HorizontalLayout {
+                spacing: Tokens.space-2;
                 alignment: start;
                 ActionButton {
                     text: "Preview extraction";
@@ -102,6 +107,15 @@ export component ReferencePane inherits VerticalLayout {
                     description: "Check the complete range for this output. Studio writes no file.";
                     compact: true;
                     clicked => { References.preview-extraction(); }
+                }
+                if References.range != "": ActionButton {
+                    property <int> restore-seq: References.restore-seq;
+                    changed restore-seq => { if self.enabled { self.focus-visible(); } }
+                    text: "Export clip…";
+                    compact: true;
+                    description: "Review media and metadata before saving this range.";
+                    enabled: !References.busy && !References.export-blocked && !References.choosing-file;
+                    clicked => { References.export-media(); }
                 }
             }
             if References.range != "": VerticalLayout {

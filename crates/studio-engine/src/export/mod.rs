@@ -4,6 +4,7 @@
 //! Export the selected native decoder outputs through the Jobs publication service.
 
 mod artifact;
+mod extraction;
 mod input;
 mod samples;
 mod stage;
@@ -16,6 +17,7 @@ use studio_domain::export::{
 use studio_domain::job::FailureCode;
 
 use self::input::Source;
+pub(crate) use self::samples::sample_format;
 use self::samples::unsupported;
 use self::timing::{Evidence, Timing};
 use self::writers::Writers;
@@ -32,6 +34,11 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     control.stage(ExportStage::Checking);
     let mut source = Source::open(&request.source)?;
     let (verified, frames) = match &request.format {
+        ExportFormat::Extract {
+            plan,
+            media,
+            mapping,
+        } => extraction::write(&mut source, plan, media, mapping, control)?,
         ExportFormat::Stage { capture, path } => {
             (vec![stage::write(&mut source, capture, path, control)?], 1)
         }

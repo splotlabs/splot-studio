@@ -11,13 +11,17 @@ use slint::ComponentHandle;
 
 use crate::analysis::Document;
 use crate::export_setup::{Draft, Plan};
-use crate::session::Session;
-use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, StageInspector};
+use crate::session::{Outcome, Session};
+use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, References, StageInspector};
 
 use super::{Controller, with};
 
 impl Controller {
     pub(super) fn wire_export(self: &Rc<Self>, window: &AppWindow) {
+        window.global::<References>().on_export_media({
+            let ctl = Rc::downgrade(self);
+            move || with(&ctl, Controller::offer_extract)
+        });
         window.global::<StageInspector>().on_export_stage({
             let ctl = Rc::downgrade(self);
             move |right| with(&ctl, |ctl| ctl.choose_stage_destination(right))
@@ -78,6 +82,50 @@ impl Controller {
         });
     }
 
+    fn offer_extract(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let session = self.session.borrow();
+        if window.get_modal_open()
+            || window.global::<References>().get_choosing_file()
+            || session.export_active()
+        {
+            return;
+        }
+        let Some((document, plan)) = session.extraction() else {
+            return;
+        };
+        let (format, extension) = if plan.ivf_tick.is_some() {
+            ("IVF", "ivf")
+        } else {
+            ("Annex B", "obu")
+        };
+        let Some(summary) = crate::export_setup::extract_summary(plan) else {
+            return;
+        };
+        let plan = plan.clone();
+        drop(session);
+        let weak = Rc::downgrade(self);
+        window.on_confirm_extract(move || {
+            with(&weak, |ctl| {
+                let Some(window) = ctl.window.upgrade() else {
+                    return;
+                };
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_parent(&window.window().window_handle())
+                    .set_title("Save AV2 Clip and Mapping")
+                    .set_file_name(format!("extract.{extension}"))
+                    .add_filter(format, &[extension]);
+                let plan = plan.clone();
+                ctl.pick_export(&window, dialog, move |session, path| {
+                    session.export_extract(document, &plan, path)
+                });
+            });
+        });
+        window.invoke_show_extract(summary.into());
+    }
+
     fn choose_stage_destination(self: &Rc<Self>, right: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
@@ -106,7 +154,20 @@ impl Controller {
                 capture.stage, capture.plane, capture.frame.coded_offset
             ))
             .add_filter("Native stage samples", &["stage"]);
+        self.pick_export(&window, dialog, move |session, path| {
+            session.export_stage(right, capture, path)
+        });
+    }
+
+    fn pick_export(
+        self: &Rc<Self>,
+        window: &AppWindow,
+        dialog: rfd::AsyncFileDialog,
+        save: impl FnOnce(&mut Session, &std::path::Path) -> Outcome + 'static,
+    ) {
         let weak = Rc::downgrade(self);
+        let view = window.global::<StageInspector>();
+        window.global::<References>().set_choosing_file(true);
         view.set_choosing_file(true);
         if crate::file_task::spawn_local(async move {
             let file = dialog.save_file().await;
@@ -115,11 +176,9 @@ impl Controller {
                     return;
                 };
                 window.global::<StageInspector>().set_choosing_file(false);
+                window.global::<References>().set_choosing_file(false);
                 if let Some(file) = file {
-                    let outcome =
-                        ctl.session
-                            .borrow_mut()
-                            .export_stage(right, capture, file.path());
+                    let outcome = save(&mut ctl.session.borrow_mut(), file.path());
                     ctl.handle(outcome);
                     window.invoke_show_jobs();
                 }
@@ -128,6 +187,7 @@ impl Controller {
         .is_err()
         {
             view.set_choosing_file(false);
+            window.global::<References>().set_choosing_file(false);
             window
                 .global::<DecodeExport>()
                 .set_job_notice("Cannot open the export destination dialog.".into());
@@ -317,6 +377,7 @@ pub(super) fn render_export_status(window: &AppWindow, session: &Session) {
                 .as_ref()
                 .is_some_and(|digest| digest.bytes > 0 && digest.bytes == summary.fingerprint.len)
         });
+    window.global::<References>().set_export_blocked(active);
     export.set_active(active);
     export.set_can_start(!active && ready);
     export.set_can_frame(

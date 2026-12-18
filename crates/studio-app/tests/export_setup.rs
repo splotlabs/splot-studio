@@ -269,6 +269,156 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
     check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
+    check_extract(&scratch, &window)
+}
+
+fn check_extract(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::journal::{self, Loaded};
+
+    let bytes = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
+    let source = scratch.0.join("original.ivf");
+    std::fs::write(&source, bytes)?;
+    let queue = scratch.0.join("extract-queue.json");
+    let mut rig = open_frame(source.clone(), queue.clone())?;
+    rig.session
+        .borrow_mut()
+        .preview_input(preview::Input::Seek(2));
+    rig.wait(|s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|p| p.header.frame == 2)
+            && !s.analysis().waiting()
+    })?;
+    for input in [
+        AnalysisInput::EvidenceView(4),
+        AnalysisInput::PreviewExtraction,
+    ] {
+        rig.session.borrow_mut().analysis_input(input);
+        rig.wait(|s| !s.analysis().waiting())?;
+    }
+    let (doc, plan) = rig
+        .session
+        .borrow()
+        .extraction()
+        .map(|(id, p)| (id, p.clone()))
+        .ok_or("Missing preview")?;
+    let summary = studio_app::export_setup::extract_summary(&plan).ok_or("Missing target")?;
+    assert!(summary.contains("Picture #3 · IVF · 8-bit"));
+    let destination = scratch.0.join("clip.ivf");
+    rig.session
+        .borrow_mut()
+        .export_extract(doc + 1, &plan, &destination);
+    assert!(!rig.session.borrow().export_active());
+    assert!(rig.session.borrow().export_notice().is_some());
+    check_failed_save(&mut rig, window, &queue, &scratch.0.join("blocked.ivf"))?;
+    rig.prepared = false;
+    rig.saved = false;
+    window.on_confirm_extract({
+        let session = rig.session.clone();
+        let path = destination.clone();
+        move || {
+            session.borrow_mut().export_extract(doc, &plan, &path);
+        }
+    });
+    window.invoke_show_extract(summary.into());
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert!(rig.session.borrow().export_checking());
+    rig.wait(|s| !s.export_active())?;
+    assert!(rig.prepared && rig.saved);
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    let row = window
+        .get_jobs()
+        .iter()
+        .find(|job| job.kind == "Extract AV2" && job.detail.contains("clip.ivf"))
+        .ok_or("Missing extract job")?;
+    assert_eq!(row.state, "Completed", "{}", row.detail);
+    assert!(row.detail.contains("Source output 2 maps to output 2"));
+    assert!(row.detail.contains("clip.ivf.mapping.json"));
+    assert_eq!(std::fs::read(destination)?, bytes);
+    assert_eq!(std::fs::read(source)?, bytes);
+    let mapping = std::fs::read(scratch.0.join("clip.ivf.mapping.json"))?;
+    let mapping: serde_json::Value = serde_json::from_slice(&mapping)?;
+    assert_eq!(mapping["mapping"][2]["requested"], true);
+    rig.session.borrow_mut().shutdown()?;
+    assert!(matches!(journal::load(&queue), Loaded::Found(j) if j.version == 32));
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
+    data["version"] = 31.into();
+    std::fs::write(&queue, serde_json::to_vec(&data)?)?;
+    assert!(!matches!(journal::load(&queue), Loaded::Found(_)));
+    Ok(())
+}
+
+fn check_failed_save(
+    rig: &mut Rig,
+    window: &AppWindow,
+    queue: &std::path::Path,
+    destination: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::fs;
+
+    let (doc, plan) = rig
+        .session
+        .borrow()
+        .extraction()
+        .map(|(id, p)| (id, p.clone()))
+        .ok_or("Missing preview")?;
+    rig.session
+        .borrow_mut()
+        .export_extract(doc, &plan, destination);
+    let backup = queue.with_extension("backup");
+    let mut started = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (route, delivery) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        let mut failed = false;
+        match (&route, &delivery) {
+            (Route::ExportSaved(_), Delivery::JournalSaved(result)) if !started => {
+                result.as_ref().map_err(Clone::clone)?;
+                // Block replacement of the journal before the worker prepares its files.
+                fs::rename(queue, &backup)?;
+                fs::create_dir(queue)?;
+                started = true;
+            }
+            (Route::ExportSaved(_), Delivery::JournalSaved(result)) => {
+                assert!(result.is_err());
+                fs::remove_dir(queue)?;
+                fs::rename(&backup, queue)?;
+                failed = true;
+            }
+            (_, Delivery::Event(event)) if matches!(event.body, Event::ExportPrepared { .. }) => {
+                rig.prepared = true;
+            }
+            _ => {}
+        }
+        rig.session
+            .borrow_mut()
+            .deliver(route, delivery, Instant::now());
+        if failed {
+            break;
+        }
+    }
+    assert!(rig.prepared);
+    rig.wait(|s| !s.export_active())?;
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    assert!(
+        window
+            .get_jobs()
+            .iter()
+            .any(|row| row.state == "Failed"
+                && row.detail.contains("could not save the export queue"))
+    );
+    for file in fs::read_dir(destination.parent().ok_or("No output folder")?)? {
+        let name = file?.file_name();
+        assert!(
+            !name.to_string_lossy().contains("blocked.ivf"),
+            "{}",
+            name.display()
+        );
+    }
     Ok(())
 }
 

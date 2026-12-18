@@ -123,7 +123,7 @@ impl ExportRun {
                 .any(|destination| destination.path == path)
             {
                 return Err(invalid_failure(
-                    "Select different paths for the samples and layout.",
+                    "Select different paths for the two output files.",
                 ));
             }
             destinations.push(Destination {
@@ -154,9 +154,7 @@ impl ExportRun {
         if let [first, second] = self.destinations.as_slice()
             && output::same_destination_slot(&first.path, &second.path)
         {
-            return Err(invalid(
-                "Select different paths for the samples and layout.",
-            ));
+            return Err(invalid("Select different paths for the two output files."));
         }
         if source.export_identity(None).is_none() {
             return Err(Stop::failed(
@@ -183,7 +181,10 @@ impl ExportRun {
                 "The temporary file does not match the requested export.",
             ));
         };
-        let mut temp = if kind == ExportArtifactKind::Stage {
+        let mut temp = if matches!(
+            kind,
+            ExportArtifactKind::Stage | ExportArtifactKind::Mapping | ExportArtifactKind::Extract
+        ) {
             output::check_destination(destination, source)?;
             output::prepare_private(destination)?
         } else {

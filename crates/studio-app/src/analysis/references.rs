@@ -146,7 +146,9 @@ impl Document {
     // Only plans that passed ExtractionPlan::matches reach this check.
     fn extraction_matches(&self, plan: &ExtractionPlan) -> bool {
         let offset = plan.query.coded_offset;
-        let ordinal = plan.first + (plan.units.len() as u64 - 1);
+        let Some(ordinal) = plan.last_index() else {
+            return false;
+        };
         self.extraction_offset() == Some(offset)
             && self.layer_decode_selection() == plan.query.selection
             && self.digest() == Some(&plan.source)

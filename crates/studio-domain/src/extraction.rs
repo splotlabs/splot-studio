@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::SourceDigest;
+use crate::export::ExportSampleFormat;
 use crate::layers::LayerDecodeSelection;
 use crate::references::ReferenceQuery;
 
@@ -46,6 +47,8 @@ pub struct ExtractionPlan {
     pub source: SourceDigest,
     /// Splot commit that verified this plan.
     pub codec_revision: String,
+    /// Native sample format of the selected output.
+    pub samples: ExportSampleFormat,
     /// Original zero-based unit, coded and output index of the independent start.
     pub first: u64,
     /// Sequence header offset in the first unit.
@@ -61,6 +64,13 @@ pub struct ExtractionPlan {
 }
 
 impl ExtractionPlan {
+    /// The selected zero-based output in the source.
+    #[must_use]
+    pub fn last_index(&self) -> Option<u64> {
+        self.first
+            .checked_add(self.units.len().checked_sub(1)? as u64)
+    }
+
     /// Check the wire result before showing the range as verified.
     #[must_use]
     pub fn matches(&self, query: ReferenceQuery, source: &SourceDigest) -> bool {
@@ -73,10 +83,8 @@ impl ExtractionPlan {
             && self.codec_revision.len() == 40
             && self.codec_revision.bytes().all(|b| b.is_ascii_hexdigit())
             && self.units.len() <= MAX_RETAINED
-            && self
-                .first
-                .checked_add(self.units.len() as u64 - 1)
-                .is_some()
+            && self.last_index().is_some()
+            && matches!(self.samples.bit_depth, 8 | 10)
             && self
                 .units
                 .last()
@@ -133,6 +141,10 @@ mod tests {
                 bytes: u64::MAX,
             },
             codec_revision: "a".repeat(40),
+            samples: ExportSampleFormat {
+                bit_depth: 10,
+                chroma: crate::job::ChromaLayout::Yuv420,
+            },
             first: u64::MAX,
             sequence: u64::MAX,
             interpretation: Some(u64::MAX),
