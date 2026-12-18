@@ -817,6 +817,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     a_byte_only_finding_keeps_both_offsets(&mut rig, &scratch);
     reopen_finding(&mut rig, &scratch);
     layers::inspect(&mut rig, &scratch);
+    preview_extraction(&mut rig, &scratch);
     reference_table_follows_the_native_bridge(&mut rig, &scratch);
 
     eprintln!("Tab stops: navigator after {tabs}, byte view {byte_tabs} later");
@@ -1403,6 +1404,57 @@ fn line_offsets_are_never_cut(rig: &Rig) {
     );
 }
 
+fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(Input::Close);
+    }
+    let path = scratch.0.join("closure.ivf");
+    let source = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
+    fs::write(&path, source).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Open(vec![path.clone()]));
+    rig.idle("extraction source");
+    rig.session.analysis_input(Input::GoTo("356".into()));
+    rig.idle("direct output");
+    rig.global().invoke_evidence_view(4);
+    rig.idle("reference inspection");
+    rig.window
+        .global::<studio_app::References>()
+        .invoke_preview_extraction();
+    rig.idle("verify extraction");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(
+        panel.get_range().contains("Keep units 0–2"),
+        "{}",
+        panel.get_status()
+    );
+    assert!(panel.get_unit().contains("Requested output"));
+    assert!(panel.get_detail().contains("356"));
+    assert!(panel.get_policy().contains("byte 70"));
+    assert!(!panel.get_next());
+    panel.invoke_step(-1);
+    rig.idle("earlier unit");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_unit().contains("Retained context"));
+    assert!(panel.get_detail().contains("220"));
+    panel.invoke_step(-1);
+    rig.idle("independent start");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_unit().contains("Independent start"));
+    assert!(!panel.get_previous());
+    rig.session.analysis_input(Input::GoTo("220".into()));
+    rig.idle("changed extraction target");
+    assert!(
+        rig.window
+            .global::<studio_app::References>()
+            .get_range()
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read(path).unwrap_or_else(|e| unreachable!("{e}")),
+        source
+    );
+}
+
 fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     use studio_app::preview::Input as PreviewInput;
     use studio_domain::preview::PictureBox;
@@ -1477,6 +1529,12 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     );
 
     assert!(references.get_output().contains("records no output"));
+    references.invoke_preview_extraction();
+    rig.idle("unsupported bridge extraction");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_range().is_empty());
+    assert!(panel.get_status().contains("unavailable"));
+    assert_eq!(panel.get_links().row_count(), 1);
 
     activate_analyze_key(rig, &Input::FollowReference(0));
     rig.idle("keyboard follows Bridge source");

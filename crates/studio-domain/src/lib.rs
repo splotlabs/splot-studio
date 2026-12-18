@@ -18,6 +18,7 @@ pub mod blocks;
 pub mod buffer;
 pub mod compare;
 pub mod export;
+pub mod extraction;
 pub mod file_key;
 pub mod identity;
 pub mod job;
