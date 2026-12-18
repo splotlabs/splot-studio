@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 
 mod advanced;
 mod batch;
+mod canvases;
 mod compare;
 mod compare_pictures;
 mod decisions;
@@ -60,6 +61,7 @@ mod record;
 mod related;
 pub(crate) mod semantic;
 mod trace;
+mod trace_pair;
 
 pub use experiment::{Input as ExperimentInput, Plan as ExperimentPlan};
 
@@ -97,6 +99,8 @@ pub enum Route {
     Semantic(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
+    /// A one-shot comparison of two verified atlas samples.
+    Canvases(u64),
     /// The process that checks a decision trace, by spawn number.
     Trace(u64),
     /// The export worker for this job ID.
@@ -284,6 +288,9 @@ pub struct Session {
     /// The inspect process that checks a decision trace, with its spawn
     /// number. It keeps an attached trace for the Encoder Decisions inspector.
     trace_worker: Option<(u64, Worker)>,
+    trace_pair: Option<Box<trace_pair::Link>>,
+    trace_pair_started: u64,
+    trace_anchor: Option<(crate::queue::ItemId, [u8; 32])>,
     decisions: crate::decisions::Decisions,
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
@@ -306,6 +313,7 @@ pub struct Session {
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
     compare_pictures: crate::compare::pictures::Pictures,
+    canvases: canvases::Canvases,
     /// The preview process of the comparison, with its spawn number.
     compare_previewer: Option<(u64, Worker)>,
     compare_previewers_started: u64,
@@ -414,6 +422,9 @@ impl Session {
             compare_workers_started: 0,
             trace: crate::trace::Trace::default(),
             trace_worker: None,
+            trace_pair: None,
+            trace_pair_started: 0,
+            trace_anchor: None,
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
@@ -430,6 +441,7 @@ impl Session {
             difference_worker: None,
             difference_workers_started: 0,
             compare_pictures: crate::compare::pictures::Pictures::default(),
+            canvases: canvases::Canvases::default(),
             compare_previewer: None,
             compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
@@ -569,6 +581,34 @@ impl Session {
             self.send_inspect(effects);
         }
         self.preview_outcome()
+    }
+
+    /// Visits the selected blend input and saves the canvas for Back.
+    pub fn follow_canvas_input(&mut self, mask: bool) -> Outcome {
+        if self.shut_down || self.state.workspace() != Workspace::Analyze {
+            return Outcome::nothing();
+        }
+        if let Some((document, view, next)) = self.preview.choose_canvas_input(mask) {
+            self.visit_input(document, view, next);
+        }
+        self.preview_outcome()
+    }
+
+    fn visit_input(
+        &mut self,
+        document: u64,
+        view: preview::HistoryView,
+        next: preview::HistoryView,
+    ) {
+        if self
+            .analysis
+            .shown()
+            .is_some_and(|doc| doc.id() == document)
+        {
+            self.analysis.save_reference_view(Some(view));
+            self.analysis.visit_canvas(next);
+            self.sync_analysis_preview();
+        }
     }
 
     /// Sends the startup `Hello`.
@@ -838,6 +878,7 @@ impl Session {
             self.note_picture_view();
         }
         if let Some((_, Some(index))) = navigation
+            && !restored.is_some_and(|(_, view)| view.atlas_view())
             && let Some(output) = index.checked_add(1)
         {
             let effects = self.preview.pause_document();
@@ -1035,7 +1076,8 @@ impl Session {
         let view = if follows_hit
             || matches!(
                 input,
-                analysis::Input::FollowReference(_)
+                analysis::Input::Layer(analysis::LayerInput::Canvas(_))
+                    | analysis::Input::FollowReference(_)
                     | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
                     | analysis::Input::TimelineSelect(_)
                     | analysis::Input::Back
@@ -1063,7 +1105,9 @@ impl Session {
         {
             self.mismatch_navigated();
         }
+        let policy = self.canvas_policy();
         let effects = self.analysis.input_with_view(input, view);
+        outcome.compare |= self.update_canvases(policy);
         if let Some((id, save)) = self.analysis.take_entropy_dialog() {
             outcome.ui.push(UiEffect::ShowEntropyDialog { id, save });
         }
@@ -1308,6 +1352,7 @@ impl Session {
         };
         self.send_inspect(effects);
         let mut outcome = self.analyze_found(&before);
+        outcome.decisions |= self.invalidate_changed_pair();
         self.persist_view();
         let analysis = self.analysis.take_dirty();
         if analysis {
@@ -1329,6 +1374,7 @@ impl Session {
         let announced = record::announced(&delivery);
         let mut outcome = self.deliver_to(route, delivery, now);
         outcome.merge(self.sync_written_evidence());
+        outcome.compare |= self.sync_canvases();
         outcome.compare |= self.take_difference_dirty();
         if !self.shut_down && matches!(route, Route::Batch(_) | Route::Metrics(_)) {
             self.persist_staged();
@@ -1392,6 +1438,7 @@ impl Session {
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
+            Route::Canvases(spawn) => self.deliver_canvases(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
@@ -1585,6 +1632,26 @@ impl Session {
             },
             _ if !current => Vec::new(),
             Delivery::Event(envelope) => match envelope.body {
+                Event::CanvasSample {
+                    generation,
+                    key,
+                    point,
+                    value,
+                    inputs,
+                } => {
+                    let mut effects = Vec::new();
+                    if let Some((document, view, next)) = self.preview.canvas_answer(
+                        generation,
+                        key,
+                        point,
+                        value,
+                        inputs,
+                        &mut effects,
+                    ) {
+                        self.visit_input(document, view, next);
+                    }
+                    effects
+                }
                 Event::PictureSample {
                     generation,
                     ordinal,
@@ -1930,6 +1997,7 @@ impl Session {
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
             || self.semantic_worker().is_some()
+            || self.canvases.worker.is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -2044,6 +2112,7 @@ impl Session {
             self.metrics_worker.take().map(|(_, w)| w),
             self.semantic_worker.take().map(|(_, w)| w),
             self.difference_worker.take().map(|(_, w)| w),
+            self.canvases.worker.take(),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
             self.lab_worker.take().map(|(_, w)| w),

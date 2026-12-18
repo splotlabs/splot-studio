@@ -11,8 +11,8 @@ use studio_domain::job::{
     SourceReader, Stage, WirePath,
 };
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent, PictureHeader,
-    SamplePlane, SamplePoint, SampleRect,
+    CanvasInputs, ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent,
+    PictureHeader, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
@@ -140,6 +140,7 @@ fn answer(effect: &Effect) -> Picture {
     };
     let index = match frame {
         PictureFrame::Poster => 42,
+        PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
         PictureFrame::Index { index } => *index,
     };
     picture(PictureHeader {
@@ -1934,4 +1935,232 @@ fn a_changed_document_file_names_its_path_once() {
         Some((document, path.clone(), Some(path)))
     );
     assert_eq!(preview.take_changed_file(), None);
+}
+
+fn canvas_picture(generation: u64, key: studio_domain::preview::CanvasKey) -> Picture {
+    picture(PictureHeader {
+        time: None,
+        frame_count: None,
+        document_info: Some(Box::new(DocumentPictureInfo {
+            film_grain: false,
+            ..test_picture_info()
+        })),
+        options: PictureOptions {
+            grain: GrainPolicy::Skip,
+            ..PictureOptions::default()
+        },
+        ..header(generation, PictureOrigin::Canvas(key), 0, 2, 2)
+    })
+}
+
+#[test]
+fn change_grain_while_following_a_canvas_sample() {
+    use studio_domain::identity::DecodeLayers;
+    use studio_domain::preview::{CanvasKey, CanvasSource};
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas_picture(next, key));
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    });
+    let source = CanvasSource {
+        segment: 1,
+        output: 1,
+        coded: 15,
+        display: 22,
+        layers: DecodeLayers {
+            extended: 0,
+            embedded: 0,
+            temporal: 1,
+        },
+        point,
+    };
+    let (_, _, view) = preview
+        .canvas_answer(
+            only(&read).request_id,
+            key,
+            point,
+            512,
+            CanvasInputs::Single { source },
+            &mut Vec::new(),
+        )
+        .unwrap_or_else(|| unreachable!("expected a contributor"));
+    let pending = only(&preview.restore_history_view(7, view)).request_id;
+    let latest = only(&preview.input(Input::Grain(GrainPolicy::Apply))).request_id;
+    let mut stale = output_picture(pending, 1, None);
+    stale.header.options.grain = GrainPolicy::Skip;
+    preview.picture(stale);
+    preview.picture(output_picture(latest, 1, None));
+    let view = preview.view();
+    assert_eq!(view.output.map(|output| output.ordinal), Some(1));
+    assert!(view.viewer.grain);
+    assert_eq!(view.viewer.sample_point, None);
+}
+
+#[test]
+fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
+    use studio_domain::preview::CanvasKey;
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let canvas = |generation| canvas_picture(generation, key);
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    assert_eq!(
+        only(&preview.input(Input::CancelDecode)).command,
+        Command::StopPlayback
+    );
+    none(preview.picture(canvas(first)));
+    assert!(preview.view().picture.is_none());
+    let request = preview.input(Input::SeekOutput(1));
+    let mut output = output_picture(only(&request).request_id, 0, None);
+    output.header.options.grain = GrainPolicy::Skip;
+    preview.picture(output);
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas(next));
+    assert!(preview.view().viewer.canvas);
+    assert!(preview.view().output.is_none());
+    assert_eq!(preview.active_output_ordinal(), None);
+    assert!(preview.block_picture().is_none());
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    };
+    let old = only(&preview.input(read)).request_id;
+    let latest = only(&preview.input(read)).request_id;
+    let mut effects = Vec::new();
+    assert!(
+        preview
+            .canvas_answer(old, key, point, 11, CanvasInputs::Background, &mut effects)
+            .is_none()
+    );
+    assert!(preview.waiting());
+    preview.canvas_answer(
+        latest,
+        key,
+        point,
+        512,
+        CanvasInputs::Background,
+        &mut effects,
+    );
+    assert!(preview.view().viewer.sample_text.contains("background"));
+    let pending = only(&preview.input(read)).request_id;
+    let mut subject = document_subject(7);
+    if let Subject::Document { selection, .. } = &mut subject {
+        *selection = LayerDecodeSelection::OperatingPoint {
+            scope: studio_domain::layers::LayerScope::Global,
+            set: 0,
+            point: 1,
+        };
+    }
+    preview.sync(stage(subject));
+    preview.canvas_answer(
+        pending,
+        key,
+        point,
+        27,
+        CanvasInputs::Background,
+        &mut effects,
+    );
+    none(effects);
+    preview.picture(canvas(next));
+    assert!(preview.view().picture.is_none());
+    assert!(!preview.view().viewer.canvas);
+    assert_eq!(preview.view().viewer.sample_text, "");
+}
+
+#[test]
+fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
+    use studio_domain::preview::CanvasKey;
+    let key = CanvasKey {
+        id: 5,
+        layout: 37,
+        offset: 37,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let next = only(&preview.restore_history_view(7, HistoryView::canvas(key))).request_id;
+    preview.picture(canvas_picture(next, key));
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 1,
+    };
+    let read = Input::ReadSample {
+        x: Some(2),
+        y: Some(1),
+    };
+    let pending = only(&preview.input(read)).request_id;
+    let resize = preview.input(Input::Resized {
+        stage: PictureBox::clamped(640, 360),
+        thumb: THUMB,
+    });
+    preview.picture(canvas_picture(only(&resize).request_id, key));
+    assert!(!preview.waiting());
+    let mut effects = Vec::new();
+    preview.canvas_answer(
+        pending,
+        key,
+        point,
+        42,
+        CanvasInputs::Background,
+        &mut effects,
+    );
+    none(effects);
+    assert_eq!(preview.view().viewer.sample_text, "");
+    let mut thumbs = preview.sync_filmstrip_timeline(7, Some(3), true, Vec::new());
+    let strip = preview.filmstrip();
+    assert!(!strip.items.is_empty());
+    assert!(
+        strip
+            .items
+            .iter()
+            .all(|cell| !cell.pending && !cell.committed)
+    );
+    for value in [512, 1024] {
+        let ask = preview.input(read);
+        assert_eq!(ask[0].request_id, only(&thumbs).request_id);
+        assert_eq!(ask[0].command, Command::StopPlayback);
+        thumbs.clear();
+        assert!(
+            preview
+                .canvas_answer(
+                    ask[1].request_id,
+                    key,
+                    point,
+                    value,
+                    CanvasInputs::Background,
+                    &mut thumbs
+                )
+                .is_none()
+        );
+        assert!(matches!(
+            only(&thumbs).command,
+            Command::Picture {
+                frame: PictureFrame::Index { index: 0 },
+                ..
+            }
+        ));
+        assert!(!preview.waiting());
+    }
 }

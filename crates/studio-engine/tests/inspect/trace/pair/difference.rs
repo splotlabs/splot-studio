@@ -55,6 +55,15 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
             && matches!(m.candidate.prediction,TracePrediction::Intra(intra) if intra.y_mode == TraceIntraMode::D67))
         );
         assert_eq!(page.psy_rd, [Some(0); 2]);
+        let winners = if tag == "420" {
+            [Some(1065), Some(1157)]
+        } else {
+            [Some(2268), Some(2067)]
+        };
+        assert_eq!(hit.leaves.map(|leaf| leaf.map(|r| r.index)), winners);
+        for row in hit.leaves.into_iter().flatten() {
+            assert_ne!(row.event.block(), hit.row.event.block());
+        }
         let delta = hit.difference;
         assert_eq!(delta.choice_changed, Some(false));
         assert_eq!(delta.status, [Status::Selected, Status::Rejected]);

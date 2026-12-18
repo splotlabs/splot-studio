@@ -37,6 +37,9 @@ use studio_domain::layers::{
 
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 
+mod atlas;
+pub(crate) mod canvas;
+
 const REPLAY_BYTES: u64 = 512 << 20;
 const REPLAY_OBUS: u64 = 1 << 20;
 const MAX_DECLARATIONS: usize = 1024;
@@ -53,11 +56,28 @@ pub(super) struct Query {
 pub(super) type Report = (LayerEvidence, Vec<LayerRow>);
 
 pub(super) fn inspect(
-    file: File,
+    mut file: File,
     query: Query,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, Refusal> {
-    inspect_input(file, query, cancelled)
+    let (evidence, mut rows) = inspect_input(&mut file, query, cancelled)?;
+    if rows.iter().any(|row| {
+        matches!(
+            row.fact,
+            LayerFact::Atlas { .. }
+                | LayerFact::InvalidAtlas
+                | LayerFact::Configuration {
+                    atlas_id: Some(_),
+                    ..
+                }
+        )
+    }) {
+        let mut results = canvas::check(file, query, &evidence, cancelled);
+        check_cancel(cancelled)?;
+        results.append(&mut rows);
+        rows = results;
+    }
+    Ok((evidence, rows))
 }
 
 fn inspect_input(
@@ -190,6 +210,7 @@ impl Replay {
             ObuType::OperatingPointSet
                 | ObuType::LayerConfigurationRecord
                 | ObuType::Msdo
+                | ObuType::AtlasSegment
                 | ObuType::SequenceHeader
                 | ObuType::MetadataShort
                 | ObuType::MetadataGroup
@@ -231,6 +252,12 @@ impl Replay {
                     )
                 },
             ),
+            Some(ParsedObu::AtlasSegment(layout)) => (
+                u32::from(layout.atlas_segment_id),
+                0,
+                atlas::declarations(&layout).into_iter().map(row).collect(),
+            ),
+            _ if kind == ObuType::AtlasSegment => (u32::MAX, 0, vec![row(LayerFact::InvalidAtlas)]),
             Some(ParsedObu::Msdo(msdo)) => (0, 0, vec![row(composition(msdo))]),
             Some(ParsedObu::SequenceHeader(sh)) => {
                 let general = &sh.general;
@@ -498,7 +525,7 @@ fn metadata_fact(kind: ObuType, declaration: Option<MetadataDeclaration>) -> Lay
 
 fn configuration(lcr: &LayerConfigurationRecord) -> Option<(u8, Option<u8>, LayerFact)> {
     let mut dependencies = Vec::new();
-    let (global_id, local_id, xlayer_map, profiles) = match lcr {
+    let (global_id, local_id, atlas_id, xlayer_map, profiles) = match lcr {
         LayerConfigurationRecord::Global(info) => {
             for layer in &info.payloads {
                 if let Some(mask) = layer.num_dependent_xlayer_map {
@@ -513,6 +540,7 @@ fn configuration(lcr: &LayerConfigurationRecord) -> Option<(u8, Option<u8>, Laye
             (
                 info.global_config_record_id,
                 None,
+                info.global_atlas_id,
                 Some(info.xlayer_map),
                 info.seq_ptl_infos
                     .iter()
@@ -526,6 +554,7 @@ fn configuration(lcr: &LayerConfigurationRecord) -> Option<(u8, Option<u8>, Laye
             (
                 info.global_id,
                 Some(info.local_id),
+                info.local_atlas_id,
                 None,
                 info.seq_ptl_info.iter().copied().map(lcr_profile).collect(),
             )
@@ -541,6 +570,7 @@ fn configuration(lcr: &LayerConfigurationRecord) -> Option<(u8, Option<u8>, Laye
             xlayer_map,
             profiles,
             dependencies,
+            atlas_id,
             reserved_nonzero: lcr.has_nonzero_reserved_bits(),
         },
     ))

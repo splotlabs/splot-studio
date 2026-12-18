@@ -50,10 +50,13 @@ use crate::ui::{
 use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
-pub use compare::{render_compare, render_compare_actions, render_first_difference};
+pub use compare::{
+    render_canvases, render_compare, render_compare_actions, render_first_difference,
+};
 pub use compare_pictures::render_compare_pictures;
 pub use decisions::render_decisions;
 pub use experiment::render_experiment;
+pub(crate) use experiment::{quality_name, quality_text};
 pub use investigation::render_investigation;
 pub use metrics::render_metrics;
 pub use trace::render_trace;
@@ -615,11 +618,13 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_can_zoom_out(viewer.can_zoom_out);
     playback.set_can_zoom_in(viewer.can_zoom_in);
     playback.set_grain(viewer.grain);
+    playback.set_canvas(viewer.canvas);
     playback.set_viewer_geometry(viewer.geometry.into());
     playback.set_viewer_policy(viewer.policy.into());
     playback.set_sample_plane(viewer.sample_plane.into());
     playback.set_can_sample(viewer.can_sample);
     playback.set_sample_text(viewer.sample_text.into());
+    playback.set_can_choose_input(viewer.can_choose_input);
     playback.set_sample_x(
         viewer
             .sample_point
@@ -709,6 +714,7 @@ fn focused_job_action_live(row: &JobRow, action: &str, actions_enabled: bool) ->
         "remove" => row.can_remove,
         "export" => row.can_export,
         "result" => row.can_open_result,
+        "trace" => row.can_trace,
         "clone" => row.can_clone_settings && actions_enabled,
         "reencode" => row.can_reencode && actions_enabled,
         "pass" => row.can_encode_with_pass && actions_enabled,
@@ -749,6 +755,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
                 can_reencode: job.can_reencode(),
                 can_encode_with_pass: job.can_encode_with_pass(),
                 can_open_result: job.has_result(),
+                can_trace: matches!(job.work, crate::jobs::Work::Convert(item) if crate::state::trace_digest(item).is_some()),
             }
         })
         .collect();

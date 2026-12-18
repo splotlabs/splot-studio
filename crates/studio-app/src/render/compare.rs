@@ -237,3 +237,43 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
     controls.set_message(session.difference_message().into());
     controls.set_unavailable(refusal.unwrap_or_default().into());
 }
+
+/// Updates the Analyze actions and the canvas section of Compare.
+pub fn render_canvases(window: &AppWindow, session: &Session) {
+    use crate::investigation::canvas::{side_text, summary};
+    use studio_domain::preview::CanvasInputs;
+    let (a, b, label) = session.canvas_actions();
+    let playback = window.global::<crate::Playback>();
+    playback.set_can_set_canvas(a);
+    playback.set_can_compare_canvas(b);
+    playback.set_canvas_anchor(label.into());
+    let global = window.global::<Comparison>();
+    global.set_canvas_pending(session.canvas_pending());
+    if let Some((pair, readings)) = session.canvas_result() {
+        global.set_canvas_status(summary(pair.point, readings).into());
+        let rows = ["A", "B"]
+            .into_iter()
+            .zip(&pair.sides)
+            .zip(readings)
+            .map(|((side, location), reading)| crate::ui::CanvasSide {
+                value: format!(
+                    "Canvas {side} · {} · {} bit · {} × {}",
+                    reading.value,
+                    reading.domain.bit_depth,
+                    reading.domain.width,
+                    reading.domain.height
+                )
+                .into(),
+                details: side_text(location, reading).into(),
+                texture: !matches!(reading.inputs, CanvasInputs::Background),
+                mask: matches!(reading.inputs, CanvasInputs::Blend { .. }),
+            })
+            .collect();
+        if let Some(model) = super::refill(&global.get_canvas_sides(), rows) {
+            global.set_canvas_sides(model);
+        }
+    } else {
+        global.set_canvas_status(session.canvas_message().into());
+        global.set_canvas_sides(slint::ModelRc::default());
+    }
+}

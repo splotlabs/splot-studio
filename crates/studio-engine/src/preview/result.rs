@@ -190,6 +190,22 @@ impl ResultPictures {
         self.buffer = Vec::new();
     }
 
+    pub(super) fn canvas_file(&mut self) -> Outcome<(File, u64)> {
+        if self.document.is_none() || self.verified_bytes != self.fingerprint.len {
+            return Err(unreadable(
+                "Wait for Studio to verify the complete document.",
+            ));
+        }
+        // A cloned file shares the cursor. Discard buffered playback before replay.
+        self.rest();
+        Ok((
+            self.file
+                .try_clone()
+                .map_err(|e| unreadable(e.to_string()))?,
+            self.verified_bytes,
+        ))
+    }
+
     pub fn choose_grain(&mut self, grain: GrainPolicy) {
         if self
             .session

@@ -288,6 +288,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        crate::render::render_canvases(window, &session);
         crate::render_first_difference(window, &session);
         render_metrics(window, session.compare(), session.metrics());
         render_compare_pictures(window, session.compare_pictures());
@@ -793,6 +794,20 @@ impl Controller {
             });
         });
         let ctl = Rc::downgrade(self);
+        playback.on_set_canvas(move |second| {
+            with(&ctl, |ctl| {
+                let outcome = ctl.session.borrow_mut().set_canvas(second, Instant::now());
+                ctl.handle(outcome);
+            });
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_follow_canvas_input(move |mask| {
+            with(&ctl, |ctl| {
+                let outcome = ctl.session.borrow_mut().follow_canvas_input(mask);
+                ctl.handle(outcome);
+            });
+        });
+        let ctl = Rc::downgrade(self);
         playback.on_read_sample(move |x, y| {
             let x = x.trim().parse().ok();
             let y = y.trim().parse().ok();
@@ -911,6 +926,13 @@ impl Controller {
             investigation::render_documents(window, session);
         } else if outcome.changed == Changed::Phase && session.investigation().result().is_some() {
             crate::render_investigation(window, session);
+        }
+        if outcome.compare
+            || outcome.analysis
+            || outcome.preview.any()
+            || outcome.changed == Changed::Phase
+        {
+            crate::render::render_canvases(window, session);
         }
         Self::draw_compare(window, session, outcome.compare, outcome.pictures);
         // Trial states follow their jobs.

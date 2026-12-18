@@ -200,7 +200,7 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-selection(); }
                     }
 
-                    if root.single-row-toolbar: ToggleChip {
+                    if root.single-row-toolbar && !Playback.canvas: ToggleChip {
                         text: "Grain";
                         label: "Apply film grain";
                         description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
@@ -296,7 +296,7 @@ export component ViewerPane inherits PanelCard {
                         clicked => { Playback.zoom-selection(); }
                     }
 
-                    ToggleChip {
+                    if !Playback.canvas: ToggleChip {
                         text: "Grain";
                         label: "Apply film grain";
                         description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
@@ -506,8 +506,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             if !root.narrow-sample: ActionButton {
                                 compact: true;
-                                text: "Sample";
-                                description: "Read the decoded sample at the entered coordinates.";
+                                text: Playback.canvas ? "Source" : "Sample";
+                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
                                 enabled: Playback.can-sample;
                                 clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
                             }
@@ -526,8 +526,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             ActionButton {
                                 compact: true;
-                                text: "Sample";
-                                description: "Read the decoded sample at the entered coordinates.";
+                                text: Playback.canvas ? "Source" : "Sample";
+                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
                                 enabled: Playback.can-sample;
                                 clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
                             }
@@ -581,10 +581,36 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
+                    if Playback.canvas && Playback.canvas-anchor != "": VerticalLayout {
+                        spacing: Tokens.space-1;
+                        Caption {
+                            text: Playback.canvas-anchor;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                        HorizontalLayout {
+                            spacing: Tokens.space-1;
+                            ActionButton {
+                                compact: true;
+                                text: "Set A";
+                                enabled: Playback.can-set-canvas;
+                                description: "Use this canvas and its selected sample as the reference.";
+                                clicked => { Playback.set-canvas(false); }
+                            }
+                            ActionButton {
+                                compact: true;
+                                text: "Compare as B";
+                                enabled: Playback.can-compare-canvas;
+                                description: "Read both canvases at the coordinate of A.";
+                                clicked => { Playback.set-canvas(true); }
+                            }
+                        }
+                    }
+
                     if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
                         spacing: 2px;
 
-                        if Playback.can-sample && Playback.sample-copy != "": ActionButton {
+                        if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
                             compact: true;
                             text: "Explain This Sample";
                             description: "Inspect the coded frame at this native coordinate.";
@@ -594,6 +620,21 @@ export component InspectInspectorPane inherits VerticalLayout {
                             text: Playback.sample-text;
                             wrap: word-wrap;
                             accessible-live-region: polite;
+                        }
+                        if Playback.can-choose-input: HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                compact: true;
+                                text: "Show Texture";
+                                description: "Go to the texture sample. Use Back to return to the canvas.";
+                                clicked => { Playback.follow-canvas-input(false); }
+                            }
+                            ActionButton {
+                                compact: true;
+                                text: "Show Mask";
+                                description: "Go to the Y sample that controls the texture weight.";
+                                clicked => { Playback.follow-canvas-input(true); }
+                            }
                         }
 
                         if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
@@ -853,8 +894,8 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
                     compact: true;
-                    text: "Decisions";
-                    description: "Inspect encoder decision traces for this stream.";
+                    text: EncoderDecisions.back-to-pair ? "Back to A/B" : "Decisions";
+                    description: EncoderDecisions.back-to-pair ? "Check and reopen the same decision pair." : "Inspect encoder decision traces for this stream.";
                     clicked => {
                         EncoderDecisions.invoker-kind = 1;
                         EncoderDecisions.invoker-ring = self.ring;

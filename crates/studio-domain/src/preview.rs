@@ -269,10 +269,69 @@ impl PictureTarget {
     }
 }
 
+/// A global layout at the selected OBU in a specific document and decoder policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CanvasKey {
+    /// File offset of the selected OBU header.
+    pub offset: u32,
+    /// File offset of the effective layout header.
+    pub layout: u32,
+    /// Atlas identifier in the global scope.
+    pub id: u8,
+}
+
+/// The decoded sample that the compositor read for a canvas coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasSource {
+    /// Segment in layout order, from zero.
+    pub segment: u32,
+    /// Decoder output ordinal in this selection.
+    pub output: u64,
+    /// File offset of the display OBU.
+    pub display: u64,
+    /// File offset of the coded OBU.
+    pub coded: u64,
+    /// Stream and layer identity.
+    pub layers: crate::identity::DecodeLayers,
+    /// Sample relative to the visible input plane.
+    pub point: SamplePoint,
+}
+
+/// Native inputs to a verified canvas sample, before display conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CanvasInputs {
+    /// No texture covers the coordinate.
+    Background,
+    /// An opaque sample, or a single input selected from a blend.
+    Single {
+        /// The decoded location.
+        source: CanvasSource,
+    },
+    /// One texture over the initial canvas, with a mask of the same bit depth.
+    Blend {
+        /// Texture on the selected plane.
+        texture: CanvasSource,
+        /// Native texture sample, even when its weight is zero.
+        texture_value: u16,
+        /// Mask on the Y plane.
+        mask: CanvasSource,
+        /// Numerator of the texture weight. The denominator is two to the bit depth.
+        mask_value: u16,
+        /// Initial canvas value on the selected plane.
+        background: u16,
+    },
+}
+
 /// Which frame to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PictureFrame {
+    /// Compose the verified atlas without film grain.
+    Canvas {
+        /// The effective layout and selected temporal unit.
+        key: CanvasKey,
+    },
     /// The frame with this zero-based index in display order.
     Index {
         /// The index.
@@ -287,6 +346,8 @@ pub enum PictureFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PictureOrigin {
+    /// A composed canvas. There is no decoder output ordinal for this view.
+    Canvas(CanvasKey),
     /// The source, as the encoder receives it.
     Source,
     /// An output picture from an open Analyze document.
@@ -383,7 +444,7 @@ pub struct PictureHeader {
     pub options: PictureOptions,
     /// Geometry and color information for a document output.
     pub document_info: Option<Box<DocumentPictureInfo>>,
-    /// The zero-based display index of the frame.
+    /// The zero-based display index of the frame. Unused and zero for a canvas.
     pub frame: u64,
     /// The frame's presentation time; `None` when the stream has no timing.
     pub time: Option<MediaTime>,

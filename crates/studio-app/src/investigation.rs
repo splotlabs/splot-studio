@@ -36,6 +36,8 @@ use studio_domain::trace::TraceRequest;
 
 use crate::analysis::{Analysis, SavedBlock};
 
+pub(crate) mod canvas;
+pub use canvas::{CanvasLocation, CanvasPair};
 pub(crate) mod file;
 pub mod offline;
 mod report;
@@ -110,6 +112,13 @@ pub enum Target {
         /// What was selected when the bookmark was made.
         element: String,
     },
+    /// One native canvas comparison. No values are trusted on import.
+    Canvases {
+        /// Comparison to run again.
+        pair: Box<CanvasPair>,
+        /// Display label only.
+        name: String,
+    },
     /// A native sample in a verified first-difference result.
     Mismatch {
         /// The decoded stream name. For display only.
@@ -127,7 +136,7 @@ impl Target {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
                 (name, Some(element))
             }
-            Self::Mismatch { name, .. } => (name, None),
+            Self::Canvases { name, .. } | Self::Mismatch { name, .. } => (name, None),
         }
     }
 
@@ -136,7 +145,7 @@ impl Target {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
                 (name, Some(element))
             }
-            Self::Mismatch { name, .. } => (name, None),
+            Self::Canvases { name, .. } | Self::Mismatch { name, .. } => (name, None),
         }
     }
 
@@ -145,7 +154,7 @@ impl Target {
     pub const fn digest(&self) -> Option<&SourceDigest> {
         match self {
             Self::Stream { digest, .. } | Self::Decision { digest, .. } => Some(digest),
-            Self::Mismatch { .. } => None,
+            Self::Canvases { .. } | Self::Mismatch { .. } => None,
         }
     }
 
@@ -153,7 +162,7 @@ impl Target {
     #[must_use]
     pub fn decision(&self) -> Option<crate::decisions::Place> {
         match *self {
-            Self::Stream { .. } | Self::Mismatch { .. } => None,
+            Self::Stream { .. } | Self::Canvases { .. } | Self::Mismatch { .. } => None,
             Self::Decision {
                 coding,
                 superblock,
@@ -194,17 +203,38 @@ pub struct Bookmark {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    /// Last verified pair. Opening it always requires a new check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_pair: Option<Box<SavedPair>>,
     /// Free notes.
     pub notes: String,
     /// The bookmarks, in the order the user made them.
     pub bookmarks: Vec<Bookmark>,
 }
 
+/// A request to verify two captures. No observations are imported.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPair {
+    /// Original sidecar digests in A, B order.
+    pub id: studio_domain::trace::pair::PairId,
+    /// Published files and their requested settings.
+    pub streams: [studio_domain::compare::StreamInput; 2],
+    /// Local event identity and position among matching trials.
+    pub cursor: crate::decisions::pair::Cursor,
+}
+
 impl Record {
-    /// Whether there are no notes and no bookmarks.
+    /// Whether the investigation has no user content.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.bookmarks.is_empty()
+        self.notes.is_empty() && self.bookmarks.is_empty() && self.trace_pair.is_none()
+    }
+
+    pub(crate) fn has_canvases(&self) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|b| matches!(b.target, Target::Canvases { .. }))
     }
 
     pub(crate) fn has_operation(&self) -> bool {
@@ -280,6 +310,10 @@ pub fn trace_of(decisions: &crate::decisions::Decisions, target: &Target) -> boo
 /// Something the user did to the investigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
+    /// Recheck the saved pair before showing any decisions.
+    OpenPair,
+    /// Remove the link without changing the files.
+    RemovePair,
     /// Start a new offline preview or discard the current one.
     PreviewReport(bool),
     /// The notes, as edited.
@@ -387,6 +421,27 @@ impl Investigation {
     fn edited(&mut self) {
         self.unsaved = true;
         self.status = None;
+    }
+
+    pub(crate) fn keep_pair(&mut self, pair: &SavedPair) {
+        if let Some(saved) = &mut self.record.trace_pair
+            && saved.id == pair.id
+            && saved.streams == pair.streams
+        {
+            if saved.cursor == pair.cursor {
+                return;
+            }
+            saved.cursor = pair.cursor;
+        } else {
+            self.record.trace_pair = Some(Box::new(pair.clone()));
+        }
+        self.edited();
+    }
+
+    pub(crate) fn remove_pair(&mut self) {
+        if self.record.trace_pair.take().is_some() {
+            self.edited();
+        }
     }
 
     pub(crate) fn set_notes(&mut self, text: &str) {

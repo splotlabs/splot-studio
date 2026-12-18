@@ -79,8 +79,10 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// Format 13 adds a semantic selection with the saved pair.
 /// Format 14 adds a sample operation to stream bookmarks.
 /// Format 15 adds the BD-rate method and trial selection.
+/// Format 16 adds a link to one encoder trace pair.
+/// Format 17 adds native canvas comparison bookmarks.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 17;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -285,8 +287,12 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.curves.is_some() {
+        version: if view.investigation.has_canvases() {
             VERSION
+        } else if view.investigation.trace_pair.is_some() {
+            16
+        } else if view.curves.is_some() {
+            15
         } else if view.investigation.has_operation() {
             14
         } else if semantic.is_some() {
@@ -579,6 +585,12 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         view.curves = None;
         refused += 1;
     }
+    if let Some(pair) = &mut view.investigation.trace_pair
+        && !pair.settle(&mut places)
+    {
+        view.investigation.trace_pair = None;
+        refused += 1;
+    }
     let refused_reference = refuse_reference(view, &mut places);
     Ok(Loaded {
         refused_reference,
@@ -661,6 +673,14 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
         return Err(FileError::Limit(
             "a first-difference result or bookmark in a format that has none",
         ));
+    }
+    if version < 17 && file.view.investigation.has_canvases() {
+        return Err(FileError::Limit(
+            "a canvas comparison in a format that has none",
+        ));
+    }
+    if version < 16 && file.view.investigation.trace_pair.is_some() {
+        return Err(FileError::Limit("a trace pair in a format that has none"));
     }
     if version < 15 && file.view.curves.is_some() {
         return Err(FileError::Limit(
@@ -748,6 +768,9 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         return Err(malformed());
     }
     let record = &view.investigation;
+    if let Some(pair) = &record.trace_pair {
+        pair.validate().map_err(FileError::Limit)?;
+    }
     if long(&record.notes, MAX_NOTES) {
         return Err(FileError::Limit("notes that are too long"));
     }
@@ -821,6 +844,49 @@ fn check_selections(file: &InvestigationFile) -> Result<(), FileError> {
         check_scan(result)?;
     }
     Ok(())
+}
+
+impl super::SavedPair {
+    fn settle(&mut self, places: &mut Places<'_>) -> bool {
+        self.streams.iter_mut().all(|stream| {
+            places.settle(&mut stream.path)
+                && stream
+                    .encode
+                    .as_mut()
+                    .is_some_and(|job| places.settle(&mut job.source.path))
+        })
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.id.a == self.id.b || !self.cursor.valid() {
+            return Err("an invalid trace pair or selection");
+        }
+        for stream in &self.streams {
+            let job = stream
+                .encode
+                .as_ref()
+                .ok_or("a trace without an encode job")?;
+            let file = job
+                .file
+                .as_ref()
+                .ok_or("a trace without an output digest")?;
+            if stream.selection != studio_domain::layers::LayerDecodeSelection::Default
+                || job.codec.is_none()
+                || !job.effective.is_empty()
+                || job.frames == 0
+                || job.bytes == 0
+                || file.digest.bytes != job.bytes
+                || file.fingerprint.len != job.bytes
+                || !valid_digest(&file.digest)
+                || job.requested.values.len() > MAX_OPTIONS
+                || !serde_json::to_value((&job.codec, &job.requested.values))
+                    .is_ok_and(|v| plain_text(&v))
+            {
+                return Err("an invalid trace job");
+            }
+        }
+        Ok(())
+    }
 }
 
 fn check_comparison(
@@ -984,6 +1050,9 @@ fn experiment_paths(experiment: &mut Experiment) -> Vec<&mut WirePath> {
 /// The limits of the evidence identity of a bookmark.
 fn check_target(target: &Target) -> Result<(), FileError> {
     match target {
+        Target::Canvases { pair, .. } if !pair.valid() => {
+            Err(FileError::Limit("an invalid canvas bookmark"))
+        }
         Target::Decision { block, request, .. }
             if block.is_some_and(|block| !block.coded.is_valid()) || !request.is_valid() =>
         {

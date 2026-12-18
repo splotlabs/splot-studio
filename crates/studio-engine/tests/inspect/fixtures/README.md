@@ -738,3 +738,193 @@ In Validate Files, select the buffer check. Verify the same coverage in Jobs.
 Export the reset report as text. Event 12 starts empty at zero. A missing
 page or a swap across the reset must invalidate the evidence. Replacing the
 source must prevent a new page read. Cancellation must keep previous jobs.
+
+## c15-composition-facts
+
+These synthetic streams come from the Splot v0.9.0 conformance corpus
+(`4ef84379cfdfb2388ad42973e0adfdd86470f740`, PolyForm Noncommercial 1.0.0).
+Use the files under `tests/conformance/vectors/valid` and
+`needs-external-hls`. The latter contains the two global/local cases.
+
+| File | SHA-256 |
+| --- | --- |
+| syn-atlas-multistream-side-by-side-8bit.obu | `5af76bd7879d3b48009fecc06b589629ee76a38c86d622f4ead4404911f8368d` |
+| syn-atlas-multistream-side-by-side-10bit.obu | `67c565161b94bd4bcd76a3de40d0ec784ddf438838b89d310809e1b7dafa82db` |
+| syn-atlas-global-local-id-scope-8bit.obu | `49ba47fc519fcec631acd85461d37ad0cc3e1f1a043b39b008a7e2daa3f69870` |
+| syn-atlas-global-local-id-scope-10bit.obu | `65a6464fcd10909db9a00f2215a39d48cd79c2d554bb1e055dffd796d131019b` |
+| syn-atlas-mode-0.obu | `bb9f795c8e61232d26271efff8d2083902bb3a48bf7af4bcc923fd5f9101c66a` |
+
+Splot's `tools/decoder-fixtures/atlas.py` and `atlas_composition.py` use the
+fixed `syn-msdo-two-streams-{8,10}bit.obu` inputs. No random seed is needed.
+The AVM encoder revision is `a1ec4594d97028ebc34083ec8346616d697c2fc9`.
+The AVM decoder at `457cd58681a747465661baccb1f32095bc5b7774` supplied
+the native pictures for the independent Python composition oracle.
+See Splot's `tests/conformance/manifest.toml` for hashes of each layer
+and the composites. The composition facts test checks bindings and
+availability. The canvas test below compares the native planes.
+
+Open the side-by-side file in Analyze. Go to the first atlas header byte.
+Select Inspect and Layers. The engine automatically checks the selected
+temporal unit with Splot. It uses nearest neighbor and limited-range
+BT.709 with grain disabled. Select a source link to inspect its OBU.
+
+| Native I420 | Extended layers in label order | First atlas byte | Next key atlas byte |
+| --- | --- | --- | --- |
+| 8-bit, four pictures per layer | 3, 7 | 37 | 1876 |
+| 10-bit in little-endian words, ten pictures per layer | 2, 9 | 38 | 5262 |
+
+Global atlas 5 has a 144 × 64 canvas. Label 41 marks the 64 × 64 input.
+Label 77 marks the 80 × 64 input. Their first rectangles start at (0, 0)
+and (64, 0) at native size. The next key replaces both rectangles with
+88 × 64 at (4, 2) and 68 × 64 at (82, 8). The LCR is 25 bytes before
+each atlas. With the first two 8-bit units in separate IVF packets, output
+2 at byte 1353 still uses the layout at 81, LCR at 56 and sequence at 102.
+
+In the global/local files the second key declares global mode 4 at bytes
+1899 and 5285 respectively. Local ID 5 also exists at 1932 and 5318.
+It describes a single nominal 64 × 64 region. Start at byte 1862 or 5247
+to omit earlier local context. Expect an unavailable check and inspectable
+declarations. Studio does not fetch missing data. Mode 0 declares a
+two-column grid with one row. Studio cannot render this grid.
+
+### c15-canvas
+
+Use the two side-by-side streams above. Select **Show Canvas** in Layers.
+Select a sample with the pointer or enter X and Y in Summary and select
+**Source**. The first layout changes from label 41 to 77 at luma X = 64.
+Use **Back** to return to the same plane, zoom, position and sample.
+
+At the second key, luma (3, 2) is background. Luma (81, 63) maps to
+(56, 61) in the first texture. The second texture covers (82, 8) and
+starts there at (0, 0). Its right edge is clipped. Luma (143, 63) maps
+to (71, 55) and V (71, 31) maps to (35, 27).
+
+The independent nearest-neighbor oracle above gives these SHA-256 values
+for all 144 × 64 canvases in display order, packed Y, U, V, with no film grain.
+For each five-unit group at 10 bits, the second unit displays after the
+fourth. At byte 2491, expect decoder ordinals 5 and 7 (zero-based).
+The decoder can need later units to resolve the selected display.
+
+| I420 | Frames | SHA-256 |
+| --- | --- | --- |
+| 8-bit | 4 | `85b9b854163552e0c00ee6d0acc5b5ce36356da01f4e3b4d0357a303626cc249` |
+| 10-bit little-endian words | 10 | `748bcce6e28d05c5bd9348e5dc37a159dd324eeeaca674c45f2d9d88a599c313` |
+
+The [process tests](../layers/atlas.rs) derive these cases. E is the
+8-bit side-by-side file. O is `tests/preview/fixtures/syn-msdo-ops-random-access.obu`.
+Ranges exclude the end byte.
+
+| Input | Expected result | SHA-256 |
+| --- | --- | --- |
+| O[0..12] + E[36..57] + O[12..345] | Default verifies. Global set 0 point 1 lacks layer 7. | `89d4698335d663330386ec18bf669042cbea21dd63e79d1280ca7d7c55d56878` |
+| E[0..36] + E[57..1293] | Missing global layout | `500301c32da32c63e29b22a39795843dddf6d7a732c36fc3d3bb1fc365924087` |
+| E[0..36] + byte 3 + E[37..40] + E[57..1293] | Invalid atlas | `cde7f6af9d62190bbfb4979011b724958cbe164c6861a16718117fcab072d92a` |
+| Replace E[36..57] in the first unit with mode 3 from atlas.py with the first width set to zero | Invalid geometry | `73e8402614407b4e37d858b41169cb2348971ffac9c2b5c8030cb0075df4b5fc` |
+| E[0..1292] | Incomplete temporal unit | `b136c7445a0511e36b25002ac5ac4f53f58120d74923bc2a84267ec2f2330d7f` |
+
+The canvas check stops at 256 units or 128 MiB of input. Each unit is
+limited to 64 MiB. The engine retains at most 32 selected pictures with
+128 MiB of plane data in total. The codec also limits each decoded frame
+and the canvas allocation to 128 MiB. Selection changes cancel the old
+request. Source changes invalidate the pages.
+
+Run these checks from the Studio root.
+
+```sh
+cargo test --locked -p studio-engine --lib inspect::layers::
+cargo test --locked -p studio-engine --test inspect layers::atlas
+cargo test --locked -p studio-engine --test preview samples::blend_inputs
+cargo build --locked -p studio-engine
+cargo test --locked -p studio-app --test analyze --test shell
+```
+
+### c15-alpha-lifetime
+
+Copy the two `syn-atlas-alpha-paired` streams from the
+[Splot v0.10.0 corpus](https://github.com/splotlabs/splot/tree/v0.10.0/tests/conformance/vectors/valid).
+They use the same project licence, seeds, AVM revisions and generator as
+`c15-canvas`. Select the `alpha-paired` layout. The Python oracle uses
+the native AVM samples and the nearest-neighbor policy.
+
+| Native I420 | File SHA-256 | Packed canvas SHA-256 in presentation order |
+| --- | --- | --- |
+| 8-bit | `4e2ad0f22db22a557db1d058a3c44da6384ab84fce4dd03d849fa80867175af8` | `20a8e51779232b000421884c4b7e4b8f8fa74780d7c1fa93f9f1259dfe159d2d` |
+| 10-bit little-endian | `d78175fbf6ad90435a9d1d24077c0062433619e99cc6ae2291aa25688e5ab7cb` | `2286b9dc5c613cf1da66d598a6a67bc2da6ad37095006fd3a19ce4124f49adb4` |
+
+Studio verifies a global mode 4 pair in one document. Both inputs must
+use I420 at the same depth. Splot must accept the texture for limited-range
+BT.709 composition. The mask uses Y only. The engine keeps these two
+pictures with the selected canvas within the group limit above. It does
+not accept an external mask or texture. Other alpha configurations remain
+available for metadata inspection.
+
+| Depth and units in file order | Mask and texture layers | Configuration byte | Layout byte | Sequence bytes |
+| --- | --- | --- | --- | --- |
+| 8-bit, 0–1 | 3, 7 | 12 | 37 | 59, 621 |
+| 8-bit, 2–3 | 3, 7 | 1852 | 1877 | 1899, 2576 |
+| 10-bit, 0–4 | 2, 9 | 13 | 38 | 60, 1191 |
+| 10-bit, 5–9 | 2, 9 | 5238 | 5263 | 5285, 6416 |
+
+Select **Show Canvas** for atlas 5. At the first key the 64 × 48 mask
+starts at (20, 8). The 100 × 64 texture starts at (12, 2).
+At Y (20, 8), expect 47 or 265 at 8 or 10 bits, respectively.
+At V (41, 19), expect 202 or 789. **Show Mask** goes to Y (62, 40)
+with value 227 or 912. Use **Back** and select **Show Texture**.
+Expect V (28, 18) with value 212 or 823.
+
+The mask is zero at Y (26, 33) for 8 bits and Y (45, 55) for 10 bits.
+Expect background 16 or 64. The denominator is 256 or 1024, so maximum
+coded alpha still leaves some background weight. At Y (12, 2) the
+texture lies outside the mask. Expect full weight and value 83 or 404.
+The second key replaces both sequences and the layout. The 48 × 50 mask
+starts at (66, 14) and the 108 × 68 texture at (48, 0). Y (20, 8) becomes
+background. Expect 66 or 77 at Y (66, 14).
+
+The tests derive three failures from the 8-bit file A and 10-bit file B.
+Offsets start at zero. Ranges exclude the end byte.
+
+| Input | Expected result | SHA-256 |
+| --- | --- | --- |
+| A[0..620] | Missing texture 7 | `46a256d2542df4c1257eed6551402734ef666e925cf5867ed0bfb1f1e3f6efb1` |
+| Replace A[36..58] in the first unit with mode 4 from `atlas.py` with mask width zero | Invalid geometry | `af033c6fb857084454854cba526ce568ff455c7298656789d28809482a02f4f9` |
+| B[0..59] + A[58..620] + B[1190..2491] with layer 3 changed to 2 at output offsets 61 and 88 | Unsupported depths | `453c356c7b4df130c80513bf847ecb13933f8ba0ac7be60238e35b61698890b0` |
+
+For two global layouts, use O and E from `c15-canvas`. Build
+O[0..12] + E[36..57] + the framed mode 4 layout for streams 3 and 9 with
+atlas ID 6 + O[12..345] + bytes 1, 8, 127, 0. Use the default rectangles
+from `atlas.py`. SHA-256 is
+`973d5fa5a9e19dc1f7202d6212cbe7b2de3b89b87cb0f2b6228f9456d5341f99`.
+Atlas 5 renders at byte 13. Atlas 6 lacks stream 9. A malformed later
+unit interrupts the search for that stream.
+
+### c15-canvas comparison
+
+Run the compiled Analyze and Compare window test above. Use the same
+two alpha streams and the AVM plus Python oracle from `c15-alpha-lifetime`.
+Select the V plane at (41, 19). Use **Set A** on the first layout and
+**Compare as B** on the replacement layout. Compare native values before
+display conversion. Both sides use nearest sampling with film grain off.
+
+| I420 | Layout A | Layout B | A | B | B − A |
+| --- | --- | --- | --- | --- | --- |
+| 8-bit | 37 | 1877 | 202 | 72 | −130 |
+| 10-bit | 38 | 5263 | 789 | 871 | +82 |
+
+Add a bookmark, save the investigation and open it again. The saved
+comparison contains both SHA-256 digests, the Splot revision, decoder
+selections, global atlas IDs, selected OBU and layout offsets and the
+native coordinate. **Go to** checks both streams and recomputes both
+samples. **Mask A** reaches Y (62, 40). **Back** restores the V sample
+at the original layout. A missing texture, a different bit depth, a
+replaced file and a stale layout must each prevent comparison.
+
+Use the O + E operating-point fixture from `c15-canvas` at file byte 229.
+Global set 0, point 0 supplies both pictures. Hold the comparison response.
+Changing the row filter leaves it valid. Select point 1 before delivering
+the response. Stream 7 is missing. The late result must remain hidden.
+
+```sh
+cargo test --locked -p studio-engine --test preview canvas_pair_requires
+cargo build --locked -p studio-engine
+cargo test --locked -p studio-app --test analyze
+```

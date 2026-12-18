@@ -16,6 +16,7 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         move |index| send(Input::Layer(input(index)))
     };
     global.on_move_page(on(LayerInput::Page));
+    global.on_show_canvas(on(LayerInput::Canvas));
     global.on_open_origin(on(LayerInput::Origin));
     global.on_request_point(on(LayerInput::Decode));
     global.on_reset_point(move || send(Input::Layer(LayerInput::DecodeDefault)));
@@ -67,6 +68,7 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
                     .origin
                     .map_or_else(String::new, |origin| format!("Show OBU at byte {origin}"))
                     .into(),
+                can_show_canvas: row.canvas.is_some() && state.error.is_none() && !state.loading(),
                 can_request: row
                     .request
                     .is_some_and(|selection| selection != state.selection),

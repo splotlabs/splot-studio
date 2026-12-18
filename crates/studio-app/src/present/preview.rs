@@ -108,6 +108,7 @@ pub fn badge(header: &PictureHeader, frames: Option<u64>, waiting: bool) -> Stri
     let mut badge = match header.origin {
         PictureOrigin::Source => "Original".to_owned(),
         PictureOrigin::Result => "AV2 result".to_owned(),
+        PictureOrigin::Canvas(key) => format!("Atlas {} · Canvas", key.id),
         PictureOrigin::Document => "Decoded AV2".to_owned(),
         PictureOrigin::Live => format!("Live · frame {}", frame_of_words(header.frame, frames)),
     };
@@ -246,6 +247,16 @@ pub(crate) fn viewer_policy(view: &mut crate::preview::ViewerView, header: Optio
     } else {
         "Diagnostic grayscale. The readout gives the decoded sample value.".to_owned()
     };
+    if let PictureOrigin::Canvas(key) = header.origin {
+        view.geometry = format!(
+            "Canvas {} × {} · {}-bit · Layout byte {} · Selected byte {}",
+            info.y.width, info.y.height, info.bit_depth, key.layout, key.offset
+        );
+        view.policy = format!(
+            "Nearest neighbor. Grain skipped. Limited range. {display} {scale} Select a sample to show its source."
+        );
+        return;
+    }
     let grain = match (header.options.grain, info.film_grain) {
         (_, false) => "The stream signals no film grain for this output.",
         (GrainPolicy::Apply, true) => "Film grain applied.",

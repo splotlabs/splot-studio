@@ -83,6 +83,21 @@ export global EncoderDecisions {
     in-out property <bool> invoker-ring: false;
     in-out property <int> restore-seq: 0;
 
+    in property <string> trace-anchor;
+    callback job-trace(string, bool);
+    in property <bool> paired;
+    in property <bool> back-to-pair;
+    in property <bool> can-analyze-a;
+    in property <bool> can-analyze-b;
+    in property <bool> can-compare-pair;
+    in property <bool> previous-match;
+    in property <bool> next-match;
+    in property <string> match-range;
+    in property <[DecisionFact]> differences;
+    callback step-match(int);
+    callback swap-side();
+    callback analyze-side(bool);
+    callback compare-pair();
     callback open();
     callback open-from-analyze();
     callback close();
@@ -141,7 +156,7 @@ component DecisionList inherits VerticalLayout {
     }
 
     records := KeyboardFocus {
-        height: root.shown-rows * 24px;
+        height: (EncoderDecisions.paired ? max(1, min(root.total, root.shown-rows)) : root.shown-rows) * 24px;
         accessible-role: list;
         accessible-label: root.title;
         accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Command or Control C to copy the explanation of the selection.";
@@ -431,6 +446,12 @@ component DecisionDetailsPane inherits VerticalLayout {
     in property <bool> compact;
     spacing: Tokens.space-3;
 
+    if EncoderDecisions.paired: Facts {
+        title: "DECISION DIFFERENCES";
+        facts: EncoderDecisions.differences;
+        label-width: root.compact ? 84px : 104px;
+    }
+
     if EncoderDecisions.event-facts.length > 0: Facts {
         title: "EVENT";
         facts: EncoderDecisions.event-facts;
@@ -523,6 +544,14 @@ export component DecisionsPanel inherits Rectangle {
                     vertical-alignment: center;
                 }
 
+                if root.compact && EncoderDecisions.paired: ActionButton {
+                    text: "Copy";
+                    compact: true;
+                    accessible-label: "Copy decision differences";
+                    enabled: EncoderDecisions.explanation != "";
+                    clicked => { root.copy(EncoderDecisions.explanation); }
+                }
+
                 IconButton {
                     property <int> focus-seq: root.focus-close-seq;
                     changed focus-seq => { self.focus-visible(); }
@@ -560,6 +589,41 @@ export component DecisionsPanel inherits Rectangle {
                 text: EncoderDecisions.located;
                 color: EncoderDecisions.located-problem ? Tokens.warning : Tokens.text;
                 accessible-live-region: polite;
+            }
+
+            if EncoderDecisions.paired: HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                ActionButton {
+                    compact: true;
+                    text: "Swap";
+                    accessible-label: "Browse the other trace";
+                    description: "Start at the first coding in the other trace. Reverse the direction of differences.";
+                    clicked => { EncoderDecisions.swap-side(); }
+                }
+
+                Caption {
+                    text: EncoderDecisions.match-range;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Previous";
+                    accessible-label: "Previous match";
+                    enabled: EncoderDecisions.previous-match;
+                    clicked => { EncoderDecisions.step-match(-1); }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Next";
+                    accessible-label: "Next match";
+                    enabled: EncoderDecisions.next-match;
+                    clicked => { EncoderDecisions.step-match(1); }
+                }
             }
 
             if !root.compact: HorizontalLayout {
@@ -654,7 +718,51 @@ export component DecisionsPanel inherits Rectangle {
                 }
             }
 
-            if !root.compact: HorizontalLayout {
+            if EncoderDecisions.paired: HorizontalLayout {
+                spacing: Tokens.space-1;
+
+                ActionButton {
+                    text: "Analyze A";
+                    compact: true;
+                    description: "Open the verified frame bytes in output A";
+                    enabled: EncoderDecisions.can-analyze-a;
+                    clicked => { EncoderDecisions.analyze-side(false); }
+                }
+
+                ActionButton {
+                    text: "Analyze B";
+                    compact: true;
+                    description: "Open the verified frame bytes in output B";
+                    enabled: EncoderDecisions.can-analyze-b;
+                    clicked => { EncoderDecisions.analyze-side(true); }
+                }
+
+                ActionButton {
+                    text: "Compare";
+                    compact: true;
+                    description: "Compare the two verified output streams";
+                    enabled: EncoderDecisions.can-compare-pair;
+                    clicked => { EncoderDecisions.compare-pair(); }
+                }
+
+                if !root.compact: ActionButton {
+                    text: "Copy";
+                    compact: true;
+                    accessible-label: "Copy decision differences";
+                    enabled: EncoderDecisions.explanation != "";
+                    clicked => { root.copy(EncoderDecisions.explanation); }
+                }
+
+                ActionButton {
+                    text: "Export…";
+                    compact: true;
+                    accessible-label: "Export decision differences";
+                    enabled: EncoderDecisions.explanation != "";
+                    clicked => { EncoderDecisions.export(); }
+                }
+            }
+
+            if !root.compact && !EncoderDecisions.paired: HorizontalLayout {
                 spacing: Tokens.space-2;
 
                 ActionButton {
@@ -705,7 +813,7 @@ export component DecisionsPanel inherits Rectangle {
                 }
             }
 
-            if root.compact: VerticalLayout {
+            if root.compact && !EncoderDecisions.paired: VerticalLayout {
                 spacing: Tokens.space-1;
 
                 HorizontalLayout {

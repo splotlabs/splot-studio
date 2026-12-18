@@ -5,6 +5,7 @@
 // decoded exports running while the window is open.
 
 import { ActionButton, Bar, Caption, DrawerSheet, InlineNotice, Label, LinkButton, ScrollContainer, StatusBadge, Tone } from "controls.slint";
+import { EncoderDecisions } from "decisions.slint";
 import { Tokens } from "tokens.slint";
 
 export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
@@ -26,6 +27,7 @@ export struct JobRow {
     can-reencode: bool,
     can-encode-with-pass: bool,
     can-open-result: bool,
+    can-trace: bool,
     accessible: string,
 }
 
@@ -41,6 +43,7 @@ export component JobList inherits VerticalLayout {
     callback export-report(int, bool);
     callback remove(int);
     callback action(int, JobAction);
+    callback compare-trace(string);
 
     spacing: Tokens.space-2;
     accessible-role: list;
@@ -167,6 +170,23 @@ export component JobList inherits VerticalLayout {
                             description: "Pair the converted file of " + job.name + " with the source that its job read";
                             focused => { root.focused-key = job.key; root.focused-action = "result"; root.focused-ring = self.ring; }
                             clicked => { root.action(i, JobAction.compare); }
+                        }
+
+                        if job.can-trace: LinkButton {
+                            text: EncoderDecisions.trace-anchor == job.key ? "Trace A" : "Set trace A";
+                            quiet: true;
+                            description: "Use the trace of " + job.name + " as the first capture.";
+                            focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
+                            clicked => { EncoderDecisions.job-trace(job.key, false); }
+                        }
+
+                        if job.can-trace: LinkButton {
+                            text: "Compare as B";
+                            quiet: true;
+                            enabled: EncoderDecisions.trace-anchor != "" && EncoderDecisions.trace-anchor != job.key;
+                            description: "Verify and compare the trace of " + job.name + " with trace A.";
+                            focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
+                            clicked => { root.compare-trace(job.key); }
                         }
 
                         if job.can-clone-settings: LinkButton {
@@ -435,6 +455,10 @@ export component JobsPanel inherits Rectangle {
                         cancel(i) => {
                             root.cancel(i);
                             root.focus-close-preserving-mode(root.focused-job-ring);
+                        }
+                        compare-trace(key) => {
+                            root.close();
+                            EncoderDecisions.job-trace(key, true);
                         }
                         action(i, act) => {
                             root.action(i, act);

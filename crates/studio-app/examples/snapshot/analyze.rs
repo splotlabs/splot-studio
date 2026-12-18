@@ -20,6 +20,9 @@
 //! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
+//! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
+//! `analyze-canvas-pair` compares the same coordinate across an atlas reset.
+//! `analyze-alpha` offers both native inputs to a blended luma sample.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -132,6 +135,14 @@ impl Scenario {
     }
 
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
+        if matches!(name, "analyze-atlas" | "analyze-alpha") {
+            show_inspector(window);
+        }
+        if name == "analyze-trace-return" {
+            window
+                .global::<studio_app::EncoderDecisions>()
+                .set_back_to_pair(true);
+        }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();
             ui.set_previous("0".into());
@@ -179,24 +190,20 @@ impl Scenario {
         }
         let mode = overlay_mode(name);
         let stages = stage_scenario(name);
-        if mode.is_some()
-            || stages
-            || matches!(
-                name,
-                "analyze-playback"
-                    | "analyze-compact"
-                    | "analyze-sample"
-                    | "analyze-export-setup"
-                    | "analyze-focus-viewer"
-                    | "analyze-statistics"
-            )
-        {
+        if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
             let stage = PictureBox::clamped(
                 u32::try_from(window.get_stage_px_width()).unwrap_or(1),
                 u32::try_from(window.get_stage_px_height()).unwrap_or(1),
             );
             self.playback(stage, name)?;
+            if name == "analyze-canvas-pair" {
+                return self.render_canvas_pair(window);
+            }
+            if matches!(name, "analyze-atlas" | "analyze-alpha") {
+                studio_app::render_analysis(window, self.session.analysis());
+                studio_app::render_canvases(window, &self.session);
+            }
             if stages {
                 stage_region(self, window, name)?;
             }
@@ -337,7 +344,55 @@ impl Scenario {
         Ok(())
     }
 
+    fn render_canvas_pair(
+        &mut self,
+        window: &studio_app::AppWindow,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.session.set_canvas(false, Instant::now());
+        self.input(Input::GoTo("1877".into()));
+        self.input(Input::EvidenceView(3));
+        self.settle()?;
+        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.wait_until(|s| !s.preview().waiting())?;
+        self.session.set_canvas(true, Instant::now());
+        self.wait_until(|s| !s.canvas_pending())?;
+        self.session
+            .canvas_result()
+            .ok_or("Missing canvas comparison.")?;
+        studio_app::render(window, self.session.state(), Instant::now());
+        studio_app::render_compare(window, self.session.compare());
+        studio_app::render_canvases(window, &self.session);
+        Ok(())
+    }
+
+    fn show_canvas(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        self.session.preview_input(preview::Input::Resized {
+            stage,
+            thumb: PictureBox::clamped(64, 36),
+        });
+        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.wait_until(|s| {
+            s.preview().view().picture.is_some_and(|p| {
+                matches!(
+                    p.header.origin,
+                    studio_domain::preview::PictureOrigin::Canvas(_)
+                )
+            })
+        })?;
+        if name != "analyze-atlas" {
+            self.session.preview_input(preview::Input::ReadSample {
+                x: Some(20),
+                y: Some(8),
+            });
+            self.wait_until(|s| s.preview().view().viewer.can_choose_input)?;
+        }
+        Ok(())
+    }
+
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        if canvas_scenario(name) {
+            return self.show_canvas(stage, name);
+        }
         let path = if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
@@ -545,6 +600,31 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
+        name if canvas_scenario(name) => {
+            scenario.session.start_hello(
+                studio_domain::protocol::BuildIdentity {
+                    name: "Studio snapshot".into(),
+                    version: env!("CARGO_PKG_VERSION").into(),
+                },
+                Instant::now(),
+            );
+            scenario.wait_until(|s| s.state().capabilities().is_some())?;
+            let bytes: &[u8] = if name == "analyze-atlas" {
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
+                )
+            } else {
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/syn-atlas-alpha-paired-8bit.obu"
+                )
+            };
+            let path = scenario.file("mosaic.obu", bytes)?;
+            scenario.input(Input::Open(vec![path]));
+            scenario.settle()?;
+            scenario.input(Input::GoTo("37".into()));
+            scenario.input(Input::EvidenceView(3));
+            scenario.settle()?;
+        }
         "analyze-layers" => layer_evidence(&mut scenario)?,
         "analyze-buffer" => {
             use studio_app::analysis::BufferInput;
@@ -566,13 +646,17 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             let path = scenario.file("park walk.ivf", &ivf())?;
             scenario.input(Input::Open(vec![path]));
         }
-        "analyze-ivf" | "analyze-filtered" => {
+        "analyze-ivf" | "analyze-filtered" | "analyze-trace-return" => {
             let path = scenario.file("park walk.ivf", &ivf())?;
             scenario.input(Input::Open(vec![path]));
             scenario.settle()?;
             scenario.input(Input::ChooseTask(1));
             scenario.input(Input::RowClicked(7));
             scenario.settle()?;
+            if name == "analyze-trace-return" {
+                scenario.input(Input::EvidenceView(1));
+                scenario.settle()?;
+            }
             if name == "analyze-filtered" {
                 let td = scenario
                     .session
@@ -627,6 +711,26 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         other => return Err(format!("unknown scenario {other:?}")),
     }
     Ok(Some(scenario))
+}
+
+fn canvas_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "analyze-atlas" | "analyze-alpha" | "analyze-canvas-pair"
+    )
+}
+
+fn playback_scenario(name: &str) -> bool {
+    canvas_scenario(name)
+        || matches!(
+            name,
+            "analyze-playback"
+                | "analyze-compact"
+                | "analyze-sample"
+                | "analyze-export-setup"
+                | "analyze-focus-viewer"
+                | "analyze-statistics"
+        )
 }
 
 fn stage_scenario(name: &str) -> bool {

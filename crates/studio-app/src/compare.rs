@@ -764,6 +764,17 @@ impl Compare {
         self.begin(OperationKind::NewPair, setup)
     }
 
+    /// A decision pair refers to exact outputs. An ordinary file pick
+    /// can instead use a replacement as an independent stream.
+    pub(crate) fn open_published(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
+        let mut effects = self.replace(None);
+        effects.extend(self.start(setup));
+        if let Some(operation) = &mut self.running {
+            operation.require_published = true;
+        }
+        effects
+    }
+
     /// Reads a restored pair, once Compare is shown.
     pub(crate) fn read_saved(&mut self) -> Vec<Effect> {
         match self.accepted() {
@@ -809,6 +820,7 @@ impl Compare {
             kind,
             setup,
             rounds: Rounds::First(Round::new(requests, reads)),
+            require_published: false,
             since: 0,
         });
         match describes {
@@ -985,6 +997,23 @@ impl Compare {
                 codec_revision,
                 facts,
             } => {
+                if operation.require_published && !published(&operation.setup, side, &facts) {
+                    let asked = operation.setup.describe(side).ok();
+                    let mut effects = self.fail(&format!(
+                        "Side {side} does not match the verified trace output. Check the pair again."
+                    ));
+                    if let Some(input) = asked {
+                        effects.push(Effect::Changed {
+                            files: vec![Found {
+                                asked: input.path().clone(),
+                                file: facts.file.clone(),
+                                expected,
+                            }],
+                            since,
+                        });
+                    }
+                    return effects;
+                }
                 let picked_b = self.picked.1.is_some();
                 if let Some(accepted) = &self.expected
                     && let Some((reason, changed)) = operation.running().refusal(
@@ -1026,7 +1055,7 @@ impl Compare {
                 let source =
                     matches!(operation.setup.a, Reference::EncodeSource) && side == Side::A;
                 let source_changed = code == AnalysisFailure::SourceChanged;
-                let changed = source_changed
+                let changed = (source_changed || operation.require_published)
                     .then(|| operation.setup.describe(side).ok())
                     .flatten()
                     .map(|input| Effect::Changed {
@@ -1349,6 +1378,18 @@ impl Compare {
         }
         self.dirty = true;
     }
+}
+
+fn published(setup: &ComparisonSetup, side: Side, facts: &SideFacts) -> bool {
+    let stream = match (side, &setup.a) {
+        (Side::A, Reference::Stream(stream)) => stream,
+        (Side::A, _) => return false,
+        (Side::B, _) => &setup.b,
+    };
+    stream
+        .encode
+        .as_ref()
+        .is_some_and(|job| job.file.is_some() && job.published(stream.selection, facts))
 }
 
 /// The app attached the job of a picked file by its path. A file that the

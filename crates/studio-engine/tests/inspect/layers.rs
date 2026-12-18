@@ -16,6 +16,9 @@ use super::{
     AnalysisFailure, Command, Element, Event, Inspect, LocateTarget, RowFilter, SyntaxEvent,
 };
 
+#[path = "layers/atlas.rs"]
+mod atlas;
+
 type TestResult = Result<(), Box<dyn Error>>;
 type Report = (u64, LayerEvidence, Vec<LayerRow>);
 
