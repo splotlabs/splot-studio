@@ -26,6 +26,7 @@ mod headers;
 mod identity;
 pub(crate) mod layers;
 mod metrics;
+pub(crate) use metrics::replay as replay_scan;
 mod references;
 pub(crate) mod report;
 mod statistics;
@@ -146,6 +147,7 @@ enum Request {
     Batch(batch::Request),
     Compare(DescribeInput),
     Headers(Box<studio_domain::compare::headers::HeaderQuery>),
+    Reduction(Box<studio_domain::reduction::ReductionRequest>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
     TraceRead(TraceQuery),
@@ -571,6 +573,7 @@ enum Pending {
     Open(u64),
     BatchValidation(u64),
     Metrics(u64),
+    Reduction(u64),
     CompareScan(u64),
     Headers(u64),
     Buffer { document: u64, pass: u64 },
@@ -773,6 +776,27 @@ impl<W: Write> Shared<W> {
         );
     }
 
+    fn reduction(&self, id: u64, request: &studio_domain::reduction::ReductionRequest) -> Event {
+        let op = Pending::Reduction(id);
+        let stop = self.ledger().flag(op).cloned().unwrap_or_default();
+        let result = crate::export::reduction::preview(request, &stop, &|| self.stopped());
+        let mut ledger = self.ledger();
+        let cancelled = ledger.is_cancelled(op);
+        ledger.settle(op);
+        if cancelled {
+            Event::Cancelled
+        } else {
+            match result {
+                Ok(preview) => Event::ReductionReady { preview },
+                Err(crate::job::Stop::Failed(failure)) => Event::Failed {
+                    failure,
+                    file: None,
+                },
+                Err(crate::job::Stop::Cancelled) => Event::Cancelled,
+            }
+        }
+    }
+
     fn cancelled(&self, request: Pending) -> bool {
         self.stopped() || self.ledger().is_cancelled(request)
     }
@@ -893,6 +917,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
         Command::StatisticsCancel { document, job } => Pending::Statistics { document, job },
         Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
+        Command::CancelReduction { search } => Pending::Reduction(search),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
     })
@@ -1063,6 +1088,14 @@ fn queue_query<W: Write>(
             id,
             query.key.document,
             EvidenceRequest::Statistics(query),
+        );
+    } else if let Command::PreviewReduction { request } = command {
+        queue_comparison(
+            shared,
+            requests,
+            id,
+            Request::Reduction(request),
+            Some(Pending::Reduction(id)),
         );
     } else if let Command::CompareHeaders { query } = command {
         queue_comparison(
@@ -1423,6 +1456,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.compare_headers(id, &query);
                 return;
             }
+            Request::Reduction(request) => shared.reduction(id, &request),
             Request::Metrics(request) => {
                 self.metrics.work(shared, id, request);
                 return;

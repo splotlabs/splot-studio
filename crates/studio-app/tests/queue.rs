@@ -1017,10 +1017,10 @@ fn decoded_exports_whose_queue_save_fails_complete_with_a_caution() {
             grain: GrainPolicy::Skip,
             selection: studio_domain::layers::LayerDecodeSelection::Default,
             frame_rate: None,
-            expected: ExportSampleFormat {
+            expected: Some(ExportSampleFormat {
                 bit_depth: 10,
                 chroma: ChromaLayout::Yuv422,
-            },
+            }),
             format: ExportFormat::Hashes {
                 path: WirePath::from_path(path),
             },

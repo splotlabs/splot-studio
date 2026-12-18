@@ -11,6 +11,7 @@ use thiserror::Error;
 use crate::analysis::{Framing, SourceDigest};
 use crate::extraction::ExtractionPlan;
 use crate::job::{ChromaLayout, Failure, Rational, SourceFingerprint, WirePath};
+use crate::reduction::{ReductionPreview, ReductionRequest};
 use crate::stages::StageRegion;
 use crate::{layers::LayerDecodeSelection, preview::GrainPolicy};
 
@@ -91,6 +92,17 @@ pub struct ExportSampleFormat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExportFormat {
+    /// A smaller case with explicit consent to include media.
+    Reproducer {
+        /// Original failure and replay policy.
+        request: Box<ReductionRequest>,
+        /// The exact case that the user approved.
+        preview: Box<ReductionPreview>,
+        /// Original framing. The stream can be malformed.
+        media: WirePath,
+        /// Source mapping and validation record.
+        mapping: WirePath,
+    },
     /// The user confirmed inclusion of all media and metadata in this range.
     Extract {
         /// The preview that the worker must reproduce.
@@ -127,10 +139,16 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
+    /// Both derivative formats require a durable journal before writing.
+    #[must_use]
+    pub const fn includes_media_clip(&self) -> bool {
+        matches!(self, Self::Extract { .. } | Self::Reproducer { .. })
+    }
+
     /// The files required by this format.
     pub fn destinations(&self) -> impl Iterator<Item = (ExportArtifactKind, &WirePath)> {
         let (first, second) = match self {
-            Self::Extract { media, mapping, .. } => (
+            Self::Reproducer { media, mapping, .. } | Self::Extract { media, mapping, .. } => (
                 (ExportArtifactKind::Mapping, mapping),
                 Some((ExportArtifactKind::Extract, media)),
             ),
@@ -162,8 +180,8 @@ pub struct ExportRequest {
     pub grain: GrainPolicy,
     /// An explicit rate for unknown timing. Known variable timing still cannot use Y4M.
     pub frame_rate: Option<Rational>,
-    /// The output layout. A stage exports one plane, even for chroma.
-    pub expected: ExportSampleFormat,
+    /// Decoded layout. A reproducer can fail before the first picture.
+    pub expected: Option<ExportSampleFormat>,
     /// The output format and paths.
     pub format: ExportFormat,
 }
@@ -230,7 +248,7 @@ impl ExportRequest {
             selection: plan.query.selection,
             grain: GrainPolicy::Skip,
             frame_rate: None,
-            expected: plan.samples,
+            expected: Some(plan.samples),
             format: ExportFormat::Extract {
                 plan,
                 media,
@@ -255,10 +273,10 @@ impl ExportRequest {
                 GrainPolicy::Skip
             },
             frame_rate: None,
-            expected: ExportSampleFormat {
+            expected: Some(ExportSampleFormat {
                 bit_depth: capture.bit_depth,
                 chroma: ChromaLayout::Monochrome,
-            },
+            }),
             format: ExportFormat::Stage {
                 path,
                 capture: Box::new(capture),
@@ -291,7 +309,32 @@ impl ExportRequest {
         {
             return Err(ExportRequestError::Layer);
         }
-        if !matches!(self.expected.bit_depth, 8 | 10) {
+        if let ExportFormat::Reproducer {
+            request,
+            preview,
+            media,
+            mapping,
+        } = &self.format
+        {
+            if media == mapping {
+                return Err(ExportRequestError::DuplicateDestination);
+            }
+            if self.source != request.source
+                || !request.supported()
+                || !preview.matches(request)
+                || self.expected.is_some()
+                || self.range != ExportRange::All
+                || self.layer.is_some()
+                || self.frame_rate.is_some()
+                || self.selection != LayerDecodeSelection::Default
+                || self.grain != GrainPolicy::Skip
+            {
+                return Err(ExportRequestError::Extract);
+            }
+            return Ok(());
+        }
+        let expected = self.expected.ok_or(ExportRequestError::BitDepth)?;
+        if !matches!(expected.bit_depth, 8 | 10) {
             return Err(ExportRequestError::BitDepth);
         }
         if self
@@ -313,7 +356,7 @@ impl ExportRequest {
                     || (self.source.framing == Framing::Ivf) != plan.ivf_tick.is_some()
                     || self.range != plan.range()?
                     || self.selection != plan.query.selection
-                    || self.expected != plan.samples
+                    || expected != plan.samples
                     || self.grain != GrainPolicy::Skip
                     || self.layer.is_some()
                     || self.frame_rate.is_some()
@@ -326,8 +369,8 @@ impl ExportRequest {
                 capture.export_replay_limit()?;
                 if &capture.digest != digest
                     || capture.codec_revision.is_empty()
-                    || capture.bit_depth != self.expected.bit_depth
-                    || self.expected.chroma != ChromaLayout::Monochrome
+                    || capture.bit_depth != expected.bit_depth
+                    || expected.chroma != ChromaLayout::Monochrome
                     || self.selection != capture.selection
                     || (self.grain == GrainPolicy::Apply) != capture.include_grain
                     || self.range != ExportRange::All
@@ -353,7 +396,7 @@ impl ExportRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportArtifactKind {
-    /// A verified IVF or Annex B stream.
+    /// An IVF or Annex B extract or a labelled reproducer.
     Extract,
     /// The extract's original and new unit identities.
     Mapping,
@@ -435,7 +478,7 @@ pub struct ExportArtifact {
 pub enum ExportStage {
     /// Check the source and output paths.
     Checking,
-    /// Decode frames and write the selected outputs.
+    /// Decode frames or reproduce a selected failure.
     Decoding,
     /// Verify the source and staged files.
     Verifying,
@@ -448,7 +491,7 @@ pub enum ExportStage {
 pub struct ExportProgress {
     /// Output pictures decoded, or verified tiles for a stage export.
     pub decoded: u64,
-    /// Selected output pictures written, or one complete stage region.
+    /// Selected output pictures, retained clip units or one stage region.
     pub exported: u64,
     /// Bytes written to the temporary files.
     pub bytes_written: u64,
@@ -460,7 +503,7 @@ pub struct ExportProgress {
 pub enum ExportOutcome {
     /// All requested files were published and synced.
     Completed {
-        /// The number of selected output pictures.
+        /// Selected output pictures, retained clip units or one stage region.
         frames: u64,
         /// Every published file.
         files: Vec<ExportArtifact>,

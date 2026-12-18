@@ -20,6 +20,7 @@
 
 mod report;
 mod scan;
+pub(crate) use scan::replay;
 mod structural;
 pub(super) mod vmaf;
 

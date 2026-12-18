@@ -6,6 +6,7 @@
 mod artifact;
 mod extraction;
 mod input;
+pub(crate) mod reduction;
 mod samples;
 mod stage;
 mod timing;
@@ -34,11 +35,10 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     control.stage(ExportStage::Checking);
     let mut source = Source::open(&request.source)?;
     let (verified, frames) = match &request.format {
-        ExportFormat::Extract {
-            plan,
-            media,
-            mapping,
-        } => extraction::write(&mut source, plan, media, mapping, control)?,
+        ExportFormat::Extract { media, mapping, .. }
+        | ExportFormat::Reproducer { media, mapping, .. } => {
+            extraction::write(&mut source, &request.format, media, mapping, control)?
+        }
         ExportFormat::Stage { capture, path } => {
             (vec![stage::write(&mut source, capture, path, control)?], 1)
         }
@@ -93,7 +93,12 @@ fn decoded(
         let evidence = Evidence::of(&output);
         timing.observe(output.unit.offset, evidence, selected);
         if selected {
-            samples::check_format(&output.picture, request.expected)?;
+            samples::check_format(
+                &output.picture,
+                request
+                    .expected
+                    .ok_or_else(|| unsupported("Select the sample format."))?,
+            )?;
             writers.push(
                 output,
                 evidence,

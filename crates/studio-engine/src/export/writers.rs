@@ -43,7 +43,9 @@ impl<'a> Writers<'a> {
     ) -> Result<Self, Stop> {
         let output =
             match &request.format {
-                ExportFormat::Extract { .. } | ExportFormat::Stage { .. } => {
+                ExportFormat::Reproducer { .. }
+                | ExportFormat::Extract { .. }
+                | ExportFormat::Stage { .. } => {
                     return Err(unsupported(
                         "Use the selected export procedure for this format.",
                     ));
@@ -68,7 +70,9 @@ impl<'a> Writers<'a> {
                         samples,
                         description: Report::new(description),
                         layout: None,
-                        format: request.expected,
+                        format: request
+                            .expected
+                            .ok_or_else(|| unsupported("Select the sample format."))?,
                         interpretation: None,
                         starts_at_zero: false,
                     }))
@@ -408,7 +412,7 @@ struct Header<'a> {
     layer: Option<ExportLayer>,
     grain: GrainPolicy,
     selection: studio_domain::layers::LayerDecodeSelection,
-    sample_format: ExportSampleFormat,
+    sample_format: Option<ExportSampleFormat>,
 }
 
 impl<'a> Header<'a> {

@@ -562,3 +562,97 @@ fn a_same_size_encode_source_replacement_with_the_same_time_is_refused() -> Test
     ));
     Ok(())
 }
+
+#[test]
+fn reduction_maps_the_verified_native_sample_and_rejects_a_changed_comparison() -> TestResult {
+    use studio_domain::compare::Side;
+    use studio_domain::export::ExportSource;
+    use studio_domain::reduction::{Predicate, ReductionRequest};
+    for (depth, offset, a, b, hash) in [
+        (
+            8,
+            220,
+            136,
+            128,
+            "8336df3aea80e037c36c3122dea4eee5fb08ed320e859996898d010db0401d72",
+        ),
+        (
+            10,
+            568,
+            497,
+            411,
+            "01e586e49586ff522cce0cd4fc034eec8a4f199cef6d2035265fc6a6fae5237e",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/inspect/fixtures/c16-closure-{depth}.ivf"));
+        let reference = dir.path().join("reference.ivf");
+        fs::copy(&source, &reference)?;
+        let input = |path: &Path| StreamInput {
+            path: WirePath::from_path(path),
+            selection: LayerDecodeSelection::Default,
+            encode: None,
+        };
+        let mut setup = ComparisonSetup::new(Reference::Stream(input(&reference)), input(&source));
+        setup.grain = GrainPolicy::Skip;
+        setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+        let mut inspect = Inspect::spawn()?;
+        let scan = ScanRequest::of(&session(&mut inspect, setup)?)?;
+        let verified = verified(&mut inspect, &scan)?;
+        let sample = Mismatch {
+            output_a: 0,
+            output_b: 1,
+            point: SamplePoint {
+                plane: SamplePlane::Y,
+                x: 0,
+                y: 0,
+            },
+            a,
+            b,
+            delta: i32::from(b) - i32::from(a),
+        };
+        assert_eq!(verified.outcome, ScanOutcome::FirstMismatch { sample });
+        let summary = inspect.open(1, &source)?;
+        let request = ReductionRequest {
+            source: ExportSource {
+                path: WirePath::from_path(&source),
+                fingerprint: summary.fingerprint,
+                digest: *summary.digest.ok_or("digest")?,
+                framing: summary.framing,
+            },
+            codec_revision: verified.identity.codec_revision,
+            predicate: Predicate::Difference {
+                scan: Box::new(scan),
+                side: Side::B,
+                sample,
+                coded_offset: offset,
+            },
+        };
+        let search = |inspect: &mut Inspect, r: &ReductionRequest| {
+            inspect.ask(Command::PreviewReduction {
+                request: Box::new(r.clone()),
+            })
+        };
+        let reply = search(&mut inspect, &request)?;
+        let Event::ReductionReady { preview } = reply else {
+            return Err(format!("{reply:?}").into());
+        };
+        assert_eq!((preview.first, preview.last, preview.target), (0, 1, 1));
+        assert_eq!(preview.digest.sha256, hash);
+        let mut wrong = request.clone();
+        if let Predicate::Difference { sample, .. } = &mut wrong.predicate {
+            sample.point.x = 1;
+        }
+        assert!(matches!(
+            search(&mut inspect, &wrong)?,
+            Event::Failed { .. }
+        ));
+        fs::write(&reference, b"changed")?;
+        assert!(matches!(
+            search(&mut inspect, &request)?,
+            Event::Failed { .. }
+        ));
+    }
+    Ok(())
+}

@@ -48,6 +48,7 @@
 //! Version 29 adds the BD-rate method and trial selection.
 //! Version 30 adds one encoder trace pair to the investigation.
 //! Version 31 adds canvas bookmarks. Version 32 adds verified extract jobs.
+//! Version 33 records the selected failure and the approved case for reproducer jobs.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -113,7 +114,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 32;
+pub const VERSION: u32 = 33;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -187,9 +188,20 @@ impl Journal {
         })
     }
 
+    fn has_reproducer(&self) -> bool {
+        self.exports.rows().iter().any(|job| {
+            matches!(
+                job.request.format,
+                studio_domain::export::ExportFormat::Reproducer { .. }
+            )
+        })
+    }
+
     fn write_version(&self) -> u32 {
-        if self.has_extract() {
+        if self.has_reproducer() {
             VERSION
+        } else if self.has_extract() {
+            32
         } else if self.view.investigation.has_canvases() {
             31
         } else if self.view.investigation.trace_pair.is_some() {
@@ -230,6 +242,11 @@ impl Journal {
         if version < VMAF_METRICS_VERSION && self.has_vmaf_metrics() {
             return Err(serde::de::Error::custom(
                 "a VMAF measurement in a format that has none",
+            ));
+        }
+        if version < 33 && self.has_reproducer() {
+            return Err(serde::de::Error::custom(
+                "A reproducer requires journal version 33.",
             ));
         }
         if version < 32 && self.has_extract() {

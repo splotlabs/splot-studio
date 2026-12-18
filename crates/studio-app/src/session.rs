@@ -58,6 +58,7 @@ mod investigation;
 mod metrics;
 mod preflight;
 mod record;
+mod reduction;
 mod related;
 pub(crate) mod semantic;
 mod trace;
@@ -95,6 +96,8 @@ pub enum Route {
     Metrics(u64),
     /// The process that scans a comparison for its first difference.
     Difference(u64),
+    /// A read-only search for a smaller case.
+    Reduction(u64),
     /// A semantic query on the selected comparison row.
     Semantic(u64),
     /// The preview process of a comparison, by spawn number.
@@ -309,6 +312,7 @@ pub struct Session {
     semantic: semantic::Inspector,
     semantic_worker: Option<(u64, Worker)>,
     semantic_generation: u64,
+    reduction: reduction::Reduction,
     difference: difference::Difference,
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
@@ -437,6 +441,7 @@ impl Session {
             semantic: semantic::Inspector::default(),
             semantic_worker: None,
             semantic_generation: 0,
+            reduction: reduction::Reduction::default(),
             difference: difference::Difference::default(),
             difference_worker: None,
             difference_workers_started: 0,
@@ -1437,6 +1442,7 @@ impl Session {
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
+            Route::Reduction(spawn) => self.deliver_reduction(spawn, delivery),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::Canvases(spawn) => self.deliver_canvases(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
@@ -1998,6 +2004,7 @@ impl Session {
             || self.lab_worker.is_some()
             || self.semantic_worker().is_some()
             || self.canvases.worker.is_some()
+            || self.reduction.worker.is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -2111,6 +2118,7 @@ impl Session {
             self.compare_worker.take().map(|(_, w)| w),
             self.metrics_worker.take().map(|(_, w)| w),
             self.semantic_worker.take().map(|(_, w)| w),
+            self.reduction.worker.take(),
             self.difference_worker.take().map(|(_, w)| w),
             self.canvases.worker.take(),
             self.compare_previewer.take().map(|(_, w)| w),

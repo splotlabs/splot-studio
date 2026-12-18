@@ -23,6 +23,7 @@
 //! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
 //! `analyze-canvas-pair` compares the same coordinate across an atlas reset.
 //! `analyze-alpha` offers both native inputs to a blended luma sample.
+//! `analyze-case` and `analyze-case-consent` show a reduced validator failure.
 //! `analyze-extraction` shows output 2 with its two earlier references.
 //! `analyze-extract-consent` shows the media confirmation for that range.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
@@ -179,12 +180,22 @@ impl Scenario {
         }
     }
 
-    pub fn render_picture(
-        &mut self,
+    fn render_evidence(
+        &self,
         window: &studio_app::AppWindow,
         name: &str,
-        long: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if matches!(name, "analyze-case" | "analyze-case-consent") {
+            studio_app::export_setup::render_reduction(window, &self.session);
+            if name == "analyze-case-consent" {
+                let (request, preview) = self.session.reduction_preview().ok_or("Missing case")?;
+                window.invoke_show_extract(
+                    studio_app::export_setup::case_summary(request, preview)
+                        .2
+                        .into(),
+                );
+            }
+        }
         if name == "analyze-coding-tools" {
             studio_app::bind_analysis(window, |_| {});
             studio_app::render_analysis(window, self.session.analysis());
@@ -193,6 +204,16 @@ impl Scenario {
                 return Err(format!("Missing adaptive MVD match. {}", ui.get_status()).into());
             }
         }
+        Ok(())
+    }
+
+    pub fn render_picture(
+        &mut self,
+        window: &studio_app::AppWindow,
+        name: &str,
+        long: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.render_evidence(window, name)?;
         let mode = overlay_mode(name);
         let stages = stage_scenario(name);
         if mode.is_some() || stages || playback_scenario(name) {
@@ -712,8 +733,13 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
                 scenario.settle()?;
             }
         }
+        "analyze-case" | "analyze-case-consent" => {
+            linked_evidence(&mut scenario, false, &[1, 8, 2, 8, 0, 1, 8])?;
+            scenario.session.preview_reduction();
+            scenario.wait_until(|s| s.reduction_preview().is_some())?;
+        }
         "analyze-syntax" | "analyze-findings" => {
-            linked_evidence(&mut scenario, name == "analyze-syntax")?;
+            linked_evidence(&mut scenario, name == "analyze-syntax", &[1, 8, 2, 8, 0])?;
         }
         "analyze-damaged" => {
             let path = scenario.file("cut short.obu", &TRUNCATED)?;
@@ -959,8 +985,8 @@ fn layer_evidence(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()
 }
 
-fn linked_evidence(scenario: &mut Scenario, syntax: bool) -> Result<(), String> {
-    let path = scenario.file("bad trailing bit.obu", &[0x01, 0x08, 0x02, 0x08, 0x00])?;
+fn linked_evidence(scenario: &mut Scenario, syntax: bool, bytes: &[u8]) -> Result<(), String> {
+    let path = scenario.file("bad trailing bit.obu", bytes)?;
     scenario.input(Input::Open(vec![path]));
     scenario.settle()?;
     scenario.input(Input::Validate);

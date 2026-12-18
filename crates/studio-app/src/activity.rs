@@ -343,6 +343,7 @@ impl Activity {
             | Event::StatisticsReady { .. }
             | Event::HeadersCompared { .. }
             | Event::HeaderComparisonFailed { .. }
+            | Event::ReductionReady { .. }
             | Event::CompareScanProgress { .. }
             | Event::CompareScanned { .. }
             | Event::CompareMetricRows { .. }

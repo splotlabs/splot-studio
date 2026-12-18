@@ -86,6 +86,22 @@ For `clip.ivf`, the file `clip.ivf.mapping.json` contains the source and clip ha
 
 Finish clip exports before you update Studio. If the codec changes, preview the range again. Clip jobs require queue journal version 32. Before you switch to an earlier build, finish or cancel these jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
+### Save a smaller failing case
+
+1. In **Analyze → Findings**, run validation. Select an error with a file offset. Use complete validation without external context.
+2. For a sample mismatch instead, scan for the first difference in **Compare** without film grain. Open the differing AV2 picture in **Analyze**. Select **Inspect → Refs → Preview extraction**.
+3. Select **Find smaller case**. Check the retained unit indices, size and result. **Stop search** discards the preview.
+4. Select **Save case…**. Check the failure and range. Select **Include Media…** only if you can disclose earlier pictures and metadata. Choose a new name in a private folder.
+5. Check **Jobs**. Compare the saved stream's SHA-256 with `mapping.digest.sha256` in the trusted `.mapping.json` file.
+
+The preview writes no files. Jobs repeats the search before writing. The clip protections above also apply to these files. Each search checks up to 16 candidates per pass, twice, with a 60-second limit. The source limit is 64 MiB. The mapping limit is 1 MiB. The search stops at the first repeatable match. A smaller case can exist.
+
+**Malformed case** retains every unit through the error and can retain later units. Only the IVF packet count can change in this prefix. The same validator error must recur at the same location. Additional errors can occur. Keep the malformed label when you use the file.
+
+**Mismatch case** uses one independent range. Studio checks the original comparison again and verifies the mapped native sample against the unchanged other input. Keep that input for replay. The case does not identify a root cause.
+
+The mapping records the source and result hashes, codec, predicate, range, checks and limits. Unit indices start at zero. Subtract `mapping.first` from each retained source index to get the case index. The local queue stores the input paths. Case jobs require journal version 33. Remove finished case rows before you switch to an earlier build.
+
 ### Inspect the coded-data buffer
 
 1. Select **Analyze → Statistics → Coded Buffer → Run**. Select **Inputs** to check the clock, delays and model assumptions.

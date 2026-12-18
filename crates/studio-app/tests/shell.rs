@@ -2278,12 +2278,26 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let action = action.clone();
         move || action.set(Some(2))
     });
+    panel.on_reduce_case({
+        let action = action.clone();
+        move || action.set(Some(3))
+    });
+    panel.on_save_case({
+        let action = action.clone();
+        move || action.set(Some(4))
+    });
     for (label, step) in [
         ("Preview extraction", 0),
         ("Previous", -1),
         ("Next", 1),
         ("Export clip…", 2),
+        ("Find smaller case", 3),
+        ("Stop search", 3),
+        ("Save case…", 4),
     ] {
+        panel.set_can_reduce(step >= 3);
+        panel.set_reducing(label == "Stop search");
+        panel.set_case_ready(step == 4);
         let _ = pixels(platform, window);
         let (x, y, right, bottom) =
             find_item_rect(window, label, false, Some(AccessibleRole::Button))
@@ -2328,6 +2342,8 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     window.set_confirm_first(cfg!(windows));
     panel.set_range(slint::SharedString::new());
     panel.set_can_preview(false);
+    panel.set_can_reduce(false);
+    panel.set_case_ready(false);
     analysis.set_inspect_detail(0);
 }
 

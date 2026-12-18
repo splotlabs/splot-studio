@@ -68,13 +68,11 @@ impl<'a> Source<'a> {
 
     pub(super) fn extraction_bytes(
         &mut self,
-        control: &dyn ExportControl,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>, Stop> {
         let result =
-            crate::inspect::extraction::read(&mut self.file, &self.declared.digest, &|| {
-                control.cancelled()
-            });
-        self.check_at_end(control.cancelled())?;
+            crate::inspect::extraction::read(&mut self.file, &self.declared.digest, cancelled);
+        self.check_at_end(cancelled())?;
         result.map_err(|error| match error.code {
             studio_domain::analysis::AnalysisFailure::SourceChanged => changed(),
             studio_domain::analysis::AnalysisFailure::LimitReached => {
