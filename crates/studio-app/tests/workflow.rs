@@ -1,33 +1,20 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The Encode → Compare → Analyze → revised Encode workflow in the whole
-//! app: the real compiled window with every callback wired, the real engine
-//! and real files, once with an 8-bit and once with a 10-bit source.
+//! Run the compiled Slint window with the real engine and files at 8 and
+//! 10 bits. Each test uses the software renderer in its own process.
+//! Build the engine first with `cargo build -p studio-engine` in the same
+//! profile. Only Unix runs the worker loss checks, which use `ps`.
 //!
-//! One scenario at each depth: an encode and its verification, Compare
-//! with Source from the result, the aligned pictures and their metrics, a
-//! compared output opened in Analyze with a reference followed and the way
-//! back, a validation and the way back, Compare with Source again as a
-//! check of both files, Clone Settings with a changed setting and a second
-//! encode, both measurements kept apart, and a result that changes outside
-//! Studio. The same scenario then runs with a stopped pair read, a
-//! cancelled encode, a worker killed in its encode and in its preflight, a
-//! restart and a replaced source. The window is driven through its own
-//! callbacks; the journal on disk shows what the jobs recorded.
+//! The workflow follows a verified encode through Compare and Analyze.
+//! It checks the pictures, measurements, references and validation results.
+//! It then clones the settings, changes the quality and verifies that the
+//! two results stay separate. The same journal must survive cancellation,
+//! worker loss, a restart and changes to the source or output.
 //!
-//! Between them, an experiment on the source: a matrix typed with the
-//! keyboard, its trials through preflight, encode, verification, safe
-//! naming and measurement, the ranked table and plot, each link to Compare,
-//! Analyze and Encode, and the stop, the killed worker and the output
-//! failure of a trial. A restart keeps the completed results, Continue runs
-//! the trials that wait after a restart, and a replaced source is marked.
-//! The experiment panel is driven with the keyboard.
-//!
-//! Runs headless on Slint's software renderer: one test function, because a
-//! process has one Slint platform. Build the engine first (`cargo build -p
-//! studio-engine`, same profile). The killed process is found with `ps`, so
-//! that part runs on Unix only.
+//! The keyboard drives the experiment panel through trial selection,
+//! ranking, navigation, interruption and recovery. Separate tests compare
+//! rate–distortion curves and check the saved reports at each depth.
 
 use std::cell::RefCell;
 use std::fs;
@@ -49,7 +36,7 @@ use studio_app::{
     JobView, QualityMetrics, References, StageState, Studio, TimelineUi, WorkspaceView,
 };
 use studio_domain::compare::Reference;
-use studio_domain::job::{JobReport, JobSpec};
+use studio_domain::job::{JobReport, JobSpec, Stage};
 
 /// Long enough for a debug-build encode of a small clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -146,12 +133,13 @@ struct Rig {
     events: Receiver<Event>,
     platform: Rc<RefCell<Rc<MinimalSoftwareWindow>>>,
     data: PathBuf,
+    pixels: RefCell<Vec<Rgb8Pixel>>,
 }
 
 impl Rig {
-    fn install() -> (Receiver<Event>, Rc<RefCell<Rc<MinimalSoftwareWindow>>>) {
+    fn start(data: &Path, source: PathBuf) -> Self {
         let window = Rc::new(RefCell::new(MinimalSoftwareWindow::new(
-            RepaintBufferType::NewBuffer,
+            RepaintBufferType::ReusedBuffer,
         )));
         let (tx, events) = mpsc::channel();
         platform::set_platform(Box::new(Headless {
@@ -159,7 +147,7 @@ impl Rig {
             events: tx,
         }))
         .unwrap_or_else(|e| unreachable!("{e}"));
-        (events, window)
+        Self::open(events, window, data, vec![source])
     }
 
     fn open(
@@ -168,7 +156,6 @@ impl Rig {
         data: &Path,
         sources: Vec<PathBuf>,
     ) -> Self {
-        *platform.borrow_mut() = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         let studio_app::Opening::Owner(prepared) = studio_app::prepare(Ok(data.to_path_buf()))
         else {
             unreachable!("The data folder of the scenario is taken.");
@@ -188,6 +175,7 @@ impl Rig {
             events,
             platform,
             data: data.to_path_buf(),
+            pixels: RefCell::default(),
         }
     }
 
@@ -198,6 +186,7 @@ impl Rig {
             events,
             platform,
             data,
+            ..
         } = self;
         studio
             .window()
@@ -207,22 +196,8 @@ impl Rig {
         while let Ok(event) = events.try_recv() {
             event();
         }
+        *platform.borrow_mut() = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
         Self::open(events, platform, &data, Vec::new())
-    }
-
-    /// Ends the app and gives the platform back for the next scenario.
-    fn close(self) -> (Receiver<Event>, Rc<RefCell<Rc<MinimalSoftwareWindow>>>) {
-        let Self {
-            studio,
-            events,
-            platform,
-            ..
-        } = self;
-        drop(studio);
-        while let Ok(event) = events.try_recv() {
-            event();
-        }
-        (events, platform)
     }
 
     fn window(&self) -> &AppWindow {
@@ -241,14 +216,14 @@ impl Rig {
         self.window().global::<QualityMetrics>()
     }
 
-    /// Runs timers, posted closures and frames until `done` holds. A frame
-    /// lays the window out, so the picture area reports its size.
+    /// Check each event so Stop can interrupt a running job. Draw when the
+    /// queue empties or the wait ends so the picture area reports its size.
     fn until(&self, what: &str, timeout: Duration, done: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + timeout;
         loop {
             platform::update_timers_and_animations();
-            self.frame();
             if done(self) {
+                self.frame();
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -260,6 +235,11 @@ impl Rig {
                 self.pictures().get_message(),
                 self.window().global::<Analysis>().get_notice(),
             );
+            if let Ok(event) = self.events.try_recv() {
+                event();
+                continue;
+            }
+            self.frame();
             let wait = platform::duration_until_next_timer_update()
                 .unwrap_or(left)
                 .min(left)
@@ -271,12 +251,11 @@ impl Rig {
     }
 
     fn frame(&self) {
-        let native = self.window().window();
-        let size = native.size();
-        let width = size.width as usize;
-        let mut pixels = vec![Rgb8Pixel::default(); width * size.height as usize];
-        native.request_redraw();
         self.platform.borrow().draw_if_needed(|renderer| {
+            let size = self.window().window().size();
+            let width = size.width as usize;
+            let mut pixels = self.pixels.borrow_mut();
+            pixels.resize(width * size.height as usize, Rgb8Pixel::default());
             renderer.render(&mut pixels, width);
         });
     }
@@ -371,7 +350,9 @@ impl Rig {
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
         self.platform.borrow().draw_if_needed(|renderer| {
+            renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
             renderer.render(&mut pixels, width as usize);
+            renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
         });
         let mut out =
             fs::File::create(folder.join(file_name)).unwrap_or_else(|e| unreachable!("{e}"));
@@ -381,6 +362,23 @@ impl Rig {
         native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
         native.set_size(LogicalSize::new(1100.0, 900.0));
         palette.set_color_scheme(slint::language::ColorScheme::Light);
+    }
+
+    /// Avoid parsing the journal for each preflight event. The journal
+    /// must still confirm that the target job has a temporary file.
+    fn wait_for_output(&self, what: &str, state: impl Fn(&Self) -> Option<JournalState>) {
+        self.until(what, JOB_TIMEOUT, |rig| {
+            rig.window()
+                .get_job_headline()
+                .starts_with(studio_app::present::stage(Stage::Encoding))
+                && matches!(
+                    state(rig),
+                    Some(JournalState::Running {
+                        partial: Some(_),
+                        ..
+                    })
+                )
+        });
     }
 
     fn encode_state(&self, index: usize) -> Option<JournalState> {
@@ -608,7 +606,7 @@ fn happy_path(rig: &Rig, depth: u8) {
     window.invoke_crf_edited(crf + 8);
     window.invoke_encode_requested();
     rig.until("the second encode", JOB_TIMEOUT, |rig| {
-        ended(rig.encode_state(1).as_ref())
+        window.get_job_view() != JobView::Running && ended(rig.encode_state(1).as_ref())
     });
     let journal = rig.saved("both jobs", |j| j.items.len() == 2);
     let (second_job, second_report) = completed(&journal.items[1]);
@@ -891,19 +889,10 @@ fn slow_convert(rig: &Rig) -> usize {
     index
 }
 
-/// As [`slow_convert`], but returns once the encoder writes its temporary
-/// file, so a stop or a kill lands in the encode, not in its preflight.
+/// Wait for the worker to create the temporary file before Stop or SIGKILL.
 fn slow_encode(rig: &Rig) -> usize {
     let index = slow_convert(rig);
-    rig.until("the encoder output", JOB_TIMEOUT, |rig| {
-        matches!(
-            rig.encode_state(index),
-            Some(JournalState::Running {
-                partial: Some(_),
-                ..
-            })
-        )
-    });
+    rig.wait_for_output("the encoder output", |rig| rig.encode_state(index));
     index
 }
 
@@ -1195,29 +1184,23 @@ fn queue_matrix(rig: &Rig, crfs: &str, presets: &str, count: usize) {
 /// Waits until the trials of the experiment are measured or say why not.
 fn settled(rig: &Rig, what: &str) -> Experiment {
     rig.until(what, JOB_TIMEOUT, |rig| {
-        rig.experiment().is_some_and(|e| {
-            e.ended()
-                && e.trials
-                    .iter()
-                    .all(|t| t.result().is_none() || t.metrics.is_some() || t.unmeasured.is_some())
-        }) && rig.panel().get_summary().contains("ranked")
+        !rig.panel().get_can_stop()
+            && rig.experiment().is_some_and(|e| {
+                e.ended()
+                    && e.trials.iter().all(|t| {
+                        t.result().is_none() || t.metrics.is_some() || t.unmeasured.is_some()
+                    })
+            })
+            && rig.panel().get_summary().contains("ranked")
             && !rig.panel().get_summary().contains("measures")
     });
     rig.experiment().unwrap_or_else(|| unreachable!())
 }
 
-/// Waits until trial `trial` encodes and its encoder wrote its temporary file.
+/// Wait until the worker creates the temporary file for this trial.
 fn trial_running(rig: &Rig, trial: usize) -> Option<u64> {
     let id = rig.experiment().and_then(|e| e.trials[trial].item);
-    rig.until("the running trial", JOB_TIMEOUT, |rig| {
-        matches!(
-            item_state(rig, id),
-            Some(JournalState::Running {
-                partial: Some(_),
-                ..
-            })
-        )
-    });
+    rig.wait_for_output("the running trial", |rig| item_state(rig, id));
     id
 }
 
@@ -1619,40 +1602,75 @@ fn experiment_restored(rig: &Rig, done: &Experiment) {
     );
 }
 
-#[test]
-fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
-    let scratch =
-        Scratch(std::env::temp_dir().join(format!("studio-app-workflow-{}", std::process::id())));
-    let _ = fs::remove_dir_all(&scratch.0);
-    let (mut events, mut platform) = Rig::install();
-    for depth in [8, 10] {
-        let rd_data = scratch.0.join(format!("curve-{depth}"));
-        fs::create_dir_all(&rd_data).unwrap_or_else(|e| unreachable!("{e}"));
-        let short = rd_data.join("three.y4m");
-        fs::write(&short, clip(depth, 1, 3)).unwrap_or_else(|e| unreachable!("{e}"));
-        let rd = Rig::open(events, platform, &rd_data, vec![short]);
-        compare_series(&rd);
-        let rd = reopen_curves(rd);
-        (events, platform) = rd.close();
-        let data = scratch.0.join(format!("data-{depth}"));
-        fs::create_dir_all(&data).unwrap_or_else(|e| unreachable!("{e}"));
-        let source = scratch.0.join(format!("clip-{depth}.y4m"));
-        fs::write(&source, y4m(depth, 0)).unwrap_or_else(|e| unreachable!("{e}"));
-        let rig = Rig::open(events, platform, &data, vec![source.clone()]);
-        happy_path(&rig, depth);
-        cancellation(&rig);
-        #[cfg(unix)]
-        worker_loss(&rig);
-        #[cfg(unix)]
-        preflight_loss(&rig);
-        experiment_failures(&rig, &source);
-        let rig = experiment_continued(rig);
-        let done = experiment_results(&rig, &source, depth);
-        let rig = restart(rig);
-        experiment_restored(&rig, &done);
-        source_replacement(&rig, &source, depth);
-        (events, platform) = rig.close();
+// Slint shares its event-loop proxy across the process. Run each case in
+// its own process and let the test harness control parallelism.
+fn isolated(name: &str, depth: u8, scenario: fn(&Path, u8)) -> std::io::Result<()> {
+    const CASE: &str = "SPLOT_STUDIO_WORKFLOW";
+    if std::env::var(CASE).as_deref() == Ok(name) {
+        let scratch = Scratch(
+            std::env::temp_dir().join(format!("studio-app-workflow-{}", std::process::id())),
+        );
+        let _ = fs::remove_dir_all(&scratch.0);
+        scenario(&scratch.0, depth);
+        return Ok(());
     }
+
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", name, "--nocapture"])
+        .env(CASE, name)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{name} exited with {}.\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+// Derive the exact child filter from the test name.
+macro_rules! workflow {
+    ($name:ident, $scenario:ident, $depth:literal) => {
+        #[test]
+        fn $name() -> std::io::Result<()> {
+            isolated(stringify!($name), $depth, $scenario)
+        }
+    };
+}
+
+workflow!(rd_curves_8_bit, curves, 8);
+workflow!(rd_curves_10_bit, curves, 10);
+workflow!(encode_compare_analyze_8_bit, encode_compare_analyze, 8);
+workflow!(encode_compare_analyze_10_bit, encode_compare_analyze, 10);
+
+fn curves(data: &Path, depth: u8) {
+    fs::create_dir_all(data).unwrap_or_else(|e| unreachable!("{e}"));
+    let short = data.join("three.y4m");
+    fs::write(&short, clip(depth, 1, 3)).unwrap_or_else(|e| unreachable!("{e}"));
+    let rd = Rig::start(data, short);
+    compare_series(&rd);
+    reopen_curves(rd);
+}
+
+fn encode_compare_analyze(scratch: &Path, depth: u8) {
+    let data = scratch.join(format!("data-{depth}"));
+    fs::create_dir_all(&data).unwrap_or_else(|e| unreachable!("{e}"));
+    let source = scratch.join(format!("clip-{depth}.y4m"));
+    fs::write(&source, y4m(depth, 0)).unwrap_or_else(|e| unreachable!("{e}"));
+    let rig = Rig::start(&data, source.clone());
+    happy_path(&rig, depth);
+    cancellation(&rig);
+    #[cfg(unix)]
+    worker_loss(&rig);
+    #[cfg(unix)]
+    preflight_loss(&rig);
+    experiment_failures(&rig, &source);
+    let rig = experiment_continued(rig);
+    let done = experiment_results(&rig, &source, depth);
+    let rig = restart(rig);
+    experiment_restored(&rig, &done);
+    source_replacement(&rig, &source, depth);
 }
 
 fn compare_series(rig: &Rig) {
@@ -1708,6 +1726,7 @@ fn compare_series(rig: &Rig) {
     rig.press(Key::Backtab);
     rig.press(Key::RightArrow);
     assert!(curves.get_active());
+    rig.window().window().request_redraw();
     rig.frame();
     // From the view tabs, move past Close to the anchor and then the test.
     rig.press(Key::Tab);
@@ -1798,7 +1817,7 @@ fn open_curve_points(
     );
 }
 
-fn reopen_curves(rig: Rig) -> Rig {
+fn reopen_curves(rig: Rig) {
     use studio_app::investigation::{self, Snapshot};
 
     // Analyze was opened from the second anchor point. Wait for the
@@ -1841,7 +1860,6 @@ fn reopen_curves(rig: Rig) -> Rig {
         trial.item = None;
     }
     assert_eq!(loaded.view.experiment, Some(expected));
-    rig
 }
 
 fn check_curve_report(
