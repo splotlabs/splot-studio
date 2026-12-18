@@ -26,10 +26,8 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
     let operation = Pending::CompareScan(id);
     let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
     let cancelled = || shared.stopped() || stop.load(Ordering::Relaxed);
-    let (read, files) = resolved(&request.metrics);
-    let result = scan(
+    let (result, files) = replay(
         request,
-        &read,
         &cancelled,
         &stop,
         &mut |scanned_pairs, scanned_samples| {
@@ -42,8 +40,6 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
             );
         },
     );
-    let now = retargeted(&request.metrics, &files);
-    let (result, files) = at_end(result, files, now);
     let mut ledger = shared.ledger();
     let end = if ledger.is_cancelled(operation) {
         ScanEnd::Cancelled
@@ -59,6 +55,18 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
     if !shared.stopped() {
         shared.send(id, Event::CompareScanned { end, files });
     }
+}
+
+pub(crate) fn replay(
+    request: &ScanRequest,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> (Result<ScanResult, Refusal>, SideFiles) {
+    let (read, files) = resolved(&request.metrics);
+    let result = scan(request, &read, cancelled, stop, progress);
+    let now = retargeted(&request.metrics, &files);
+    at_end(result, files, now)
 }
 
 /// The end of a scan that read `files`, when its paths name `now` at its

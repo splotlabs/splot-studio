@@ -6,6 +6,7 @@
 mod artifact;
 mod extraction;
 mod input;
+pub(crate) mod reduction;
 mod samples;
 mod stage;
 mod timing;
@@ -32,13 +33,28 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
         .validate()
         .map_err(|e| Stop::failed(FailureCode::InvalidSettings, e.to_string()))?;
     control.stage(ExportStage::Checking);
-    let mut source = Source::open(&request.source)?;
+    let mut source = match &request.format {
+        ExportFormat::Extract { plan, .. } => {
+            if plan.codec_revision != env!("SPLOT_CODEC_REVISION") {
+                return Err(unsupported(
+                    "The codec changed. Preview the extraction again.",
+                ));
+            }
+            Source::open(&request.source, crate::source::open_verified)?
+        }
+        ExportFormat::Reproducer { request: case, .. } => {
+            reduction::check_request(case)?;
+            Source::open(&request.source, crate::source::open_verified)?
+        }
+        _ => Source::open(&request.source, |path| {
+            crate::source::read_options().open(path)
+        })?,
+    };
     let (verified, frames) = match &request.format {
-        ExportFormat::Extract {
-            plan,
-            media,
-            mapping,
-        } => extraction::write(&mut source, plan, media, mapping, control)?,
+        ExportFormat::Extract { media, mapping, .. }
+        | ExportFormat::Reproducer { media, mapping, .. } => {
+            extraction::write(&mut source, &request.format, media, mapping, control)?
+        }
         ExportFormat::Stage { capture, path } => {
             (vec![stage::write(&mut source, capture, path, control)?], 1)
         }
@@ -77,7 +93,7 @@ fn decoded(
 
     let decoder = document_decoder(PREVIEW_DECODE_THREADS, request.grain, request.selection)
         .map_err(|e| input::decode_failed(&e))?;
-    let mut writers = Writers::prepare(request, &source.id, control)?;
+    let mut writers = Writers::prepare(request, source.id(), control)?;
     control.await_prepared()?;
     source.check()?;
     control.stage(ExportStage::Decoding);
@@ -93,7 +109,12 @@ fn decoded(
         let evidence = Evidence::of(&output);
         timing.observe(output.unit.offset, evidence, selected);
         if selected {
-            samples::check_format(&output.picture, request.expected)?;
+            samples::check_format(
+                &output.picture,
+                request
+                    .expected
+                    .ok_or_else(|| unsupported("Select the sample format."))?,
+            )?;
             writers.push(
                 output,
                 evidence,

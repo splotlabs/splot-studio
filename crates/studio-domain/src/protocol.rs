@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 69;
+pub const PROTOCOL_VERSION: u32 = 70;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -796,6 +796,16 @@ pub enum Command {
         /// The request ID of [`Command::CompareHeaders`].
         comparison: u64,
     },
+    /// Search for a smaller case in memory in the inspect process.
+    PreviewReduction {
+        /// Selected evidence and original source.
+        request: Box<crate::reduction::ReductionRequest>,
+    },
+    /// Stop a pending reduction.
+    CancelReduction {
+        /// Original request ID.
+        search: u64,
+    },
     /// Inspect process only. Scans native sample values in mapping order.
     CompareScan {
         /// The resolved comparison and its expected mapping.
@@ -1456,6 +1466,11 @@ pub enum Event {
         /// path of that file, or `None` when the path names no file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<WirePath>,
+    },
+    /// Verified in memory. Jobs checks the same range again before saving.
+    ReductionReady {
+        /// The exact result to show before consent.
+        preview: crate::reduction::ReductionPreview,
     },
     /// Progress of a running [`Command::CompareScan`]. The worker still
     /// needs to check both inputs before the result is valid.

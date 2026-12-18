@@ -393,7 +393,7 @@ impl Plan {
                     grain: self.grain,
                     selection: self.selection,
                     frame_rate: self.frame_rate,
-                    expected: source.expected,
+                    expected: Some(source.expected),
                     format,
                 }
             })
@@ -449,6 +449,52 @@ fn selected<T>(values: &[T], index: i32) -> Option<&T> {
 
 fn entry(sources: &mut [Source], index: i32) -> Option<&mut Source> {
     sources.get_mut(usize::try_from(index).ok()?)
+}
+
+/// Show the search state beside the selected error or sample.
+pub fn render_reduction(window: &AppWindow, session: &crate::session::Session) {
+    let view = window.global::<crate::References>();
+    let (available, busy, ready_case, status) = session.reduction_status();
+    view.set_can_reduce(available);
+    view.set_reducing(busy);
+    view.set_case_ready(ready_case);
+    view.set_reduction_status(status.into());
+}
+
+/// Format, suggested file stem and consent text for a verified case.
+#[must_use]
+pub fn case_summary(
+    request: &studio_domain::reduction::ReductionRequest,
+    preview: &studio_domain::reduction::ReductionPreview,
+) -> (bool, &'static str, String) {
+    use studio_domain::reduction::Predicate;
+    let ivf = request.source.framing == studio_domain::analysis::Framing::Ivf;
+    let (name, reason) = match &request.predicate {
+        Predicate::Diagnostic { finding, .. } => (
+            "malformed",
+            format!(
+                "Malformed · Byte {} · {}",
+                finding.file_offset.unwrap_or_default(),
+                finding.rule_id
+            ),
+        ),
+        Predicate::Difference { side, sample, .. } => (
+            "mismatch",
+            format!(
+                "Mismatch on {side} · {:?} ({}, {}) · A {} · B {}",
+                sample.point.plane, sample.point.x, sample.point.y, sample.a, sample.b
+            ),
+        ),
+    };
+    let summary = format!(
+        "{reason}\n{} · Units {}–{} · {} of {} bytes. Jobs rechecks the case. A smaller case may exist.",
+        if ivf { "IVF" } else { "Annex B" },
+        preview.first,
+        preview.last,
+        preview.digest.bytes,
+        request.source.digest.bytes
+    );
+    (ivf, name, summary)
 }
 
 /// The range and source identity for explicit media consent.
@@ -539,7 +585,7 @@ mod tests {
         assert_eq!(request.source, source.source);
         assert_eq!(request.range, ExportRange::Inclusive { first: 5, last: 5 });
         assert_eq!(request.layer, Some(displayed.layer));
-        assert_eq!(request.expected, displayed.expected);
+        assert_eq!(request.expected, Some(displayed.expected));
         assert_eq!(request.grain, GrainPolicy::Skip);
         assert_eq!(request.selection, displayed.selection);
         assert_eq!(
@@ -589,10 +635,10 @@ mod tests {
         assert_ne!(a.format, b.format);
         assert_eq!(
             b.expected,
-            ExportSampleFormat {
+            Some(ExportSampleFormat {
                 bit_depth: 8,
                 chroma: ChromaLayout::Monochrome
-            }
+            })
         );
         assert_eq!(
             b.format,

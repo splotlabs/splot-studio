@@ -30,10 +30,10 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
         grain: GrainPolicy::Skip,
         selection: studio_domain::layers::LayerDecodeSelection::Default,
         frame_rate: None,
-        expected: ExportSampleFormat {
+        expected: Some(ExportSampleFormat {
             bit_depth: 8,
             chroma: ChromaLayout::Yuv420,
-        },
+        }),
         format: ExportFormat::Hashes {
             path: WirePath::from_path(path),
         },

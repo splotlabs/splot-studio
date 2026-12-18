@@ -156,6 +156,11 @@ fn stale_preview_cancellation_and_collision_never_replace_files() -> TestResult 
     }
     refused(&run(wrong)?, FailureCode::SourceChanged);
     let existing = input(dir.path(), "out.ivf", b"keep")?;
+    let mut outdated = request.clone();
+    if let ExportFormat::Extract { plan, .. } = &mut outdated.format {
+        plan.codec_revision = "0".repeat(40);
+    }
+    refused(&run(outdated)?, FailureCode::UnsupportedSource);
     refused(&run(request)?, FailureCode::DestinationExists);
     assert_eq!(fs::read(&existing)?, b"keep");
     assert_eq!(fs::read(&source)?, EIGHT);

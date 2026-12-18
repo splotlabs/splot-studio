@@ -26,6 +26,7 @@ pub mod layers;
 pub mod options;
 pub mod preview;
 pub mod protocol;
+pub mod reduction;
 pub mod references;
 pub mod settings;
 pub mod stages;

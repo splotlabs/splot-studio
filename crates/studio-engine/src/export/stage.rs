@@ -62,7 +62,7 @@ pub(super) fn write(
         .tile_count()
         .ok_or_else(|| unsupported("Select a valid stage region."))?;
     let header = layout(capture, total)?;
-    let mut file = Artifact::create(control, ExportArtifactKind::Stage, path, &source.id)?;
+    let mut file = Artifact::create(control, ExportArtifactKind::Stage, path, source.id())?;
     control.await_prepared()?;
     control.stage(ExportStage::Decoding);
     file.write_all(&header)
