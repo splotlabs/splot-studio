@@ -24,6 +24,8 @@ use super::{Live, TestResult, leftovers};
 
 #[path = "export/extraction.rs"]
 mod extraction;
+#[path = "export/reduction.rs"]
+mod reduction;
 
 type Answer<T> = Result<T, Box<dyn Error>>;
 
@@ -84,7 +86,7 @@ fn request(
         grain: GrainPolicy::Skip,
         selection: studio_domain::layers::LayerDecodeSelection::Default,
         frame_rate: None,
-        expected: ExportSampleFormat { bit_depth, chroma },
+        expected: Some(ExportSampleFormat { bit_depth, chroma }),
         format,
     })
 }

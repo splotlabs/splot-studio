@@ -72,6 +72,10 @@ pub fn line(job: &Job<'_>) -> Line {
                 ExportFormat::Hashes { .. } => "Frame hashes",
                 ExportFormat::Stage { .. } => "Export stage",
                 ExportFormat::Extract { .. } => "Extract AV2",
+                ExportFormat::Reproducer { ref request, .. } => match request.predicate {
+                    studio_domain::reduction::Predicate::Diagnostic { .. } => "Malformed case",
+                    studio_domain::reduction::Predicate::Difference { .. } => "Mismatch case",
+                },
             },
             file.request
                 .source
@@ -150,15 +154,20 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
     (label, description)
 }
 
-fn export_detail(file: &ExportJob) -> String {
+fn export_state(file: &ExportJob) -> String {
     let region = match &file.request.format {
         ExportFormat::Stage { capture, .. } => Some(capture),
         _ => None,
     };
-    let state = match &file.phase {
+    match &file.phase {
         ExportPhase::Queued => "Waiting for the shared worker.".to_owned(),
         ExportPhase::Running(ExportStage::Checking) => {
             "Checking the source and output paths.".to_owned()
+        }
+        ExportPhase::Running(ExportStage::Decoding)
+            if matches!(file.request.format, ExportFormat::Reproducer { .. }) =>
+        {
+            "Checking the selected failure twice.".to_owned()
         }
         ExportPhase::Running(ExportStage::Decoding) if let Some(capture) = region => {
             format!(
@@ -191,6 +200,14 @@ fn export_detail(file: &ExportJob) -> String {
                 capture.stage, capture.plane, capture.region.width, capture.region.height
             )
         }
+        ExportPhase::Finished(ExportOutcome::Completed { .. })
+            if let ExportFormat::Reproducer { preview, .. } = &file.request.format =>
+        {
+            format!(
+                "Units {}–{} · {} tried · 1 accepted. The selected failure repeated twice. A smaller case may exist.",
+                preview.first, preview.last, preview.attempted
+            )
+        }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. })
             if let ExportFormat::Extract { plan, .. } = &file.request.format
                 && let Some(target) = plan.last_index()
@@ -213,9 +230,12 @@ fn export_detail(file: &ExportJob) -> String {
             "The export stopped before publication.".to_owned()
         }
         ExportPhase::Interrupted(message) => message.clone(),
-    };
+    }
+}
+
+fn export_detail(file: &ExportJob) -> String {
     let published = &file.published;
-    let mut lines = vec![state];
+    let mut lines = vec![export_state(file)];
     for (kind, path) in file.request.format.destinations() {
         let Ok(path) = path.to_path_buf() else {
             continue;

@@ -273,6 +273,8 @@ fn serve<'scope>(
             | Command::StatisticsCancel { .. }
             | Command::CompareHeaders { .. }
             | Command::CompareHeadersCancel { .. }
+            | Command::PreviewReduction { .. }
+            | Command::CancelReduction { .. }
             | Command::CompareScan { .. }
             | Command::CompareScanCancel { .. }
             | Command::CompareMeasure { .. }

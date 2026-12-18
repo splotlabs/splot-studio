@@ -18,6 +18,25 @@ use super::{Controller, with};
 
 impl Controller {
     pub(super) fn wire_export(self: &Rc<Self>, window: &AppWindow) {
+        window.global::<References>().on_reduce_case({
+            let ctl = Rc::downgrade(self);
+            move || {
+                with(&ctl, |ctl| {
+                    let mut session = ctl.session.borrow_mut();
+                    let outcome = if session.reduction_status().1 {
+                        session.stop_reduction()
+                    } else {
+                        session.preview_reduction()
+                    };
+                    drop(session);
+                    ctl.handle(outcome);
+                });
+            }
+        });
+        window.global::<References>().on_save_case({
+            let ctl = Rc::downgrade(self);
+            move || with(&ctl, Controller::offer_case)
+        });
         window.global::<References>().on_export_media({
             let ctl = Rc::downgrade(self);
             move || with(&ctl, Controller::offer_extract)
@@ -96,16 +115,56 @@ impl Controller {
         let Some((document, plan)) = session.extraction() else {
             return;
         };
-        let (format, extension) = if plan.ivf_tick.is_some() {
-            ("IVF", "ivf")
-        } else {
-            ("Annex B", "obu")
-        };
         let Some(summary) = crate::export_setup::extract_summary(plan) else {
             return;
         };
         let plan = plan.clone();
         drop(session);
+        self.offer_clip(
+            &window,
+            plan.ivf_tick.is_some(),
+            "extract",
+            summary,
+            move |session, path| session.export_extract(document, &plan, path),
+        );
+    }
+
+    fn offer_case(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let session = self.session.borrow();
+        if window.get_modal_open()
+            || window.global::<References>().get_choosing_file()
+            || session.export_active()
+        {
+            return;
+        }
+        let Some((request, preview)) = session.reduction_preview() else {
+            return;
+        };
+        let (ivf, name, summary) = crate::export_setup::case_summary(request, preview);
+        let (request, preview) = (request.clone(), preview.clone());
+        drop(session);
+        self.offer_clip(&window, ivf, name, summary, move |session, path| {
+            session.export_reproducer(request.clone(), preview.clone(), path)
+        });
+    }
+
+    fn offer_clip(
+        self: &Rc<Self>,
+        window: &AppWindow,
+        ivf: bool,
+        name: &'static str,
+        summary: String,
+        save: impl Fn(&mut Session, &std::path::Path) -> Outcome + 'static,
+    ) {
+        let save = Rc::new(save);
+        let (format, extension) = if ivf {
+            ("IVF", "ivf")
+        } else {
+            ("Annex B", "obu")
+        };
         let weak = Rc::downgrade(self);
         window.on_confirm_extract(move || {
             with(&weak, |ctl| {
@@ -115,12 +174,10 @@ impl Controller {
                 let dialog = rfd::AsyncFileDialog::new()
                     .set_parent(&window.window().window_handle())
                     .set_title("Save AV2 Clip and Mapping")
-                    .set_file_name(format!("extract.{extension}"))
+                    .set_file_name(format!("{name}.{extension}"))
                     .add_filter(format, &[extension]);
-                let plan = plan.clone();
-                ctl.pick_export(&window, dialog, move |session, path| {
-                    session.export_extract(document, &plan, path)
-                });
+                let save = save.clone();
+                ctl.pick_export(&window, dialog, move |session, path| save(session, path));
             });
         });
         window.invoke_show_extract(summary.into());
@@ -377,7 +434,9 @@ pub(super) fn render_export_status(window: &AppWindow, session: &Session) {
                 .as_ref()
                 .is_some_and(|digest| digest.bytes > 0 && digest.bytes == summary.fingerprint.len)
         });
-    window.global::<References>().set_export_blocked(active);
+    let view = window.global::<References>();
+    crate::export_setup::render_reduction(window, session);
+    view.set_export_blocked(active);
     export.set_active(active);
     export.set_can_start(!active && ready);
     export.set_can_frame(

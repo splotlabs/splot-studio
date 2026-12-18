@@ -607,10 +607,10 @@ mod tests {
                 grain: GrainPolicy::Skip,
                 selection: studio_domain::layers::LayerDecodeSelection::Default,
                 frame_rate: None,
-                expected: ExportSampleFormat {
+                expected: Some(ExportSampleFormat {
                     bit_depth: 10,
                     chroma: ChromaLayout::Yuv422,
-                },
+                }),
                 format: ExportFormat::Raw {
                     samples: WirePath::from_path(&self.path("samples.yuv")),
                     layout: WirePath::from_path(&self.path("layout.json")),

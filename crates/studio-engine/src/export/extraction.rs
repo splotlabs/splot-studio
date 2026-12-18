@@ -9,7 +9,7 @@ use serde::Serialize;
 use splot_decode::extraction::ExtractionError;
 use splot_encode::extraction::{VerifiedExtract, extract_output};
 use studio_domain::analysis::SourceDigest;
-use studio_domain::export::{ExportArtifactKind, ExportProgress, ExportStage};
+use studio_domain::export::{ExportArtifactKind, ExportFormat, ExportProgress, ExportStage};
 use studio_domain::extraction::{ExtractionPlan, RetainedUnit};
 use studio_domain::job::{FailureCode, WirePath};
 use studio_domain::validation::{ValidationSettings, ValidationSummary};
@@ -97,22 +97,19 @@ fn record(
     .map_err(|e| unsupported(e.to_string()))
 }
 
-pub(super) fn write(
+pub(super) struct Clip {
+    pub bytes: Vec<u8>,
+    pub json: Vec<u8>,
+    pub count: u64,
+    pub decoded: u64,
+}
+
+fn extract(
     source: &mut Source<'_>,
     plan: &ExtractionPlan,
-    media: &WirePath,
-    mapping: &WirePath,
     control: &dyn ExportControl,
-) -> Result<(Vec<Verified>, u64), Stop> {
-    if plan.codec_revision != env!("SPLOT_CODEC_REVISION") {
-        return Err(unsupported(
-            "The codec changed. Preview the extraction again.",
-        ));
-    }
-    let mut report = Artifact::create(control, ExportArtifactKind::Mapping, mapping, &source.id)?;
-    let mut clip = Artifact::create(control, ExportArtifactKind::Extract, media, &source.id)?;
-    control.await_prepared()?;
-    let input = source.extraction_bytes(control)?;
+) -> Result<Clip, Stop> {
+    let input = source.extraction_bytes(&|| control.cancelled())?;
     let (validation, digest) = verify(&input, control)?;
     if digest != plan.source {
         return Err(Stop::failed(
@@ -144,10 +141,40 @@ pub(super) fn write(
     let decoded = result.source.units.len() as u64;
     control.stage(ExportStage::Verifying);
     let json = record(plan, &result, &validation, control)?;
+    Ok(Clip {
+        bytes: result.bytes,
+        json,
+        count,
+        decoded,
+    })
+}
+
+pub(super) fn write(
+    source: &mut Source<'_>,
+    format: &ExportFormat,
+    media: &WirePath,
+    mapping: &WirePath,
+    control: &dyn ExportControl,
+) -> Result<(Vec<Verified>, u64), Stop> {
+    let mut report = Artifact::create(control, ExportArtifactKind::Mapping, mapping, source.id())?;
+    let mut clip = Artifact::create(control, ExportArtifactKind::Extract, media, source.id())?;
+    control.await_prepared()?;
+    let Clip {
+        bytes,
+        json,
+        count,
+        decoded,
+    } = match format {
+        ExportFormat::Extract { plan, .. } => extract(source, plan, control)?,
+        ExportFormat::Reproducer {
+            request, preview, ..
+        } => super::reduction::recheck(source, request, preview, control)?,
+        _ => return Err(unsupported("Select an AV2 clip.")),
+    };
     report
         .write_all(&json)
         .map_err(|e| artifact::failed(control, e))?;
-    for chunk in result.bytes.chunks(1 << 20) {
+    for chunk in bytes.chunks(1 << 20) {
         clip.write_all(chunk)
             .map_err(|e| artifact::failed(control, e))?;
     }

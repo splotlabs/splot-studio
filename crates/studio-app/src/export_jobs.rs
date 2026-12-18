@@ -274,6 +274,15 @@ impl ExportJob {
     }
 
     fn frames_match(&self, frames: u64) -> bool {
+        if let studio_domain::export::ExportFormat::Reproducer { preview, .. } =
+            &self.request.format
+        {
+            return preview
+                .last
+                .checked_sub(preview.first)
+                .and_then(|n| n.checked_add(1))
+                == Some(frames);
+        }
         if matches!(
             self.request.format,
             studio_domain::export::ExportFormat::Stage { .. }
@@ -652,10 +661,10 @@ mod tests {
             grain: GrainPolicy::Skip,
             selection: studio_domain::layers::LayerDecodeSelection::Default,
             frame_rate: None,
-            expected: ExportSampleFormat {
+            expected: Some(ExportSampleFormat {
                 bit_depth: 8,
                 chroma: ChromaLayout::Yuv420,
-            },
+            }),
             format,
         }
     }

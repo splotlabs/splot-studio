@@ -105,6 +105,37 @@ impl Session {
         }
     }
 
+    /// Save only the case the user saw before the file picker opened.
+    pub fn export_reproducer(
+        &mut self,
+        request: studio_domain::reduction::ReductionRequest,
+        preview: studio_domain::reduction::ReductionPreview,
+        path: &std::path::Path,
+    ) -> Outcome {
+        if self.export_active() || self.reduction_preview() != Some((&request, &preview)) {
+            self.export_notice =
+                Some("The case or active job changed. Preview the case again.".into());
+            return export_changed();
+        }
+        let mut mapping = path.as_os_str().to_owned();
+        mapping.push(".mapping.json");
+        self.export_start(vec![ExportRequest {
+            source: request.source.clone(),
+            range: studio_domain::export::ExportRange::All,
+            selection: studio_domain::layers::LayerDecodeSelection::Default,
+            grain: studio_domain::preview::GrainPolicy::Skip,
+            layer: None,
+            frame_rate: None,
+            expected: None,
+            format: ExportFormat::Reproducer {
+                request: Box::new(request),
+                preview: Box::new(preview),
+                media: WirePath::from_path(path),
+                mapping: WirePath::from_path(mapping.as_ref()),
+            },
+        }])
+    }
+
     /// Rechecks the selected operand when the native save dialog returns.
     pub fn export_stage(
         &mut self,
@@ -171,6 +202,9 @@ impl Session {
             sources.iter().any(|source| {
                 source.source == request.source
                     && match &request.format {
+                        ExportFormat::Reproducer {
+                            request, preview, ..
+                        } => self.reduction_preview() == Some((request.as_ref(), preview.as_ref())),
                         ExportFormat::Stage { capture, .. } => capture.document == source.document,
                         ExportFormat::Extract { plan, .. } => {
                             self.extraction() == Some((source.document, plan.as_ref()))
@@ -484,7 +518,7 @@ impl Session {
         // A clip must never write media without a recovery record.
         // Other formats can continue with the existing Jobs caution.
         if let (Err(why), Some(job)) = (result, self.exports.job(id)) {
-            if matches!(job.request.format, ExportFormat::Extract { .. }) {
+            if job.request.format.includes_media_clip() {
                 self.fail_export(id, format!(
                     "Studio could not save the export queue. Check the storage and retry the clip export. {why}"
                 ));
@@ -790,10 +824,10 @@ mod tests {
             grain: GrainPolicy::Skip,
             selection: studio_domain::layers::LayerDecodeSelection::Default,
             frame_rate: None,
-            expected: ExportSampleFormat {
+            expected: Some(ExportSampleFormat {
                 bit_depth: 8,
                 chroma: ChromaLayout::Yuv420,
-            },
+            }),
             format: ExportFormat::Y4m {
                 path: WirePath::from_path(destination),
             },

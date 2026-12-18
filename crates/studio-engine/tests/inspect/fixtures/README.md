@@ -1017,3 +1017,41 @@ For the AVM check, put the unchanged Annex B payloads back in the
 three-packet IVF wrapper. Use the same AVM revision, command and
 native layouts as for c16-closure. All three pictures must match the
 original three. The target hashes are in the output 2 table above.
+
+### c16-minimize
+
+Use the two c16-closure vectors above with the same licence, layout and AVM revision.
+There is no random seed. Insert a temporal unit with payload `02 08 00` after unit 0.
+For IVF, set the count to 4 and timestamps to 0 through 3. For Annex B,
+concatenate the four payloads. Validate with Splot v0.14.0 at
+`772b6d3a8352d9b34ec1ab169cfbf0b358689efc`. Keep units 0 and 1 and set the
+IVF count to 2. Expect `trailing-bits/missing-one-bit` at bit 0 of the byte
+below on both passes. Also expect `obu-order/temporal-unit-without-coded-layer`
+in the case. A trailing byte of `80` removes the selected failure. The byte
+`c0` changes the error.
+
+| Bits | Framing | Byte | Source SHA-256 | Case SHA-256 |
+| --- | --- | --- | --- | --- |
+| 8 | Annex B | 163 | `510d531d52567589a609dce2905149b7246864be12764d8facf8f3a0702da2df` | `5354a4f52d323dbef23bdb6a20ef473094b56bb1b3b2fc8d2a2a2948bad1f48e` |
+| 8 | IVF | 219 | `f94a87960732e21af81e3458f570ca6cc6bed2385ec2ada10a84b132e6616d1f` | `bb8f03078bb8a84267314b84c77bb167f63d1303297c5a07e59a4ad5a7d9f631` |
+| 10 | Annex B | 510 | `e2a224454f4ce75796d7008cf03754bae9ee3fd0c631bb224f032abde9e1034a` | `2316df7084b13abfd841beb15f06c765c8698daf27a72aff52a478515412df01` |
+| 10 | IVF | 566 | `fb2f51d697912125b0b41f63e44718f458b34382cfd270ecfcc59bd10f60c402` | `308e641977053302349cd54e09ce90b9157ea4674eb30738172d5fa3c8fc9fc0` |
+
+For a case that needs two attempts, use the synthetic Annex B bytes
+`01 08 02 3c 80 01 08 01 08` (same licence, no pictures or seed).
+The source SHA-256 is `855a0693d835fbc392007748826193c0df2c12f8ad34199bc16764d5c336341d`.
+Select the error `frame-unit/missing-coded-frame` at byte 3. Splot reports
+a warning at that location for the five-byte prefix. Reject it. Keep the
+next delimiter to restore the error. The seven-byte case SHA-256 is
+`a14df9eb2ed72c641b770f36b9e2c42dc0a941968adfca6e9a405da3763d1027`.
+
+For the mismatch, compare two copies of each original IVF with an assumed
+offset of +1 and no grain. Reduce B. Keep output 0 for the reference that
+output 1 needs. Remove the third packet and set the count to 2. AVM
+`avmdec --rawvideo --i420 --skip-film-grain` gives these first Y samples
+at (0, 0). Both decoded case pictures match the first two source pictures.
+
+| Bits | A output 0 | B output 1 | Case SHA-256 |
+| --- | --- | --- | --- |
+| 8 | 136 | 128 | `8336df3aea80e037c36c3122dea4eee5fb08ed320e859996898d010db0401d72` |
+| 10 | 497 | 411 | `01e586e49586ff522cce0cd4fc034eec8a4f199cef6d2035265fc6a6fae5237e` |

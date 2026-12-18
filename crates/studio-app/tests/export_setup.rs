@@ -145,6 +145,12 @@ fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf) {
 }
 
 fn open_frame(source: PathBuf, journal_path: PathBuf) -> Result<Rig, Box<dyn std::error::Error>> {
+    let mut rig = open_document(source, journal_path)?;
+    rig.wait(|session| session.export_frame_source().is_some() && !session.analysis().waiting())?;
+    Ok(rig)
+}
+
+fn export_rig(journal_path: PathBuf) -> Result<Rig, Box<dyn std::error::Error>> {
     let engine = PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
         .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX));
     assert!(
@@ -161,12 +167,19 @@ fn open_frame(source: PathBuf, journal_path: PathBuf) -> Result<Rig, Box<dyn std
         }),
         Some(journal),
     );
-    let mut rig = Rig {
+    Ok(Rig {
         session: Rc::new(RefCell::new(session)),
         rx,
         prepared: false,
         saved: false,
-    };
+    })
+}
+
+fn open_document(
+    source: PathBuf,
+    journal_path: PathBuf,
+) -> Result<Rig, Box<dyn std::error::Error>> {
+    let mut rig = export_rig(journal_path)?;
     {
         let mut session = rig.session.borrow_mut();
         session.dispatch(
@@ -186,8 +199,6 @@ fn open_frame(source: PathBuf, journal_path: PathBuf) -> Result<Rig, Box<dyn std
             .and_then(Document::summary)
             .is_some()
     })?;
-    rig.wait(|session| session.export_frame_source().is_some() && !session.analysis().waiting())?;
-
     Ok(rig)
 }
 
@@ -269,7 +280,9 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
     check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
-    check_extract(&scratch, &window)
+    check_extract(&scratch, &window)?;
+    check_case(&scratch, &window)?;
+    check_mismatch(&scratch, &window)
 }
 
 fn check_extract(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
@@ -626,4 +639,248 @@ fn check_compact_export_setup_scrollable_dialog(
     press(window, Key::Escape);
     assert_eq!(*cancels.borrow(), before_cancel + 1);
     assert!(!window.get_export_open());
+}
+
+fn check_case(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::journal::{self, Loaded};
+    let bytes = [1, 8, 2, 8, 0, 1, 8];
+    let source = scratch.0.join("private.obu");
+    std::fs::write(&source, bytes)?;
+    let queue = scratch.0.join("case-queue.json");
+    let mut rig = open_document(source.clone(), queue.clone())?;
+    rig.wait(|s| !s.analysis().waiting())?;
+    for input in [
+        AnalysisInput::Validate,
+        AnalysisInput::EvidenceRule("trailing-bits/missing-one-bit".into()),
+        AnalysisInput::EvidencePick(0),
+    ] {
+        rig.session.borrow_mut().analysis_input(input);
+        rig.wait(|s| !s.analysis().waiting())?;
+    }
+    let view = window.global::<studio_app::References>();
+    studio_app::export_setup::render_reduction(window, &rig.session.borrow());
+    studio_app::render_analysis(window, rig.session.borrow().analysis());
+    let analysis = window.global::<studio_app::Analysis>();
+    assert!(
+        view.get_can_reduce(),
+        "tab {} · {} · {} · sources {}",
+        analysis.get_evidence_tab(),
+        analysis.get_findings_status(),
+        analysis.get_evidence_copy(),
+        rig.session.borrow().export_sources().len()
+    );
+    check_interrupted_preview(&mut rig, window)?;
+    rig.session.borrow_mut().preview_reduction();
+    rig.wait(|s| {
+        studio_app::export_setup::render_reduction(window, s);
+        !view.get_reducing()
+    })?;
+    assert!(view.get_case_ready(), "{}", view.get_reduction_status());
+    let (request, preview) = rig
+        .session
+        .borrow()
+        .reduction_preview()
+        .map(|(r, p)| (r.clone(), p.clone()))
+        .ok_or("Missing case")?;
+    let (_, name, summary) = studio_app::export_setup::case_summary(&request, &preview);
+    assert_eq!(name, "malformed");
+    assert!(summary.contains("Units 0–1"));
+    let destination = scratch.0.join("malformed.obu");
+    window.on_confirm_extract({
+        let session = rig.session.clone();
+        let path = destination.clone();
+        move || {
+            session
+                .borrow_mut()
+                .export_reproducer(request.clone(), preview.clone(), &path);
+        }
+    });
+    window.invoke_show_extract(summary.clone().into());
+    press(window, Key::Return);
+    assert!(
+        !window.get_extract_open()
+            && !destination.exists()
+            && !rig.session.borrow().export_active()
+    );
+    window.invoke_show_extract(summary.into());
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert!(rig.session.borrow().export_checking());
+    rig.wait(|s| !s.export_active())?;
+    assert!(rig.saved && rig.prepared);
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    let row = window
+        .get_jobs()
+        .iter()
+        .find(|job| job.kind == "Malformed case")
+        .ok_or("Missing case job")?;
+    assert_eq!(row.state, "Completed", "{}", row.detail);
+    assert_eq!(std::fs::read(destination)?, &bytes[..5]);
+    assert_eq!(std::fs::read(source)?, bytes);
+    rig.session.borrow_mut().shutdown()?;
+    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==33));
+    let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
+    data["version"] = 32.into();
+    std::fs::write(&queue, serde_json::to_vec(&data)?)?;
+    assert!(!matches!(journal::load(&queue), Loaded::Found(_)));
+    Ok(())
+}
+
+fn check_mismatch(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn std::error::Error>> {
+    use studio_app::compare::{Input, Status};
+    use studio_domain::compare::Side;
+    let bytes = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
+    let mut rig = export_rig(scratch.0.join("comparison-queue.json"))?;
+    rig.session.borrow_mut().dispatch(
+        Intent::WorkspaceRequested(Workspace::Compare),
+        Instant::now(),
+    );
+    for name in ["private-a.ivf", "private-b.ivf"] {
+        let path = scratch.0.join(name);
+        std::fs::write(&path, bytes)?;
+        rig.session
+            .borrow_mut()
+            .compare_dropped(path, Instant::now());
+    }
+    rig.wait(|s| matches!(s.compare().status(), Status::Ready(_)))?;
+    for input in [Input::Grain(false), Input::Offset(1)] {
+        rig.session
+            .borrow_mut()
+            .compare_input(input, Instant::now());
+    }
+    rig.session.borrow_mut().find_first_difference();
+    rig.wait(|s| s.first_difference().is_some())?;
+    rig.session
+        .borrow_mut()
+        .analyze_mismatch(Side::B, Instant::now());
+    rig.session
+        .borrow_mut()
+        .preview_input(preview::Input::Resized {
+            stage: PictureBox::clamped(716, 240),
+            thumb: PictureBox::clamped(64, 36),
+        });
+    rig.wait(|s| s.preview().view().viewer.sample_copy == "128" && !s.analysis().waiting())?;
+    for input in [
+        AnalysisInput::EvidenceView(4),
+        AnalysisInput::PreviewExtraction,
+    ] {
+        rig.session.borrow_mut().analysis_input(input);
+        rig.wait(|s| !s.analysis().waiting())?;
+    }
+    let view = window.global::<studio_app::References>();
+    studio_app::export_setup::render_reduction(window, &rig.session.borrow());
+    assert!(
+        view.get_can_reduce(),
+        "Missing sample preview. {:?}",
+        rig.session.borrow().extraction()
+    );
+    rig.session.borrow_mut().preview_reduction();
+    rig.wait(|s| s.reduction_preview().is_some())?;
+    let (request, preview) = rig
+        .session
+        .borrow()
+        .reduction_preview()
+        .map(|(r, p)| (r.clone(), p.clone()))
+        .ok_or("Missing sample case")?;
+    let (_, name, summary) = studio_app::export_setup::case_summary(&request, &preview);
+    assert_eq!(name, "mismatch");
+    assert!(summary.contains("A 136 · B 128"));
+    let destination = scratch.0.join("mismatch.ivf");
+    rig.session
+        .borrow_mut()
+        .export_reproducer(request, preview, &destination);
+    rig.wait(|s| !s.export_active())?;
+    assert!(rig.saved && rig.prepared);
+    let mut expected = bytes[..341].to_vec();
+    expected[24] = 2;
+    assert_eq!(std::fs::read(destination)?, expected);
+    let report = std::fs::read_to_string(scratch.0.join("mismatch.ivf.mapping.json"))?;
+    assert!(!report.contains("private-"));
+    let value: serde_json::Value = serde_json::from_str(&report)?;
+    assert_eq!(value["predicate"]["sample"]["b"], 128);
+    assert_eq!(value["case_target"], 1);
+    #[cfg(unix)]
+    check_replaced_reference(&mut rig, scratch, window)?;
+    rig.session.borrow_mut().shutdown()?;
+    Ok(())
+}
+
+// Windows denies replacement while the verified handle is open.
+#[cfg(unix)]
+fn check_replaced_reference(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    window: &AppWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (request, preview) = rig
+        .session
+        .borrow()
+        .reduction_preview()
+        .map(|(r, p)| (r.clone(), p.clone()))
+        .ok_or("Missing sample case")?;
+    let destination = scratch.0.join("changed.ivf");
+    rig.session
+        .borrow_mut()
+        .export_reproducer(request, preview, &destination);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (route, delivery) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        let ready = matches!(&delivery, Delivery::Event(e) if matches!(e.body, Event::ExportPublishReady { .. }));
+        if ready {
+            let reference = scratch.0.join("private-a.ivf");
+            let replacement = scratch.0.join("replacement.ivf");
+            let modified = std::fs::metadata(&reference)?.modified()?;
+            std::fs::copy(&reference, &replacement)?;
+            std::fs::File::options()
+                .write(true)
+                .open(&replacement)?
+                .set_modified(modified)?;
+            std::fs::rename(replacement, reference)?;
+        }
+        rig.session
+            .borrow_mut()
+            .deliver(route, delivery, Instant::now());
+        if ready {
+            break;
+        }
+    }
+    rig.wait(|s| !s.export_active())?;
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    assert!(
+        window
+            .get_jobs()
+            .iter()
+            .any(|row| row.state == "Failed" && row.detail.contains("comparison file changed"))
+    );
+    assert!(!destination.exists());
+    assert!(!scratch.0.join("changed.ivf.mapping.json").exists());
+    Ok(())
+}
+
+fn check_interrupted_preview(
+    rig: &mut Rig,
+    window: &AppWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let view = window.global::<studio_app::References>();
+    rig.session.borrow_mut().preview_reduction();
+    rig.session.borrow_mut().deliver(
+        Route::Reduction(1),
+        Delivery::Ended(studio_app::engine::Ending {
+            error: None,
+            exit: "worker lost".into(),
+        }),
+        Instant::now(),
+    );
+    studio_app::export_setup::render_reduction(window, &rig.session.borrow());
+    assert!(!view.get_reducing() && !view.get_case_ready());
+    rig.session.borrow_mut().preview_reduction();
+    rig.session.borrow_mut().stop_reduction();
+    rig.wait(|s| {
+        studio_app::export_setup::render_reduction(window, s);
+        !view.get_reducing()
+    })?;
+    assert!(!view.get_case_ready() && !rig.prepared);
+    Ok(())
 }

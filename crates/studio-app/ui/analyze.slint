@@ -8,7 +8,7 @@
 
 import { EncoderDecisions } from "decisions.slint";
 import { FirstDifference } from "difference.slint";
-import { References } from "references.slint";
+import { References, ReductionActions } from "references.slint";
 import { BufferPane, BufferUi } from "buffer.slint";
 import { StatisticsPane, StatisticsUi } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
@@ -27,6 +27,7 @@ import {
     PanelCard,
     PrimaryButton,
     ScrollContainer,
+    VirtualScrollContainer,
     SegmentedStepper,
     SelectField,
     TextField,
@@ -546,7 +547,7 @@ component EvidencePane inherits VerticalLayout {
 
     ScrollContainer {
         vertical-stretch: 1;
-        min-height: 96px;
+        min-height: root.findings && References.can-reduce ? clamp(Analysis.evidence-rows.length * Tokens.row-height, Tokens.row-height, 96px) : 96px;
         pad-top: 0px;
         pad-left: 0px;
         pad-right: 0px;
@@ -1911,11 +1912,17 @@ export component AnalyzeView inherits Rectangle {
                 padding: Tokens.space-2;
                 spacing: Tokens.space-2;
 
-                EvidencePane {
+                findings-scroll := VirtualScrollContainer {
                     vertical-stretch: 1;
-                    search-focus-seq: root.search-focus-seq;
-                    copy(text) => { root.copy(text); }
+                    content-height: max(self.visible-height, findings.preferred-height);
+                    findings := EvidencePane {
+                        width: findings-scroll.visible-width - (References.can-reduce ? Tokens.space-3 : 0px);
+                        height: findings-scroll.content-height;
+                        search-focus-seq: root.search-focus-seq;
+                        copy(text) => { root.copy(text); }
+                    }
                 }
+                if References.can-reduce: ReductionActions { }
             }
         }
 
