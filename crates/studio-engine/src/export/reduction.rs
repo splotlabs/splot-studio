@@ -84,6 +84,13 @@ fn search(
     let cancelled = || stopped() || stop.load(Ordering::Relaxed);
     let expired = || cancelled() || start.elapsed() >= TIME;
     let result = (|| {
+        if let Predicate::Difference { scan, side, .. } = &request.predicate {
+            let identity = &scan.metrics.identity;
+            source.hold_comparison(match side {
+                Side::A => &identity.b,
+                Side::B => &identity.a,
+            })?;
+        }
         let input = source.extraction_bytes(&expired)?;
         if input.starts_with(b"DKIF") != (request.source.framing == Framing::Ivf) {
             return Err(failed("The framing changed. Open the source again."));

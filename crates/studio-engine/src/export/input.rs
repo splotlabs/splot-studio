@@ -14,6 +14,7 @@ use splot_core::types::ObuType;
 use splot_decode::{DataProps, DecodeError, Decoder, Picture, SendStatus};
 use studio_domain::analysis::{Framing, SourceDigest};
 use studio_domain::blocks::BlockEvidence;
+use studio_domain::compare::InputIdentity;
 use studio_domain::export::{ExportRequestError, ExportSource, ExportStage};
 use studio_domain::job::{FailureCode, Rational};
 use studio_domain::stages::StageTile;
@@ -23,6 +24,7 @@ use crate::inspect::document::{Checked, HashReader};
 use crate::inspect::{Cancellation, blocks};
 use crate::job::Stop;
 use crate::output::{ExportControl, FileId};
+use crate::source::{self, FileChangeStamp};
 use crate::stream::{MAX_DOCUMENT_UNITS, MAX_UNIT_BYTES};
 
 pub(super) struct Source<'a> {
@@ -30,7 +32,16 @@ pub(super) struct Source<'a> {
     file: File,
     declared: &'a ExportSource,
     replay_prefix: Option<SourceDigest>,
+    comparison: Option<ComparisonFile>,
     pub id: FileId,
+}
+
+struct ComparisonFile {
+    path: PathBuf,
+    file: File,
+    id: FileId,
+    stamp: FileChangeStamp,
+    fingerprint: studio_domain::job::SourceFingerprint,
 }
 
 #[derive(Clone, Copy)]
@@ -60,10 +71,29 @@ impl<'a> Source<'a> {
             file,
             declared,
             replay_prefix: None,
+            comparison: None,
             id,
         };
         source.check()?;
         Ok(source)
+    }
+
+    // Keep the other file open across both verified scans and the Jobs journal wait.
+    pub(super) fn hold_comparison(&mut self, input: &InputIdentity) -> Result<(), Stop> {
+        let path = input.input.path().to_path_buf().map_err(invalid)?;
+        let (file, metadata) =
+            source::open_accepted(&path, input.fingerprint, source::open_verified)
+                .map_err(accepted)?;
+        let id = FileId::of_file(&file, &path)
+            .map_err(|error| accepted(source::accepted_error(error)))?;
+        self.comparison = Some(ComparisonFile {
+            path,
+            file,
+            id,
+            stamp: FileChangeStamp::of(&metadata),
+            fingerprint: input.fingerprint,
+        });
+        self.check()
     }
 
     pub(super) fn extraction_bytes(
@@ -83,6 +113,24 @@ impl<'a> Source<'a> {
     }
 
     pub fn check(&self) -> Result<(), Stop> {
+        if let Some(other) = &self.comparison {
+            source::verified_file(
+                &other.path,
+                &other.id,
+                other.fingerprint,
+                &other.file,
+                other.stamp,
+            )
+            .map_err(|error| match error {
+                source::Accepted::Changed => Stop::failed(
+                    FailureCode::SourceChanged,
+                    "The comparison file changed. Compare the files again.",
+                ),
+                source::Accepted::Unreadable(error) => {
+                    invalid(format!("Cannot inspect the comparison file. {error}"))
+                }
+            })?;
+        }
         crate::source::still_the_same(&self.path, &self.id, self.declared.fingerprint).map_err(
             |stop| match stop {
                 Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {

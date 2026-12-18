@@ -1037,6 +1037,14 @@ in the case. A trailing byte of `80` removes the selected failure. The byte
 | 10 | Annex B | 510 | `e2a224454f4ce75796d7008cf03754bae9ee3fd0c631bb224f032abde9e1034a` | `2316df7084b13abfd841beb15f06c765c8698daf27a72aff52a478515412df01` |
 | 10 | IVF | 566 | `fb2f51d697912125b0b41f63e44718f458b34382cfd270ecfcc59bd10f60c402` | `308e641977053302349cd54e09ce90b9157ea4674eb30738172d5fa3c8fc9fc0` |
 
+For a case that needs two attempts, use the synthetic Annex B bytes
+`01 08 02 3c 80 01 08 01 08` (same licence, no pictures or seed).
+The source SHA-256 is `855a0693d835fbc392007748826193c0df2c12f8ad34199bc16764d5c336341d`.
+Select the error `frame-unit/missing-coded-frame` at byte 3. Splot reports
+a warning at that location for the five-byte prefix. Reject it. Keep the
+next delimiter to restore the error. The seven-byte case SHA-256 is
+`a14df9eb2ed72c641b770f36b9e2c42dc0a941968adfca6e9a405da3763d1027`.
+
 For the mismatch, compare two copies of each original IVF with an assumed
 offset of +1 and no grain. Reduce B. Keep output 0 for the reference that
 output 1 needs. Remove the third packet and set the count to 2. AVM

@@ -109,11 +109,6 @@ fn extract(
     plan: &ExtractionPlan,
     control: &dyn ExportControl,
 ) -> Result<Clip, Stop> {
-    if plan.codec_revision != env!("SPLOT_CODEC_REVISION") {
-        return Err(unsupported(
-            "The codec changed. Preview the extraction again.",
-        ));
-    }
     let input = source.extraction_bytes(&|| control.cancelled())?;
     let (validation, digest) = verify(&input, control)?;
     if digest != plan.source {

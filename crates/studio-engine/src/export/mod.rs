@@ -33,8 +33,16 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
         .validate()
         .map_err(|e| Stop::failed(FailureCode::InvalidSettings, e.to_string()))?;
     control.stage(ExportStage::Checking);
-    if let ExportFormat::Reproducer { request, .. } = &request.format {
-        reduction::check_request(request)?;
+    match &request.format {
+        ExportFormat::Extract { plan, .. }
+            if plan.codec_revision != env!("SPLOT_CODEC_REVISION") =>
+        {
+            return Err(unsupported(
+                "The codec changed. Preview the extraction again.",
+            ));
+        }
+        ExportFormat::Reproducer { request, .. } => reduction::check_request(request)?,
+        _ => {}
     }
     let mut source = Source::open(&request.source)?;
     let (verified, frames) = match &request.format {

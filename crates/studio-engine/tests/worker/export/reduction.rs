@@ -175,6 +175,28 @@ fn stale_case_stop_and_collision_preserve_the_last_result() -> TestResult {
 }
 
 #[test]
+fn a_warning_at_end_of_stream_does_not_replace_the_error_at_a_delimiter() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let bytes = [1, 8, 2, 60, 128, 1, 8, 1, 8];
+    let path = input(dir.path(), "missing-frame", &bytes)?;
+    let mut request = diagnostic(&path, 3)?;
+    if let Predicate::Diagnostic { finding, .. } = &mut request.predicate {
+        finding.rule_id = "frame-unit/missing-coded-frame".into();
+        finding.spec_section = Some("7.3.3".into());
+        finding.bit_offset = None;
+        finding.message = "a coded frame unit's head OBUs (content-interpretation / multi-frame-header / pre-frame) are not followed by a coded frame before the temporal unit ends; every coded frame unit must contain exactly one coded frame".into();
+    }
+    let reply = preview(&request)?;
+    let Event::ReductionReady { preview } = reply else {
+        return Err(format!("{reply:?}").into());
+    };
+    assert_eq!((preview.target, preview.last, preview.attempted), (0, 1, 2));
+    assert_eq!(preview.digest.sha256, sha(&bytes[..7]));
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[test]
 fn unsupported_codec_is_rejected_before_opening_the_source() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = input(dir.path(), "source", &[1, 8, 2, 8, 0, 1, 8])?;

@@ -799,7 +799,63 @@ fn check_mismatch(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn s
     let value: serde_json::Value = serde_json::from_str(&report)?;
     assert_eq!(value["predicate"]["sample"]["b"], 128);
     assert_eq!(value["case_target"], 1);
+    #[cfg(unix)]
+    check_replaced_reference(&mut rig, scratch, window)?;
     rig.session.borrow_mut().shutdown()?;
+    Ok(())
+}
+
+// Windows denies replacement while the verified handle is open.
+#[cfg(unix)]
+fn check_replaced_reference(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    window: &AppWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (request, preview) = rig
+        .session
+        .borrow()
+        .reduction_preview()
+        .map(|(r, p)| (r.clone(), p.clone()))
+        .ok_or("Missing sample case")?;
+    let destination = scratch.0.join("changed.ivf");
+    rig.session
+        .borrow_mut()
+        .export_reproducer(request, preview, &destination);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (route, delivery) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        let ready = matches!(&delivery, Delivery::Event(e) if matches!(e.body, Event::ExportPublishReady { .. }));
+        if ready {
+            let reference = scratch.0.join("private-a.ivf");
+            let replacement = scratch.0.join("replacement.ivf");
+            let modified = std::fs::metadata(&reference)?.modified()?;
+            std::fs::copy(&reference, &replacement)?;
+            std::fs::File::options()
+                .write(true)
+                .open(&replacement)?
+                .set_modified(modified)?;
+            std::fs::rename(replacement, reference)?;
+        }
+        rig.session
+            .borrow_mut()
+            .deliver(route, delivery, Instant::now());
+        if ready {
+            break;
+        }
+    }
+    rig.wait(|s| !s.export_active())?;
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    assert!(
+        window
+            .get_jobs()
+            .iter()
+            .any(|row| row.state == "Failed" && row.detail.contains("comparison file changed"))
+    );
+    assert!(!destination.exists());
+    assert!(!scratch.0.join("changed.ivf.mapping.json").exists());
     Ok(())
 }
 
