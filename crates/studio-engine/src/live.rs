@@ -29,7 +29,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use splot_core::stream_reader::is_random_access_point;
 use splot_decode::{DataProps, Decoder, Picture, SendStatus};
 use studio_domain::preview::{
     ColorBasis, MediaTime, PictureBox, PictureHeader, PictureOrigin, PictureView,
@@ -144,8 +143,9 @@ impl Feed {
         }
     }
 
-    /// A packet's temporal unit was written to the output.
-    pub fn packet(&mut self, data: &[u8]) {
+    /// A packet's temporal unit was written to the output. `random_access` is
+    /// [`splot_encode::Packet::random_access`].
+    pub fn packet(&mut self, data: &[u8], random_access: bool) {
         let index = self.next;
         self.next += 1;
         if self.request().size.is_none() {
@@ -153,7 +153,6 @@ impl Feed {
             self.lost = true;
             return;
         }
-        let random_access = is_random_access_point(data);
         if self.lost && !random_access {
             return;
         }
@@ -338,14 +337,14 @@ mod tests {
             size: None,
         });
         for _ in 0..5 {
-            feed.packet(b"not a key frame");
+            feed.packet(b"not a key frame", false);
         }
         assert!(units(&rx).is_empty());
         feed.change(Request {
             generation: 1,
             size: Some(BOX),
         });
-        feed.packet(b"not a key frame");
+        feed.packet(b"not a key frame", false);
         assert!(matches!(units(&rx).as_slice(), [Message::Changed]));
         assert_eq!(
             feed.request(),
@@ -359,12 +358,12 @@ mod tests {
             generation: 0,
             size: Some(BOX),
         });
-        feed.packet(b"unit");
+        feed.packet(b"unit", false);
         feed.change(Request {
             generation: 1,
             size: None,
         });
-        feed.packet(b"unit");
+        feed.packet(b"unit", false);
         assert!(matches!(
             units(&rx).as_slice(),
             [

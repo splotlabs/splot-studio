@@ -25,6 +25,7 @@ sha2.workspace = true
 splot-core.workspace = true
 splot-decode = { workspace = true, features = ["block-evidence"] }
 splot-encode.workspace = true
+splot-parser.workspace = true
 splot-recon.workspace = true
 splot-validate.workspace = true
 tempfile.workspace = true

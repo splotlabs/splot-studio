@@ -22,7 +22,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use splot_encode::trace::DecisionTrace;
-use splot_encode::{CancelToken, Config, ContentDescription, Encoder, PixelFormat, SourceFrame};
+use splot_encode::{
+    CancelToken, Config, ContentDescription, Encoder, Packet, PixelFormat, SourceFrame,
+};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::job::{
     Check, CheckOutcome, Failure, FailureCode, JobPurpose, JobReport, JobSpec, JobTiming, Progress,
@@ -124,10 +126,9 @@ pub trait Control: Sync {
         let _ = stream;
     }
 
-    /// A packet's temporal unit was written to the output. Must return at
-    /// once and only read `unit`.
-    fn packet_written(&self, unit: &[u8]) {
-        let _ = unit;
+    /// A packet was written to the output. Must return at once.
+    fn packet_written(&self, packet: &Packet) {
+        let _ = packet;
     }
 }
 
@@ -869,7 +870,7 @@ fn drain(
     while let Some(packet) = encoder.receive_packet().map_err(encoder_error)? {
         sink.write(&packet)
             .map_err(|e| output::output(format!("cannot write the output: {e}")))?;
-        control.packet_written(&packet.data);
+        control.packet_written(&packet);
         {
             let mut reporter = lock(reporter);
             reporter.progress.frames_encoded += 1;

@@ -134,7 +134,7 @@ impl DocumentInput {
                 }
             }
             Ok(None) if self.prefix_end.is_some() => None,
-            Ok(None) => ivf_damage(&self.reader),
+            Ok(None) => self.reader.ivf_warning().map(ivf_damage),
             Err(ReaderError::Ivf(IvfError::TruncatedFramePayload { .. }))
                 if self.prefix_end.is_some() =>
             {
@@ -142,7 +142,8 @@ impl DocumentInput {
             }
             Err(e) => {
                 context.check()?;
-                Some(framing_damage(&e))
+                let too_large = matches!(e, ReaderError::UnitTooLarge { .. });
+                Some(framing_damage(&e, too_large))
             }
         };
         self.damage = damage.or_else(|| match self.prefix_end {

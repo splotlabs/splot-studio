@@ -326,7 +326,7 @@ fn annex_b_facts_and_spans() -> Result<(), Refusal> {
     assert_eq!(
         [first.length_prefix, first.obu, first.payload, first.stream].map(|s| s.provenance),
         [
-            Provenance::Derived,
+            Provenance::Located,
             Provenance::Located,
             Provenance::Located,
             Provenance::Derived
@@ -424,9 +424,9 @@ fn ivf_records_are_packets_and_their_obus_map_to_the_stream() -> Result<(), Refu
 fn framing_comes_from_contents_and_the_two_framings_cannot_overlap() {
     // An Annex B stream must open with a temporal delimiter, and `DKIF`
     // read as Annex B is a 68-byte OBU of type 18: never both.
-    let dkif = AnnexBObuCursor::new(b"DKIF\0\0\0\0", ByteOffset::new(0)).next_obu();
+    let dkif = Obus::new(b"DKIF\0\0\0\0", ByteOffset::new(0)).next();
     assert!(
-        !matches!(dkif, Ok(Some(ref obu)) if obu.header.obu_type == ObuType::TemporalDelimiter),
+        !matches!(dkif, Some(Ok(ref obu)) if obu.header.obu_type == ObuType::TemporalDelimiter),
         "{dkif:?}"
     );
     let unsupported = |bytes: &[u8]| {
@@ -802,10 +802,9 @@ fn pages_are_bounded_by_count_range_and_message_size() -> Result<(), Refusal> {
     );
     // A full page of the largest OBU facts, each inside the packet before
     // them.
-    let header = AnnexBObuCursor::new(&[0x02, 0x9D, 0x45], ByteOffset::new(0))
-        .next_obu()
-        .ok()
+    let header = Obus::new(&[0x02, 0x9D, 0x45], ByteOffset::new(0))
         .flatten()
+        .next()
         .map(|obu| obu.header);
     let Some(header) = header else {
         unreachable!("the tile group header parses");
