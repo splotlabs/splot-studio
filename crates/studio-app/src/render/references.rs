@@ -226,7 +226,7 @@ fn slot_text(state: ReferenceSlotState) -> String {
 }
 
 fn extraction(view: &References<'_>, document: Option<&Document>) {
-    view.set_can_preview(document.is_some_and(|doc| !doc.references.busy()));
+    view.set_can_preview(document.is_some());
     let Some((plan, index)) = document.and_then(Document::extraction) else {
         view.set_range("".into());
         view.set_unit("".into());
@@ -241,7 +241,8 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
     let unit = &plan.units[index];
     view.set_range(
         format!(
-            "Output {target} maps to {last} · Keep units {}–{target}",
+            "Picture #{} · Keep units {}–{target}",
+            u128::from(target) + 1,
             plan.first
         )
         .into(),
@@ -279,7 +280,7 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
     }
     view.set_detail(detail.into());
     let mut policy = format!(
-        "Keep the full range for decoder state and metadata. Unit {} supplies the sequence header at byte {}.",
+        "Source output index {target} becomes index {last} in the range. Keep all units for decoder state and metadata. Unit {} supplies the sequence header at byte {}.",
         plan.first, plan.sequence
     );
     if let Some(ci) = plan.interpretation {
@@ -289,7 +290,8 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
         let (n, d) = timing.tick;
         let _ = write!(policy, " Display tick {n}/{d} s.");
         if let Some(interval) = timing.ticks_per_picture {
-            let _ = write!(policy, " {interval} ticks per picture.");
+            let label = if interval == 1 { "tick" } else { "ticks" };
+            let _ = write!(policy, " {interval} {label} per picture.");
         }
     } else {
         policy.push_str(" No display timing declaration.");

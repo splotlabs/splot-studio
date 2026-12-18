@@ -55,11 +55,22 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Validation** | Native Splot conformance checks (`Validate` or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
+| **Extraction preview** | [Check the complete range](#preview-a-range-for-one-output) for one direct output, including reference candidates and inherited timing |
 | **Coded Buffer** | [Arrival, removal and output events](#inspect-the-coded-data-buffer) with exact times, bit counts and links to the source |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
 | **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
+
+### Preview a range for one output
+
+1. Select a picture in **Analyze**. Open **Inspect → Refs → Preview extraction**.
+2. Check the picture number and the source and range indices. Picture numbers start at 1. Indices and byte offsets start at 0.
+3. Use **Previous** and **Next** to inspect the retained units. The last unit contains the requested output.
+
+Studio keeps all units from the verified independent start for reference state and metadata. A reference candidate can supply samples to a block. This list cannot prove which samples the block uses.
+
+The preview supports direct outputs on layer 0 with the default operating point and no film grain. It requires a complete source hash. The limits are 64 MiB per file, 4,096 units per replay and 128 units per retained range. Studio writes no file.
 
 ### Inspect the coded-data buffer
 

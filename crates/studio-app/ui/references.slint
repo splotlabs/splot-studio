@@ -98,6 +98,7 @@ export component ReferencePane inherits VerticalLayout {
                 alignment: start;
                 ActionButton {
                     text: "Preview extraction";
+                    busy: References.busy;
                     description: "Check the complete range for this output. Studio writes no file.";
                     compact: true;
                     clicked => { References.preview-extraction(); }

@@ -208,6 +208,9 @@ impl Scenario {
                 studio_app::render_analysis(window, self.session.analysis());
                 studio_app::render_canvases(window, &self.session);
             }
+            if name == "analyze-extraction" {
+                self.extraction(window)?;
+            }
             if stages {
                 stage_region(self, window, name)?;
             }
@@ -271,6 +274,27 @@ impl Scenario {
                 },
             );
             studio_app::render_filmstrip(window, self.session.preview());
+        }
+        Ok(())
+    }
+
+    fn extraction(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+        self.session.preview_input(preview::Input::Seek(2));
+        self.wait_until(|s| {
+            s.preview()
+                .view()
+                .picture
+                .is_some_and(|p| p.header.frame == 2)
+        })?;
+        self.settle()?;
+        self.input(Input::EvidenceView(4));
+        self.settle()?;
+        self.input(Input::PreviewExtraction);
+        self.settle()?;
+        studio_app::render_analysis(window, self.session.analysis());
+        let refs = window.global::<studio_app::References>();
+        if !refs.get_range().contains("Keep units 0–2") {
+            return Err(format!("Missing output 2. {}", refs.get_status()));
         }
         Ok(())
     }
@@ -397,7 +421,12 @@ impl Scenario {
         if canvas_scenario(name) {
             return self.show_canvas(stage, name);
         }
-        let path = if name == "analyze-entropy-state" {
+        let path = if name == "analyze-extraction" {
+            self.file(
+                "three outputs.ivf",
+                include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
+            )?
+        } else if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
             ))?
@@ -598,6 +627,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     match name {
         "analyze-empty"
         | "analyze-playback"
+        | "analyze-extraction"
         | "analyze-compact"
         | "analyze-sample"
         | "analyze-export-setup"
@@ -627,20 +657,6 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.settle()?;
             scenario.input(Input::GoTo("37".into()));
             scenario.input(Input::EvidenceView(3));
-            scenario.settle()?;
-        }
-        "analyze-extraction" => {
-            let path = scenario.file(
-                "three outputs.ivf",
-                include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
-            )?;
-            scenario.input(Input::Open(vec![path]));
-            scenario.settle()?;
-            scenario.input(Input::GoTo("737".into()));
-            scenario.settle()?;
-            scenario.input(Input::EvidenceView(4));
-            scenario.settle()?;
-            scenario.input(Input::PreviewExtraction);
             scenario.settle()?;
         }
         "analyze-layers" => layer_evidence(&mut scenario)?,
@@ -743,6 +759,7 @@ fn playback_scenario(name: &str) -> bool {
         || matches!(
             name,
             "analyze-playback"
+                | "analyze-extraction"
                 | "analyze-compact"
                 | "analyze-sample"
                 | "analyze-export-setup"

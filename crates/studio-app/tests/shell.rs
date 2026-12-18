@@ -2281,6 +2281,18 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
                 .unwrap_or_else(|| unreachable!("Missing {label}"));
         click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
         assert_eq!(action.take(), Some(step));
+        let focused = (0..64).any(|_| {
+            press(window, Key::Tab);
+            try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING).is_some_and(
+                |(left, top, _, _)| {
+                    (f32::from(u16::try_from(left).unwrap_or_default()) - x).abs() <= 5.0
+                        && (f32::from(u16::try_from(top).unwrap_or_default()) - y).abs() <= 5.0
+                },
+            )
+        });
+        assert!(focused, "Tab did not reach {label}");
+        press(window, Key::Return);
+        assert_eq!(action.take(), Some(step));
         panel.set_range("Keep units 0–2".into());
         panel.set_previous(true);
         panel.set_next(true);
