@@ -90,7 +90,7 @@ fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u6
 }
 
 /// The picture of output `ordinal` in a stage that paints `width` columns.
-fn picture(analysis: &Analysis, ordinal: u64, width: u16) -> BlockPicture {
+pub(super) fn picture(analysis: &Analysis, ordinal: u64, width: u16) -> BlockPicture {
     let rect = |width, height| SampleRect {
         x: 0,
         y: 0,

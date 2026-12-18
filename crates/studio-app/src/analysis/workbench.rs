@@ -515,6 +515,12 @@ impl Analysis {
             return out;
         }
         self.documents[at].shown_picture = next;
+        if self.documents[at].evidence.tab == references::TAB {
+            self.dirty = true;
+            if self.documents[at].references.extracting() {
+                self.cancel_references(at, &mut out);
+            }
+        }
         let next_offset = self.documents[at].coded_offset();
         if prev_offset != next_offset {
             self.dirty = true;

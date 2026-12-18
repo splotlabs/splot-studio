@@ -386,9 +386,86 @@ fn extraction_drops_old_results_and_keeps_reference_evidence_on_stop() {
     let (id, q) = request(&mut analysis);
     analysis.event(id, reply(q, source.clone()));
     assert!(doc(&analysis).extraction().is_some());
+    let mut repeat = held_pick::picture(&analysis, 1, 64);
+    repeat.output.coded_offset = Some(10);
+    repeat.output.showing_offset = Some(19);
+    analysis.sync_shown_picture(Some(repeat));
+    assert!(doc(&analysis).extraction().is_none());
+    analysis.sync_shown_picture(None);
     let (id, q) = request(&mut analysis);
     analysis.process_ended("test");
     analysis.event(id, reply(q, source));
     assert!(doc(&analysis).extraction().is_none());
     assert!(!doc(&analysis).references.busy());
+}
+
+#[test]
+fn extraction_tracks_the_picture_without_replacing_a_navigator_selection() {
+    let (mut analysis, engine) = opened(5);
+    for input in [Input::RowClicked(1), Input::EvidenceView(references::TAB)] {
+        let effects = analysis.input(input);
+        engine.settle(&mut analysis, effects);
+    }
+    let picture = held_pick::picture(&analysis, 2, 64);
+    analysis.sync_shown_picture(Some(picture));
+    assert_eq!(doc(&analysis).selected_coded_offset(), Some(10));
+    let effects = analysis.input(Input::PreviewExtraction);
+    assert!(
+        matches!(commands(&effects)[..],[Command::AnalysisExtraction{query,..}] if query.coded_offset==18)
+    );
+    let changed = held_pick::picture(&analysis, 3, 64);
+    let cancel = analysis.sync_shown_picture(Some(changed));
+    assert!(
+        matches!(commands(&cancel)[..],[Command::AnalysisCancelReferences{reference,..}] if *reference==effects[0].request_id)
+    );
+    assert_eq!(doc(&analysis).extraction_offset(), Some(27));
+}
+
+#[test]
+fn extraction_waits_for_the_picture_and_timeline_to_agree() {
+    use studio_domain::timeline::{TimelineSelection, TimelineTarget};
+    let (mut analysis, engine) = opened(40);
+    let scan = start_timeline(&mut analysis);
+    resolve_timeline(
+        &mut analysis,
+        &engine,
+        scan,
+        TimelineTarget::Output { index: 1 },
+        TimelineSelection {
+            coded_ordinal: 1,
+            coded_offset: 10,
+            output_ordinal: Some(1),
+            showing_offset: Some(10),
+            time: None,
+        },
+    );
+    let effects = analysis.input(Input::EvidenceView(references::TAB));
+    engine.settle(&mut analysis, effects);
+    let mut first = held_pick::picture(&analysis, 1, 64);
+    first.output.coded_offset = Some(10);
+    first.output.showing_offset = Some(10);
+    analysis.sync_shown_picture(Some(first));
+    assert_eq!(doc(&analysis).extraction_offset(), Some(10));
+    let pending = analysis.input(Input::SyncTimelineOutput(2));
+    assert_eq!(doc(&analysis).extraction_offset(), None);
+    assert_eq!(
+        analysis.input(Input::PreviewExtraction),
+        Vec::<Effect>::new()
+    );
+    let next = held_pick::picture(&analysis, 2, 64);
+    analysis.sync_shown_picture(Some(next));
+    analysis.event(
+        pending[0].request_id,
+        Event::AnalysisFailed {
+            document: 1,
+            file: None,
+            code: AnalysisFailure::Unsupported,
+            message: "Missing output.".into(),
+        },
+    );
+    assert_eq!(doc(&analysis).extraction_offset(), None);
+    assert_eq!(
+        analysis.input(Input::PreviewExtraction),
+        Vec::<Effect>::new()
+    );
 }

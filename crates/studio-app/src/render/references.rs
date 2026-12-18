@@ -22,8 +22,10 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
         render(view, None, "", false, "");
         return;
     };
-    let ready = document.coded_offset().is_some() && !document.selection_pending();
-    extraction(view, ready.then_some(document));
+    let ready = document.coded_offset().is_some()
+        && !document.selection_pending()
+        && !document.timeline().selection_pending();
+    extraction(view, document.extraction_offset().map(|_| document));
     let references = &document.references;
     let busy = references.busy();
     let evidence = document.reference_evidence().filter(|_| ready);

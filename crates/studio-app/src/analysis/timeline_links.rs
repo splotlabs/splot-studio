@@ -107,6 +107,13 @@ impl Timeline {
             || self.next_selection.is_some()
     }
 
+    pub(crate) const fn selection_pending(&self) -> bool {
+        self.locating.is_some()
+            || self.queued_target.is_some()
+            || self.next_selection.is_some()
+            || self.pending_sync_output.is_some()
+    }
+
     /// Whether the identity scan still accepts cancellation.
     #[must_use]
     pub const fn can_cancel(&self) -> bool {

@@ -113,12 +113,54 @@ impl References {
 }
 
 impl Document {
+    // A picture step can leave an older OBU in the byte navigator. Without
+    // a timeline there is no locate to replace that selection.
+    pub(crate) fn extraction_offset(&self) -> Option<u64> {
+        if self.selection_pending() || self.timeline.selection_pending() {
+            return None;
+        }
+        let Some((policy, output)) = self.shown_picture else {
+            return if self.playback_open() {
+                None
+            } else {
+                self.coded_offset()
+            };
+        };
+        let offset = output.coded_offset?;
+        if policy != self.layer_decode_selection()
+            || self.coded_timeline().is_some_and(|frame| {
+                frame.coded_offset != offset || frame.output_ordinal != Some(output.ordinal)
+            })
+        {
+            return None;
+        }
+        Some(offset)
+    }
+
     pub(crate) fn extraction(&self) -> Option<(&ExtractionPlan, usize)> {
         let plan = self.references.plan.as_deref()?;
-        (self.coded_offset() == Some(plan.query.coded_offset)
+        self.extraction_matches(plan)
+            .then_some((plan, self.references.unit))
+    }
+
+    // Only plans that passed ExtractionPlan::matches reach this check.
+    fn extraction_matches(&self, plan: &ExtractionPlan) -> bool {
+        let offset = plan.query.coded_offset;
+        let ordinal = plan.first + (plan.units.len() as u64 - 1);
+        self.extraction_offset() == Some(offset)
             && self.layer_decode_selection() == plan.query.selection
-            && self.digest() == Some(&plan.source))
-        .then_some((plan, self.references.unit))
+            && self.digest() == Some(&plan.source)
+            && self.shown_picture.is_none_or(|(_, output)| {
+                output.ordinal == ordinal
+                    && output
+                        .showing_offset
+                        .is_none_or(|showing| showing == offset)
+            })
+            && self.coded_timeline().is_none_or(|frame| {
+                frame.coded_ordinal == ordinal
+                    && frame.output_ordinal.is_none_or(|output| output == ordinal)
+                    && frame.showing_offset.is_none_or(|showing| showing == offset)
+            })
     }
 
     pub(super) fn accept_extraction(
@@ -130,20 +172,10 @@ impl Document {
         if self.references.pending != Some((request, query)) || !self.references.extracting {
             return;
         }
-        if self.coded_offset() != Some(query.coded_offset)
-            || self.layer_decode_selection() != query.selection
-            || !self
-                .digest()
-                .is_some_and(|digest| plan.matches(query, digest))
-            || self.coded_timeline().is_some_and(|frame| {
-                frame.coded_ordinal != plan.first + (plan.units.len() as u64 - 1)
-                    || frame
-                        .output_ordinal
-                        .is_some_and(|ordinal| ordinal != frame.coded_ordinal)
-                    || frame
-                        .showing_offset
-                        .is_some_and(|offset| offset != query.coded_offset)
-            })
+        if !self
+            .digest()
+            .is_some_and(|digest| plan.matches(query, digest))
+            || !self.extraction_matches(&plan)
         {
             self.references.fail(
                 request,
@@ -235,10 +267,10 @@ impl Analysis {
 
     pub(super) fn request_extraction(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &self.documents[at];
-        if doc.evidence.tab != TAB || doc.selection_pending() || doc.references.busy() {
+        if doc.evidence.tab != TAB || doc.references.busy() {
             return;
         }
-        let Some(coded_offset) = doc.coded_offset() else {
+        let Some(coded_offset) = doc.extraction_offset() else {
             return;
         };
         let query = ReferenceQuery {

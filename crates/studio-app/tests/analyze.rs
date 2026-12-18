@@ -1404,6 +1404,18 @@ fn line_offsets_are_never_cut(rig: &Rig) {
     );
 }
 
+fn seek_extraction_picture(rig: &mut Rig, ordinal: u64) {
+    rig.session
+        .preview_input(studio_app::preview::Input::Seek(ordinal));
+    rig.settle("extraction picture", |s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|p| p.header.frame == ordinal)
+            && !s.analysis().waiting()
+    });
+}
+
 fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
     while rig.session.analysis().shown().is_some() {
         rig.session.analysis_input(Input::Close);
@@ -1412,9 +1424,14 @@ fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
     let source = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
     fs::write(&path, source).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.analysis_input(Input::Open(vec![path.clone()]));
+    rig.session
+        .preview_input(studio_app::preview::Input::Resized {
+            stage: studio_domain::preview::PictureBox::clamped(200, 160),
+            thumb: studio_domain::preview::PictureBox::clamped(64, 36),
+        });
     rig.idle("extraction source");
-    rig.session.analysis_input(Input::GoTo("356".into()));
-    rig.idle("direct output");
+    rig.settle("first picture", |s| s.preview().view().picture.is_some());
+    seek_extraction_picture(rig, 2);
     rig.global().invoke_evidence_view(4);
     rig.idle("reference inspection");
     rig.window
@@ -1441,8 +1458,7 @@ fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
     let panel = rig.window.global::<studio_app::References>();
     assert!(panel.get_unit().contains("Independent start"));
     assert!(!panel.get_previous());
-    rig.session.analysis_input(Input::GoTo("220".into()));
-    rig.idle("changed extraction target");
+    seek_extraction_picture(rig, 1);
     assert!(
         rig.window
             .global::<studio_app::References>()
