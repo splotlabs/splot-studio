@@ -975,7 +975,20 @@ last 6144 bytes. The 10-bit samples use little-endian 16-bit words.
 For a reset, append all three packets again. Set the packet count at byte
 24 to six. Set the last three timestamps to 3, 4 and 5. Output 5 needs
 units 3, 4 and 5 and maps to output 2 in that range. The target digest
-stays the same. For a missing reference, remove packet 1, set the count
+stays the same.
+
+Repeat the reset with packets from the original stream before the
+insertion for units 3 through 5. All sample hashes stay the same.
+AVM clears `ci_timing_info_present_flag` at unit 3. The old numeric
+fields still contain 30 and 1. Treat the content interpretation timing
+as absent. The IVF timestamps still apply.
+
+| Bits | Reset without a second timing declaration, file SHA-256 |
+| --- | --- |
+| 8 | `2e8983c0bfe3a3b825ac16c97cf5765d68ae67ea2ccb138ea9a4c1b03f9d71a8` |
+| 10 | `132348ce86572a45ccfa13acae540117251856fae883e927ae82980ac82a2601` |
+
+For a missing reference, remove packet 1, set the count
 to two and set the last timestamp to 1. Both AVM and Splot fail to decode
 the target, although strict validation reports no errors. For malformed
 input, keep only the first four payload bytes of packet 2 and set its
