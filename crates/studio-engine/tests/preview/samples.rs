@@ -747,7 +747,8 @@ fn canvas_pair_requires_two_current_documents_in_one_native_domain() -> TestResu
     let ten = include_bytes!("../inspect/fixtures/syn-atlas-alpha-paired-10bit.obu");
     let request = |name: &str, bytes: &[u8], id, offset| -> Fallible<CanvasRequest> {
         let target = fixture(dir.path(), id, name, bytes)?;
-        let file = WirePath::from_path(&dir.path().join(name).canonicalize()?);
+        let file =
+            crate::common::key(&dir.path().join(name)).ok_or("Cannot resolve the canvas file.")?;
         Ok(CanvasRequest {
             target,
             file,
@@ -776,8 +777,12 @@ fn canvas_pair_requires_two_current_documents_in_one_native_domain() -> TestResu
         assert!(pixels.is_none());
         Ok(event)
     };
-    let Event::ComparedCanvases { readings, .. } = compare(&b)? else {
-        return Err("Expected two canvases".into());
+    let readings = match compare(&b)? {
+        Event::ComparedCanvases { readings, .. } => readings,
+        Event::PictureUnavailable { code, side, .. } => {
+            return Err(format!("Canvas comparison failed with {code:?} on {side:?}.").into());
+        }
+        _ => return Err("Expected two canvases.".into()),
     };
     assert_eq!(readings.each_ref().map(|r| r.value), [202, 72]);
     for (i, (sequence, config)) in [([59, 621], 12), ([1899, 2576], 1852)]
