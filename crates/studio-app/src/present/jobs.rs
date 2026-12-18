@@ -197,7 +197,7 @@ fn export_detail(file: &ExportJob) -> String {
                 && let Some(mapped) = frames.checked_sub(1) =>
         {
             format!(
-                "Verified {}. Source output {} maps to output {}.",
+                "Verified {} before publication. Source output {} maps to output {}.",
                 plural(*frames, "unit", "units"),
                 target,
                 mapped

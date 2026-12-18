@@ -481,9 +481,17 @@ impl Session {
         {
             return self.release_export(now);
         }
-        // A failed save does not stop the export. The row shows the caution,
-        // and after a failed save of the temporary files also their caution.
+        // A clip must never write media without a recovery record.
+        // Other formats can continue with the existing Jobs caution.
         if let (Err(why), Some(job)) = (result, self.exports.job(id)) {
+            if matches!(job.request.format, ExportFormat::Extract { .. }) {
+                self.fail_export(id, format!(
+                    "Studio could not save the export queue. Check the storage and retry the clip export. {why}"
+                ));
+                let mut outcome = export_changed();
+                outcome.merge(self.release_export(now));
+                return outcome;
+            }
             if matches!(save, Save::Proceed) {
                 job.unrecorded = Some(why.clone());
             }

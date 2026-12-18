@@ -55,7 +55,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Validation** | Native Splot conformance checks (`Validate` or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
-| **Extraction preview** | [Check the complete range](#preview-a-range-for-one-output) for one direct output, including reference candidates and inherited timing |
+| **Extraction preview** | [Check the complete range](#preview-and-export-a-range-for-one-output) for one direct output, including reference candidates and inherited timing |
 | **Coded Buffer** | [Arrival, removal and output events](#inspect-the-coded-data-buffer) with exact times, bit counts and links to the source |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
 | **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
@@ -73,12 +73,16 @@ Studio keeps all units from the verified independent start for reference state a
 The preview supports direct outputs on layer 0 with the default operating point and no film grain. It requires a complete source hash. The limits are 64 MiB per file, 4,096 units per replay and 128 units per retained range. The preview writes no file.
 
 4. Select **Export clip…**. Check the source hash prefix, format and range.
-5. The clip can contain earlier pictures and confidential metadata. To include them, select **Include Media…**. Choose a new file.
+5. The clip can contain earlier pictures and confidential metadata. To include them, select **Include Media…**. Choose a new file in a private folder.
 6. Check **Jobs** for the result. Studio saves both files locally. It never uploads them or replaces an existing file.
+
+Use a folder that only you control. Other users with access can read temporary files even if you cancel. Studio requests mode `0600` on Unix. It does not remove inherited permissions. If Studio cannot save the recovery record, it stops before writing the clip.
 
 Studio keeps the source format (IVF or Annex B) and the original IVF timestamps. It checks the source hash and range again, validates both streams and compares the native target samples and output context. Validation errors stop the export. Studio does not repair malformed input.
 
 For `clip.ivf`, the file `clip.ivf.mapping.json` contains the source and clip hashes, codec revision, decode settings, timing, validation results and unit locations. The `requested` flag identifies the target. Other units supply context. Studio writes the mapping first. If the clip cannot be published, **Jobs** identifies the partial export.
+
+**Completed** means that Studio verified the contents before publication and published both files in sequence. Another process can change or remove either file. Before you use the pair, compare the clip's SHA-256 with `extract.sha256` in the trusted mapping.
 
 Finish clip exports before you update Studio. If the codec changes, preview the range again. Clip jobs require queue journal version 32. Before you switch to an earlier build, finish or cancel these jobs, clear their temporary files and remove their rows in **Jobs**. Let Studio save the queue.
 
