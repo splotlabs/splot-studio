@@ -52,6 +52,12 @@ impl Session {
     /// Why the selection cannot be bookmarked now, or `None` when it can.
     #[must_use]
     pub fn bookmark_refusal(&self) -> Option<&'static str> {
+        if self.state.workspace() == Workspace::Compare && self.canvas_active() {
+            return self
+                .canvas_result()
+                .is_none()
+                .then_some("Verify both canvases before you add a bookmark.");
+        }
         if self.state.workspace() == Workspace::Compare {
             return self
                 .first_difference()
@@ -99,6 +105,9 @@ impl Session {
                 let Some(mark) = self.investigation.record().bookmarks.get(index) else {
                     return outcome;
                 };
+                if let Target::Canvases { pair, .. } = &mark.target {
+                    return self.reopen_canvases(*pair.clone(), now);
+                }
                 if let Target::Mismatch { result, .. } = &mark.target {
                     if self.first_difference() == Some(result.as_ref()) {
                         let result = result.clone();
@@ -206,7 +215,17 @@ impl Session {
     /// block when one is selected.
     fn bookmark_selection(&mut self) {
         if self.state.workspace() == Workspace::Compare {
-            self.bookmark_mismatch();
+            if let Some((pair, _)) = self.canvas_result() {
+                self.investigation.add(Bookmark {
+                    note: String::new(),
+                    target: Target::Canvases {
+                        name: pair.label(),
+                        pair: Box::new(pair.clone()),
+                    },
+                });
+            } else if !self.canvas_active() {
+                self.bookmark_mismatch();
+            }
             return;
         }
         let place = self
@@ -290,7 +309,7 @@ impl Session {
     }
 
     /// Shows document `at` in Analyze and goes to a place in it with `go`.
-    fn show_in_analyze(
+    pub(super) fn show_in_analyze(
         &mut self,
         at: usize,
         now: Instant,
@@ -299,6 +318,7 @@ impl Session {
         let mut outcome = self.analysis_input(analysis::Input::Show(int(at)));
         let effects = go(&mut self.analysis);
         self.send_inspect(effects);
+        outcome.compare |= self.sync_canvases();
         // A selected output picture is shown, as for a timeline selection.
         self.sync_analysis_preview();
         self.sync_block_overlay();
@@ -363,6 +383,7 @@ impl Session {
             &Verified {
                 files_changed: self.shown_pair_changed(),
                 difference: self.first_difference(),
+                canvases: self.canvas_result(),
             },
             &Provenance {
                 app_version: env!("CARGO_PKG_VERSION"),
@@ -478,6 +499,7 @@ impl Session {
         if self.shut_down {
             return Outcome::nothing();
         }
+        self.clear_canvases();
         let Loaded {
             mut view,
             codec_revision,

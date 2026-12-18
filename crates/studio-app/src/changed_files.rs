@@ -31,7 +31,7 @@
 //! the digest of the whole file that a reader found, or what a verifying
 //! read confirmed, its digest or, for a side without a digest, its size.
 //! Evidence that cannot be those bytes does not apply, also after a read
-//! that verified other bytes. One rule, [`holds`], decides it: two digests
+//! that verified other bytes. One rule, [`Fact::same`], decides it: two digests
 //! must be equal, and otherwise the sizes must be equal. Newer knowledge
 //! replaces older: evidence that is consistent with it can be the bytes
 //! that the file holds now. The same rule, [`learn`], adds the bytes of a
@@ -366,8 +366,11 @@ impl ChangedFiles {
             .into_iter()
             .zip(files)
             .any(|(side, file)| {
-                file.as_ref()
-                    .is_none_or(|file| self.side_changed(side, file, since))
+                file.as_ref().is_none_or(|file| {
+                    self.side_changed(side.input.path(), file, since, |bytes| {
+                        Bytes::of(side).same(bytes)
+                    })
+                })
             })
     }
 
@@ -445,8 +448,45 @@ impl ChangedFiles {
             .and_then(|known| known.verification)
     }
 
-    fn side_changed(&self, side: &InputIdentity, file: &WirePath, since: u64) -> bool {
-        let path = spelling(side.input.path());
+    /// Check a completed document read against the latest path and content facts.
+    pub(crate) fn document_changed(
+        &self,
+        asked: &WirePath,
+        file: &WirePath,
+        digest: &SourceDigest,
+        since: u64,
+    ) -> bool {
+        self.side_changed(asked, file, since, |bytes| {
+            Bytes::Digest(digest.clone()).same(bytes)
+        })
+    }
+
+    /// A canvas refusal invalidates older evidence. It does not identify
+    /// the bytes of a replacement or supersede a later verification.
+    pub(crate) fn canvas_changed(
+        &mut self,
+        asked: &WirePath,
+        expected: &WirePath,
+        found: Option<&WirePath>,
+        started: u64,
+    ) {
+        let changed = if found == Some(expected) {
+            &mut self.file(expected).changed
+        } else {
+            // A missing or redirected alias says nothing about either file.
+            &mut self.spelling_mut(asked).changed
+        };
+        *changed = (*changed).max(started);
+    }
+
+    fn side_changed(
+        &self,
+        asked: &WirePath,
+        file: &WirePath,
+        since: u64,
+        holds: impl FnOnce(&Bytes) -> bool,
+    ) -> bool {
+        let path = spelling(asked);
         let renamed = self
             .spellings
             .iter()
@@ -467,7 +507,7 @@ impl ChangedFiles {
                         || known
                             .bytes
                             .as_ref()
-                            .is_some_and(|bytes| bytes.ended > since && !holds(side, &bytes.value))
+                            .is_some_and(|bytes| bytes.ended > since && !holds(&bytes.value))
                 })
     }
 }
@@ -518,14 +558,6 @@ const fn size(bytes: &Bytes) -> u64 {
         Bytes::Digest(digest) => digest.bytes,
         Bytes::Size(len) => *len,
     }
-}
-
-/// Whether `side` can come from the bytes that Studio knows as `known`.
-/// Two digests must be equal. When one of the two is only a size, the sizes
-/// must be equal: another size is other bytes, and the same size says
-/// nothing more.
-fn holds(side: &InputIdentity, known: &Bytes) -> bool {
-    Bytes::of(side).same(known)
 }
 
 #[cfg(test)]
@@ -687,6 +719,51 @@ mod tests {
             0,
         );
         assert!(files.changed(&evidence, &real(&evidence), read));
+    }
+
+    #[test]
+    fn a_later_read_of_the_same_file_invalidates_the_old_canvas_digest() {
+        let mut files = ChangedFiles::default();
+        let file = path("atlas.obu");
+        let other = path("copy.obu");
+        for (asked, sha) in [(&file, "aa"), (&other, "ff")] {
+            let tick = files.start();
+            files.observe_digest(asked, Some(&file), digest(sha), tick);
+        }
+        assert!(!files.reported(&file));
+        assert!(files.document_changed(&file, &file, &digest("aa"), 0));
+        assert!(!files.document_changed(&other, &file, &digest("ff"), 0));
+        let tick = files.start();
+        files.resolved(&other, Some(&other), tick);
+        assert!(files.document_changed(&other, &file, &digest("ff"), 0));
+        assert!(!files.document_changed(&file, &file, &digest("ff"), 0));
+    }
+
+    #[test]
+    fn late_canvas_failures_do_not_revoke_newer_stream_and_trace_checks() {
+        let file = path("a.ivf");
+        let evidence = identity(GrainPolicy::Skip);
+        let trace = studio_domain::trace::FileDigest {
+            bytes: 100,
+            sha256: "aa".repeat(32),
+        };
+        for found in [None, Some(&file), Some(&path("other.ivf"))] {
+            let mut files = ChangedFiles::default();
+            let canvas = files.start();
+            let newer = files.start();
+            files.verify_identity(&evidence, &real(&evidence), newer);
+            files.canvas_changed(&file, &file, found, canvas);
+            assert!(!files.changed(&evidence, &real(&evidence), 0));
+            assert!(!files.trace_changed(&file, &file, &trace, newer));
+            let later = files.start();
+            files.canvas_changed(&file, &file, found, later);
+            assert!(files.changed(&evidence, &real(&evidence), 0));
+            assert!(files.trace_changed(&file, &file, &trace, newer));
+            assert!(files.document_changed(&file, &file, &digest("aa"), newer));
+            let reopened = files.start();
+            files.observe_digest(&file, Some(&file), digest("aa"), reopened);
+            assert!(!files.document_changed(&file, &file, &digest("aa"), reopened));
+        }
     }
 
     #[test]

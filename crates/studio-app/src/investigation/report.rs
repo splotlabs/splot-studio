@@ -52,6 +52,11 @@ pub struct Verified<'a> {
     /// The first-difference result. Supply it only from a worker result
     /// verified in this session.
     pub difference: Option<&'a ScanResult>,
+    /// Native values only after a new comparison of both complete documents.
+    pub canvases: Option<(
+        &'a super::CanvasPair,
+        &'a [studio_domain::compare::canvas::CanvasReading; 2],
+    )>,
 }
 
 /// A file name that is safe to print. Never a folder.
@@ -386,6 +391,7 @@ fn bookmark(
     analysis: &Analysis,
     decisions: &Decisions,
     verified: Option<&ScanResult>,
+    canvases: Option<&super::CanvasPair>,
     bookmark: &Bookmark,
 ) {
     let (name, element) = bookmark.target.labels();
@@ -420,6 +426,14 @@ fn bookmark(
                 format!(
                     "not verified. No attached decision trace is of the capture request of the bookmark and of an output with SHA-256 {sha256}."
                 )
+            }
+        }
+        Target::Canvases { pair, .. } => {
+            let _ = writeln!(text, "{}", pair.label());
+            if canvases == Some(pair.as_ref()) {
+                "verified in this session. See the canvas comparison.".to_owned()
+            } else {
+                "not verified. Open this bookmark to check both sources.".to_owned()
             }
         }
         Target::Mismatch { result, .. } => {
@@ -502,6 +516,10 @@ pub fn report(
         Status::Ready(session) => ScanRequest::of(session).ok(),
         _ => None,
     };
+    let canvases = verified.canvases.map(|(recipe, readings)| {
+        recipe.report(&mut text, readings);
+        recipe
+    });
     let verified = verified
         .difference
         .filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)));
@@ -517,7 +535,7 @@ pub fn report(
     }
     for (at, mark) in record.bookmarks.iter().enumerate() {
         let _ = write!(text, "{}. ", at + 1);
-        bookmark(&mut text, analysis, decisions, verified, mark);
+        bookmark(&mut text, analysis, decisions, verified, canvases, mark);
     }
     text
 }

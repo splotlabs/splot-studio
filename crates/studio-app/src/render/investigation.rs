@@ -7,7 +7,7 @@
 use slint::ComponentHandle;
 
 use super::{model, refill};
-use crate::investigation::{Target, document_of, mismatch_location, trace_of};
+use crate::investigation::{CanvasPair, Target, document_of, mismatch_location, trace_of};
 use crate::present::analysis::offset;
 use crate::session::Session;
 use crate::ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
@@ -61,6 +61,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                         },
                     )
                 }
+                Target::Canvases { pair, .. } => (pair.label(), true, canvas_state(session, pair)),
                 Target::Mismatch { name, result } => {
                     // The saved locator is evidence only after a new scan
                     // confirms it, as in the report.
@@ -97,7 +98,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                 state: state.into(),
                 note: mark.note.as_str().into(),
                 workspace: match mark.target {
-                    Target::Mismatch { .. } => "Compare",
+                    Target::Mismatch { .. } | Target::Canvases { .. } => "Compare",
                     Target::Stream { .. } | Target::Decision { .. } => "Analyze",
                 }
                 .into(),
@@ -117,6 +118,17 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     let (status, problem) = investigation.status().unwrap_or_default();
     global.set_status(status.into());
     global.set_status_problem(problem);
+}
+
+fn canvas_state(session: &Session, pair: &CanvasPair) -> &'static str {
+    if session
+        .canvas_result()
+        .is_some_and(|(current, _)| current == pair)
+    {
+        "Verified in Compare. Open to check both sources again."
+    } else {
+        "Open to verify both canvases and compare the sample."
+    }
 }
 
 fn render_result(global: &Investigation<'_>, session: &Session) {

@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-17
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-18
 
 ### Added
 
+- *(compare)* verify and bookmark native atlas samples ([#476](https://github.com/splotlabs/splot-studio/pull/476))
 - *(analyze)* follow the texture and mask of a verified canvas sample ([#474](https://github.com/splotlabs/splot-studio/pull/474))
 - *(analyze)* show a verified atlas canvas and follow native samples ([#473](https://github.com/splotlabs/splot-studio/pull/473))
 - *(analyze)* check AV2 atlas composition in Layers ([#471](https://github.com/splotlabs/splot-studio/pull/471))

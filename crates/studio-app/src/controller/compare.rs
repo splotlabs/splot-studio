@@ -44,6 +44,31 @@ impl Controller {
                 ctl.compare(|session| session.compare_input(input, Instant::now()));
             });
         });
+        let weak = Rc::downgrade(self);
+        window
+            .global::<crate::Comparison>()
+            .on_show_canvas(move |second, action| {
+                with(&weak, |ctl| {
+                    ctl.compare(|s| {
+                        s.show_compared_canvas(
+                            if second { Side::B } else { Side::A },
+                            match action {
+                                0 => None,
+                                1 => Some(false),
+                                2 => Some(true),
+                                _ => return Outcome::nothing(),
+                            },
+                            Instant::now(),
+                        )
+                    });
+                });
+            });
+        let weak = Rc::downgrade(self);
+        window
+            .global::<crate::Comparison>()
+            .on_close_canvases(move || {
+                with(&weak, |ctl| ctl.compare(Session::clear_canvases));
+            });
         self.wire_first_difference(window);
         let weak = Rc::downgrade(self);
         crate::bind_compare_pictures(window, move |input| {

@@ -581,6 +581,32 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
+                    if Playback.canvas && Playback.canvas-anchor != "": VerticalLayout {
+                        spacing: Tokens.space-1;
+                        Caption {
+                            text: Playback.canvas-anchor;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                        HorizontalLayout {
+                            spacing: Tokens.space-1;
+                            ActionButton {
+                                compact: true;
+                                text: "Set A";
+                                enabled: Playback.can-set-canvas;
+                                description: "Use this canvas and its selected sample as the reference.";
+                                clicked => { Playback.set-canvas(false); }
+                            }
+                            ActionButton {
+                                compact: true;
+                                text: "Compare as B";
+                                enabled: Playback.can-compare-canvas;
+                                description: "Read both canvases at the coordinate of A.";
+                                clicked => { Playback.set-canvas(true); }
+                            }
+                        }
+                    }
+
                     if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
                         spacing: 2px;
 

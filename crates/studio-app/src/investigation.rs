@@ -36,6 +36,8 @@ use studio_domain::trace::TraceRequest;
 
 use crate::analysis::{Analysis, SavedBlock};
 
+pub(crate) mod canvas;
+pub use canvas::{CanvasLocation, CanvasPair};
 pub(crate) mod file;
 pub mod offline;
 mod report;
@@ -110,6 +112,13 @@ pub enum Target {
         /// What was selected when the bookmark was made.
         element: String,
     },
+    /// One native canvas comparison. No values are trusted on import.
+    Canvases {
+        /// Comparison to run again.
+        pair: Box<CanvasPair>,
+        /// Display label only.
+        name: String,
+    },
     /// A native sample in a verified first-difference result.
     Mismatch {
         /// The decoded stream name. For display only.
@@ -127,7 +136,7 @@ impl Target {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
                 (name, Some(element))
             }
-            Self::Mismatch { name, .. } => (name, None),
+            Self::Canvases { name, .. } | Self::Mismatch { name, .. } => (name, None),
         }
     }
 
@@ -136,7 +145,7 @@ impl Target {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
                 (name, Some(element))
             }
-            Self::Mismatch { name, .. } => (name, None),
+            Self::Canvases { name, .. } | Self::Mismatch { name, .. } => (name, None),
         }
     }
 
@@ -145,7 +154,7 @@ impl Target {
     pub const fn digest(&self) -> Option<&SourceDigest> {
         match self {
             Self::Stream { digest, .. } | Self::Decision { digest, .. } => Some(digest),
-            Self::Mismatch { .. } => None,
+            Self::Canvases { .. } | Self::Mismatch { .. } => None,
         }
     }
 
@@ -153,7 +162,7 @@ impl Target {
     #[must_use]
     pub fn decision(&self) -> Option<crate::decisions::Place> {
         match *self {
-            Self::Stream { .. } | Self::Mismatch { .. } => None,
+            Self::Stream { .. } | Self::Canvases { .. } | Self::Mismatch { .. } => None,
             Self::Decision {
                 coding,
                 superblock,
@@ -220,6 +229,12 @@ impl Record {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.bookmarks.is_empty() && self.trace_pair.is_none()
+    }
+
+    pub(crate) fn has_canvases(&self) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|b| matches!(b.target, Target::Canvases { .. }))
     }
 
     pub(crate) fn has_operation(&self) -> bool {

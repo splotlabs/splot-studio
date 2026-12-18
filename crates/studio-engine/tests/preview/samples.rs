@@ -737,3 +737,84 @@ fn check_canvas(
 
     Ok(())
 }
+
+#[test]
+fn canvas_pair_requires_two_current_documents_in_one_native_domain() -> TestResult {
+    use studio_domain::compare::canvas::CanvasRequest;
+    use studio_domain::job::WirePath;
+    let dir = tempfile::tempdir()?;
+    let eight = include_bytes!("../inspect/fixtures/syn-atlas-alpha-paired-8bit.obu");
+    let ten = include_bytes!("../inspect/fixtures/syn-atlas-alpha-paired-10bit.obu");
+    let request = |name: &str, bytes: &[u8], id, offset| -> Fallible<CanvasRequest> {
+        let target = fixture(dir.path(), id, name, bytes)?;
+        let file = WirePath::from_path(&dir.path().join(name).canonicalize()?);
+        Ok(CanvasRequest {
+            target,
+            file,
+            key: CanvasKey {
+                id: 5,
+                layout: offset,
+                offset,
+            },
+        })
+    };
+    let a = request("a.obu", eight, 1, 37)?;
+    let b = request("b.obu", eight, 2, 1877)?;
+    let other = request("other.obu", ten, 3, 38)?;
+    let missing = request("missing.obu", &eight[..620], 4, 37)?;
+    let mut viewer = Viewer::open()?;
+    let mut compare = |right: &CanvasRequest| -> Fallible<Event> {
+        let (event, pixels) = viewer.ask(|generation| Command::CompareCanvases {
+            generation,
+            sides: Box::new([a.clone(), right.clone()]),
+            point: SamplePoint {
+                plane: SamplePlane::V,
+                x: 41,
+                y: 19,
+            },
+        })?;
+        assert!(pixels.is_none());
+        Ok(event)
+    };
+    let Event::ComparedCanvases { readings, .. } = compare(&b)? else {
+        return Err("Expected two canvases".into());
+    };
+    assert_eq!(readings.each_ref().map(|r| r.value), [202, 72]);
+    for (i, (sequence, config)) in [([59, 621], 12), ([1899, 2576], 1852)]
+        .into_iter()
+        .enumerate()
+    {
+        let layers = &readings[i].layers;
+        assert_eq!(layers.len(), 2);
+        for (layer, byte) in layers.iter().zip(sequence) {
+            assert_eq!(layer.sequence, byte);
+            assert_eq!(layer.configuration, Some(config));
+        }
+    }
+    let mut stale = b.clone();
+    stale.key.layout = 37;
+    for failed in [&other, &missing, &stale] {
+        assert!(matches!(compare(failed)?, Event::PictureUnavailable { .. }));
+    }
+    for (name, expected) in [("other.obu", Some(other.file.clone())), ("gone.obu", None)] {
+        let mut moved = b.clone();
+        *moved.target.path_mut() = WirePath::from_path(&dir.path().join(name));
+        assert!(matches!(compare(&moved)?, Event::PictureUnavailable {
+                code: PictureFailure::SourceChanged,
+                file,
+                side: Some(studio_domain::compare::Side::B),
+                ..
+            } if file == expected));
+    }
+    fs::write(dir.path().join("b.obu"), ten)?;
+    assert!(matches!(
+        compare(&b)?,
+        Event::PictureUnavailable {
+            code: PictureFailure::SourceChanged,
+            file: Some(file),
+            side: Some(studio_domain::compare::Side::B),
+            ..
+        } if file == b.file
+    ));
+    Ok(())
+}

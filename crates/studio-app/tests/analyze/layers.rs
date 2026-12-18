@@ -23,11 +23,15 @@ const DEFAULT_PRIORITY: &[u8] =
 const POINTS: &[u8] =
     include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-msdo-ops-random-access.obu");
 
+#[path = "canvases.rs"]
+mod canvases;
+
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     effective_metadata_and_origin(rig, scratch);
     inherited_unspecified_metadata(rig, scratch);
     atlas_outputs(rig, scratch);
     alpha_inputs(rig, scratch);
+    canvases::check(rig, scratch);
     requested_selection_and_visible_filter(rig, scratch);
 }
 

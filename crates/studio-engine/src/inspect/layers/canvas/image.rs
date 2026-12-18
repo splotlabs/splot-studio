@@ -7,6 +7,10 @@ use splot_decode::{
     AtlasCompositor, AtlasLayout, AtlasSampleSource, AtlasSourceMap, Picture, PictureSamples,
     PixelFormat, PlaneId,
 };
+use studio_domain::compare::{
+    SampleDomain,
+    canvas::{CanvasLayer, CanvasReading},
+};
 use studio_domain::identity::DecodeLayers;
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
@@ -76,10 +80,8 @@ impl Native {
 }
 
 struct Input {
-    output: u64,
-    coded: u64,
-    display: u64,
-    layers: DecodeLayers,
+    layer: CanvasLayer,
+    domain: Option<SampleDomain>,
     native: Option<Picture>,
 }
 
@@ -92,7 +94,7 @@ pub(crate) struct Image {
 
 impl Image {
     pub(super) fn compose(
-        group: Group,
+        mut group: Group,
         layout: &AtlasLayout,
         pts: i64,
         cancelled: &dyn Fn() -> bool,
@@ -100,9 +102,13 @@ impl Image {
         let info = group
             .qualified(layout)
             .ok_or("This canvas configuration is unsupported.")?;
-        let alpha = info.segments.iter().any(|s| s.alpha_segment_flag);
-        let selected: Vec<_> = group
-            .pictures
+        let mask = info
+            .segments
+            .iter()
+            .find(|s| s.alpha_segment_flag)
+            .map(|s| s.input_stream_id);
+        let alpha = mask.is_some();
+        let selected: Vec<_> = std::mem::take(&mut group.pictures)
             .into_iter()
             .filter(|(_, p)| super::belongs(info, p))
             .collect();
@@ -144,19 +150,37 @@ impl Image {
             .into_iter()
             .map(|(output, picture)| {
                 let p = picture.provenance();
-                Input {
-                    output,
-                    coded: p.coded.user_data + p.coded.offset.get(),
-                    display: p.display.user_data + p.display.offset.get(),
-                    layers: DecodeLayers {
-                        extended: picture.extended_layer_id().get(),
-                        embedded: picture.embedded_layer_id().get(),
-                        temporal: picture.temporal_layer_id().get(),
+                let configuration = picture
+                    .atlas_associations()
+                    .iter()
+                    .find(|a| {
+                        a.scope.is_global()
+                            && a.layout
+                                .as_deref()
+                                .is_some_and(|l| l.offset == layout.offset)
+                    })
+                    .and_then(|a| a.lcr_offset)
+                    .map(|offset| group.file_offset(offset.get()))
+                    .transpose()?;
+                Ok::<_, String>(Input {
+                    domain: crate::inspect::compare::picture_domain(&picture),
+                    layer: CanvasLayer {
+                        output,
+                        sequence: p.sequence_header.user_data + p.sequence_header.offset.get(),
+                        configuration,
+                        mask: Some(picture.extended_layer_id().get()) == mask,
+                        coded: p.coded.user_data + p.coded.offset.get(),
+                        display: p.display.user_data + p.display.offset.get(),
+                        layers: DecodeLayers {
+                            extended: picture.extended_layer_id().get(),
+                            embedded: picture.embedded_layer_id().get(),
+                            temporal: picture.temporal_layer_id().get(),
+                        },
                     },
                     native: alpha.then_some(picture),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             planes,
             map,
@@ -170,6 +194,38 @@ impl Image {
             luma: self.planes[0].plane()?,
             chroma: Some([self.planes[1].plane()?, self.planes[2].plane()?]),
             bit_depth: self.info.bit_depth,
+        })
+    }
+
+    pub(crate) fn reading(
+        &self,
+        key: studio_domain::preview::CanvasKey,
+        point: SamplePoint,
+    ) -> Result<CanvasReading, String> {
+        let mut common = None;
+        for input in self.inputs.iter().filter(|input| !input.layer.mask) {
+            let domain = SampleDomain {
+                width: self.info.y.width,
+                height: self.info.y.height,
+                film_grain: false,
+                ..input
+                    .domain
+                    .ok_or("The texture sample domain is unavailable.")?
+            };
+            if *common.get_or_insert(domain) != domain {
+                return Err("The texture sample domains differ.".into());
+            }
+        }
+        let value = self
+            .frame()
+            .and_then(|f| f.plane(point.plane)?.sample(point.x, point.y))
+            .ok_or("The coordinate is outside the canvas plane.")?;
+        Ok(CanvasReading {
+            key,
+            domain: common.ok_or("The canvas has no texture.")?,
+            layers: self.inputs.iter().map(|input| input.layer).collect(),
+            inputs: self.inputs(point)?,
+            value,
         })
     }
 
@@ -215,10 +271,10 @@ impl Image {
         Ok((
             CanvasSource {
                 segment: u32::try_from(source.segment_index).map_err(|e| e.to_string())?,
-                output: input.output,
-                coded: input.coded,
-                display: input.display,
-                layers: input.layers,
+                output: input.layer.output,
+                coded: input.layer.coded,
+                display: input.layer.display,
+                layers: input.layer.layers,
                 point: SamplePoint {
                     plane,
                     x: source.x,
