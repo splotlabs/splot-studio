@@ -21,6 +21,7 @@ pub(crate) mod blocks;
 mod buffer;
 pub(crate) mod compare;
 pub mod document;
+mod extraction;
 mod headers;
 mod identity;
 pub(crate) mod layers;
@@ -229,6 +230,7 @@ enum EvidenceRequest {
     Buffer(Box<BufferKey>),
     Statistics(Box<studio_domain::statistics::StatisticsQuery>),
     References(ReferenceQuery),
+    Extraction(ReferenceQuery),
     Blocks(BlockQuery),
     StageTile(Box<StageTile>),
     Validate(ValidationSettings),
@@ -256,7 +258,7 @@ impl EvidenceRequest {
                 document,
                 blocks: id,
             },
-            Self::References(_) => Pending::References {
+            Self::References(_) | Self::Extraction(_) => Pending::References {
                 document,
                 reference: id,
             },
@@ -313,6 +315,25 @@ impl EvidenceRequest {
                 })?;
                 EvidenceTask::blocks(doc, query, Some(tile))?
             }
+            Self::Extraction(query) => {
+                let (file, limit) = doc.prepare_replay(query.coded_offset)?;
+                let digest = doc
+                    .summary()
+                    .digest
+                    .clone()
+                    .filter(|_| limit == doc.summary().fingerprint.len)
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            AnalysisFailure::Unsupported,
+                            "Preview requires a complete source hash.",
+                        )
+                    })?;
+                EvidenceTask::Extraction {
+                    file,
+                    query,
+                    digest,
+                }
+            }
             Self::References(query) => {
                 let (file, limit) = doc.prepare_replay(query.coded_offset)?;
                 EvidenceTask::References {
@@ -341,6 +362,11 @@ enum EvidenceTask {
     Statistics(Box<statistics::Task>),
     Validate(File, ValidationSettings),
     Layers(File, layers::Query),
+    Extraction {
+        file: File,
+        query: ReferenceQuery,
+        digest: Box<SourceDigest>,
+    },
     References {
         file: File,
         query: ReferenceQuery,
@@ -407,6 +433,11 @@ impl EvidenceTask {
                 }
                 .map(Box::new),
             ),
+            Self::Extraction {
+                file,
+                query,
+                digest,
+            } => EvidenceResult::Extraction(extraction::preview(file, query, *digest, cancelled)),
             Self::References {
                 file,
                 query,
@@ -431,6 +462,7 @@ enum EvidenceResult {
     Validation(Box<ValidationResult>),
     Identity(Result<(), Refusal>),
     Layers(Box<Result<layers::Report, Refusal>>),
+    Extraction(Result<Box<studio_domain::extraction::ExtractionPlan>, Refusal>),
     References(Result<Box<ReferenceEvidence>, Refusal>),
     Blocks(Result<Box<BlockEvidence>, Refusal>),
     Aborted(Pending),
@@ -487,6 +519,13 @@ impl EvidenceResult {
                 Ok(Event::AnalysisBlocksReady {
                     document,
                     evidence: result?,
+                })
+            }
+            Self::Extraction(result) => {
+                doc.verify_replay()?;
+                Ok(Event::AnalysisExtractionReady {
+                    document,
+                    plan: result?,
                 })
             }
             Self::References(result) => {
@@ -918,6 +957,9 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         }
         Command::AnalysisBlocks { document, query } => {
             evidence(document, EvidenceRequest::Blocks(query));
+        }
+        Command::AnalysisExtraction { document, query } => {
+            evidence(document, EvidenceRequest::Extraction(query));
         }
         Command::AnalysisReferences { document, query } => {
             evidence(document, EvidenceRequest::References(query));

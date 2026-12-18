@@ -1028,6 +1028,11 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
         let send = send.clone();
         move || send(Input::InspectReferences)
     });
+    references.on_preview_extraction({
+        let send = send.clone();
+        move || send(Input::PreviewExtraction)
+    });
+    references.on_step(on(Input::ExtractionStep));
     references.on_cancel({
         let send = send.clone();
         move || send(Input::StopReferences)

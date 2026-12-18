@@ -313,6 +313,7 @@ impl Activity {
             | Event::AnalysisIdentityPage { .. }
             | Event::AnalysisTimeline { .. }
             | Event::AnalysisTimelineLocated { .. }
+            | Event::AnalysisExtractionReady { .. }
             | Event::AnalysisReferencesReady { .. }
             | Event::AnalysisBlocksReady { .. }
             | Event::BatchSettingsChecked

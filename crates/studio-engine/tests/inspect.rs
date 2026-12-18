@@ -15,6 +15,8 @@ mod cli;
 mod common;
 #[path = "inspect/compare.rs"]
 mod compare;
+#[path = "inspect/extraction.rs"]
+mod extraction;
 #[path = "inspect/headers.rs"]
 mod headers;
 #[path = "inspect/layers.rs"]

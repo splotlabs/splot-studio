@@ -2257,6 +2257,49 @@ fn assert_analyze_modal_invokers_restore_focus(
         "Decisions",
     );
     atlas_origin(platform, window);
+    extraction_controls(platform, window);
+}
+
+fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let analysis = window.global::<studio_app::Analysis>();
+    let panel = window.global::<studio_app::References>();
+    analysis.set_inspect_detail(4);
+    panel.set_can_preview(true);
+    let action = Rc::new(Cell::new(None));
+    panel.on_preview_extraction({
+        let action = action.clone();
+        move || action.set(Some(0))
+    });
+    panel.on_step({
+        let action = action.clone();
+        move |step| action.set(Some(step))
+    });
+    for (label, step) in [("Preview extraction", 0), ("Previous", -1), ("Next", 1)] {
+        let _ = pixels(platform, window);
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, false, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("Missing {label}"));
+        click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+        assert_eq!(action.take(), Some(step));
+        let focused = (0..64).any(|_| {
+            press(window, Key::Tab);
+            try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING).is_some_and(
+                |(left, top, _, _)| {
+                    (f32::from(u16::try_from(left).unwrap_or_default()) - x).abs() <= 5.0
+                        && (f32::from(u16::try_from(top).unwrap_or_default()) - y).abs() <= 5.0
+                },
+            )
+        });
+        assert!(focused, "Tab did not reach {label}");
+        press(window, Key::Return);
+        assert_eq!(action.take(), Some(step));
+        panel.set_range("Keep units 0–2".into());
+        panel.set_previous(true);
+        panel.set_next(true);
+    }
+    panel.set_range(slint::SharedString::new());
+    panel.set_can_preview(false);
+    analysis.set_inspect_detail(0);
 }
 
 fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {

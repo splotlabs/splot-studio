@@ -245,6 +245,7 @@ fn serve<'scope>(
             | Command::AnalysisIdentityPage { .. }
             | Command::AnalysisTimeline { .. }
             | Command::AnalysisTimelineLocate { .. }
+            | Command::AnalysisExtraction { .. }
             | Command::AnalysisReferences { .. }
             | Command::AnalysisCancelReferences { .. }
             | Command::AnalysisBlocks { .. }
