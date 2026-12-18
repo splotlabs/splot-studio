@@ -640,6 +640,7 @@ fn reduction_maps_the_verified_native_sample_and_rejects_a_changed_comparison() 
         };
         assert_eq!((preview.first, preview.last, preview.target), (0, 1, 1));
         assert_eq!(preview.digest.sha256, hash);
+        check_malformed_source(&mut inspect, &source, dir.path(), request.clone())?;
         let mut wrong = request.clone();
         if let Predicate::Difference { sample, .. } = &mut wrong.predicate {
             sample.point.x = 1;
@@ -654,5 +655,41 @@ fn reduction_maps_the_verified_native_sample_and_rejects_a_changed_comparison() 
             Event::Failed { .. }
         ));
     }
+    Ok(())
+}
+
+fn check_malformed_source(
+    inspect: &mut Inspect,
+    source: &Path,
+    dir: &Path,
+    mut request: studio_domain::reduction::ReductionRequest,
+) -> TestResult {
+    // Keep the mismatch and append an invalid fourth packet.
+    let bad = dir.join("bad.ivf");
+    let mut bytes = fs::read(source)?;
+    bytes[24] = 4;
+    bytes.extend_from_slice(&[3, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 2, 8, 0]);
+    fs::write(&bad, bytes)?;
+    let summary = inspect.open(2, &bad)?;
+    request.source.path = WirePath::from_path(&bad);
+    request.source.fingerprint = summary.fingerprint;
+    request.source.digest = *summary.digest.ok_or("digest")?;
+    if let studio_domain::reduction::Predicate::Difference { scan, .. } = &mut request.predicate {
+        scan.setup.b.path.clone_from(&request.source.path);
+        let b = &mut scan.metrics.identity.b;
+        b.input.path_mut().clone_from(&request.source.path);
+        b.fingerprint = request.source.fingerprint;
+        b.digest = Some(request.source.digest.clone());
+    }
+    let reply = inspect.ask(Command::PreviewReduction {
+        request: Box::new(request),
+    })?;
+    assert!(
+        matches!(
+            &reply,
+            Event::Failed { failure, .. } if failure.message.contains("Validation found errors")
+        ),
+        "{reply:?}"
+    );
     Ok(())
 }

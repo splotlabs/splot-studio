@@ -175,6 +175,20 @@ fn stale_case_stop_and_collision_preserve_the_last_result() -> TestResult {
 }
 
 #[test]
+fn unsupported_codec_is_rejected_before_opening_the_source() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = input(dir.path(), "source", &[1, 8, 2, 8, 0, 1, 8])?;
+    let mut request = diagnostic(&path, 4)?;
+    request.source.path = WirePath::from_path(&dir.path().join("missing"));
+    request.codec_revision = "0".repeat(40);
+    assert!(matches!(
+        preview(&request)?,
+        Event::Failed { failure, .. } if failure.message.contains("codec")
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_clean_prefix_or_different_error_cannot_replace_the_selection() -> TestResult {
     let dir = tempfile::tempdir()?;
     for last in [0x80, 0xc0] {

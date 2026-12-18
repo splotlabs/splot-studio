@@ -25,14 +25,27 @@ const REPORT_BYTES: usize = 1 << 20;
 const UNSTABLE: &str = "The checks gave different results. Studio cannot verify this failure.";
 const LOST: &str = "The source no longer shows the selected failure. Check it again.";
 
+pub(super) fn check_request(request: &ReductionRequest) -> Result<(), Stop> {
+    if !request.supported() || request.codec_revision != env!("SPLOT_CODEC_REVISION") {
+        return Err(unsupported(
+            "Check the source, codec and failure settings again.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn preview(
     request: &ReductionRequest,
     stop: &AtomicBool,
     stopped: &dyn Fn() -> bool,
 ) -> Result<ReductionPreview, Stop> {
+    let start = Instant::now();
+    if stopped() || stop.load(Ordering::Relaxed) {
+        return Err(Stop::Cancelled);
+    }
+    check_request(request)?;
     let mut source = Source::open(&request.source)?;
-    let (preview, _) = search(&mut source, request, stop, stopped)?;
-    source.check_at_end(stopped())?;
+    let (preview, _) = search(&mut source, request, stop, stopped, start)?;
     Ok(preview)
 }
 
@@ -43,9 +56,13 @@ pub(super) fn recheck(
     control: &dyn ExportControl,
 ) -> Result<Clip, Stop> {
     control.stage(ExportStage::Decoding);
-    let (current, clip) = search(source, request, &control.cancel_flag(), &|| {
-        control.cancelled()
-    })?;
+    let (current, clip) = search(
+        source,
+        request,
+        &control.cancel_flag(),
+        &|| control.cancelled(),
+        Instant::now(),
+    )?;
     control.stage(ExportStage::Verifying);
     if &current != approved {
         return Err(failed("The smaller case changed. Check the preview again."));
@@ -62,13 +79,8 @@ fn search(
     request: &ReductionRequest,
     stop: &AtomicBool,
     stopped: &dyn Fn() -> bool,
+    start: Instant,
 ) -> Result<(ReductionPreview, Clip), Stop> {
-    if !request.supported() || request.codec_revision != env!("SPLOT_CODEC_REVISION") {
-        return Err(unsupported(
-            "Check the source, codec and failure settings again.",
-        ));
-    }
-    let start = Instant::now();
     let cancelled = || stopped() || stop.load(Ordering::Relaxed);
     let expired = || cancelled() || start.elapsed() >= TIME;
     let result = (|| {
@@ -116,10 +128,13 @@ fn search(
             },
         ))
     })();
+    if result.is_ok() {
+        source.check_at_end(cancelled())?;
+    }
     if cancelled() {
         return Err(Stop::Cancelled);
     }
-    if expired() {
+    if start.elapsed() >= TIME {
         return Err(Stop::failed(
             FailureCode::TooLarge,
             "The search exceeded 60 seconds. Studio accepted no case.",
@@ -174,7 +189,12 @@ fn validate(
         Predicate::Diagnostic { finding, .. } => {
             result.summary.policy_failed() && result.findings.contains(finding)
         }
-        Predicate::Difference { .. } => !result.summary.policy_failed(),
+        Predicate::Difference { .. } if result.summary.policy_failed() => {
+            return Err(failed(
+                "Validation found errors. The source and the smaller case must pass validation for a mismatch.",
+            ));
+        }
+        Predicate::Difference { .. } => true,
     };
     Ok((result.summary, digest, matches))
 }
@@ -213,7 +233,7 @@ fn reduce(
                     "The target needs the entire stream. Studio accepted no smaller case.",
                 ));
             }
-            let (reduced, digest, valid) = validate(&result.bytes, predicate, cancelled)?;
+            let (reduced, digest, _) = validate(&result.bytes, predicate, cancelled)?;
             let point = sample.point;
             let value = crate::stream::frame(&result.output.target)
                 .and_then(|frame| frame.plane(point.plane)?.sample(point.x, point.y));
@@ -224,8 +244,7 @@ fn reduce(
             let old = result.source.units.last().ok_or_else(|| failed(LOST))?;
             let new = result.output.units.last().ok_or_else(|| failed(LOST))?;
             let first = result.source.verified_start as u64;
-            if !valid
-                || old.index as u64 != target
+            if old.index as u64 != target
                 || new.index as u64 + first != target
                 || value != Some(expected)
             {

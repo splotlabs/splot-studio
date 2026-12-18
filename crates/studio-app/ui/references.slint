@@ -36,6 +36,7 @@ export global References {
     in property <bool> export-blocked;
     in-out property <bool> choosing-file;
     in-out property <int> restore-seq;
+    in-out property <bool> restore-case;
     in property <bool> can-reduce;
     in property <bool> reducing;
     in property <bool> case-ready;
@@ -69,12 +70,12 @@ export component ReductionActions inherits VerticalLayout {
         }
         if References.case-ready: ActionButton {
             property <int> restore-seq: References.restore-seq;
-            changed restore-seq => { if self.enabled { self.focus-visible(); } }
+            changed restore-seq => { if References.restore-case && self.enabled { self.focus-visible(); } }
             text: "Save case…";
             compact: true;
             enabled: !References.export-blocked && !References.choosing-file;
             description: "Review the range and privacy risks before saving.";
-            clicked => { References.save-case(); }
+            clicked => { References.restore-case = true; References.save-case(); }
         }
     }
 }
@@ -145,12 +146,12 @@ export component ReferencePane inherits VerticalLayout {
                 }
                 if References.range != "": ActionButton {
                     property <int> restore-seq: References.restore-seq;
-                    changed restore-seq => { if self.enabled { self.focus-visible(); } }
+                    changed restore-seq => { if !References.restore-case && self.enabled { self.focus-visible(); } }
                     text: "Export clip…";
                     compact: true;
                     description: "Review media and metadata before saving this range.";
                     enabled: !References.busy && !References.export-blocked && !References.choosing-file;
-                    clicked => { References.export-media(); }
+                    clicked => { References.restore-case = false; References.export-media(); }
                 }
             }
             if References.can-reduce: ReductionActions {}
