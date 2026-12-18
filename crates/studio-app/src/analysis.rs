@@ -309,6 +309,10 @@ pub enum Input {
     TimelineLinkFindings,
     /// Request reference evidence for the selected coded frame.
     InspectReferences,
+    /// Verify the independent range for the selected direct output.
+    PreviewExtraction,
+    /// Move through the retained units in the current preview.
+    ExtractionStep(i32),
     /// Stop reading the reference evidence.
     StopReferences,
     /// Request block evidence for the selected coded frame.
@@ -339,6 +343,7 @@ enum Asked {
     Layers(layers::Request),
     CancelLayers,
     References(studio_domain::references::ReferenceQuery),
+    Extraction(studio_domain::references::ReferenceQuery),
     Blocks(studio_domain::blocks::BlockQuery),
     StageIdentity,
     Overlay(studio_domain::blocks::BlockQuery),
@@ -899,6 +904,8 @@ impl Analysis {
             Input::StopBlocks => self.stop_blocks(at, out),
             Input::Stage(input) => self.stage_input(at, input, out),
             Input::InspectReferences => self.request_references(at, out),
+            Input::PreviewExtraction => self.request_extraction(at, out),
+            Input::ExtractionStep(step) => self.documents[at].references.step(step),
             Input::StopReferences => self.stop_references(at, out),
             Input::FollowReference(index) => self.follow_reference(at, index, out),
             Input::BlockMotion(input) => self.block_motion_input(at, input, out),
@@ -1590,17 +1597,13 @@ impl Analysis {
                     doc.bytes.data = Some(bytes);
                 }
             }
+            (Asked::Extraction(query), Event::AnalysisExtractionReady { plan, .. }) => {
+                self.documents[at].accept_extraction(request_id, query, plan);
+            }
             (Asked::References(query), Event::AnalysisReferencesReady { evidence, .. }) => {
-                let references = &mut self.documents[at].references;
-                if evidence.query == query && evidence.frame.coded_offset == query.coded_offset {
-                    references.accept(request_id, evidence);
-                } else {
-                    references.fail(
-                        request_id,
-                        None,
-                        "The result had a different frame or selection.",
-                    );
-                }
+                self.documents[at]
+                    .references
+                    .accept(request_id, query, evidence);
             }
             (Asked::Blocks(query), Event::AnalysisBlocksReady { evidence, .. }) => {
                 self.documents[at].accept_block_query(request_id, query, evidence);
@@ -1959,6 +1962,7 @@ impl Analysis {
             | Asked::Buffer
             | Asked::Timeline(_)
             | Asked::Layers(_)
+            | Asked::Extraction(_)
             | Asked::References(_)
             | Asked::StageIdentity
             | Asked::Blocks(_)
@@ -1972,7 +1976,9 @@ impl Analysis {
             Asked::Statistics => doc.timeline.statistics.fail(request_id, code, message),
             Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),
             Asked::Layers(request) => doc.layers.fail(request_id, request, message),
-            Asked::References(_) => doc.references.fail(request_id, code, &message),
+            Asked::Extraction(_) | Asked::References(_) => {
+                doc.references.fail(request_id, code, &message);
+            }
             Asked::StageIdentity => doc.stages.fail(request_id, code, &message),
             Asked::Blocks(query) => doc.fail_block_query(request_id, query, code, &message),
             Asked::ReferencePreview(_) => self.fail_reference_preview(at, request_id, message),
@@ -2472,6 +2478,7 @@ fn reply_document(event: &Event) -> Option<u64> {
         | Event::AnalysisLayersReady { document: d, .. }
         | Event::AnalysisLayerPage { document: d, .. }
         | Event::AnalysisSyntaxReady { document: d, .. }
+        | Event::AnalysisExtractionReady { document: d, .. }
         | Event::AnalysisReferencesReady { document: d, .. }
         | Event::AnalysisBlocksReady { document: d, .. }
         | Event::AnalysisSyntaxPage { document: d, .. }

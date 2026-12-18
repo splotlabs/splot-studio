@@ -18,20 +18,26 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
         document.filter(|doc| doc.evidence.tab == crate::analysis::references::TAB)
     else {
         view.set_can_inspect(false);
+        extraction(view, None);
         render(view, None, "", false, "");
         return;
     };
-    let ready = document.coded_offset().is_some() && !document.selection_pending();
+    let ready = document.coded_offset().is_some()
+        && !document.selection_pending()
+        && !document.timeline().selection_pending();
+    extraction(view, document.extraction_offset().map(|_| document));
     let references = &document.references;
     let busy = references.busy();
     let evidence = document.reference_evidence().filter(|_| ready);
     view.set_can_inspect(ready && !busy && evidence.is_none());
     let status = references.notice().unwrap_or_else(|| {
-        if busy {
+        if references.extracting() {
+            "Checking the independent start…"
+        } else if busy {
             "Reading reference state…"
         } else if !ready {
             "Select a coded-frame OBU to inspect its references."
-        } else if evidence.is_none() {
+        } else if evidence.is_none() && document.extraction().is_none() {
             "Inspect the selected frame’s reference state."
         } else {
             ""
@@ -219,4 +225,83 @@ fn slot_text(state: ReferenceSlotState) -> String {
             text
         }
     }
+}
+
+fn extraction(view: &References<'_>, document: Option<&Document>) {
+    view.set_can_preview(document.is_some());
+    let Some((plan, index)) = document.and_then(Document::extraction) else {
+        view.set_range("".into());
+        view.set_unit("".into());
+        view.set_policy("".into());
+        view.set_detail("".into());
+        view.set_previous(false);
+        view.set_next(false);
+        return;
+    };
+    let last = plan.units.len() - 1;
+    let target = plan.first + last as u64;
+    let unit = &plan.units[index];
+    view.set_range(
+        format!(
+            "Picture #{} · Keep units {}–{target}",
+            u128::from(target) + 1,
+            plan.first
+        )
+        .into(),
+    );
+    view.set_previous(index > 0);
+    view.set_next(index < last);
+    let role = if index == last {
+        "Requested output"
+    } else if index == 0 {
+        "Independent start"
+    } else {
+        "Retained context"
+    };
+    let ordinal = plan.first + index as u64;
+    view.set_unit(format!("{role} · Unit {ordinal}").into());
+    let mut detail = format!(
+        "Payload bytes {}–{} inclusive. Coded frame {ordinal} and output {ordinal} share the OBU at byte {}.",
+        unit.payload.start,
+        unit.payload.end - 1,
+        unit.coded
+    );
+    if let (Some(pts), Some((n, d))) = (unit.pts, plan.ivf_tick) {
+        let _ = write!(detail, " IVF timestamp {pts} at {n}/{d} s per tick.");
+    } else {
+        detail.push_str(" Annex B has no container timestamp.");
+    }
+    if unit.candidates.is_empty() {
+        detail.push_str(" No reference candidates.");
+    } else {
+        let _ = write!(
+            detail,
+            " Reference candidates at coded bytes {}. Blocks can use fewer inputs.",
+            labels(&unit.candidates)
+        );
+    }
+    view.set_detail(detail.into());
+    let mut policy = format!(
+        "Source output index {target} becomes index {last} in the range. Keep all units for decoder state and metadata. Unit {} supplies the sequence header at byte {}.",
+        plan.first, plan.sequence
+    );
+    if let Some(ci) = plan.interpretation {
+        let _ = write!(policy, " Content interpretation starts at byte {ci}.");
+    }
+    if let Some(timing) = plan.timing {
+        let (n, d) = timing.tick;
+        let _ = write!(policy, " Display tick {n}/{d} s.");
+        if let Some(interval) = timing.ticks_per_picture {
+            let label = if interval == 1 { "tick" } else { "ticks" };
+            let _ = write!(policy, " {interval} {label} per picture.");
+        }
+    } else {
+        policy.push_str(" No display timing declaration.");
+    }
+    let _ = write!(
+        policy,
+        " Layer 0 · Default operating point · No film grain. Source SHA-256 {:.12}… · Splot {:.12}…",
+        plan.source.sha256, plan.codec_revision
+    );
+    view.set_policy(policy.into());
 }

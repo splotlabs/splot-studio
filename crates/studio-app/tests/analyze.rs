@@ -817,6 +817,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     a_byte_only_finding_keeps_both_offsets(&mut rig, &scratch);
     reopen_finding(&mut rig, &scratch);
     layers::inspect(&mut rig, &scratch);
+    preview_extraction(&mut rig, &scratch);
     reference_table_follows_the_native_bridge(&mut rig, &scratch);
 
     eprintln!("Tab stops: navigator after {tabs}, byte view {byte_tabs} later");
@@ -1403,6 +1404,73 @@ fn line_offsets_are_never_cut(rig: &Rig) {
     );
 }
 
+fn seek_extraction_picture(rig: &mut Rig, ordinal: u64) {
+    rig.session
+        .preview_input(studio_app::preview::Input::Seek(ordinal));
+    rig.settle("extraction picture", |s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|p| p.header.frame == ordinal)
+            && !s.analysis().waiting()
+    });
+}
+
+fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(Input::Close);
+    }
+    let path = scratch.0.join("closure.ivf");
+    let source = include_bytes!("../../studio-engine/tests/inspect/fixtures/c16-closure-8.ivf");
+    fs::write(&path, source).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Open(vec![path.clone()]));
+    rig.session
+        .preview_input(studio_app::preview::Input::Resized {
+            stage: studio_domain::preview::PictureBox::clamped(200, 160),
+            thumb: studio_domain::preview::PictureBox::clamped(64, 36),
+        });
+    rig.idle("extraction source");
+    rig.settle("first picture", |s| s.preview().view().picture.is_some());
+    seek_extraction_picture(rig, 2);
+    rig.global().invoke_evidence_view(4);
+    rig.idle("reference inspection");
+    rig.window
+        .global::<studio_app::References>()
+        .invoke_preview_extraction();
+    rig.idle("verify extraction");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(
+        panel.get_range().contains("Keep units 0–2"),
+        "{}",
+        panel.get_status()
+    );
+    assert!(panel.get_unit().contains("Requested output"));
+    assert!(panel.get_detail().contains("356"));
+    assert!(panel.get_policy().contains("byte 70"));
+    assert!(!panel.get_next());
+    panel.invoke_step(-1);
+    rig.idle("earlier unit");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_unit().contains("Retained context"));
+    assert!(panel.get_detail().contains("220"));
+    panel.invoke_step(-1);
+    rig.idle("independent start");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_unit().contains("Independent start"));
+    assert!(!panel.get_previous());
+    seek_extraction_picture(rig, 1);
+    assert!(
+        rig.window
+            .global::<studio_app::References>()
+            .get_range()
+            .is_empty()
+    );
+    assert_eq!(
+        fs::read(path).unwrap_or_else(|e| unreachable!("{e}")),
+        source
+    );
+}
+
 fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     use studio_app::preview::Input as PreviewInput;
     use studio_domain::preview::PictureBox;
@@ -1477,6 +1545,7 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     );
 
     assert!(references.get_output().contains("records no output"));
+    check_unsupported_bridge(rig);
 
     activate_analyze_key(rig, &Input::FollowReference(0));
     rig.idle("keyboard follows Bridge source");
@@ -2029,4 +2098,14 @@ fn compact_hidpi_and_focus_viewer_escape(rig: &mut Rig) {
     rig.window
         .window()
         .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn check_unsupported_bridge(rig: &mut Rig) {
+    let references = rig.window.global::<studio_app::References>();
+    references.invoke_preview_extraction();
+    rig.idle("unsupported bridge extraction");
+    let panel = rig.window.global::<studio_app::References>();
+    assert!(panel.get_range().is_empty());
+    assert!(panel.get_status().contains("unavailable"));
+    assert_eq!(panel.get_links().row_count(), 1);
 }

@@ -4,6 +4,7 @@
 //! The single reference query for a document's current inspection context.
 
 use studio_domain::analysis::{AnalysisFailure, Element, LocateTarget, RowFilter};
+use studio_domain::extraction::ExtractionPlan;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::Command;
 use studio_domain::references::{
@@ -27,6 +28,9 @@ pub(super) struct History {
 pub(crate) struct References {
     pending: Option<(u64, ReferenceQuery)>,
     evidence: Option<Box<ReferenceEvidence>>,
+    extracting: bool,
+    plan: Option<Box<ExtractionPlan>>,
+    unit: usize,
     notice: Option<String>,
     preview: Option<PreviewLookup>,
 }
@@ -50,6 +54,19 @@ impl References {
         self.pending.is_some()
     }
 
+    pub(crate) const fn extracting(&self) -> bool {
+        self.extracting
+    }
+
+    pub(super) fn step(&mut self, step: i32) {
+        if let Some(plan) = &self.plan {
+            self.unit = self
+                .unit
+                .saturating_add_signed(step.signum() as isize)
+                .min(plan.units.len() - 1);
+        }
+    }
+
     pub(crate) fn evidence(&self) -> Option<&ReferenceEvidence> {
         self.evidence.as_deref()
     }
@@ -58,8 +75,19 @@ impl References {
         self.notice.as_deref()
     }
 
-    pub(super) fn accept(&mut self, request: u64, evidence: Box<ReferenceEvidence>) {
-        if self.pending == Some((request, evidence.query)) {
+    pub(super) fn accept(
+        &mut self,
+        request: u64,
+        query: ReferenceQuery,
+        evidence: Box<ReferenceEvidence>,
+    ) {
+        if evidence.query != query || evidence.frame.coded_offset != query.coded_offset {
+            self.fail(
+                request,
+                None,
+                "The result had a different frame or selection.",
+            );
+        } else if self.pending == Some((request, query)) {
             self.pending = None;
             self.evidence = Some(evidence);
         }
@@ -68,6 +96,11 @@ impl References {
     pub(super) fn fail(&mut self, request: u64, code: Option<AnalysisFailure>, message: &str) {
         if self.pending.is_some_and(|(id, _)| id == request) {
             self.pending = None;
+            if self.extracting {
+                self.extracting = false;
+                self.notice = Some(format!("Extraction preview unavailable. {message}"));
+                return;
+            }
             self.notice = Some(match code {
                 Some(AnalysisFailure::Cancelled) => "Reference inspection stopped.".to_owned(),
                 Some(AnalysisFailure::Unsupported) => {
@@ -80,6 +113,83 @@ impl References {
 }
 
 impl Document {
+    // A picture step can leave an older OBU in the byte navigator. Without
+    // a timeline there is no locate to replace that selection.
+    pub(crate) fn extraction_offset(&self) -> Option<u64> {
+        if self.selection_pending() || self.timeline.selection_pending() {
+            return None;
+        }
+        let Some((policy, output)) = self.shown_picture else {
+            return if self.playback_open() {
+                None
+            } else {
+                self.coded_offset()
+            };
+        };
+        let offset = output.coded_offset?;
+        if policy != self.layer_decode_selection()
+            || self.coded_timeline().is_some_and(|frame| {
+                frame.coded_offset != offset || frame.output_ordinal != Some(output.ordinal)
+            })
+        {
+            return None;
+        }
+        Some(offset)
+    }
+
+    pub(crate) fn extraction(&self) -> Option<(&ExtractionPlan, usize)> {
+        let plan = self.references.plan.as_deref()?;
+        self.extraction_matches(plan)
+            .then_some((plan, self.references.unit))
+    }
+
+    // Only plans that passed ExtractionPlan::matches reach this check.
+    fn extraction_matches(&self, plan: &ExtractionPlan) -> bool {
+        let offset = plan.query.coded_offset;
+        let ordinal = plan.first + (plan.units.len() as u64 - 1);
+        self.extraction_offset() == Some(offset)
+            && self.layer_decode_selection() == plan.query.selection
+            && self.digest() == Some(&plan.source)
+            && self.shown_picture.is_none_or(|(_, output)| {
+                output.ordinal == ordinal
+                    && output
+                        .showing_offset
+                        .is_none_or(|showing| showing == offset)
+            })
+            && self.coded_timeline().is_none_or(|frame| {
+                frame.coded_ordinal == ordinal
+                    && frame.output_ordinal.is_none_or(|output| output == ordinal)
+                    && frame.showing_offset.is_none_or(|showing| showing == offset)
+            })
+    }
+
+    pub(super) fn accept_extraction(
+        &mut self,
+        request: u64,
+        query: ReferenceQuery,
+        plan: Box<ExtractionPlan>,
+    ) {
+        if self.references.pending != Some((request, query)) || !self.references.extracting {
+            return;
+        }
+        if !self
+            .digest()
+            .is_some_and(|digest| plan.matches(query, digest))
+            || !self.extraction_matches(&plan)
+        {
+            self.references.fail(
+                request,
+                None,
+                "The result does not match the selected output.",
+            );
+            return;
+        }
+        self.references.pending = None;
+        self.references.extracting = false;
+        self.references.unit = plan.units.len() - 1;
+        self.references.plan = Some(plan);
+    }
+
     pub(crate) fn coded_offset(&self) -> Option<u64> {
         if let Some(frame) = self.coded_timeline() {
             return Some(frame.coded_offset);
@@ -153,6 +263,29 @@ impl Analysis {
 
     pub(crate) fn take_reference_view(&mut self) -> Option<(u64, HistoryView)> {
         self.reference_view.take()
+    }
+
+    pub(super) fn request_extraction(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        if doc.evidence.tab != TAB || doc.references.busy() {
+            return;
+        }
+        let Some(coded_offset) = doc.extraction_offset() else {
+            return;
+        };
+        let query = ReferenceQuery {
+            coded_offset,
+            selection: doc.layer_decode_selection(),
+            generation: self.next_request + 1,
+        };
+        let request = self.send(doc.id, Asked::Extraction(query), out, |document| {
+            Command::AnalysisExtraction { document, query }
+        });
+        let refs = &mut self.documents[at].references;
+        refs.pending = Some((request, query));
+        refs.plan = None;
+        refs.extracting = true;
+        refs.notice = None;
     }
 
     pub(super) fn request_references(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -305,7 +438,13 @@ impl Analysis {
     }
 
     pub(super) fn stop_references(&mut self, at: usize, out: &mut Vec<Effect>) {
-        if self.documents[at].references.busy() {
+        if self.documents[at].references.extracting {
+            let evidence = self.documents[at].references.evidence.take();
+            self.cancel_references(at, out);
+            let refs = &mut self.documents[at].references;
+            refs.evidence = evidence;
+            refs.notice = Some("Extraction preview stopped.".to_owned());
+        } else if self.documents[at].references.busy() {
             self.cancel_references(at, out);
             self.documents[at].references.notice = Some("Reference inspection stopped.".to_owned());
         }
