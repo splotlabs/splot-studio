@@ -100,7 +100,11 @@ The preview writes no files. Jobs repeats the search before writing. The clip pr
 
 **Mismatch case** uses one independent range. Studio checks the original comparison again and verifies the mapped native sample against the unchanged other input. Keep that input for replay. The case does not identify a root cause.
 
-The mapping records the source and result hashes, codec, predicate, range, checks and limits. Unit indices start at zero. Subtract `mapping.first` from each retained source index to get the case index. The local queue stores the input paths. Case jobs require journal version 33. Remove finished case rows before you switch to an earlier build.
+The mapping records the source and result hashes, codec, predicate, range, checks and limits. Unit indices start at zero. Subtract `mapping.first` from each retained source index to get the case index. The local queue stores the input paths.
+
+If any case row remains, Studio saves the **whole Jobs queue** in journal version 33. The previous build cannot restore any jobs or clean up their temporary files from this journal. It leaves the journal intact and disables saving.
+
+Before you switch to the previous build, finish or cancel all case jobs. Use **Jobs** to clear their temporary files and remove all case rows, including interrupted jobs. Wait for Studio to save the queue successfully. If saving fails, keep using a compatible build until you can save the queue without case rows.
 
 ### Inspect the coded-data buffer
 

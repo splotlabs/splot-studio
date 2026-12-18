@@ -175,6 +175,42 @@ fn stale_case_stop_and_collision_preserve_the_last_result() -> TestResult {
 }
 
 #[test]
+fn primary_source_stays_verified_through_the_publication_wait() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let bytes = [1, 8, 2, 8, 0, 1, 8];
+    let path = input(dir.path(), "source", &bytes)?;
+    let request = case(diagnostic(&path, 4)?, dir.path())?;
+    let mut worker = Live::spawn()?;
+    prepared(&mut worker, request)?;
+    worker.send(REQUEST, Command::ExportProceed)?;
+    assert_eq!(
+        verification_reply(&mut worker)?,
+        Event::ExportPublishReady { frames: 2 }
+    );
+    #[cfg(unix)]
+    {
+        let stamp = fs::metadata(&path)?.modified()?;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, [1, 8, 2, 8, 128, 1, 8])?;
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(stamp)?;
+        worker.send(REQUEST, Command::ExportPublish)?;
+        refused(&terminal(&mut worker)?, FailureCode::SourceChanged);
+    }
+    #[cfg(windows)]
+    {
+        assert!(fs::File::options().write(true).open(&path).is_err());
+        worker.send(REQUEST, Command::Cancel)?;
+        assert_eq!(terminal(&mut worker)?, ExportOutcome::Cancelled);
+    }
+    close(worker)?;
+    assert_eq!(leftovers(dir.path(), &[&path]), Vec::<PathBuf>::new());
+    Ok(())
+}
+
+#[test]
 fn a_warning_at_end_of_stream_does_not_replace_the_error_at_a_delimiter() -> TestResult {
     let dir = tempfile::tempdir()?;
     let bytes = [1, 8, 2, 60, 128, 1, 8, 1, 8];

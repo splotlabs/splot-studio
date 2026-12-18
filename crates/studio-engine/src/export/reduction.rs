@@ -44,7 +44,7 @@ pub(crate) fn preview(
         return Err(Stop::Cancelled);
     }
     check_request(request)?;
-    let mut source = Source::open(&request.source)?;
+    let mut source = Source::open(&request.source, crate::source::open_verified)?;
     let (preview, _) = search(&mut source, request, stop, stopped, start)?;
     Ok(preview)
 }

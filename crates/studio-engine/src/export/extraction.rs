@@ -156,8 +156,8 @@ pub(super) fn write(
     mapping: &WirePath,
     control: &dyn ExportControl,
 ) -> Result<(Vec<Verified>, u64), Stop> {
-    let mut report = Artifact::create(control, ExportArtifactKind::Mapping, mapping, &source.id)?;
-    let mut clip = Artifact::create(control, ExportArtifactKind::Extract, media, &source.id)?;
+    let mut report = Artifact::create(control, ExportArtifactKind::Mapping, mapping, source.id())?;
+    let mut clip = Artifact::create(control, ExportArtifactKind::Extract, media, source.id())?;
     control.await_prepared()?;
     let Clip {
         bytes,
