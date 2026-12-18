@@ -928,3 +928,61 @@ cargo test --locked -p studio-engine --test preview canvas_pair_requires
 cargo build --locked -p studio-engine
 cargo test --locked -p studio-app --test analyze
 ```
+
+### c16-closure
+
+Use the project-owned synthetic streams from the
+[Splot corpus](https://github.com/splotlabs/splot/tree/db764ce519d630de1f2e0ed07eb4e9f147ffb51c/tests/conformance/vectors/valid)
+under PolyForm Noncommercial 1.0.0. The corpus manifest describes the
+encodes. Use `syn-3frame-compound-average-64x64.ivf` for 8 bits and
+`syn-3frame-deblock-subpu-chroma-64x32-10bit-q90.ivf` for 10 bits.
+Insert bytes 70 through 81 of `syn-output-ci-2frame-64x64.ivf` before
+byte 69. Add 12 to the little-endian 32-bit packet size at byte 32.
+All offsets and indices start at zero. This recipe uses no random seed.
+
+| File | Native I420 | File SHA-256 |
+| --- | --- | --- |
+| `c16-closure-8.ivf` | 64 × 64 | `096f9fec03898438fb40453b72f84d969d90dc022ec8b111ed3a4b93fc0bb34b` |
+| `c16-closure-10.ivf` | 64 × 32 | `6ec876c9e0968f49517ca4116d1d46108ee946de70357ee8d031886d8e689f52` |
+
+Select output 2. Keep units 0, 1 and 2 in order. Units 0 and 1 supply
+references. Unit 0 also supplies the sequence header at byte 47 and
+content interpretation at byte 70. All three units use layer 0. Each
+IVF packet contains one temporal unit with one coded and displayed frame.
+The timestamps are 0, 1 and 2 at 1/30 second per tick.
+
+| Bits | Packet headers | Payload starts | Coded and display OBU headers |
+| --- | --- | --- | --- |
+| 8 | 32, 205, 341 | 44, 217, 353 | 82, 220, 356 |
+| 10 | 32, 552, 722 | 44, 564, 734 | 83, 568, 737 |
+
+Use AVM `a1ec4594d97028ebc34083ec8346616d697c2fc9`. Decode each packet
+with `AV2_SET_INSPECTION_CALLBACK`. In the callback, use `ifd_inspect`
+and collect `ref_frame_order_hint` where `ref_frame_is_inter` is set.
+Expect no inter references, then 0, then both 0 and 1. The active content
+interpretation for layer 0 gives a time scale of 30 and one unit per
+display tick on each frame. Without the insertion, the native samples
+match but this timing information is absent.
+
+Run `avmdec --rawvideo --i420 --skip-film-grain -o - INPUT`. Take the
+last 6144 bytes. The 10-bit samples use little-endian 16-bit words.
+
+| Bits | Output 2 SHA-256 |
+| --- | --- |
+| 8 | `c00f8963a73155a6c970e8a025332b0865a728c2b5915ab1ad75051f47a35d9e` |
+| 10 | `168b08202651f98ff9ef1095ad1dce5b160edf6ae271f46b8e619bdbb7c067d6` |
+
+For a reset, append all three packets again. Set the packet count at byte
+24 to six. Set the last three timestamps to 3, 4 and 5. Output 5 needs
+units 3, 4 and 5 and maps to output 2 in that range. The target digest
+stays the same. For a missing reference, remove packet 1, set the count
+to two and set the last timestamp to 1. Both AVM and Splot fail to decode
+the target, although strict validation reports no errors. For malformed
+input, keep only the first four payload bytes of packet 2 and set its
+size to four. Both decoders reject the target.
+
+Use `syn-lcr-64x64.ivf` without its external global parent. Both decoders
+produce samples, but validation reports `lcr/global-lcr-unavailable`.
+Use `syn-xlayer3-7-global-lcr-10bit.obu` for multiple extended layers
+and `syn-bridge-celu-64x64.ivf` for a bridge frame. None of these cases
+establishes an independent single-layer extraction boundary.
