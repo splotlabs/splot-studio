@@ -263,12 +263,7 @@ impl Controller {
         {
             return;
         }
-        let draft = Draft::new(
-            purpose,
-            session.export_sources(),
-            session.analysis().shown().map(Document::id),
-            session.export_frame_source().as_ref(),
-        );
+        let draft = session.export_draft(purpose);
         drop(session);
         let export = window.global::<DecodeExport>();
         match draft {

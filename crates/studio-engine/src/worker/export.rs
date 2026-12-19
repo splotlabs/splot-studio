@@ -744,6 +744,7 @@ mod tests {
                 format: ExportFormat::Benchmark {
                     path: WirePath::from_path(&path),
                     settings: BenchmarkSettings {
+                        profile: None,
                         sink: BenchmarkSink::Null,
                         threads: 1,
                         repetitions: 3,

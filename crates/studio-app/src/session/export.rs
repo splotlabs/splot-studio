@@ -50,6 +50,31 @@ struct Cleanup {
 }
 
 impl Session {
+    /// Freeze the sources, output and worker identity before the picker opens.
+    ///
+    /// # Errors
+    /// Returns an error when no source is available for this operation.
+    pub fn export_draft(
+        &self,
+        purpose: crate::ui::ExportPurpose,
+    ) -> Result<crate::export_setup::Draft, String> {
+        let profile =
+            self.engine_version
+                .as_ref()
+                .zip(self.codec_revision())
+                .map(|(engine, codec)| studio_domain::export::ProfileBuild {
+                    engine_version: engine.clone(),
+                    codec_revision: codec.to_owned(),
+                });
+        crate::export_setup::Draft::new(
+            purpose,
+            self.export_sources(),
+            self.analysis.shown().map(crate::analysis::Document::id),
+            self.export_frame_source().as_ref(),
+            profile,
+        )
+    }
+
     /// All open documents that have a complete source digest, in tab order.
     #[must_use]
     pub fn export_sources(&self) -> Vec<ExportSource> {

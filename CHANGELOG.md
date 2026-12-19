@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-18
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-19
 
 ### Added
 
+- *(analyze)* measure decoder stages and recording overhead ([#484](https://github.com/splotlabs/splot-studio/pull/484))
 - *(studio)* measure repeated decode workloads in Jobs ([#483](https://github.com/splotlabs/splot-studio/pull/483))
 - *(studio)* preview and recheck smaller AV2 failure cases ([#481](https://github.com/splotlabs/splot-studio/pull/481))
 - *(analyze)* export a verified AV2 clip and its source mapping ([#480](https://github.com/splotlabs/splot-studio/pull/480))

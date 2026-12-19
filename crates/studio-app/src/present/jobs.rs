@@ -157,7 +157,7 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
 
 fn benchmark_result(
     frames: u64,
-    settings: studio_domain::export::BenchmarkSettings,
+    settings: &studio_domain::export::BenchmarkSettings,
     stats: studio_domain::export::BenchmarkStats,
 ) -> String {
     let ms = |ns| std::time::Duration::from_nanos(ns).as_secs_f64() * 1000.0;
@@ -165,8 +165,13 @@ fn benchmark_result(
         studio_domain::export::BenchmarkSink::Null => "Null",
         studio_domain::export::BenchmarkSink::Sha256 => "SHA-256",
     };
+    let stages = if settings.profile.is_some() {
+        " · Stage report"
+    } else {
+        ""
+    };
     format!(
-        "{sink} · {} · {} runs · {}
+        "{sink} · {} · {} runs · {}{stages}
 Selected interval including output · Median {:.3} ms · P95 {:.3} ms · MAD {:.3} ms",
         plural(frames, "output", "outputs"),
         settings.repetitions,
@@ -257,7 +262,7 @@ fn export_state(file: &ExportJob) -> String {
             benchmark: Some(stats),
             ..
         }) if let ExportFormat::Benchmark { settings, .. } = &file.request.format => {
-            benchmark_result(*frames, *settings, *stats)
+            benchmark_result(*frames, settings, *stats)
         }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. }) => {
             format!("Exported {}.", plural(*frames, "frame", "frames"))

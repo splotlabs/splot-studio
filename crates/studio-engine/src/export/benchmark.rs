@@ -3,6 +3,8 @@
 
 //! Repeat an authenticated memory workload. Report elapsed intervals, never CPU time.
 
+mod profile;
+
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -19,7 +21,8 @@ use super::artifact::{self, Artifact, Verified};
 use super::{Source, check_cancelled, input, samples, unsupported};
 use crate::job::Stop;
 use crate::output::ExportControl;
-use crate::stream::{MAX_DOCUMENT_UNITS, document_decoder};
+use crate::stream::{MAX_DOCUMENT_UNITS, document_limits, selected_settings};
+use splot_decode::{Decoder, block_evidence::StageTimingReport};
 
 pub(crate) const LIMIT: Duration = Duration::from_secs(300);
 
@@ -64,6 +67,7 @@ struct Pass {
     timing: Run,
     backend: &'static str,
     digest: Option<String>,
+    recording: Option<StageTimingReport>,
 }
 
 struct Workload<'a> {
@@ -77,6 +81,7 @@ impl Workload<'_> {
     fn run(
         &self,
         sink: BenchmarkSink,
+        record: bool,
         now: impl Fn() -> Result<Duration, Stop>,
     ) -> Result<Pass, Stop> {
         let request = self.request;
@@ -90,8 +95,20 @@ impl Workload<'_> {
         let mut digest = (sink == BenchmarkSink::Sha256).then(Sha256::new);
         let mut timing = Run::default();
         let start = now()?;
-        let decoder = document_decoder(usize::from(self.threads), request.grain, request.selection)
-            .map_err(|e| input::decode_failed(&e))?;
+        let settings = selected_settings(
+            usize::from(self.threads),
+            document_limits(),
+            request.grain,
+            request.selection,
+        )
+        .map_err(|e| input::decode_failed(&e))?;
+        let (decoder, capture) = if record {
+            Decoder::new_with_stage_timing(settings, profile::EVENT_LIMIT)
+                .map(|(decoder, capture)| (decoder, Some(capture)))
+        } else {
+            Decoder::new(settings).map(|decoder| (decoder, None))
+        }
+        .map_err(|e| input::decode_failed(&e))?;
         let backend = decoder.selected_backend().as_str();
         let ready = now()?;
         timing.setup_ns = elapsed(ready, start)?;
@@ -142,6 +159,7 @@ impl Workload<'_> {
             timing,
             backend,
             digest,
+            recording: capture.map(splot_decode::block_evidence::StageTimingCapture::finish),
         })
     }
 }
@@ -169,7 +187,12 @@ fn stats(runs: &[Run]) -> Result<BenchmarkStats, Stop> {
     if runs.is_empty() {
         return Err(unsupported("No timed run finished."));
     }
-    let mut times: Vec<_> = runs.iter().map(|run| run.selected_ns).collect();
+    Ok(distribution(
+        runs.iter().map(|run| run.selected_ns).collect(),
+    ))
+}
+
+fn distribution(mut times: Vec<u64>) -> BenchmarkStats {
     times.sort_unstable();
     let median_ns = median(&times);
     let p95_ns = times[(95 * times.len()).div_ceil(100) - 1];
@@ -177,18 +200,18 @@ fn stats(runs: &[Run]) -> Result<BenchmarkStats, Stop> {
         *time = time.abs_diff(median_ns);
     }
     times.sort_unstable();
-    Ok(BenchmarkStats {
+    BenchmarkStats {
         median_ns,
         p95_ns,
         mad_ns: median(&times),
-    })
+    }
 }
 
 pub(super) fn write(
     source: &mut Source<'_>,
     request: &ExportRequest,
     path: &WirePath,
-    settings: BenchmarkSettings,
+    settings: &BenchmarkSettings,
     control: &dyn ExportControl,
     deadline: Instant,
 ) -> Result<(Verified, u64, BenchmarkStats), Stop> {
@@ -216,7 +239,7 @@ pub(super) fn write(
         control,
     };
     control.stage(ExportStage::Decoding);
-    let warmup = workload.run(BenchmarkSink::Sha256, now)?;
+    let warmup = workload.run(BenchmarkSink::Sha256, false, now)?;
     let prerequisites = match request.range {
         ExportRange::All => 0,
         ExportRange::Inclusive { first, .. } => first,
@@ -225,7 +248,7 @@ pub(super) fn write(
     let mut runs = Vec::with_capacity(settings.repetitions.into());
     for i in 1..=settings.repetitions {
         check_cancelled(control)?;
-        let pass = workload.run(settings.sink, now)?;
+        let pass = workload.run(settings.sink, false, now)?;
         verify(&warmup, &pass, settings.sink)?;
         runs.push(pass.timing);
         control.progress(ExportProgress {
@@ -235,12 +258,17 @@ pub(super) fn write(
         });
     }
     control.stage(ExportStage::Verifying);
-    let final_pass = workload.run(BenchmarkSink::Sha256, now)?;
+    let observations = if settings.profile.is_some() {
+        Some(profile::measure(&workload, &warmup, now)?)
+    } else {
+        None
+    };
+    let final_pass = workload.run(BenchmarkSink::Sha256, false, now)?;
     verify(&warmup, &final_pass, BenchmarkSink::Sha256)?;
     let elapsed = now()?;
     let summary = stats(&runs)?;
-    let report = json!({
-        "schema":"splot-decode-benchmark-v1", "status":"complete",
+    let mut report = json!({
+        "schema": if observations.is_some() { "splot-decode-benchmark-v2" } else { "splot-decode-benchmark-v1" }, "status":"complete",
         "source": request.source.digest, "framing": request.source.framing,
         "range":request.range, "operating_point": request.selection, "grain":request.grain,
         "format":request.expected, "settings":settings, "frame_delay":1,
@@ -258,6 +286,9 @@ pub(super) fn write(
         "source_read_and_hash_ns":ns(read),"read_through_verification_ns":ns(elapsed),
         "warmup":warmup.timing,"runs":runs,"verification":final_pass.timing,"selected_wall":summary,
     });
+    if let Some(observations) = observations {
+        report["stage_profile"] = observations;
+    }
     let bytes = serde_json::to_vec_pretty(&report).map_err(|e| unsupported(e.to_string()))?;
     file.write_all(&bytes)
         .map_err(|e| artifact::failed(control, e))?;
@@ -340,6 +371,7 @@ mod tests {
             format: ExportFormat::Benchmark {
                 path: WirePath::from_path(&path.with_extension("json")),
                 settings: BenchmarkSettings {
+                    profile: None,
                     sink: BenchmarkSink::Sha256,
                     repetitions: 5,
                     threads: 1,
@@ -358,7 +390,7 @@ mod tests {
             Ok(Duration::from_nanos(clock.get()))
         };
         let pass = work
-            .run(BenchmarkSink::Sha256, tick)
+            .run(BenchmarkSink::Sha256, false, tick)
             .map_err(|e| format!("{e:?}"))?;
         let timing = &pass.timing;
         assert_eq!(timing.setup_ns, 10);
@@ -373,7 +405,7 @@ mod tests {
             timing.setup_ns + timing.prerequisite_ns + timing.selected_ns + 10
         );
         let mut wrong = work
-            .run(BenchmarkSink::Sha256, tick)
+            .run(BenchmarkSink::Sha256, false, tick)
             .map_err(|e| format!("{e:?}"))?;
         wrong.digest = Some("0".repeat(64));
         assert!(

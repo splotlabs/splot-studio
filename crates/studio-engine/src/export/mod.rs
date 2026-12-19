@@ -51,7 +51,15 @@ pub(crate) fn run(
             reduction::check_request(case)?;
             Source::open(&request.source, crate::source::open_verified)?
         }
-        ExportFormat::Benchmark { .. } => {
+        ExportFormat::Benchmark { settings, .. } => {
+            if let Some(build) = &settings.profile
+                && (build.codec_revision != env!("SPLOT_CODEC_REVISION")
+                    || build.engine_version != env!("CARGO_PKG_VERSION"))
+            {
+                return Err(unsupported(
+                    "The decoder build changed. Set up the benchmark again.",
+                ));
+            }
             Source::open(&request.source, crate::source::open_verified)?
         }
         _ => Source::open(&request.source, |path| {
@@ -63,7 +71,7 @@ pub(crate) fn run(
         ExportFormat::Benchmark { path, settings } => {
             let deadline = deadline.ok_or_else(|| unsupported("Missing benchmark deadline."))?;
             let (file, count, summary) =
-                benchmark::write(&mut source, request, path, *settings, control, deadline)?;
+                benchmark::write(&mut source, request, path, settings, control, deadline)?;
             stats = Some(summary);
             (vec![file], count)
         }
