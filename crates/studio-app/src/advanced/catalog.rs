@@ -115,9 +115,10 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
 #[rustfmt::skip]
 const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("partition", &[
-        "breakout_area", "ext_four_way_margin", "ext_partitions", "ext_three_way_margin",
-        "extended_sdp", "hme_depth_floor", "leaf_reuse", "max_block_log2", "max_pb_aspect_ratio",
-        "min_block_log2", "none_breakout", "partition_early_exit", "pd0_leaf_bits", "pd_window",
+        "breakout_area", "chroma_fast", "estimate_residual", "ext_four_way_margin", "ext_partitions",
+        "ext_three_way_margin", "extended_sdp", "hme_depth_floor", "intra_gate", "leaf_reuse",
+        "max_block_log2", "max_pb_aspect_ratio", "min_block_log2", "none_breakout",
+        "partition_early_exit", "pd0_leaf_bits", "pd_window",
         "ref_intra_margin", "ref_intra_refresh", "sb256_min_height", "sdp", "sdp_chroma_search",
     ]),
     ("intra", &[
@@ -164,8 +165,8 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("gop", &[
         "bitrate_mini_gop_size", "delta_q_res", "key_qindex_boost", "lookahead_frames",
-        "mini_gop_size", "segmentation", "ssim_aq", "tf_frames", "tf_strength", "tpl_delta_q",
-        "u_delta_q", "v_delta_q", "y_dc_delta_q",
+        "mini_gop_size", "reference_layers", "segmentation", "ssim_aq", "tf_frames", "tf_strength",
+        "tpl_delta_q", "u_delta_q", "v_delta_q", "y_dc_delta_q",
     ]),
     ("mode_decision", &[
         "light_leaf", "mds0_budgets", "psy_rd", "skip_early_breakout",
