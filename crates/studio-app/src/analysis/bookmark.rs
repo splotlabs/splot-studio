@@ -77,6 +77,17 @@ impl Analysis {
         out
     }
 
+    /// Retire only the selection that the originating view cancelled.
+    pub(crate) fn cancel_location(&mut self, document: u64, request: u64) {
+        if let Some(at) = self.index_of(document)
+            && self.documents[at].locating == Some(request)
+        {
+            self.documents[at].locating = None;
+            self.stop_request(request);
+            self.dirty = true;
+        }
+    }
+
     /// Goes to the place a bookmark names in the shown document: selects
     /// the element at `offset`. With a complete timeline it selects output
     /// picture `output` instead, which selects the element too. Without one

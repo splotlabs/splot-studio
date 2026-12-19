@@ -37,7 +37,7 @@ export component BenchmarkPanel inherits VerticalLayout {
             compact: true;
             text: BenchmarkResults.busy ? "Stop" : "Back to Jobs";
             description: "Stop any report check and return to Jobs";
-            init => { self.focus(); }
+            init => { self.focus-visible(); }
             clicked => { BenchmarkResults.back(); }
         }
         if BenchmarkResults.ready: Segmented {

@@ -2603,6 +2603,9 @@ fn benchmark_results_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) 
     view.set_ready(true);
     view.set_active(true);
     animate(platform, window);
+    let back_ring = try_spot_in(&pixels(platform, window), SIZE.0 as usize, RING)
+        .unwrap_or_else(|| unreachable!("Back to Jobs needs a visible focus ring"));
+    assert!(back_ring.1 > 120 && back_ring.3 < 280, "{back_ring:?}");
     press(window, Key::Tab);
     press(window, Key::RightArrow);
     assert_eq!(view.get_page(), 1);

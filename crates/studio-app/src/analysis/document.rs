@@ -301,7 +301,7 @@ pub struct Document {
     pub(super) at: usize,
     pub(super) bytes: Bytes,
     /// The newest locate that may select; older ones are dropped.
-    pub(super) locating: Option<u64>,
+    pub(crate) locating: Option<u64>,
     /// A problem that did not end the document, for the user.
     pub(super) notice: Option<String>,
     /// What stays true of the file for as long as it is open, such as a

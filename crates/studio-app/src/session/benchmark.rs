@@ -19,9 +19,16 @@ pub(super) struct Benchmarks {
     pending: Option<(u64, ReadBenchmark)>,
     primary: Option<Record>,
     other: Option<Record>,
-    pub waiting: Option<u64>,
+    waiting: Option<Visit>,
     message: String,
     active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Visit {
+    offset: u64,
+    // Both the document and its selecting request must match the reply.
+    location: Option<(u64, u64)>,
 }
 
 struct Record {
@@ -90,6 +97,9 @@ fn redraw() -> Outcome {
 impl Session {
     /// Discard the selection and stop the private reader. Ignore late replies.
     pub fn close_benchmark(&mut self) -> Outcome {
+        if let Some((document, request)) = self.benchmark.waiting.and_then(|visit| visit.location) {
+            self.analysis.cancel_location(document, request);
+        }
         self.benchmark = Benchmarks {
             generation: self.benchmark.generation,
             ..Default::default()
@@ -242,9 +252,12 @@ impl Session {
             if let Some(why) = self.analysis.notice() {
                 self.benchmark.message = why.to_owned();
             } else {
-                self.benchmark.waiting = Some(offset);
+                self.benchmark.waiting = Some(Visit {
+                    offset,
+                    location: None,
+                });
                 self.benchmark.message = "Checking the Analyze document…".into();
-                outcome.merge(self.finish_benchmark_visit(now));
+                outcome.merge(self.finish_benchmark_visit(now, None));
             }
             outcome.analysis = true;
             return outcome;
@@ -261,33 +274,75 @@ impl Session {
         redraw()
     }
 
-    pub(super) fn finish_benchmark_visit(&mut self, now: Instant) -> Outcome {
-        let Some(offset) = self.benchmark.waiting else {
+    pub(super) fn finish_benchmark_visit(
+        &mut self,
+        now: Instant,
+        located: Option<(u64, u64)>,
+    ) -> Outcome {
+        let Some(visit) = self.benchmark.waiting else {
             return Outcome::nothing();
         };
-        if let (Some(doc), Some(record)) = (self.analysis.shown(), &self.benchmark.primary) {
-            let source = &record.job.request.source;
-            if doc.in_engine()
-                && source
-                    .path
-                    .to_path_buf()
-                    .is_ok_and(|path| path == doc.path())
+        let (Some(doc), Some(record)) = (self.analysis.shown(), &self.benchmark.primary) else {
+            return self.refuse_visit(visit);
+        };
+        let source = &record.job.request.source;
+        if !doc.in_engine()
+            || !source
+                .path
+                .to_path_buf()
+                .is_ok_and(|path| path == doc.path())
+        {
+            return self.refuse_visit(visit);
+        }
+        if doc.relinking.is_some() && visit.location.is_none() {
+            return Outcome::nothing();
+        }
+        if doc.digest() != Some(&source.digest) || doc.notice().is_some() {
+            return self.refuse_visit(visit);
+        }
+        let Some((document, request)) = visit.location else {
+            let effects = self.analysis.go_to_place(visit.offset, None);
+            self.send_inspect(effects);
+            if let Some(doc) = self.analysis.shown()
+                && doc.in_engine()
+                && let Some(request) = doc.locating
             {
-                if doc.relinking.is_some() {
-                    return Outcome::nothing();
-                }
-                if doc.digest() == Some(&source.digest) && doc.notice().is_none() {
-                    let at = self.analysis.shown_index();
-                    self.close_benchmark();
-                    let mut outcome = self.show_place(at, offset, None, now);
-                    outcome.ui.push(super::UiEffect::CloseJobs);
-                    return outcome;
-                }
+                self.benchmark.waiting = Some(Visit {
+                    location: Some((doc.id(), request)),
+                    ..visit
+                });
+                self.benchmark.message = "Locating the coded frame…".into();
+                return redraw();
             }
+            return self.refuse_visit(visit);
+        };
+        if doc.id() == document && doc.locating == Some(request) {
+            return Outcome::nothing();
+        }
+        let selected=doc.selected().is_some_and(|selected| matches!(
+            &selected.row.element, studio_domain::analysis::Element::Obu {obu} if obu.header.offset==visit.offset
+        ));
+        if doc.id() != document || located != visit.location || doc.selection_pending() || !selected
+        {
+            return self.refuse_visit(visit);
         }
         self.benchmark.waiting = None;
+        self.close_benchmark();
+        let at = self.analysis.shown_index();
+        let mut outcome = self.show_in_analyze(at, now, |analysis| {
+            analysis.input(crate::analysis::Input::ChooseTask(1))
+        });
+        outcome.ui.push(super::UiEffect::CloseJobs);
+        outcome
+    }
+
+    fn refuse_visit(&mut self, visit: Visit) -> Outcome {
+        self.benchmark.waiting = None;
+        if let Some((document, request)) = visit.location {
+            self.analysis.cancel_location(document, request);
+        }
         self.benchmark.message =
-            "Analyze could not verify this source. Reopen the file and try again.".into();
+            "Analyze could not select the verified frame. Check the source and try again.".into();
         redraw()
     }
 }

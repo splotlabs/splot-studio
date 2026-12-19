@@ -1328,7 +1328,7 @@ impl Session {
 
     /// One delivery from inspect process number `spawn`; older processes
     /// are ignored.
-    fn deliver_inspect(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
+    fn deliver_inspect(&mut self, spawn: u64, delivery: Delivery, now: Instant) -> Outcome {
         if self.inspector.as_ref().is_none_or(|(n, _)| *n != spawn) {
             if let Delivery::Pictures(slot) = delivery {
                 let _ = slot.take();
@@ -1337,6 +1337,7 @@ impl Session {
         }
         // The findings of the documents before the delivery, which can change them.
         let before = self.analyze_findings();
+        let mut located = None;
         let effects = match delivery {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
@@ -1350,7 +1351,12 @@ impl Session {
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
-            Delivery::Event(envelope) => self.analysis.event(envelope.request_id, envelope.body),
+            Delivery::Event(envelope) => {
+                if let Event::AnalysisLocated { document, .. } = &envelope.body {
+                    located = Some((*document, envelope.request_id));
+                }
+                self.analysis.event(envelope.request_id, envelope.body)
+            }
             Delivery::Pictures(slot) => {
                 // The inspect process sends no pictures.
                 let _ = slot.take();
@@ -1364,6 +1370,7 @@ impl Session {
         };
         self.send_inspect(effects);
         let mut outcome = self.analyze_found(&before);
+        outcome.merge(self.finish_benchmark_visit(now, located));
         outcome.decisions |= self.invalidate_changed_pair();
         self.persist_view();
         let analysis = self.analysis.take_dirty();
@@ -1385,9 +1392,6 @@ impl Session {
     pub fn deliver(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
         let announced = record::announced(&delivery);
         let mut outcome = self.deliver_to(route, delivery, now);
-        if matches!(route, Route::Inspect(_)) && self.benchmark.waiting.is_some() {
-            outcome.merge(self.finish_benchmark_visit(now));
-        }
         outcome.merge(self.sync_written_evidence());
         outcome.compare |= self.sync_canvases();
         outcome.compare |= self.take_difference_dirty();
@@ -1447,7 +1451,7 @@ impl Session {
                 _ => nothing,
             },
             Route::Preview(spawn) => self.deliver_preview(spawn, delivery),
-            Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
+            Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery, now),
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),

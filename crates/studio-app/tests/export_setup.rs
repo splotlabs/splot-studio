@@ -418,6 +418,7 @@ fn check_results(
             .contains(&report["stage_profile"]["median_delta_ns"].to_string())
     );
     compare_repeat(scratch, window, rig, report)?;
+    refuse_late_location(window, rig)?;
     rig.session.borrow_mut().visit_benchmark(0);
     rig.wait(|s| !s.benchmark_busy() && !s.analysis().waiting())?;
     rig.session.borrow().render_benchmark(window);
@@ -1116,4 +1117,64 @@ fn compare_repeat(
         assert!(view.get_message().contains("unknown"));
     }
     Ok(())
+}
+
+fn refuse_late_location(
+    window: &AppWindow,
+    rig: &mut Rig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    rig.wait(|s| !s.analysis().waiting())?;
+    rig.session
+        .borrow_mut()
+        .analysis_input(AnalysisInput::GoTo("invalid".into()));
+    assert!(
+        rig.session
+            .borrow()
+            .analysis()
+            .shown()
+            .and_then(Document::notice)
+            .is_some()
+    );
+    rig.session.borrow_mut().visit_benchmark(0);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let view = window.global::<studio_app::BenchmarkResults>();
+    loop {
+        let (route, mut delivery) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+        let mut session = rig.session.borrow_mut();
+        if let Delivery::Event(reply) = &mut delivery
+            && let Event::AnalysisLocated { document, .. } = reply.body
+        {
+            session.render_benchmark(window);
+            assert!(
+                view.get_active() && view.get_busy(),
+                "{}",
+                view.get_message()
+            );
+            // The held source changed between verification and the locate reply.
+            reply.body = Event::AnalysisFailed {
+                document,
+                code: studio_domain::analysis::AnalysisFailure::SourceChanged,
+                message: "The source changed.".into(),
+                file: None,
+            };
+            let outcome = session.deliver(route, delivery, Instant::now());
+            assert!(
+                !outcome
+                    .ui
+                    .iter()
+                    .any(|effect| matches!(effect, studio_app::session::UiEffect::CloseJobs))
+            );
+            session.render_benchmark(window);
+            assert!(view.get_ready() && view.get_active() && !view.get_busy());
+            assert!(view.get_message().contains("try again"));
+            return Ok(());
+        }
+        session.deliver(route, delivery, Instant::now());
+        assert!(
+            session.benchmark_busy(),
+            "The job must wait for the locate reply."
+        );
+    }
 }
