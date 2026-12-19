@@ -105,7 +105,8 @@ fn overlay_mode(name: &str) -> Option<i32> {
 
 /// A session over the real inspect engine, and the folder of its files.
 pub struct Scenario {
-    pub session: Session,
+    // Keep the large session out of the nested snapshot renderer stack frames.
+    pub session: Box<Session>,
     rx: Receiver<(Route, Delivery)>,
     folder: TempDirGuard,
 }
@@ -709,7 +710,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         None
     };
     let mut scenario = Scenario {
-        session: Session::new(state, Ok(engine), post, journal),
+        session: Box::new(Session::new(state, Ok(engine), post, journal)),
         rx,
         folder,
     };
