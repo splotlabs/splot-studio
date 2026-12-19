@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use common::{Clip, TestResult, decode, leftovers, run_announced, run_job, settings, spec};
-use splot_encode::{ContentDescription, Encoder, SourceFrame, y4m::Y4mReader};
+use splot_encode::{Encoder, SourceFrame, y4m::Y4mReader};
 use studio_domain::job::{
     CheckKind, CheckOutcome, ChromaLayout, Disclosure, FailureCode, Rational, SourceColor,
     SourceFacts, Stage,
@@ -101,29 +101,28 @@ fn multi_frame_10_bit_ivf_and_obu_decode_identically() -> TestResult {
     let header = *Y4mReader::new(clip.header().as_bytes())?.header();
     let config = studio_engine::job::config(
         &header,
-        ContentDescription::default(),
+        header.content_description(),
         settings(OutputKind::Ivf),
     )?;
     let first_packet = Encoder::new(config)?.packet_delay().frames + 1;
     clip.frames = usize::try_from(first_packet)? + 2;
     let (ivf_dir, events) = encode_ok(&clip, OutputKind::Ivf)?;
-    let first = events.iter().find_map(|event| match event {
-        Event::Progress { progress } if progress.frames_encoded == 1 => Some(progress.frames_read),
-        _ => None,
-    });
-    assert_eq!(first, Some(first_packet));
-    let before_flush = events.iter().take_while(
-        |event| !matches!(event, Event::Stage { stage } if *stage == Stage::Finalizing),
-    );
-    assert!(
-        before_flush
-            .filter_map(|event| match event {
-                Event::Progress { progress } => Some(progress.frames_encoded),
-                _ => None,
-            })
-            .max()
-            .is_some_and(|count| count > 0 && count < clip.frames as u64)
-    );
+    let mut before_flush = events
+        .iter()
+        .take_while(|event| !matches!(event, Event::Stage { stage } if *stage == Stage::Finalizing))
+        .filter_map(|event| match event {
+            Event::Progress { progress } => Some(progress),
+            _ => None,
+        });
+    let first = before_flush
+        .find(|p| p.frames_encoded > 0)
+        .ok_or("no packet before the flush")?;
+    assert_eq!((first.frames_read, first.frames_encoded), (first_packet, 1));
+    let last = before_flush
+        .last()
+        .ok_or("no input after the first packet")?;
+    assert_eq!(last.frames_read, clip.frames as u64);
+    assert!(last.frames_encoded < last.frames_read);
     let ahead = events.iter().any(|e| {
         matches!(e, Event::Progress { progress }
             if progress.frames_coded_milli > progress.frames_encoded * 1000)
@@ -305,6 +304,23 @@ fn probe_reports_header_facts() -> TestResult {
             .frame_count,
         None
     );
+    Ok(())
+}
+
+/// The encoder stores both input depths in u16 planes. Test the last
+/// even width that fits and the next one without allocating the frames.
+#[test]
+fn encode_memory_budget_counts_packed_samples() -> TestResult {
+    for colorspace in ["420", "420p10"] {
+        let clip = Clip::new(4142, 2160, colorspace, 0);
+        let mut header = *Y4mReader::new(clip.header().as_bytes())?.header();
+        source::check_contract(&header)?;
+        header.width += 2;
+        let Err(Stop::Failed(failure)) = source::check_contract(&header) else {
+            return Err("expected a memory budget refusal".into());
+        };
+        assert_eq!(failure.code, FailureCode::TooLarge);
+    }
     Ok(())
 }
 

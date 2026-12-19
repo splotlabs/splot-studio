@@ -48,12 +48,12 @@ const PLAIN_FRAME_HEADER: &[u8; 6] = b"FRAME\n";
 /// [`FRAMES_IN_FLIGHT`] packed `u16` frames. About 4096x2160 4:2:0 fits.
 pub const MEMORY_BUDGET_BYTES: u64 = 8 << 30;
 
-/// A job's memory high-water mark as a multiple of one packed `u16` frame:
-/// the eight-frame lookahead of every pinned preset plus references,
-/// filtered copies and analysis planes. Release 1280x720 4:2:0 encodes at
-/// presets 6 and 10 peaked at 425 to 483 MB RSS, up to 175 such frames;
-/// this adds about a quarter.
-pub const FRAMES_IN_FLIGHT: u64 = 224;
+/// Peak job memory in packed `u16` frames, including lookahead, parallel
+/// coding, references and analysis. With Splot 7aec4b8 (16 input frames
+/// before the first packet), release jobs peaked at 261 frames of RSS
+/// on macOS ARM64 (60 frames, 1280x720 4:2:0, 8 and 10 bits, presets 6–10,
+/// CRF 33, 12 threads). Allow about 23% more.
+pub const FRAMES_IN_FLIGHT: u64 = 320;
 
 /// Where Y4M bytes come from.
 #[derive(Debug)]
