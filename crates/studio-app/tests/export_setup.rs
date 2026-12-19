@@ -22,8 +22,9 @@ use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::export_setup::Draft;
 use studio_app::journal::{self, Loaded, Writer};
 use studio_app::preview::{self, Dirty};
+use studio_app::recovery::{RealDisk, recover};
 use studio_app::session::{Route, Session};
-use studio_app::state::{AppState, Intent};
+use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, DecodeExport, ExportPurpose, ExportSourceRow};
 use studio_domain::preview::PictureBox;
@@ -162,10 +163,18 @@ fn export_rig(journal_path: PathBuf) -> Result<Rig, Box<dyn std::error::Error>> 
         engine.is_file(),
         "Build studio-engine in the same profile first."
     );
+    let state = match journal::load(&journal_path) {
+        Loaded::Missing => AppState::default(),
+        Loaded::Found(queue) => AppState::new(Startup {
+            recovered: Some(recover(queue, &RealDisk)),
+            problem: None,
+        }),
+        _ => return Err("Cannot restore the export queue.".into()),
+    };
     let journal = Writer::spawn(journal_path, |_| {})?;
     let (tx, rx) = mpsc::channel();
     let session = Session::new(
-        AppState::default(),
+        state,
         Ok(engine),
         Arc::new(move |route, delivery| {
             let _ = tx.send((route, delivery));
@@ -288,6 +297,7 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     rig.session.borrow_mut().shutdown()?;
     let queue = scratch.0.join("queue.json");
     assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==36));
+    check_replaced_source(&scratch, &window)?;
     let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
     data["version"] = 35.into();
     std::fs::write(&queue, serde_json::to_vec(&data)?)?;
@@ -448,10 +458,27 @@ fn check_results(
     drop(session);
     rig.session.borrow_mut().open_benchmark(index);
     rig.wait(|s| !s.benchmark_busy())?;
-    change_during_visit(window, rig, Change::AfterStop)?;
+    change_during_visit(window, rig, Change::AfterStop)
+}
+
+fn check_replaced_source(
+    scratch: &Scratch,
+    window: &AppWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Windows protects the open source against writes until the workers exit.
     std::fs::write(scratch.0.join("decoded samples.ivf"), b"replacement")?;
+    let mut rig = export_rig(scratch.0.join("queue.json"))?;
+    studio_app::render_jobs(window, &rig.session.borrow().jobs());
+    let index = window
+        .get_jobs()
+        .iter()
+        .position(|row| row.can_benchmark)
+        .ok_or("Missing restored benchmark")?;
+    let view = window.global::<studio_app::BenchmarkResults>();
     rig.session.borrow_mut().open_benchmark(index);
     rig.wait(|s| !s.benchmark_busy())?;
+    rig.session.borrow().render_benchmark(window);
+    assert!(view.get_ready(), "{}", view.get_message());
     rig.session.borrow_mut().visit_benchmark(0);
     rig.wait(|s| !s.benchmark_busy())?;
     rig.session.borrow().render_benchmark(window);
@@ -461,6 +488,7 @@ fn check_results(
         view.get_message()
     );
     rig.session.borrow_mut().close_benchmark();
+    rig.session.borrow_mut().shutdown()?;
     Ok(())
 }
 
