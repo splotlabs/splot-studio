@@ -56,6 +56,55 @@ selecting `OperatingPointSelection::Global { ops_id: 0, op_index: 1 }` with
 film grain skipped) is
 `4aaa603600b5c9c73dd0408845e59302b4e18974211eddb2ef3f203f459f1c44`.
 
+## c18-coverage-gate
+
+Run the inspection and export vectors from the repository root.
+
+```sh
+cargo test --locked -p studio-engine --test inspect --test worker c18_coverage_gate -- --nocapture
+```
+
+The [native sample tests](../../worker/export/coverage.rs) read
+[the five AVM hash pairs](c18-oracle.json) offline. Each fixture name must
+match one record. When refreshing the file, copy both hashes from the same
+upstream record and verify the input bytes. Keep the upstream revisions
+separate from the codec under test. Never derive the expected output from Studio.
+
+Each result applies only to the named operation. The last hash on each line
+identifies the Splot revision in the tested engine. A failed assertion fails
+the test. A successful refusal means the operation is unsupported.
+
+- **Native samples** use the project-owned PolyForm Noncommercial 1.0.0
+  inputs above. The test compares the input and native output SHA-256 values
+  with the same entry in the [Splot v0.15.0 decoder oracle](https://github.com/splotlabs/splot/blob/7812fb0215300689540cbefdada4aeb7bd1214c2/tests/conformance/decoder-oracle.toml).
+  Its AVM revision is `457cd58681a747465661baccb1f32095bc5b7774`.
+  The worker reopens Y4M outputs for the monochrome palette, two temporal
+  layers, padded 4:2:2 filters and 4:4:4 prediction. The raw 8-bit 4:2:0
+  case has four output pictures in three IVF records. A changed hash must
+  fail. A missing oracle file or record stops this check with
+  `supported-unverified`. The control test removes only a temporary copy.
+- **Fixture generation** uses the [Splot recipes](https://github.com/splotlabs/splot/blob/7812fb0215300689540cbefdada4aeb7bd1214c2/tools/decoder-fixtures/generate.py).
+  The palette recipe uses the AVM revision above. The padded 4:2:2 and
+  4:4:4 recipes use `3efe9fa8edadf5d1cbbf92e02b4ac8c3582c1e03`.
+  The [reference records](https://github.com/splotlabs/splot/blob/7812fb0215300689540cbefdada4aeb7bd1214c2/docs/LOCAL-REFERENCE-EVIDENCE.toml)
+  give the temporal layer generator `a1ec4594d97028ebc34083ec8346616d697c2fc9`
+  and the source of `sef-families-input`. The latter record identifies
+  the decoder revisions but does not specify the encoder revision.
+- **Inspection** checks the advertised framings. A new framing without a
+  vector stops the test as `supported-unverified`. The [C02 inputs](../../inspect/fixtures/README.md#c02-cli-validation)
+  give the byte limits. Remove the last byte in memory. The IVF record
+  declares 29 payload bytes and has 28. The last Annex B length at offset
+  1999 declares 34 bytes and has 33. Check the partial result and diagnostic.
+  The complete Annex B stream has 11 OBUs. These checks cover structure
+  and validation only.
+- **Y4M export** must refuse the PQ clip and the two-sequence crop clip
+  with `UnsupportedSource`. Neither case can publish a file. The
+  reference records identify the two AVM frame units in `crop-input`.
+- **Raw PQ export** checks native samples and color metadata against the
+  local recipe above. The [fixture commit](https://github.com/splotlabs/splot-studio/commit/f18e507cbdca09801b4fead6dffa15616820ce10)
+  pins Splot to `baca5c1b57203b002f78c7c8f7519ead2a5ae783`. The regression
+  hash alone leaves independent decode evidence `supported-unverified`.
+
 ## Block motion
 
 The motion tests also use [the 8-bit transform fixture][motion-vector] from

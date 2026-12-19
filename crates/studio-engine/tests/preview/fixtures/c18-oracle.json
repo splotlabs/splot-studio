@@ -1,0 +1,27 @@
+{
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "splot_revision": "7812fb0215300689540cbefdada4aeb7bd1214c2",
+  "avm_revision": "457cd58681a747465661baccb1f32095bc5b7774",
+  "fixtures": {
+    "syn-frame-sef-families-64x64": {
+      "ivf_sha256": "5dd105511461c6dc9fab962544196e07a0f0ed78623deb58fa121e8049f77d43",
+      "avm_raw_sha256": "074c7ea9e44e30e5017ffcd197a7528acbdd8b45e79f66839bc28e504208aa5d"
+    },
+    "syn-luma-palette2-row-mono-16x16-q0": {
+      "ivf_sha256": "15f7683df284453f314f169182e185590a892ca6e612cfdeb9a1b86949e0cc53",
+      "avm_raw_sha256": "418ecf79e4b2564419678cb25c28cbbf0259bf4602dd54f3e2868529d4df261d"
+    },
+    "syn-tlayer2-dependent-10bit": {
+      "ivf_sha256": "dec55a496b7d7395aaa38ba52a5c9b1f830bc1df926372f96a478c6034526617",
+      "avm_raw_sha256": "2dba95f537ff163df9ff77be59f12418e14dbaa338a86a3e47f57ef8a99cb6ec"
+    },
+    "syn-3frame-padded-filters-422-134x69-10bit-q150": {
+      "ivf_sha256": "81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad",
+      "avm_raw_sha256": "88ed1eec0b69461416d840c759eaf37570b283d3c02ed18c482aa1a75a4f1a9f"
+    },
+    "syn-mrl-padded-444-67x67-10bit-q120": {
+      "ivf_sha256": "53ff44b12489cfc3e8209df5ab176598163ad553f77063f5d4e3879ff1734e42",
+      "avm_raw_sha256": "1d03e5c85f4542facb672568ae893e8c80194f322f9ccac111e128fccd1882c1"
+    }
+  }
+}
