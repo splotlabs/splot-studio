@@ -418,7 +418,7 @@ fn check_results(
             .contains(&report["stage_profile"]["median_delta_ns"].to_string())
     );
     compare_repeat(scratch, window, rig, report)?;
-    refuse_late_location(window, rig)?;
+    change_during_visit(window, rig, Change::Locating)?;
     rig.session.borrow_mut().visit_benchmark(0);
     rig.wait(|s| !s.benchmark_busy() && !s.analysis().waiting())?;
     rig.session.borrow().render_benchmark(window);
@@ -446,6 +446,9 @@ fn check_results(
         displayed.location
     );
     drop(session);
+    rig.session.borrow_mut().open_benchmark(index);
+    rig.wait(|s| !s.benchmark_busy())?;
+    change_during_visit(window, rig, Change::AfterStop)?;
     std::fs::write(scratch.0.join("decoded samples.ivf"), b"replacement")?;
     rig.session.borrow_mut().open_benchmark(index);
     rig.wait(|s| !s.benchmark_busy())?;
@@ -1119,9 +1122,16 @@ fn compare_repeat(
     Ok(())
 }
 
-fn refuse_late_location(
+#[derive(Clone, Copy)]
+enum Change {
+    Locating,
+    AfterStop,
+}
+
+fn change_during_visit(
     window: &AppWindow,
     rig: &mut Rig,
+    change: Change,
 ) -> Result<(), Box<dyn std::error::Error>> {
     rig.wait(|s| !s.analysis().waiting())?;
     rig.session
@@ -1144,7 +1154,11 @@ fn refuse_late_location(
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
         let mut session = rig.session.borrow_mut();
         if let Delivery::Event(reply) = &mut delivery
-            && let Event::AnalysisLocated { document, .. } = reply.body
+            && let Some(document) = match (change, &reply.body) {
+                (Change::Locating, Event::AnalysisLocated { document, .. })
+                | (Change::AfterStop, Event::AnalysisBytes { document, .. }) => Some(*document),
+                _ => None,
+            }
         {
             session.render_benchmark(window);
             assert!(
@@ -1152,7 +1166,11 @@ fn refuse_late_location(
                 "{}",
                 view.get_message()
             );
-            // The held source changed between verification and the locate reply.
+            if matches!(change, Change::AfterStop) {
+                assert_eq!(view.get_message(), "Checking the Analyze document…");
+                session.close_benchmark();
+                assert!(!session.analysis().waiting());
+            }
             reply.body = Event::AnalysisFailed {
                 document,
                 code: studio_domain::analysis::AnalysisFailure::SourceChanged,
@@ -1167,6 +1185,13 @@ fn refuse_late_location(
                     .any(|effect| matches!(effect, studio_app::session::UiEffect::CloseJobs))
             );
             session.render_benchmark(window);
+            if matches!(change, Change::AfterStop) {
+                assert!(!view.get_active() && !session.benchmark_busy());
+                let doc = session.analysis().shown().ok_or("Missing document")?;
+                assert_eq!(doc.id(), document);
+                assert!(!doc.in_engine() && !session.analysis().waiting());
+                return Ok(());
+            }
             assert!(view.get_ready() && view.get_active() && !view.get_busy());
             assert!(view.get_message().contains("try again"));
             return Ok(());
@@ -1174,7 +1199,7 @@ fn refuse_late_location(
         session.deliver(route, delivery, Instant::now());
         assert!(
             session.benchmark_busy(),
-            "The job must wait for the locate reply."
+            "The job must wait for the Analyze reply."
         );
     }
 }

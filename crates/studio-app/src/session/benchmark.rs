@@ -27,6 +27,7 @@ pub(super) struct Benchmarks {
 #[derive(Clone, Copy)]
 struct Visit {
     offset: u64,
+    check: Option<(u64, u64)>,
     // Both the document and its selecting request must match the reply.
     location: Option<(u64, u64)>,
 }
@@ -97,9 +98,7 @@ fn redraw() -> Outcome {
 impl Session {
     /// Discard the selection and stop the private reader. Ignore late replies.
     pub fn close_benchmark(&mut self) -> Outcome {
-        if let Some((document, request)) = self.benchmark.waiting.and_then(|visit| visit.location) {
-            self.analysis.cancel_location(document, request);
-        }
+        self.stop_benchmark_visit();
         self.benchmark = Benchmarks {
             generation: self.benchmark.generation,
             ..Default::default()
@@ -254,6 +253,7 @@ impl Session {
             } else {
                 self.benchmark.waiting = Some(Visit {
                     offset,
+                    check: None,
                     location: None,
                 });
                 self.benchmark.message = "Checking the Analyze document…".into();
@@ -283,7 +283,7 @@ impl Session {
             return Outcome::nothing();
         };
         let (Some(doc), Some(record)) = (self.analysis.shown(), &self.benchmark.primary) else {
-            return self.refuse_visit(visit);
+            return self.refuse_visit();
         };
         let source = &record.job.request.source;
         if !doc.in_engine()
@@ -292,13 +292,17 @@ impl Session {
                 .to_path_buf()
                 .is_ok_and(|path| path == doc.path())
         {
-            return self.refuse_visit(visit);
+            return self.refuse_visit();
         }
         if doc.relinking.is_some() && visit.location.is_none() {
+            self.benchmark.waiting = Some(Visit {
+                check: self.analysis.pending_source_check(),
+                ..visit
+            });
             return Outcome::nothing();
         }
         if doc.digest() != Some(&source.digest) || doc.notice().is_some() {
-            return self.refuse_visit(visit);
+            return self.refuse_visit();
         }
         let Some((document, request)) = visit.location else {
             let effects = self.analysis.go_to_place(visit.offset, None);
@@ -308,13 +312,14 @@ impl Session {
                 && let Some(request) = doc.locating
             {
                 self.benchmark.waiting = Some(Visit {
+                    check: None,
                     location: Some((doc.id(), request)),
                     ..visit
                 });
                 self.benchmark.message = "Locating the coded frame…".into();
                 return redraw();
             }
-            return self.refuse_visit(visit);
+            return self.refuse_visit();
         };
         if doc.id() == document && doc.locating == Some(request) {
             return Outcome::nothing();
@@ -324,7 +329,7 @@ impl Session {
         ));
         if doc.id() != document || located != visit.location || doc.selection_pending() || !selected
         {
-            return self.refuse_visit(visit);
+            return self.refuse_visit();
         }
         self.benchmark.waiting = None;
         self.close_benchmark();
@@ -336,11 +341,20 @@ impl Session {
         outcome
     }
 
-    fn refuse_visit(&mut self, visit: Visit) -> Outcome {
-        self.benchmark.waiting = None;
-        if let Some((document, request)) = visit.location {
-            self.analysis.cancel_location(document, request);
+    fn stop_benchmark_visit(&mut self) {
+        if let Some((document, request)) = self
+            .benchmark
+            .waiting
+            .take()
+            .and_then(|v| v.location.or(v.check))
+        {
+            let effects = self.analysis.cancel_visit(document, request);
+            self.send_inspect(effects);
         }
+    }
+
+    fn refuse_visit(&mut self) -> Outcome {
+        self.stop_benchmark_visit();
         self.benchmark.message =
             "Analyze could not select the verified frame. Check the source and try again.".into();
         redraw()
