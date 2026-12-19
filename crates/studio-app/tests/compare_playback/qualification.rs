@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 use super::*;
-use studio_app::analysis::{Input, KEPT_ROWS};
+use studio_app::analysis::{Document, Input, KEPT_ROWS};
 use studio_app::preview;
 use studio_domain::analysis::{DocumentSummary, ProblemKind, ScanOutcome};
 use studio_domain::compare::MAX_DISPLAY_QUEUE_PAIRS;
@@ -15,28 +15,40 @@ const IVF: &[u8] =
     include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-hrect-intra-64x64-q120.ivf");
 
 fn analyze(rig: &mut Rig, input: Input) {
+    rig.session.analysis_input(input);
+    rig.settle("analysis reply", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
+}
+
+// Closing the last document and clearing with no open document each
+// release the inspector. Only the worker that answered can release its locks.
+fn release_inspector(rig: &mut Rig, input: Input) {
+    let document = rig.session.analysis().shown().map(Document::id);
     let deadline = Instant::now() + ANSWER_TIMEOUT;
     rig.session.analysis_input(input);
-    // Last close and a standalone clear each release the inspector. Wait for
-    // reaping so a new worker cannot race its predecessor's cache writer.
-    if rig.session.analysis().documents().is_empty() {
-        loop {
-            let (route, delivery, _ack) = rig
-                .rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|e| unreachable!("waiting for inspector exit: {e}"));
-            let ended = matches!((route, &delivery), (Route::Inspect(_), Delivery::Ended(_)));
-            rig.session.deliver(route, delivery, Instant::now());
-            if ended {
-                break;
-            }
+    let mut releasing = None;
+    loop {
+        let (route, delivery, _ack) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|e| unreachable!("waiting for inspector {releasing:?} to exit: {e}"));
+        let closed = matches!(&delivery, Delivery::Event(reply)
+            if matches!(reply.body, Event::AnalysisClosed { document: id } if Some(id) == document));
+        let clearing = rig.session.analysis().clearing_cache();
+        let ended = Some(route) == releasing && matches!(delivery, Delivery::Ended(_));
+        rig.session.deliver(route, delivery, Instant::now());
+        if ended {
+            break;
+        }
+        let cleared = clearing && !rig.session.analysis().clearing_cache();
+        if matches!(route, Route::Inspect(_)) && (closed || cleared) {
+            releasing = Some(route);
         }
     }
-    rig.settle(
-        "analysis reply",
-        deadline.saturating_duration_since(Instant::now()),
-        |s| !s.analysis().waiting(),
-    );
+    assert!(!rig.session.inspecting());
+    assert!(!rig.session.analysis().waiting());
+    rig.pump_once();
 }
 
 fn summary(rig: &Rig) -> &DocumentSummary {
@@ -53,7 +65,7 @@ fn summary(rig: &Rig) -> &DocumentSummary {
 }
 
 fn close(rig: &mut Rig) {
-    analyze(rig, Input::Close);
+    release_inspector(rig, Input::Close);
     assert_eq!(rig.session.analysis().documents().len(), 0);
 }
 
@@ -237,7 +249,7 @@ fn index(
 }
 
 fn clear(rig: &mut Rig, dir: &Path) {
-    analyze(rig, Input::ClearCache);
+    release_inspector(rig, Input::ClearCache);
     assert_eq!(
         rig.session.analysis().notice(),
         Some("Studio cleared the index cache.")
