@@ -85,6 +85,9 @@ fn progress(s: &Session, index: usize) -> Option<u64> {
 }
 
 pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
+    // Preset 10 can finish this small clip before the last playback click.
+    // Keep a full search running through the hidden-window check.
+    rig.dispatch(Intent::PresetEdited(5));
     let path = scratch.media("load.y4m");
     write_c05_paired_clock_y4m(&path, 4096, false);
     let index = rig.session.state().items().len();
