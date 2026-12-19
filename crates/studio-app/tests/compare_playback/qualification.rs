@@ -137,39 +137,41 @@ fn prefix(rig: &mut Rig, path: &Path) -> Instant {
     start
 }
 
-fn cache_bytes(dir: &Path) -> u64 {
+// A Unix publisher links the final name before removing its staging name.
+fn cache_bytes(dir: &Path) -> Option<u64> {
     let mut total = 0;
     for file in fs::read_dir(dir).unwrap_or_else(|e| unreachable!("{e}")) {
         let file = file.unwrap_or_else(|e| unreachable!("{e}"));
-        if file.file_name() != "cache.lock" {
-            total += file
-                .metadata()
-                .unwrap_or_else(|e| unreachable!("{e}"))
-                .len();
+        let name = file.file_name();
+        if name == "cache.lock" {
+            continue;
         }
+        let name = name.to_string_lossy();
+        if name.starts_with(".stage-") {
+            return None;
+        }
+        assert!(name.starts_with("index-"), "unexpected cache file {name}");
+        let len = file
+            .metadata()
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .len();
+        assert!(len > 0, "empty index {name}");
+        total += len;
     }
     assert!(total <= 512 << 20);
-    total
+    Some(total)
 }
 
 // The scan publishes its index asynchronously. Closing the document can cancel publication.
 fn wait_for_index(dir: &Path) -> u64 {
     let deadline = Instant::now() + ANSWER_TIMEOUT;
-    while !fs::read_dir(dir)
-        .unwrap_or_else(|e| unreachable!("{e}"))
-        .any(|f| {
-            f.unwrap_or_else(|e| unreachable!("{e}"))
-                .file_name()
-                .to_string_lossy()
-                .starts_with("index-")
-        })
-    {
+    loop {
+        if let Some(bytes @ 1..) = cache_bytes(dir) {
+            return bytes;
+        }
         assert!(Instant::now() < deadline, "no published index");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let disk = cache_bytes(dir);
-    assert!(disk > 0);
-    disk
 }
 
 fn index(
@@ -222,7 +224,7 @@ fn clear(rig: &mut Rig, dir: &Path) {
         rig.session.analysis().notice(),
         Some("Studio cleared the index cache.")
     );
-    assert_eq!(cache_bytes(dir), 0);
+    assert_eq!(cache_bytes(dir), Some(0));
 }
 
 fn scrub(rig: &mut Rig, index: usize) -> [Duration; 20] {
@@ -275,6 +277,7 @@ fn concurrent(
     rig: &mut Rig,
     scratch: &Scratch,
     path: &Path,
+    dir: &Path,
     expected: &str,
 ) -> ([Duration; 20], Duration) {
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
@@ -287,7 +290,10 @@ fn concurrent(
     rig.settle("background index", JOB_TIMEOUT, |s| !s.analysis().waiting());
     assert_eq!(digest(rig), expected);
     assert_eq!(summary(rig).outcome, ScanOutcome::Complete);
+    wait_for_index(dir);
     close(rig);
+    clear(rig, dir);
+
     prefix(rig, path);
     let now = Instant::now();
     analyze(rig, Input::Cancel);
@@ -299,6 +305,13 @@ fn concurrent(
         ),
         "{:?}",
         summary(rig).outcome
+    );
+    let stopped = summary(rig);
+    assert!(
+        stopped
+            .digest
+            .as_ref()
+            .is_some_and(|d| d.bytes < stopped.fingerprint.len)
     );
     assert!(load::progress(&rig.session, job) > Some(start));
     close(rig);
@@ -361,6 +374,9 @@ pub(super) fn run(rig: &mut Rig, scratch: &Scratch, outputs: [&Path; 2]) {
         "400bc3ac2f5533f7e07bd0698771c82ba2bcdff22e70443192f183098944439a"
     );
     clear(rig, &dir);
+    let (seeks, cancel) = concurrent(rig, scratch, &path, &dir, expected);
+    // Reopen the cancelled file without clearing away evidence of a partial publication.
+    assert_eq!(cache_bytes(&dir), Some(0));
     let cold = index(rig, &path, count, expected, false);
     let disk = wait_for_index(&dir);
     close(rig);
@@ -368,7 +384,6 @@ pub(super) fn run(rig: &mut Rig, scratch: &Scratch, outputs: [&Path; 2]) {
     close(rig);
     clear(rig, &dir);
 
-    let (seeks, cancel) = concurrent(rig, scratch, &path, expected);
     assert_eq!(outputs.map(|p| inspect(rig, p, false)), before);
     clear(rig, &dir);
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
