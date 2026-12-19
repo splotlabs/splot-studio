@@ -89,7 +89,8 @@ fn find_engine() -> Result<PathBuf, String> {
 /// A Compare session over the real inspect engine, and the temporary folder of
 /// its copied fixtures.
 pub struct Scenario {
-    pub session: Session,
+    // Keep the large session out of the nested snapshot renderer stack frames.
+    pub session: Box<Session>,
     rx: Receiver<(Route, Delivery)>,
     folder: PathBuf,
 }
@@ -224,7 +225,7 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
         let _ = tx.send((route, delivery));
     });
     let mut scenario = Scenario {
-        session: Session::new(AppState::default(), engine, post, None),
+        session: Box::new(Session::new(AppState::default(), engine, post, None)),
         rx,
         folder,
     };
