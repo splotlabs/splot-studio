@@ -437,7 +437,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     modal_mutual_exclusion_scrim_blocking_and_update_guard(&platform, &window);
     setup_dialogs_safe_cancel_focus_and_confirm_first_parity(&platform, &window);
     modal_invokers_restore_focus_across_invocation_paths(&platform, &window);
-    jobs_panel_background_updates_do_not_steal_focus(&platform, &window);
+    jobs_panel_keys(&platform, &window);
     bookmark_notes_at_the_scroll_boundary(&window);
     investigation_cli_result_starts_at_top_with_notes_focus(&platform, &window);
     investigation_offline_evidence_compact_bounds(&platform, &window);
@@ -2561,6 +2561,60 @@ fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
         state,
         job_id.unwrap_or_else(|| unreachable!("expected conversion job to start")),
     )
+}
+
+fn jobs_panel_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    benchmark_results_keys(platform, window);
+    jobs_panel_background_updates_do_not_steal_focus(platform, window);
+}
+
+fn benchmark_results_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let view = window.global::<studio_app::BenchmarkResults>();
+    let action = Rc::new(Cell::new(-1));
+    let opened = action.clone();
+    view.on_open(move |i| opened.set(i));
+    let visited = action.clone();
+    view.on_visit(move |i| visited.set(i + 1));
+    let back = action.clone();
+    view.on_back(move || back.set(2));
+    window.set_jobs(slint::ModelRc::new(slint::VecModel::from(vec![
+        studio_app::JobRow {
+            key: "export:9".into(),
+            kind: "Decode benchmark".into(),
+            name: "stream.ivf".into(),
+            can_benchmark: true,
+            can_show: true,
+            can_remove: true,
+            ..Default::default()
+        },
+    ])));
+    window.invoke_show_jobs();
+    animate(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(action.get(), 0);
+    view.set_hot(slint::ModelRc::new(slint::VecModel::from(vec![
+        studio_app::HotRow {
+            location: "walk · Unit 0 + 7 B".into(),
+            detail: "1 call".into(),
+        },
+    ])));
+    view.set_observer("Partial".into());
+    view.set_ready(true);
+    view.set_active(true);
+    animate(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::RightArrow);
+    assert_eq!(view.get_page(), 1);
+    animate(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(action.get(), 1);
+    press(window, Key::Escape);
+    assert_eq!(action.get(), 2);
+    view.set_active(false);
+    window.invoke_close_jobs();
+    animate(platform, window);
 }
 
 fn jobs_panel_background_updates_do_not_steal_focus(

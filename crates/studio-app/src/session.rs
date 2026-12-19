@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 
 mod advanced;
 mod batch;
+mod benchmark;
 mod canvases;
 mod compare;
 mod compare_pictures;
@@ -98,6 +99,8 @@ pub enum Route {
     Difference(u64),
     /// A read-only search for a smaller case.
     Reduction(u64),
+    /// A read of a completed benchmark or a source check.
+    Benchmark(u64),
     /// A semantic query on the selected comparison row.
     Semantic(u64),
     /// The preview process of a comparison, by spawn number.
@@ -142,6 +145,8 @@ pub type Post = Arc<dyn Fn(Route, Delivery) + Send + Sync>;
 /// What only the window can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEffect {
+    /// A benchmark selection is ready in Analyze.
+    CloseJobs,
     /// Show the native Open dialog, to add files to convert.
     ShowOpenDialog,
     /// Show the native Open dialog, to open AV2 streams in Analyze.
@@ -313,6 +318,7 @@ pub struct Session {
     semantic_worker: Option<(u64, Worker)>,
     semantic_generation: u64,
     reduction: reduction::Reduction,
+    benchmark: benchmark::Benchmarks,
     difference: difference::Difference,
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
@@ -442,6 +448,7 @@ impl Session {
             semantic_worker: None,
             semantic_generation: 0,
             reduction: reduction::Reduction::default(),
+            benchmark: benchmark::Benchmarks::default(),
             difference: difference::Difference::default(),
             difference_worker: None,
             difference_workers_started: 0,
@@ -1378,6 +1385,9 @@ impl Session {
     pub fn deliver(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
         let announced = record::announced(&delivery);
         let mut outcome = self.deliver_to(route, delivery, now);
+        if matches!(route, Route::Inspect(_)) && self.benchmark.waiting.is_some() {
+            outcome.merge(self.finish_benchmark_visit(now));
+        }
         outcome.merge(self.sync_written_evidence());
         outcome.compare |= self.sync_canvases();
         outcome.compare |= self.take_difference_dirty();
@@ -1443,6 +1453,7 @@ impl Session {
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Reduction(spawn) => self.deliver_reduction(spawn, delivery),
+            Route::Benchmark(spawn) => self.deliver_benchmark(spawn, delivery, now),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::Canvases(spawn) => self.deliver_canvases(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
@@ -2005,6 +2016,7 @@ impl Session {
             || self.semantic_worker().is_some()
             || self.canvases.worker.is_some()
             || self.reduction.worker.is_some()
+            || self.benchmark.worker.is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -2119,6 +2131,7 @@ impl Session {
             self.metrics_worker.take().map(|(_, w)| w),
             self.semantic_worker.take().map(|(_, w)| w),
             self.reduction.worker.take(),
+            self.benchmark.worker.take(),
             self.difference_worker.take().map(|(_, w)| w),
             self.canvases.worker.take(),
             self.compare_previewer.take().map(|(_, w)| w),

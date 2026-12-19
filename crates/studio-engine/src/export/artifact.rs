@@ -76,6 +76,7 @@ impl<'a> Artifact<'a> {
             destination: self.destination,
             temp,
             bytes: expected.bytes,
+            sha256: expected.sha256,
             fingerprint,
         })
     }
@@ -98,6 +99,7 @@ pub(super) struct Verified {
     destination: PathBuf,
     temp: NamedTempFile,
     pub bytes: u64,
+    pub sha256: String,
     fingerprint: SourceFingerprint,
 }
 

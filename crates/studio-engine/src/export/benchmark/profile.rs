@@ -16,7 +16,7 @@ use super::{
 };
 
 pub(super) const EVENT_LIMIT: usize = 131_072;
-const ROW_LIMIT: usize = 4096;
+pub(super) const ROW_LIMIT: usize = 4096;
 
 pub(super) fn measure(
     workload: &Workload<'_>,

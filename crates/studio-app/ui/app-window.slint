@@ -15,6 +15,8 @@ import { Playback, StageState } from "stage.slint";
 import {
     CheckRow, EncodeView, Fact, JobView, Notice, QueueRow, RowState, SourceView, ViewMode
 } from "encode.slint";
+import { BenchmarkResults, HotRow } from "benchmark.slint";
+export { BenchmarkResults, HotRow }
 import { JobAction, JobRow, JobsPanel } from "jobs-panel.slint";
 import { AnalyzeView, Analysis, AnalysisState } from "analyze.slint";
 import { CompareView, CompareState, Comparison } from "compare.slint";
@@ -500,6 +502,16 @@ export component AppWindow inherits Window {
         }
     }
 
+    property <bool> jobs-visible: jobs-popup.is-open;
+    changed jobs-visible => {
+        if !root.jobs-visible && BenchmarkResults.active { BenchmarkResults.back(); }
+    }
+    public function close-jobs() {
+        root.focused-job-key = "";
+        root.focused-job-action = "";
+        jobs-popup.close();
+        root.restore-transient-invoker(TransientInvoker.jobs);
+    }
     public function show-jobs() {
         if !root.modal-open {
             root.clear-info-overlays();
@@ -1558,10 +1570,7 @@ export component AppWindow inherits Window {
             export-job-notice: DecodeExport.job-notice;
             export-active: DecodeExport.active;
             close => {
-                root.focused-job-key = "";
-                root.focused-job-action = "";
-                jobs-popup.close();
-                root.restore-transient-invoker(TransientInvoker.jobs);
+                root.close-jobs();
             }
             show(i) => {
                 root.transient-invoker = TransientInvoker.none;

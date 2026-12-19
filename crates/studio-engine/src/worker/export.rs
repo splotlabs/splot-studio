@@ -12,7 +12,7 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Instant, SystemTime};
 
 use studio_domain::export::{
-    BenchmarkStats, ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome,
+    BenchmarkResult, ExportArtifact, ExportArtifactKind, ExportDurability, ExportOutcome,
     ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
 use studio_domain::job::{Failure, FailureCode, WirePath};
@@ -259,7 +259,7 @@ impl ExportRun {
         Ok(plan.wire.clone())
     }
 
-    fn complete(self, result: Result<(u64, Option<BenchmarkStats>), Stop>) -> ExportOutcome {
+    fn complete(self, result: Result<(u64, Option<BenchmarkResult>), Stop>) -> ExportOutcome {
         for plan in &self.destinations {
             if let Some(temp) = &plan.temp {
                 temp.remove();
@@ -455,7 +455,7 @@ impl Worker<'_> {
         }
     }
 
-    fn finish(&self, result: Result<(u64, Option<BenchmarkStats>), Stop>) {
+    fn finish(&self, result: Result<(u64, Option<BenchmarkResult>), Stop>) {
         let mut state = self.outbox.lock();
         if let Some(export) = state.export.take() {
             let outcome = export.complete(result);

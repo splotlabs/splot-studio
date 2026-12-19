@@ -1100,3 +1100,18 @@ The worker test checks the source, engine version and codec revision,
 cancellation, interruption and destination protection. The decoder
 budget test and Studio aggregation tests distinguish missing calls,
 omitted rows and unavailable data from a measured zero.
+
+### c17-benchmark-results
+
+Run the decode baseline and stage measurement cases above. Open **Results…**
+in Jobs and compare two jobs with the same settings. Check the ordered run
+times, median, P95 and MAD against the saved JSON. Check the observer
+difference against the three full passes for each recording mode.
+In **Tasks**, check the totals against the first capture. The task list
+contains the ten largest inclusive groups at most. It can omit groups.
+
+For the third output alone, the c16-closure vectors locate the coded frame
+at byte 356 (8-bit) and byte 737 (10-bit) in the original IVF files.
+The capture covers prerequisites and has partial status. Select **Analyze**
+on the row for temporal unit 2. Verify the OBU header offset. Replace the
+source or report and check that Studio refuses the same link.

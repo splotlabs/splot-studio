@@ -14,7 +14,7 @@ mod timing;
 mod writers;
 
 use studio_domain::export::{
-    BenchmarkStats, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportStage,
+    BenchmarkResult, ExportFormat, ExportProgress, ExportRange, ExportRequest, ExportStage,
 };
 use studio_domain::job::FailureCode;
 
@@ -32,7 +32,7 @@ pub(crate) fn run(
     request: &ExportRequest,
     control: &dyn ExportControl,
     deadline: Option<std::time::Instant>,
-) -> Result<(u64, Option<BenchmarkStats>), Stop> {
+) -> Result<(u64, Option<BenchmarkResult>), Stop> {
     check_cancelled(control)?;
     request
         .validate()

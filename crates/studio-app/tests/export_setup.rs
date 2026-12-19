@@ -58,11 +58,20 @@ struct Rig {
 
 impl Rig {
     fn wait(&mut self, ready: impl Fn(&Session) -> bool) -> Result<(), Box<dyn std::error::Error>> {
+        self.wait_observing(ready, |_| {})
+    }
+
+    fn wait_observing(
+        &mut self,
+        ready: impl Fn(&Session) -> bool,
+        mut observe: impl FnMut(&Delivery),
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         while !ready(&self.session.borrow()) {
             let (route, delivery) = self
                 .rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            observe(&delivery);
             self.prepared |= matches!(&delivery, Delivery::Event(e) if matches!(e.body, Event::ExportPrepared { .. }));
             self.saved |= matches!(
                 (&route, &delivery),
@@ -278,9 +287,9 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
     let queue = scratch.0.join("queue.json");
-    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==35));
+    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==36));
     let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
-    data["version"] = 34.into();
+    data["version"] = 35.into();
     std::fs::write(&queue, serde_json::to_vec(&data)?)?;
     assert!(!matches!(journal::load(&queue), Loaded::Found(_)));
     check_extract(&scratch, &window)?;
@@ -321,7 +330,24 @@ fn check_benchmark(
         find_popup_item_bounds(window, "Choose Destination").ok_or("Missing destination button")?;
     click_bounds_center(window, confirm);
     assert!(!window.get_export_open());
-    rig.wait(|s| !s.export_active())?;
+    let mut response = None;
+    rig.wait_observing(|s| !s.export_active(), |delivery| {
+        if matches!(delivery,Delivery::Event(e) if matches!(e.body,Event::ExportStage {stage:studio_domain::export::ExportStage::Decoding})) {
+            let start = Instant::now();
+            window.invoke_show_jobs();
+            press(window,Key::Tab);
+            window.window().request_redraw();
+            platform.draw_if_needed(|renderer| {
+                renderer.render(&mut buffer,800);
+                response = Some(start.elapsed());
+            });
+            window.invoke_close_jobs();
+        }
+    })?;
+    eprintln!(
+        "Jobs open, Tab and software draw during decode {:?}",
+        response.ok_or("Missing redraw")?
+    );
     assert!(rig.saved && rig.prepared);
     studio_app::render_jobs(window, &rig.session.borrow().jobs());
     let row = window
@@ -346,6 +372,91 @@ fn check_benchmark(
     assert_eq!(report["settings"]["sink"], "null");
     assert_eq!(report["settings"]["threads"], 1);
     assert_eq!(report["runs"].as_array().map(Vec::len), Some(5));
+    check_results(scratch, window, rig, &report)
+}
+
+fn check_results(
+    scratch: &Scratch,
+    window: &AppWindow,
+    rig: &mut Rig,
+    report: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let index = window
+        .get_jobs()
+        .iter()
+        .position(|row| row.can_benchmark)
+        .ok_or("Missing results")?;
+    let view = window.global::<studio_app::BenchmarkResults>();
+    rig.session.borrow_mut().open_benchmark(index);
+    assert!(rig.session.borrow().benchmark_busy());
+    rig.session.borrow_mut().close_benchmark();
+    rig.session.borrow_mut().open_benchmark(index);
+    rig.wait(|s| !s.benchmark_busy())?;
+    rig.session.borrow().render_benchmark(window);
+    assert!(view.get_ready(), "{}", view.get_message());
+    let capture = &report["stage_profile"]["on"]["captures"][0];
+    for key in ["inclusive_ns", "covered_ns", "calls"] {
+        assert!(
+            view.get_totals()
+                .contains(&capture["recorded"][key].to_string())
+        );
+    }
+    let top = capture["rows"]
+        .as_array()
+        .ok_or("No rows")?
+        .iter()
+        .max_by_key(|row| row["time"]["inclusive_ns"].as_u64())
+        .ok_or("Empty capture")?;
+    let displayed = view.get_hot().row_data(0).ok_or("No hot spot")?;
+    assert!(
+        displayed
+            .detail
+            .contains(&top["time"]["inclusive_ns"].to_string())
+    );
+    assert!(
+        view.get_observer()
+            .contains(&report["stage_profile"]["median_delta_ns"].to_string())
+    );
+    compare_repeat(scratch, window, rig, report)?;
+    rig.session.borrow_mut().visit_benchmark(0);
+    rig.wait(|s| !s.benchmark_busy() && !s.analysis().waiting())?;
+    rig.session.borrow().render_benchmark(window);
+    assert!(!view.get_active(), "{}", view.get_message());
+    let session = rig.session.borrow();
+    let selected = session
+        .analysis()
+        .shown()
+        .and_then(Document::selected)
+        .ok_or("No frame selected")?;
+    let studio_domain::analysis::Element::Obu { obu } = &selected.row.element else {
+        return Err("Wrong element".into());
+    };
+    let unit = obu.packet.ok_or("Missing packet")?;
+    let mut header = 32;
+    for _ in 0..unit {
+        header += 12 + usize::try_from(u32::from_le_bytes(CLIP[header..header + 4].try_into()?))?;
+    }
+    let relative = obu.header.offset - u64::try_from(header + 12)?;
+    assert!(
+        displayed
+            .location
+            .ends_with(&format!("Unit {unit} + {relative} B")),
+        "{} vs {unit} + {relative}",
+        displayed.location
+    );
+    drop(session);
+    std::fs::write(scratch.0.join("decoded samples.ivf"), b"replacement")?;
+    rig.session.borrow_mut().open_benchmark(index);
+    rig.wait(|s| !s.benchmark_busy())?;
+    rig.session.borrow_mut().visit_benchmark(0);
+    rig.wait(|s| !s.benchmark_busy())?;
+    rig.session.borrow().render_benchmark(window);
+    assert!(
+        view.get_message().contains("source changed"),
+        "{}",
+        view.get_message()
+    );
+    rig.session.borrow_mut().close_benchmark();
     Ok(())
 }
 
@@ -959,5 +1070,50 @@ fn check_interrupted_preview(
         !view.get_reducing()
     })?;
     assert!(!view.get_case_ready() && !rig.prepared);
+    Ok(())
+}
+
+fn compare_repeat(
+    scratch: &Scratch,
+    window: &AppWindow,
+    rig: &mut Rig,
+    report: &serde_json::Value,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let view = window.global::<studio_app::BenchmarkResults>();
+    let form = studio_app::ExportForm {
+        threads: "1".into(),
+        runs: "5".into(),
+        measure_stages: true,
+        apply_grain: window.global::<DecodeExport>().get_initial_grain(),
+        ..Default::default()
+    };
+    let plan = rig
+        .session
+        .borrow()
+        .export_draft(ExportPurpose::Benchmark)?
+        .plan(&form)?;
+    rig.session
+        .borrow_mut()
+        .export_start(plan.requests(&scratch.0.join("repeat.json")));
+    rig.wait(|s| !s.export_active())?;
+    rig.session.borrow().render_benchmark(window);
+    let alternative = view.get_options().row_data(1).ok_or("Missing second job")?;
+    let id = alternative
+        .split_once(" · ")
+        .ok_or("Missing identifier")?
+        .0
+        .parse()?;
+    rig.session.borrow_mut().compare_benchmark(id);
+    rig.wait(|s| !s.benchmark_busy())?;
+    rig.session.borrow().render_benchmark(window);
+    if report["host"]["cpu"].is_string() && report["host"]["available_threads"].is_number() {
+        assert!(
+            view.get_times().contains("Matched settings"),
+            "{}",
+            view.get_message()
+        );
+    } else {
+        assert!(view.get_message().contains("unknown"));
+    }
     Ok(())
 }

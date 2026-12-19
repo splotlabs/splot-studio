@@ -5,6 +5,7 @@
 // decoded exports running while the window is open.
 
 import { ActionButton, Bar, Caption, DrawerSheet, InlineNotice, Label, LinkButton, ScrollContainer, StatusBadge, Tone } from "controls.slint";
+import { BenchmarkPanel, BenchmarkResults } from "benchmark.slint";
 import { EncoderDecisions } from "decisions.slint";
 import { Tokens } from "tokens.slint";
 
@@ -28,6 +29,7 @@ export struct JobRow {
     can-encode-with-pass: bool,
     can-open-result: bool,
     can-trace: bool,
+    can-benchmark: bool,
     accessible: string,
 }
 
@@ -106,10 +108,19 @@ export component JobList inherits VerticalLayout {
                     alignment: start;
                     spacing: Tokens.space-2;
 
+                    if job.can-benchmark: ActionButton {
+                        compact: true;
+                        primary: true;
+                        text: "Results…";
+                        description: "Open the benchmark results for " + job.name;
+                        focused => { root.focused-key = job.key; root.focused-action = "benchmark"; root.focused-ring = self.ring; }
+                        clicked => { BenchmarkResults.open(i); }
+                    }
+
                     if job.can-show: ActionButton {
                         compact: true;
                         property <bool> export-file: job.kind == "Export Y4M" || job.kind == "Export raw" || job.kind == "Frame hashes" || job.kind == "Decode benchmark";
-                        primary: job.kind == "Validate" || self.export-file;
+                        primary: job.kind == "Validate" || (self.export-file && !job.can-benchmark);
                         text: job.kind == "Validate" ? "Open in Analyze" : self.export-file ? "Show in Folder" : "Show";
                         description: job.kind == "Validate" ? "Open validation for " + job.name + " in Analyze"
                             : self.export-file ? "Show the export of " + job.name + " in its folder"
@@ -287,6 +298,10 @@ export component JobsPanel inherits Rectangle {
         root.focused-job-action = "";
         root.focused-job-ring = false;
     }
+    property <bool> results: BenchmarkResults.active;
+    changed results => {
+        if !root.results { root.focus-close-preserving-mode(true); }
+    }
     changed rescue-focus-seq => {
         root.focus-close-preserving-mode(root.focused-job-ring);
     }
@@ -298,7 +313,7 @@ export component JobsPanel inherits Rectangle {
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == Key.Escape {
-                root.close();
+                if root.results { BenchmarkResults.back(); } else { root.close(); }
                 return accept;
             }
             reject
@@ -307,11 +322,11 @@ export component JobsPanel inherits Rectangle {
         drawer := DrawerSheet {
             width: 100%;
             height: 100%;
-            title: "Jobs";
+            title: root.results ? "Decode benchmark" : "Jobs";
             badge-text: root.jobs.length == 0
                 ? "Idle"
                 : root.jobs.length == 1 ? "1 job" : root.jobs.length + " jobs";
-            subtitle: root.jobs.length == 0
+            subtitle: root.results ? "Local report · Times in nanoseconds" : root.jobs.length == 0
                 ? "Encodes, stream reads, validations and exports appear here."
                 : "Jobs run while the window is open.";
             focus-close-on-init: true;
@@ -365,7 +380,8 @@ export component JobsPanel inherits Rectangle {
                 tone: Tone.error;
             }
 
-            jobs-scroll := ScrollContainer {
+            if root.results: BenchmarkPanel {}
+            if !root.results: jobs-scroll := ScrollContainer {
                 min-height: 0px;
                 vertical-stretch: 1;
                 horizontal-scrollbar-policy: always-off;
