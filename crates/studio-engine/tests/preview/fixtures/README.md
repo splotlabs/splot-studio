@@ -105,6 +105,55 @@ the test. A successful refusal means the operation is unsupported.
   pins Splot to `baca5c1b57203b002f78c7c8f7519ead2a5ae783`. The regression
   hash alone leaves independent decode evidence `supported-unverified`.
 
+## c18-load
+
+Run each size separately on the native target. Keep the revision, compiler,
+OS version, CPU model and power settings with the test log. Use the same
+profile for the app and engine. Allow at least 3 GiB of temporary space for
+the large case.
+
+```sh
+git rev-parse HEAD
+rustc -vV
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
+cargo build --locked -p studio-engine
+SPLOT_C18_LOAD=32 cargo test --locked -p studio-app --test compare_playback -- --nocapture
+SPLOT_C18_LOAD=2048 cargo test --locked -p studio-app --test compare_playback -- --nocapture
+```
+
+The [compiled Slint test](../../../../studio-app/tests/compare_playback.rs)
+uses a headless software window at 1320 × 840. It reopens the queue after
+the 8-bit and 10-bit C05 marker tests. The
+[generator](../../../../studio-app/tests/common/long_stream.rs) writes a
+temporal delimiter and 32 or 2048 Annex B padding OBUs. Each payload has
+1 MiB of zeros. The test checks the complete SHA-256 and the last row.
+This workload measures structural indexing. The
+[block fixtures](../../inspect/fixtures/README.md#block-records) exercise
+a dense four-tile picture and a one-byte truncation of the horizontal
+partition clip. These inputs and the generated streams use the project
+licence, PolyForm Noncommercial 1.0.0.
+
+Keep the `c18-load` JSON line only if the test passes. Times are in microseconds.
+
+- Cold and warm times run from Open to the first draw with OBU counts,
+  then from Open to the completed index and pending reads. Cold starts
+  with an empty Studio cache. The OS file cache stays active. Warm verifies
+  the source and holds the index open. Clearing must fail until close.
+- During an encode of 4096 marker frames, the test starts another scan
+  and sends 20 bursts of nine seeks each. The scan can finish during
+  the bursts. Each time includes the draw of the final requested pair.
+  The median and p95 use ranks 10 and 19. A separate scan checks cancellation
+  at the first partial result. Both original IVF hashes must stay unchanged.
+- The sampler waits 200 ms between samples. Disk counts visible file lengths
+  in the test directory, including media. It excludes unnamed files.
+  Unix RSS includes the test process and its direct engine children.
+  Shared pages can count twice. Samples can miss short peaks. Idle CPU
+  covers the app process during one second of paused Compare activity.
+  Its resolution depends on `ps`. A null measurement is unverified.
+- Repeat on the same host to establish a baseline before setting tolerances.
+  There is no elapsed-time pass threshold. Keep desktop GPU, native input
+  and other platform runs separate from these software-renderer results.
+
 ## Block motion
 
 The motion tests also use [the 8-bit transform fixture][motion-vector] from

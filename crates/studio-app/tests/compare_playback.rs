@@ -49,6 +49,12 @@ use studio_domain::protocol::{BuildIdentity, Event};
 mod controls;
 #[path = "compare_playback/load.rs"]
 mod load;
+#[path = "common/long_stream.rs"]
+mod long_stream;
+#[path = "compare_playback/qualification.rs"]
+mod qualification;
+#[path = "compare_playback/resources.rs"]
+mod resources;
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -202,7 +208,13 @@ impl Rig {
         let (startup, journal_path) = scratch.startup();
         let writer =
             journal::Writer::spawn(journal_path, |_| {}).unwrap_or_else(|e| unreachable!("{e}"));
-        let session = Session::new(AppState::new(startup), Ok(engine()), post, Some(writer));
+        let session = Session::with_inspect_data_dir(
+            AppState::new(startup),
+            Ok(engine()),
+            post,
+            Some(writer),
+            Some(scratch.0.join("data")),
+        );
         let compare_inputs: Rc<RefCell<Vec<CompareInput>>> = Rc::default();
         studio_app::bind_compare(window, {
             let inputs = compare_inputs.clone();
@@ -236,6 +248,9 @@ impl Rig {
 
     fn render_all(&self) {
         studio_app::render(&self.window, self.session.state(), Instant::now());
+        if self.session.state().workspace() == Workspace::Analyze {
+            studio_app::render_analysis(&self.window, self.session.analysis());
+        }
         studio_app::render_compare(&self.window, self.session.compare());
         studio_app::render_compare_pictures(&self.window, self.session.compare_pictures());
         studio_app::render_compare_actions(&self.window, &self.session);
@@ -464,7 +479,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
 
     let y4m_10 = scratch.media("c05-10bit-10.y4m");
     let markers_10 = write_c05_paired_clock_y4m(&y4m_10, 10, true);
-    let (item_10, _ivf_10) = rig.encode(&y4m_10);
+    let (item_10, ivf_10) = rig.encode(&y4m_10);
 
     // 2. Drive both 8-bit and 10-bit through compiled Slint:
     // play across A/B, Wipe, Side by Side, and Difference, rapid seek, pause at
@@ -712,6 +727,12 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
     rig.open_compare_with_source(item_8);
     assert!(!rig.area().get_playing());
     assert!(rig.area().get_can_play());
+
+    // Analyze keeps a preview worker for the session. Exercise it after
+    // the Compare-only checks and verify that shutdown releases both.
+    qualification::run(&mut rig, &scratch, [&ivf_8, &ivf_10]);
     assert!(rig.session.shutdown().is_ok());
+    #[cfg(unix)]
+    load::wait_for_exit();
     window.hide().unwrap_or_else(|e| unreachable!("{e}"));
 }

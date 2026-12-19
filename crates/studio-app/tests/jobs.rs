@@ -131,16 +131,8 @@ fn write_y4m(path: &Path, width: usize, height: usize, frames: usize) {
     fs::write(path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
 }
 
-/// A 32 MiB Annex B stream, a temporal delimiter then padding OBUs of
-/// 1 MiB: reading it takes long enough to be cancelled.
-fn write_long_stream(path: &Path) {
-    let mut bytes = vec![0x01, 0x08];
-    for _ in 0..32 {
-        bytes.extend([0x81, 0x80, 0x40, 0x64]);
-        bytes.resize(bytes.len() + (1 << 20), 0);
-    }
-    fs::write(path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
-}
+#[path = "common/long_stream.rs"]
+mod long_stream;
 
 /// What the window asked for through its Jobs and result callbacks.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1047,7 +1039,7 @@ fn result_links_keyboard(rig: &mut Rig) {
 /// starts another.
 fn cancel_and_close(rig: &mut Rig, scratch: &Scratch) {
     let long = scratch.media("long.obu");
-    write_long_stream(&long);
+    long_stream::write(&long, 32);
     rig.input(Input::Open(vec![long]));
     let at = rig.session().jobs().len() - 1;
     assert!(matches!(

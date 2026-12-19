@@ -374,7 +374,10 @@ impl Session {
         Self::with_inspect_data_dir(state, engine, post, journal, None)
     }
 
-    pub(crate) fn with_inspect_data_dir(
+    /// As in [`Session::new`], with an optional private application data directory
+    /// for the inspection worker's on-disk index cache.
+    #[must_use]
+    pub fn with_inspect_data_dir(
         mut state: AppState,
         engine: Result<PathBuf, String>,
         post: Post,
