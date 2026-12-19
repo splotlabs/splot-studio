@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+import { ActionButton, Caption, Label, ScrollContainer, Segmented, SelectField } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+export struct HotRow {
+    location: string,
+    detail: string,
+}
+
+export global BenchmarkResults {
+    in property <bool> active;
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <string> message;
+    in property <string> title;
+    in property <string> summary;
+    in-out property <int> page;
+    in property <string> times;
+    in property <string> policy;
+    in property <string> observer;
+    in property <string> totals;
+    in property <[HotRow]> hot;
+    in property <[string]> options;
+    callback open(int);
+    callback compare(string);
+    callback visit(int);
+    callback back();
+}
+
+export component BenchmarkPanel inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        ActionButton {
+            compact: true;
+            text: BenchmarkResults.busy ? "Stop" : "Back to Jobs";
+            description: "Stop any report check and return to Jobs";
+            init => { self.focus-visible(); }
+            clicked => { BenchmarkResults.back(); }
+        }
+        if BenchmarkResults.ready: Segmented {
+            horizontal-stretch: 1;
+            compact: true;
+            options: ["Runs", "Tasks", "Setup"];
+            label: "Benchmark details";
+            selected: BenchmarkResults.page;
+            chosen(index) => { BenchmarkResults.page = index; }
+        }
+    }
+    if BenchmarkResults.message != "": Caption {
+        text: BenchmarkResults.message;
+        color: BenchmarkResults.busy ? Tokens.text-secondary : Tokens.error;
+        wrap: char-wrap;
+    }
+
+    if BenchmarkResults.ready: report := ScrollContainer {
+        min-height: 0px;
+        vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        property <int> page: BenchmarkResults.page;
+        changed page => { self.content-y = 0px; }
+        Label { text: BenchmarkResults.title; wrap: char-wrap; }
+        Caption { text: BenchmarkResults.summary; wrap: char-wrap; }
+        if report.page == 0: VerticalLayout {
+            spacing: Tokens.space-2;
+            if BenchmarkResults.options.length > 1: SelectField {
+                compact: true;
+                label: "Compare with another completed benchmark";
+                model: BenchmarkResults.options;
+                enabled: !BenchmarkResults.busy;
+                selected(value) => {
+                    self.current-index = 0;
+                    BenchmarkResults.compare(value);
+                }
+            }
+            Label { text: "Selected wall time"; }
+            Caption { text: BenchmarkResults.times; color: Tokens.text; wrap: char-wrap; }
+            Caption {
+                text: "P95 is the 95th percentile. MAD is the median absolute deviation. System load can change these times.";
+            }
+            if BenchmarkResults.observer != "": VerticalLayout {
+                spacing: Tokens.space-2;
+                padding-top: Tokens.space-2;
+                Label { text: "Recorder overhead"; }
+                Caption { text: BenchmarkResults.observer; color: Tokens.text; wrap: char-wrap; }
+                Caption { text: "Three SHA-256 pairs measure full passes, including setup and prerequisites. Variation can give a negative change."; }
+            }
+        }
+        if report.page == 2: VerticalLayout {
+            spacing: Tokens.space-2;
+            Label { text: "Workload and build"; }
+            Caption { text: BenchmarkResults.policy; color: Tokens.text; wrap: char-wrap; }
+            Label { text: "Measurement policy"; }
+            Caption {
+                text: "One SHA-256 warmup and a final check. Each run uses a new decoder and the same memory input. Times include output work and exclude file reads and display. Parallel work can cross the range limits.";
+            }
+        }
+        if report.page == 1 && BenchmarkResults.observer != "": VerticalLayout {
+            spacing: Tokens.space-2;
+            Label { text: "Longest inclusive times"; }
+            Caption { text: BenchmarkResults.totals; color: Tokens.text; wrap: char-wrap; }
+            Caption {
+                text: "Tasks can include prerequisites and read-ahead. Inclusive time adds calls, including waits. Covered time counts overlaps once per group. Groups can overlap.";
+            }
+            for row[i] in BenchmarkResults.hot: VerticalLayout {
+                spacing: Tokens.space-1;
+                padding-top: Tokens.space-2;
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    Label { text: row.location; wrap: word-wrap; horizontal-stretch: 1; }
+                    ActionButton {
+                        text: "Analyze";
+                        compact: true;
+                        enabled: !BenchmarkResults.busy;
+                        description: "Verify the source and open the coded frame for " + row.location + ". " + row.detail;
+                        clicked => { BenchmarkResults.visit(i); }
+                    }
+                }
+                Caption { text: row.detail; }
+            }
+            Caption { text: "Unit numbers start at zero. Each byte offset starts at the beginning of that temporal unit."; }
+        }
+        if report.page == 1 && BenchmarkResults.observer == "": Caption {
+            text: "This job did not measure decoder stages.";
+        }
+    }
+}

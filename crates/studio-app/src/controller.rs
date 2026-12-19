@@ -297,6 +297,7 @@ impl Controller {
         crate::render_experiment(window, &session);
         render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
+        session.render_benchmark(window);
         let all = Dirty {
             picture: true,
             view: true,
@@ -570,6 +571,41 @@ impl Controller {
 
     /// The actions of jobs and of the converted file in Encode.
     fn wire_job_actions(self: &Rc<Self>, window: &AppWindow) {
+        let view = window.global::<crate::BenchmarkResults>();
+        let weak = Rc::downgrade(self);
+        view.on_back(move || {
+            with(&weak, |ctl| {
+                let outcome = ctl.session.borrow_mut().close_benchmark();
+                ctl.handle(outcome);
+            });
+        });
+        let weak = Rc::downgrade(self);
+        view.on_open(move |index| {
+            with(&weak, |ctl| {
+                if let Ok(index) = usize::try_from(index) {
+                    let outcome = ctl.session.borrow_mut().open_benchmark(index);
+                    ctl.handle(outcome);
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        view.on_compare(move |label| {
+            with(&weak, |ctl| {
+                if let Some(id) = label.split_once(" · ").and_then(|(id, _)| id.parse().ok()) {
+                    let outcome = ctl.session.borrow_mut().compare_benchmark(id);
+                    ctl.handle(outcome);
+                }
+            });
+        });
+        let weak = Rc::downgrade(self);
+        view.on_visit(move |index| {
+            with(&weak, |ctl| {
+                if let Ok(index) = usize::try_from(index) {
+                    let outcome = ctl.session.borrow_mut().visit_benchmark(index);
+                    ctl.handle(outcome);
+                }
+            });
+        });
         window.on_job_action({
             let ctl = Rc::downgrade(self);
             move |index, action| {
@@ -821,6 +857,7 @@ impl Controller {
         };
         for effect in std::mem::take(&mut outcome.ui) {
             match effect {
+                UiEffect::CloseJobs => window.invoke_close_jobs(),
                 UiEffect::ShowOpenDialog => self.show_open_dialog(&window),
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
                 UiEffect::ShowEntropyDialog { id, save } => self.entropy_dialog(&window, id, save),
@@ -900,6 +937,7 @@ impl Controller {
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
         if outcome.analysis || outcome.compare || outcome.changed != Changed::Nothing {
             render_jobs(&window, &session.jobs());
+            session.render_benchmark(&window);
         }
         drop(session);
         self.end_export_check(&window);

@@ -4,6 +4,7 @@
 //! c17-decode-baseline. Expected visible bytes come from AVM.
 
 use super::*;
+use studio_domain::benchmark::ReadBenchmark;
 use studio_domain::export::{BenchmarkSettings, BenchmarkSink, ProfileBuild};
 
 fn profile(job: &mut ExportRequest) -> &mut ProfileBuild {
@@ -134,13 +135,32 @@ fn check_report(
         assert!(pass["pass_wall_ns"].as_u64().ok_or("wall")? >= select);
         assert_eq!(pass["prerequisite_ns"] == 0, range == ExportRange::All);
     }
-    assert_eq!(data["selected_wall"], serde_json::to_value(stats)?);
+    assert_eq!(data["selected_wall"], serde_json::to_value(stats.stats)?);
     eprintln!(
         "c17 {depth} {frames} {range:?} {threads} {sink:?} {stats:?} {}",
         data["host"]
     );
     assert_eq!(data["schema"], "splot-decode-benchmark-v1");
     assert!(data.get("stage_profile").is_none());
+    if range == ExportRange::All && threads == 1 && sink == BenchmarkSink::Null {
+        let read = ReadBenchmark {
+            request: job.clone(),
+            bytes: bytes.len() as u64,
+            outputs: frames,
+            result: stats.clone(),
+            visit: None,
+        };
+        let Event::BenchmarkRead {
+            result,
+            offset: None,
+        } = inspect_report(&read)?
+        else {
+            return Err("Missing wall times".into());
+        };
+        assert_eq!(result.profile, None);
+        assert_eq!(result.samples, hash);
+        assert_eq!(result.runs.len(), runs.len());
+    }
     refused(&run(job.clone())?, FailureCode::DestinationExists);
     assert_eq!(fs::read_to_string(out)?, bytes);
 
@@ -154,8 +174,9 @@ fn check_profile(mut job: ExportRequest, dir: &Path, frames: u64, hash: &str) ->
     if let ExportFormat::Benchmark { path, .. } = &mut job.format {
         *path = WirePath::from_path(&measured);
     }
-    done(&run(job)?, frames, 1);
-    let bytes = fs::read_to_string(measured)?;
+    let outcome = run(job.clone())?;
+    done(&outcome, frames, 1);
+    let bytes = fs::read_to_string(&measured)?;
     assert!(!bytes.contains("measured.json") && !bytes.contains("fixtures"));
     let data: serde_json::Value = serde_json::from_str(&bytes)?;
     assert_eq!(data["schema"], "splot-decode-benchmark-v2");
@@ -165,6 +186,21 @@ fn check_profile(mut job: ExportRequest, dir: &Path, frames: u64, hash: &str) ->
         data["build"]["codec"]
     );
     let stage = &data["stage_profile"];
+    let ExportOutcome::Completed {
+        benchmark: Some(result),
+        ..
+    } = outcome
+    else {
+        return Err("Missing benchmark identity".into());
+    };
+    let read = ReadBenchmark {
+        request: job,
+        bytes: bytes.len() as u64,
+        outputs: frames,
+        result,
+        visit: None,
+    };
+    check_readback(read, stage, &measured, &bytes)?;
     assert_eq!(stage["event_limit"], 131_072);
     assert!(
         stage["hardware_counters"]
@@ -265,5 +301,85 @@ fn failed_cancelled_and_interrupted_runs_publish_no_report() -> TestResult {
     assert_eq!(temps.len(), 1);
     assert!(!out.exists());
     assert_eq!(fs::read(path)?, IVF_10);
+    Ok(())
+}
+
+fn inspect_report(job: &ReadBenchmark) -> Answer<Event> {
+    let mut worker = Live::spawn_mode("inspect")?;
+    worker.send(
+        1,
+        Command::ReadBenchmark {
+            job: Box::new(job.clone()),
+        },
+    )?;
+    let event = worker
+        .read_until(|_| true)?
+        .pop()
+        .ok_or("Missing reply")?
+        .body;
+    close(worker)?;
+    Ok(event)
+}
+
+fn check_readback(
+    mut read: ReadBenchmark,
+    stage: &serde_json::Value,
+    measured: &Path,
+    bytes: &str,
+) -> TestResult {
+    let range = read.request.range;
+    let Event::BenchmarkRead {
+        result,
+        offset: None,
+    } = inspect_report(&read)?
+    else {
+        return Err("Missing measurement".into());
+    };
+    let summary = result.profile.ok_or("Missing captures")?;
+    assert_eq!(
+        summary.complete,
+        if range == ExportRange::All { 3 } else { 0 }
+    );
+    assert_eq!(
+        serde_json::to_value(summary.recorded)?,
+        stage["on"]["captures"][0]["recorded"]
+    );
+    assert_eq!(summary.hot.len(), summary.rows.min(10));
+    assert!(
+        summary
+            .hot
+            .windows(2)
+            .all(|p| p[0].time.inclusive_ns >= p[1].time.inclusive_ns)
+    );
+    if range != ExportRange::All {
+        let target = summary
+            .hot
+            .iter()
+            .find(|row| row.unit == 2)
+            .ok_or("Missing frame")?;
+        read.visit = Some((result.digest.clone(), target.clone()));
+        let expected = if read.request.expected.ok_or("missing depth")?.bit_depth == 8 {
+            356
+        } else {
+            737
+        };
+        let reply = inspect_report(&read)?;
+        assert!(
+            matches!(reply,Event::BenchmarkRead {offset:Some(at),..} if at == expected),
+            "{reply:?}"
+        );
+    }
+    if range != ExportRange::All {
+        let mut wrong = read.clone();
+        wrong.visit.as_mut().ok_or("Missing visit")?.1.obu_offset += 1;
+        assert!(matches!(inspect_report(&wrong)?, Event::Error { .. }));
+        let mut changed = bytes.as_bytes().to_vec();
+        changed[0] = b'[';
+        fs::write(measured, &changed)?;
+        assert!(matches!(inspect_report(&read)?, Event::Error { .. }));
+        fs::File::create(measured)?.set_len((8 << 20) + 1)?;
+        read.bytes = (8 << 20) + 1;
+        assert!(matches!(inspect_report(&read)?, Event::Error { .. }));
+    }
     Ok(())
 }

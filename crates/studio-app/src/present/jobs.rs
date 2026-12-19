@@ -262,7 +262,7 @@ fn export_state(file: &ExportJob) -> String {
             benchmark: Some(stats),
             ..
         }) if let ExportFormat::Benchmark { settings, .. } = &file.request.format => {
-            benchmark_result(*frames, settings, *stats)
+            benchmark_result(*frames, settings, stats.stats)
         }
         ExportPhase::Finished(ExportOutcome::Completed { frames, .. }) => {
             format!("Exported {}.", plural(*frames, "frame", "frames"))

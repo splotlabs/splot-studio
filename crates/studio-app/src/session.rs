@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 
 mod advanced;
 mod batch;
+mod benchmark;
 mod canvases;
 mod compare;
 mod compare_pictures;
@@ -98,6 +99,8 @@ pub enum Route {
     Difference(u64),
     /// A read-only search for a smaller case.
     Reduction(u64),
+    /// A read of a completed benchmark or a source check.
+    Benchmark(u64),
     /// A semantic query on the selected comparison row.
     Semantic(u64),
     /// The preview process of a comparison, by spawn number.
@@ -142,6 +145,8 @@ pub type Post = Arc<dyn Fn(Route, Delivery) + Send + Sync>;
 /// What only the window can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEffect {
+    /// A benchmark selection is ready in Analyze.
+    CloseJobs,
     /// Show the native Open dialog, to add files to convert.
     ShowOpenDialog,
     /// Show the native Open dialog, to open AV2 streams in Analyze.
@@ -313,6 +318,7 @@ pub struct Session {
     semantic_worker: Option<(u64, Worker)>,
     semantic_generation: u64,
     reduction: reduction::Reduction,
+    benchmark: benchmark::Benchmarks,
     difference: difference::Difference,
     difference_worker: Option<(u64, Worker)>,
     difference_workers_started: u64,
@@ -442,6 +448,7 @@ impl Session {
             semantic_worker: None,
             semantic_generation: 0,
             reduction: reduction::Reduction::default(),
+            benchmark: benchmark::Benchmarks::default(),
             difference: difference::Difference::default(),
             difference_worker: None,
             difference_workers_started: 0,
@@ -1321,7 +1328,7 @@ impl Session {
 
     /// One delivery from inspect process number `spawn`; older processes
     /// are ignored.
-    fn deliver_inspect(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
+    fn deliver_inspect(&mut self, spawn: u64, delivery: Delivery, now: Instant) -> Outcome {
         if self.inspector.as_ref().is_none_or(|(n, _)| *n != spawn) {
             if let Delivery::Pictures(slot) = delivery {
                 let _ = slot.take();
@@ -1330,6 +1337,7 @@ impl Session {
         }
         // The findings of the documents before the delivery, which can change them.
         let before = self.analyze_findings();
+        let mut located = None;
         let effects = match delivery {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
@@ -1343,7 +1351,12 @@ impl Session {
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
-            Delivery::Event(envelope) => self.analysis.event(envelope.request_id, envelope.body),
+            Delivery::Event(envelope) => {
+                if let Event::AnalysisLocated { document, .. } = &envelope.body {
+                    located = Some((*document, envelope.request_id));
+                }
+                self.analysis.event(envelope.request_id, envelope.body)
+            }
             Delivery::Pictures(slot) => {
                 // The inspect process sends no pictures.
                 let _ = slot.take();
@@ -1357,6 +1370,7 @@ impl Session {
         };
         self.send_inspect(effects);
         let mut outcome = self.analyze_found(&before);
+        outcome.merge(self.finish_benchmark_visit(now, located));
         outcome.decisions |= self.invalidate_changed_pair();
         self.persist_view();
         let analysis = self.analysis.take_dirty();
@@ -1437,12 +1451,13 @@ impl Session {
                 _ => nothing,
             },
             Route::Preview(spawn) => self.deliver_preview(spawn, delivery),
-            Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
+            Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery, now),
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::Semantic(spawn) => self.deliver_semantic(spawn, delivery),
             Route::Reduction(spawn) => self.deliver_reduction(spawn, delivery),
+            Route::Benchmark(spawn) => self.deliver_benchmark(spawn, delivery, now),
             Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::Canvases(spawn) => self.deliver_canvases(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
@@ -2005,6 +2020,7 @@ impl Session {
             || self.semantic_worker().is_some()
             || self.canvases.worker.is_some()
             || self.reduction.worker.is_some()
+            || self.benchmark.worker.is_some()
             || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
@@ -2119,6 +2135,7 @@ impl Session {
             self.metrics_worker.take().map(|(_, w)| w),
             self.semantic_worker.take().map(|(_, w)| w),
             self.reduction.worker.take(),
+            self.benchmark.worker.take(),
             self.difference_worker.take().map(|(_, w)| w),
             self.canvases.worker.take(),
             self.compare_previewer.take().map(|(_, w)| w),

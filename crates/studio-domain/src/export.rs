@@ -132,6 +132,17 @@ pub struct BenchmarkStats {
     pub mad_ns: u64,
 }
 
+/// Summary retained in Jobs after the worker verifies the published report.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkResult {
+    /// Distribution for the selected outputs.
+    #[serde(flatten)]
+    pub stats: BenchmarkStats,
+    /// SHA-256 of the JSON bytes. Older jobs have no saved digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_sha256: Option<String>,
+}
+
 /// Output format and all destination paths for one export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -576,7 +587,7 @@ pub enum ExportOutcome {
     Completed {
         /// Present only for a complete and verified benchmark.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        benchmark: Option<BenchmarkStats>,
+        benchmark: Option<BenchmarkResult>,
         /// Selected output pictures, retained clip units or one stage region.
         frames: u64,
         /// Every published file.

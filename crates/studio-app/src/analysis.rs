@@ -1229,6 +1229,7 @@ impl Analysis {
         // A frame target needs a fresh read of the path before the timeline
         // can select the output, including when a link changed its destination.
         if target.is_none() && doc.digest().is_some_and(|d| d.bytes > 0) {
+            doc.notice = None;
             doc.relinking = Some(digest);
             let id = doc.id;
             self.send(id, Asked::VerifySource, out, |document| {

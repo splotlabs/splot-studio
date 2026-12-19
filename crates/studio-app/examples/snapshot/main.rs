@@ -1295,7 +1295,9 @@ fn render_headless_case(
             &window,
             &studio_app::jobs::list(&encode, analyze.session.analysis()),
         );
-        if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
+        if name.starts_with("analyze-results") {
+            analyze.results(&window, name)?;
+        } else if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
             window.invoke_show_export_setup();
         } else {
             apply_overlays(&window, rest, long);
@@ -1581,7 +1583,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &studio_app::jobs::list(&encode, analyze.session.analysis()),
         );
         window.show()?;
-        if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
+        if name.starts_with("analyze-results") {
+            analyze.results(&window, name)?;
+        } else if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
             window.invoke_show_export_setup();
         } else {
             apply_overlays(&window, rest, long);

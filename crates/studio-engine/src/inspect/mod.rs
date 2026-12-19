@@ -135,6 +135,7 @@ fn run_session<W: Write + Send>(
 /// One request for the work thread.
 #[derive(Debug)]
 enum Request {
+    Benchmark(Box<studio_domain::benchmark::ReadBenchmark>),
     Open {
         source: WirePath,
         expected: Option<ExpectedFile>,
@@ -1089,6 +1090,8 @@ fn queue_query<W: Write>(
             query.key.document,
             EvidenceRequest::Statistics(query),
         );
+    } else if let Command::ReadBenchmark { job } = command {
+        queue_comparison(shared, requests, id, Request::Benchmark(job), None);
     } else if let Command::PreviewReduction { request } = command {
         queue_comparison(
             shared,
@@ -1456,6 +1459,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.compare_headers(id, &query);
                 return;
             }
+            Request::Benchmark(job) => crate::export::benchmark::read(&job, &|| shared.stopped())
+                .unwrap_or_else(|why| refusal(ErrorCode::Malformed, why)),
             Request::Reduction(request) => shared.reduction(id, &request),
             Request::Metrics(request) => {
                 self.metrics.work(shared, id, request);

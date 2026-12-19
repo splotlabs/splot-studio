@@ -19,6 +19,7 @@
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
 //! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
+//! `analyze-results` opens a local report from two real benchmark jobs.
 //! `analyze-benchmark` shows the hash sink and optional decoder stage timing controls.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
 //! `analyze-atlas` shows the verified canvas for the first 8-bit mosaic.
@@ -50,7 +51,7 @@ use std::time::{Duration, Instant};
 
 use crate::headless::{TempDirGuard, create_private_temp_dir};
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input, Origin, Phase, Restore, Saved};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::preview::{self, StageState};
@@ -443,11 +444,69 @@ impl Scenario {
         Ok(())
     }
 
+    pub fn results(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
+        let form = studio_app::ExportForm {
+            threads: "1".into(),
+            runs: "5".into(),
+            measure_stages: true,
+            ..Default::default()
+        };
+        for file in ["baseline.json", "repeat.json"] {
+            let plan = self
+                .session
+                .export_draft(studio_app::ExportPurpose::Benchmark)?
+                .plan(&form)?;
+            self.session
+                .export_start(plan.requests(&self.folder.path().join(file)));
+            if let Some(why) = self.session.export_notice() {
+                return Err(why.to_owned());
+            }
+            self.wait_until(|s| !s.export_active())?;
+        }
+        studio_app::render_jobs(window, &self.session.jobs());
+        let index = window
+            .get_jobs()
+            .iter()
+            .position(|row| row.can_benchmark)
+            .ok_or("Missing benchmark")?;
+        self.session.open_benchmark(index);
+        self.wait_until(|s| !s.benchmark_busy())?;
+        self.session.render_benchmark(window);
+        let view = window.global::<studio_app::BenchmarkResults>();
+        if !view.get_ready() || view.get_hot().row_count() == 0 {
+            return Err(format!("Missing measurements. {}", view.get_message()));
+        }
+        if name == "analyze-results-tasks" {
+            view.set_page(1);
+        } else if name == "analyze-results-setup" {
+            view.set_page(2);
+        } else if name == "analyze-results-pair" {
+            let item = view.get_options().row_data(1).ok_or("Missing repeat")?;
+            let id = item
+                .split_once(" · ")
+                .and_then(|(id, _)| id.parse().ok())
+                .ok_or("Missing ID")?;
+            self.session.compare_benchmark(id);
+            self.wait_until(|s| !s.benchmark_busy())?;
+            self.session.render_benchmark(window);
+        }
+        window.invoke_show_jobs();
+        Ok(())
+    }
+
     fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
         if canvas_scenario(name) {
             return self.show_canvas(stage, name);
         }
-        let path = if matches!(name, "analyze-extraction" | "analyze-extract-consent") {
+        let path = if matches!(
+            name,
+            "analyze-extraction"
+                | "analyze-extract-consent"
+                | "analyze-results"
+                | "analyze-results-tasks"
+                | "analyze-results-setup"
+                | "analyze-results-pair"
+        ) {
             self.file(
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
@@ -641,8 +700,16 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         "analyze-missing" => restored(PathBuf::from("/home/user/Videos/drone over the jetty.ivf")),
         _ => AppState::default(),
     };
+    let journal = if name.starts_with("analyze-results") {
+        Some(
+            studio_app::journal::Writer::spawn(folder.path().join("jobs.json"), |_| {})
+                .map_err(|why| why.to_string())?,
+        )
+    } else {
+        None
+    };
     let mut scenario = Scenario {
-        session: Session::new(state, Ok(engine), post, None),
+        session: Session::new(state, Ok(engine), post, journal),
         rx,
         folder,
     };
@@ -662,7 +729,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() || stage_scenario(name) => {}
-        name if canvas_scenario(name) => {
+        name if canvas_scenario(name) || name.starts_with("analyze-results") => {
             scenario.session.start_hello(
                 studio_domain::protocol::BuildIdentity {
                     name: "Studio snapshot".into(),
@@ -671,6 +738,9 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
                 Instant::now(),
             );
             scenario.wait_until(|s| s.state().capabilities().is_some())?;
+            if name.starts_with("analyze-results") {
+                return Ok(Some(scenario));
+            }
             let bytes: &[u8] = if name == "analyze-atlas" {
                 include_bytes!(
                     "../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-8bit.obu"
@@ -797,6 +867,10 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-compact"
                 | "analyze-sample"
                 | "analyze-export-setup"
+                | "analyze-results"
+                | "analyze-results-tasks"
+                | "analyze-results-setup"
+                | "analyze-results-pair"
                 | "analyze-benchmark"
                 | "analyze-focus-viewer"
                 | "analyze-statistics"
