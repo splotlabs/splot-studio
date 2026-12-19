@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use slint::ComponentHandle;
 use studio_domain::export::{
     BenchmarkSettings, BenchmarkSink, ExportFormat, ExportLayer, ExportRange, ExportRequest,
-    ExportSampleFormat,
+    ExportSampleFormat, ProfileBuild,
 };
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -26,6 +26,7 @@ pub struct Draft {
     grain: GrainPolicy,
     frame: Option<SelectedFrame>,
     sources: Vec<Source>,
+    profile: Option<ProfileBuild>,
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +62,7 @@ struct PlannedSource {
     path: PathBuf,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Format {
     Y4m,
     Raw,
@@ -82,11 +83,12 @@ impl Draft {
     ///
     /// # Errors
     /// Returns an error if the selection has no eligible source.
-    pub fn new(
+    pub(crate) fn new(
         purpose: ExportPurpose,
         sources: Vec<ExportSource>,
         current: Option<u64>,
         frame_source: Option<&ExportFrameSource>,
+        profile: Option<ProfileBuild>,
     ) -> Result<Self, String> {
         let grain = frame_source.map_or(GrainPolicy::Apply, |frame| frame.grain);
         let frame = if purpose == ExportPurpose::Frame {
@@ -136,6 +138,7 @@ impl Draft {
             ticket: std::rc::Rc::new(()),
             purpose,
             grain,
+            profile,
             frame,
             sources,
         })
@@ -228,7 +231,7 @@ impl Draft {
     pub fn plan(&self, form: &ExportForm) -> Result<Plan, String> {
         let benchmark = self.purpose == ExportPurpose::Benchmark;
         let format = if benchmark {
-            Format::Benchmark(benchmark_settings(form)?)
+            Format::Benchmark(benchmark_settings(form, self.profile.as_ref())?)
         } else if self.purpose == ExportPurpose::Hashes {
             Format::Hashes
         } else if form.raw {
@@ -387,7 +390,10 @@ impl Plan {
                 let format = match self.format {
                     Format::Y4m => ExportFormat::Y4m { path },
                     Format::Hashes => ExportFormat::Hashes { path },
-                    Format::Benchmark(settings) => ExportFormat::Benchmark { path, settings },
+                    Format::Benchmark(ref settings) => ExportFormat::Benchmark {
+                        path,
+                        settings: settings.clone(),
+                    },
                     Format::Raw => {
                         let mut layout = destination.into_os_string();
                         layout.push(".layout.json");
@@ -412,7 +418,10 @@ impl Plan {
     }
 }
 
-fn benchmark_settings(form: &ExportForm) -> Result<BenchmarkSettings, String> {
+fn benchmark_settings(
+    form: &ExportForm,
+    build: Option<&ProfileBuild>,
+) -> Result<BenchmarkSettings, String> {
     let threads = form
         .threads
         .trim()
@@ -435,6 +444,15 @@ fn benchmark_settings(form: &ExportForm) -> Result<BenchmarkSettings, String> {
     Ok(BenchmarkSettings {
         threads,
         repetitions,
+        profile: if form.measure_stages {
+            Some(
+                build
+                    .ok_or("Wait for the engine version. Then reopen Decode Benchmark.")?
+                    .clone(),
+            )
+        } else {
+            None
+        },
         sink,
     })
 }
@@ -604,7 +622,7 @@ mod tests {
     #[test]
     fn benchmark_freezes_the_display_range_and_validates_the_limits() -> Result<(), String> {
         let input = source("/input.ivf", 1);
-        let mut draft = Draft::new(ExportPurpose::Benchmark, vec![input], Some(1), None)?;
+        let mut draft = Draft::new(ExportPurpose::Benchmark, vec![input], Some(1), None, None)?;
         draft.choose_depth(0, 1);
         draft.choose_chroma(0, 1);
         let mut form = ExportForm {
@@ -634,12 +652,15 @@ mod tests {
                 settings: BenchmarkSettings {
                     sink: BenchmarkSink::Sha256,
                     threads: 4,
+                    profile: None,
                     repetitions: 7
                 },
                 ..
             }
         ));
         assert_eq!(job.validate(), Ok(()));
+        form.measure_stages = true;
+        assert!(draft.plan(&form).is_err());
         Ok(())
     }
 
@@ -647,7 +668,13 @@ mod tests {
     fn frame_export_freezes_the_displayed_ordinal_layer_format_and_grain() -> Result<(), String> {
         let source = source("/one/test.obu", 8);
         let displayed = frame(source.clone());
-        let draft = Draft::new(ExportPurpose::Frame, vec![], Some(8), Some(&displayed))?;
+        let draft = Draft::new(
+            ExportPurpose::Frame,
+            vec![],
+            Some(8),
+            Some(&displayed),
+            None,
+        )?;
         let form = ExportForm {
             raw: true,
             use_range: true,
@@ -687,6 +714,7 @@ mod tests {
             vec![a.clone(), b.clone()],
             Some(8),
             Some(&frame(a)),
+            None,
         )?;
         draft.select_source(1, true);
         let form = ExportForm {
@@ -739,6 +767,7 @@ mod tests {
             vec![source.clone()],
             Some(8),
             Some(&frame(source)),
+            None,
         )?;
         let mut form = ExportForm {
             use_range: true,

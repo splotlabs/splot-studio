@@ -25,6 +25,7 @@ impl Journal {
             .rows()
             .iter()
             .map(|job| match job.request.format {
+                ExportFormat::Benchmark { ref settings, .. } if settings.profile.is_some() => 35,
                 ExportFormat::Benchmark { .. } => 34,
                 ExportFormat::Reproducer { .. } => 33,
                 ExportFormat::Extract { .. } => 32,

@@ -50,6 +50,7 @@
 //! Version 31 adds canvas bookmarks. Version 32 adds verified extract jobs.
 //! Version 33 records the selected failure and the approved case for reproducer jobs.
 //! Version 34 records decode benchmark jobs and their timing summaries.
+//! Version 35 binds optional decoder stage measurements to the requested build.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -116,7 +117,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;

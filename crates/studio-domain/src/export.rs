@@ -98,8 +98,17 @@ pub enum BenchmarkSink {
     Sha256,
 }
 
-/// Fixed workload for the timed runs and two independent hash passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Build that must run the optional decoder stage measurements.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileBuild {
+    /// Studio engine package version.
+    pub engine_version: String,
+    /// Full Splot commit reported by the worker.
+    pub codec_revision: String,
+}
+
+/// Fixed workload for the timed runs and independent hash passes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BenchmarkSettings {
     /// Action for the selected pictures.
     pub sink: BenchmarkSink,
@@ -107,6 +116,9 @@ pub struct BenchmarkSettings {
     pub threads: u8,
     /// Timed runs, excluding verification.
     pub repetitions: u8,
+    /// Record decoder stages in separate hash passes with this build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileBuild>,
 }
 
 /// Elapsed time across runs for the selected outputs, including sink work.

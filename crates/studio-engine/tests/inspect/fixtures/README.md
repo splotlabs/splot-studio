@@ -1078,3 +1078,25 @@ without headers or padding. Use one byte per 8-bit sample and a little-endian
 
 These short clips check sample identity and timing boundaries.
 Decoder setup can dominate these runs. Use longer clips for speed comparisons.
+
+### c17-profile-observation
+
+Use the four [decode baseline](#c17-decode-baseline) streams, hashes and
+policies above. Test both sinks with 1, 4 and 10 threads. Repeat with
+**Measure decoder stages** on. Also select output 3 alone on the inter
+streams. Compare the native sample hashes. Check all three off/on pairs.
+Record the median, P95 and MAD of full pass times, the signed median
+difference, event storage and process peak resident memory. Keep the
+workload, hardware and build identifiers with each result. The application
+does not request access to hardware counters.
+
+The clock fixture uses half-open intervals in nanoseconds. Worker A runs
+a walk from 2 to 12 with a parse from 3 to 6 inside it. Worker B runs
+a walk from 8 to 15. A second unit runs a walk from 20 to 22. The
+first unit's walks take 17 inclusive ns and cover 13 ns. All four
+calls take 22 inclusive ns and cover 15 ns. The gap contributes nothing.
+
+The worker test checks the source, engine version and codec revision,
+cancellation, interruption and destination protection. The decoder
+budget test and Studio aggregation tests distinguish missing calls,
+omitted rows and unavailable data from a measured zero.

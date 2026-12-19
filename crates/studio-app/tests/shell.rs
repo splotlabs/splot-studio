@@ -1955,6 +1955,41 @@ fn setup_dialogs_safe_cancel_focus_and_confirm_first_parity(
         window.invoke_close_export_setup();
     }
     window.set_confirm_first(saved_confirm_first);
+    benchmark_stage_keys(platform, window);
+}
+
+fn benchmark_stage_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let export = window.global::<studio_app::DecodeExport>();
+    let measured = Rc::new(Cell::new(None));
+    let choice = measured.clone();
+    export.on_choose_destination(move |form| choice.set(Some(form.measure_stages)));
+    export.set_purpose(studio_app::ExportPurpose::Benchmark);
+    window.invoke_show_export_setup();
+    animate(platform, window);
+    let (x, y, right, bottom) = find_item_rect(
+        window,
+        "Measure decoder stages",
+        true,
+        Some(AccessibleRole::Checkbox),
+    )
+    .unwrap_or_else(|| unreachable!("Missing decoder stage control"));
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(measured.get(), Some(false));
+    for _ in 0..3 {
+        press(window, Key::Backtab);
+    }
+    press(window, " ");
+    for _ in 0..3 {
+        press(window, Key::Tab);
+    }
+    press(window, Key::Return);
+    assert_eq!(
+        measured.get(),
+        Some(true),
+        "stage control at {x},{y} to {right},{bottom}"
+    );
+    window.invoke_close_export_setup();
 }
 
 fn ready_encode_state(now: Instant, omissions: Omissions) -> AppState {

@@ -97,10 +97,17 @@ pub(crate) fn preview_decoder_for_selection(
     grain: GrainPolicy,
     selection: LayerDecodeSelection,
 ) -> splot_decode::Result<Decoder> {
-    Decoder::new(
-        preview_decoder_settings(threads, limits, grain)
-            .with_operating_point_selection(operating_point_selection(selection)?),
-    )
+    Decoder::new(selected_settings(threads, limits, grain, selection)?)
+}
+
+pub(crate) fn selected_settings(
+    threads: usize,
+    limits: DecodeLimits,
+    grain: GrainPolicy,
+    selection: LayerDecodeSelection,
+) -> splot_decode::Result<DecoderSettings> {
+    Ok(preview_decoder_settings(threads, limits, grain)
+        .with_operating_point_selection(operating_point_selection(selection)?))
 }
 
 pub(crate) fn preview_decoder_settings(
