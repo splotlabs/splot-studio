@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- Test benchmark source replacement after the Windows reader exits ([#486](https://github.com/splotlabs/splot-studio/pull/486))
 - Compare local decode benchmarks and open measured frames from Jobs ([#485](https://github.com/splotlabs/splot-studio/pull/485))
 - *(studio)* run independent workflow cases in parallel and reduce idle work ([#482](https://github.com/splotlabs/splot-studio/pull/482))
 - *(engine)* take stream structure from splot-parser ([#478](https://github.com/splotlabs/splot-studio/pull/478))
