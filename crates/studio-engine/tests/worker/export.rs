@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
-use splot_encode::PixelFormat;
 use splot_encode::y4m::{Y4mHeader, Y4mReader};
 use studio_domain::export::{
     ExportArtifactKind, ExportDurability, ExportFormat, ExportLayer, ExportOutcome, ExportRange,
@@ -24,6 +23,8 @@ use super::{Live, TestResult, leftovers};
 
 #[path = "export/benchmark.rs"]
 mod benchmark;
+#[path = "export/coverage.rs"]
+mod coverage;
 #[path = "export/extraction.rs"]
 mod extraction;
 #[path = "export/reduction.rs"]
@@ -39,11 +40,6 @@ const C01_REFERENCE_LAYOUT_8BIT: &[u8] =
 const C01_REFERENCE_LAYOUT_10BIT: &[u8] = include_bytes!(
     "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-10bit.ivf"
 );
-const MONO: &[u8] = include_bytes!("../preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf");
-const EDGE_422: &[u8] =
-    include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
-const EDGE_444: &[u8] =
-    include_bytes!("../preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf");
 const GRAIN: &[u8] =
     include_bytes!("../preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
 const PQ: &[u8] = include_bytes!("../preview/fixtures/syn-pq-420-10bit-64x64.ivf");
@@ -348,69 +344,6 @@ fn check_hashes<'a>(
         assert_eq!(output["hash"], sha(samples));
     }
     assert!(expected.next().is_none());
-    Ok(())
-}
-
-#[test]
-fn y4m_reopens_with_reference_samples_and_declared_geometry() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let cases = [
-        (
-            MONO,
-            8,
-            ChromaLayout::Monochrome,
-            (16, 16),
-            1,
-            "418ecf79e4b2564419678cb25c28cbbf0259bf4602dd54f3e2868529d4df261d",
-        ),
-        (
-            IVF_10,
-            10,
-            ChromaLayout::Yuv420,
-            (64, 64),
-            4,
-            "2dba95f537ff163df9ff77be59f12418e14dbaa338a86a3e47f57ef8a99cb6ec",
-        ),
-        (
-            EDGE_422,
-            10,
-            ChromaLayout::Yuv422,
-            (134, 69),
-            3,
-            "88ed1eec0b69461416d840c759eaf37570b283d3c02ed18c482aa1a75a4f1a9f",
-        ),
-        (
-            EDGE_444,
-            10,
-            ChromaLayout::Yuv444,
-            (67, 67),
-            1,
-            "1d03e5c85f4542facb672568ae893e8c80194f322f9ccac111e128fccd1882c1",
-        ),
-    ];
-    for (at, (bytes, depth, layout, geometry, frames, oracle)) in cases.into_iter().enumerate() {
-        let source = input(dir.path(), &format!("in-{at}.ivf"), bytes)?;
-        let dest = dir.path().join(format!("out-{at}.y4m"));
-        let mut export = request(&source, depth, layout, y4m(&dest))?;
-        if frames == 1 {
-            export.frame_rate = Some(Rational { num: 25, den: 1 });
-        }
-        done(&run(export)?, frames, 1);
-        let (header, actual, hash) = reopen_y4m(&dest)?;
-        assert_eq!(hash, oracle, "{layout:?}");
-        assert_eq!((header.width, header.height), geometry);
-        assert_eq!(header.bit_depth, depth);
-        assert_eq!(actual, frames);
-        assert_eq!(header.frame_rate, (if frames == 1 { 25 } else { 30 }, 1));
-        let format = match layout {
-            ChromaLayout::Monochrome => PixelFormat::Monochrome,
-            ChromaLayout::Yuv420 => PixelFormat::Yuv420,
-            ChromaLayout::Yuv422 => PixelFormat::Yuv422,
-            ChromaLayout::Yuv444 => PixelFormat::Yuv444,
-        };
-        assert_eq!(header.format, format);
-        assert_eq!(fs::read(source)?, bytes);
-    }
     Ok(())
 }
 
@@ -903,42 +836,6 @@ fn hashes_keep_absolute_ordinals_through_the_layer_filter() -> TestResult {
     export.grain = GrainPolicy::Apply;
     failed(&run(export)?);
     assert!(!dest.exists());
-    Ok(())
-}
-
-#[test]
-fn y4m_refuses_pq_and_changing_geometry_without_publishing() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    for (name, bytes, depth) in [("pq.ivf", PQ, 10), ("crop.obu", CROPPED, 8)] {
-        let source = input(dir.path(), name, bytes)?;
-        let dest = dir.path().join("out.y4m");
-        let mut export = request(&source, depth, ChromaLayout::Yuv420, y4m(&dest))?;
-        export.frame_rate = Some(Rational { num: 24, den: 1 });
-        failed(&run(export)?);
-        assert!(!dest.exists());
-        assert_eq!(fs::read(source)?, bytes);
-    }
-    Ok(())
-}
-
-#[test]
-fn raw_pq_retains_native_samples_and_per_output_color() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let source = input(dir.path(), "pq.ivf", PQ)?;
-    let samples = dir.path().join("pq.yuv");
-    let layout = dir.path().join("pq.json");
-    let export = request(&source, 10, ChromaLayout::Yuv420, raw(&samples, &layout))?;
-    done(&run(export)?, 1, 2);
-    assert_eq!(
-        sha(&fs::read(samples)?),
-        "d28d3ac800fa3af64ccbfba31bf7e38d16d871a3791ec57a8f4ab732723323a2"
-    );
-    let layout: serde_json::Value = serde_json::from_reader(fs::File::open(layout)?)?;
-    let color = &layout["outputs"][0]["color"];
-    assert_eq!(color["primaries"], 9);
-    assert_eq!(color["transfer"], 16);
-    assert_eq!(color["matrix"], 9);
-    assert_eq!(color["full_range"], false);
     Ok(())
 }
 

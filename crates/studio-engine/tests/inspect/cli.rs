@@ -14,7 +14,7 @@ use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::validation::{BatchOutcome, ValidationSettings};
 
-use super::{BIN, Inspect, Process, TestResult};
+use super::{BIN, Framing, Inspect, Process, TestResult};
 
 const IVF: &[u8] = include_bytes!("fixtures/syn-hrect-intra-64x64-q120.ivf");
 const ANNEX_B: &[u8] = include_bytes!("../preview/fixtures/syn-mlayer2-crossref-10bit.obu");
@@ -80,10 +80,45 @@ fn cli_validation_golden_stdout() -> TestResult {
     Ok(())
 }
 
+fn missing_vector(advertised: &[Framing], covered: &[Framing]) -> Option<Framing> {
+    advertised.iter().copied().find(|f| !covered.contains(f))
+}
+
 #[test]
-fn cli_recognizes_partial_and_failed_coverage() -> TestResult {
+fn c18_coverage_gate_inspection() -> TestResult {
+    let advertised = studio_engine::capabilities().analysis_framings;
+    let cases = [
+        (Framing::Ivf, truncated_ivf as fn() -> TestResult),
+        (Framing::AnnexB, cli_and_inspect_report_the_same_evidence),
+    ];
+    let covered = cases.map(|(framing, _)| framing);
+    if let Some(new) = missing_vector(&advertised, &covered) {
+        return Err(format!("supported-unverified: add an inspection vector for {new:?}").into());
+    }
+    for (framing, check) in cases {
+        assert!(
+            advertised.contains(&framing),
+            "{framing:?} is no longer advertised"
+        );
+        check()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn c18_coverage_gate_detects_an_advertised_framing_without_a_vector() {
+    assert_eq!(
+        missing_vector(&[Framing::Ivf, Framing::AnnexB], &[Framing::Ivf]),
+        Some(Framing::AnnexB)
+    );
+}
+
+fn truncated_ivf() -> TestResult {
     let dir = tempfile::tempdir()?;
     let truncated = dir.path().join("truncated.ivf");
+    // The single record declares 29 payload bytes after the file and frame headers.
+    assert_eq!(u32::from_le_bytes(IVF[32..36].try_into()?), 29);
+    assert_eq!(IVF.len(), 32 + 12 + 29);
     write_fixture(&truncated, &IVF[..IVF.len() - 1])?;
     let checked = evidence(&run("validate", &truncated, &[])?, "validate", 4, "partial")?;
     let outcome = &checked["result"]["outcome"];
@@ -112,7 +147,16 @@ fn cli_recognizes_partial_and_failed_coverage() -> TestResult {
     assert_eq!(analysis["framing"], "ivf");
     assert_eq!(analysis["obus"], 0);
     assert_eq!(analysis["unparsed"], 1);
+    println!(
+        "c18-coverage-gate validate+analyze truncated IVF supported-tested {} {} {}",
+        outcome["digest"]["sha256"], finding["rule_id"], checked["codec_revision"]
+    );
+    Ok(())
+}
 
+#[test]
+fn cli_recognizes_missing_input() -> TestResult {
+    let dir = tempfile::tempdir()?;
     let missing = dir.path().join("missing.ivf");
     let checked = evidence(
         &run("validate", &missing, &[])?,
@@ -207,7 +251,6 @@ fn cli_refuses_unsupported_context_and_bad_options() -> TestResult {
     Ok(())
 }
 
-#[test]
 fn cli_and_inspect_report_the_same_evidence() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("clip.obu");
@@ -225,9 +268,11 @@ fn cli_and_inspect_report_the_same_evidence() -> TestResult {
         Event::AnalysisClosed { document: 1 },
     ));
 
-    let mut truncated = ANNEX_B.to_vec();
-    truncated.pop();
-    for (bytes, code, status) in [(ANNEX_B, 0, "complete"), (&truncated, 4, "partial")] {
+    // At byte 1999 a one-byte length declares the last 34 payload bytes.
+    assert_eq!(ANNEX_B[1999], 34);
+    assert_eq!(ANNEX_B.len(), 1999 + 1 + 34);
+    let truncated = &ANNEX_B[..ANNEX_B.len() - 1];
+    for (bytes, code, status) in [(ANNEX_B, 0, "complete"), (truncated, 4, "partial")] {
         write_fixture(&path, bytes)?;
         let checked = evidence(
             &run("validate", &path, &["--strict"])?,
@@ -284,6 +329,10 @@ fn cli_and_inspect_report_the_same_evidence() -> TestResult {
                 "bitstream/parse-error"
             );
         }
+        println!(
+            "c18-coverage-gate validate Annex B {status} supported-tested {} {}",
+            outcome["digest"]["sha256"], checked["codec_revision"]
+        );
     }
     Ok(())
 }
