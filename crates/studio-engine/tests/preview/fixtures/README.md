@@ -143,9 +143,11 @@ Keep the `c18-load` JSON line only if the test passes. Times are in microseconds
   and sends 20 bursts of nine seeks each. The scan can finish during
   the bursts. Each time includes the draw of the final requested pair.
   The median and p95 use ranks 10 and 19. A separate scan checks cancellation
-  at the first partial result. Close the cancelled document and verify that
-  the cache is empty. The cold scan reopens the same stream and checks
-  the selection. Both original IVF hashes must stay unchanged.
+  at the first partial result. If the read finishes before cancellation,
+  the test verifies the hash and retries once. Only a confirmed cancellation
+  supplies a time. The test waits for the inspector to exit after close
+  and checks that the cache is empty. The cold scan reopens the stream
+  and checks the selection. Both original IVF hashes must stay unchanged.
 - The sampler waits 200 ms between samples. Disk counts visible file lengths
   in the test directory, including media. It excludes unnamed files.
   Unix RSS includes the test process and its direct engine children.

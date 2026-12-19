@@ -15,10 +15,28 @@ const IVF: &[u8] =
     include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-hrect-intra-64x64-q120.ivf");
 
 fn analyze(rig: &mut Rig, input: Input) {
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
     rig.session.analysis_input(input);
-    rig.settle("analysis reply", ANSWER_TIMEOUT, |s| {
-        !s.analysis().waiting()
-    });
+    // Last close and a standalone clear each release the inspector. Wait for
+    // reaping so a new worker cannot race its predecessor's cache writer.
+    if rig.session.analysis().documents().is_empty() {
+        loop {
+            let (route, delivery, _ack) = rig
+                .rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|e| unreachable!("waiting for inspector exit: {e}"));
+            let ended = matches!((route, &delivery), (Route::Inspect(_), Delivery::Ended(_)));
+            rig.session.deliver(route, delivery, Instant::now());
+            if ended {
+                break;
+            }
+        }
+    }
+    rig.settle(
+        "analysis reply",
+        deadline.saturating_duration_since(Instant::now()),
+        |s| !s.analysis().waiting(),
+    );
 }
 
 fn summary(rig: &Rig) -> &DocumentSummary {
@@ -273,6 +291,36 @@ fn scrub(rig: &mut Rig, index: usize) -> [Duration; 20] {
     times
 }
 
+fn cancel_scan(rig: &mut Rig, path: &Path, dir: &Path, expected: &str) -> Duration {
+    // The first prefix can wait in the UI mailbox until the scan has finished.
+    // Retry that race once. Only an interrupted read can supply a cancellation time.
+    for attempt in 0..2 {
+        prefix(rig, path);
+        let now = Instant::now();
+        analyze(rig, Input::Cancel);
+        let elapsed = now.elapsed();
+        let doc = summary(rig);
+        match &doc.outcome {
+            ScanOutcome::Stopped { problem } if problem.kind == ProblemKind::Cancelled => {
+                assert!(
+                    doc.digest
+                        .as_ref()
+                        .is_some_and(|d| d.bytes < doc.fingerprint.len)
+                );
+                return elapsed;
+            }
+            ScanOutcome::Complete if attempt == 0 => {
+                assert_eq!(digest(rig), expected);
+                wait_for_index(dir);
+                close(rig);
+                clear(rig, dir);
+            }
+            other => unreachable!("expected a cancelled scan, got {other:?}"),
+        }
+    }
+    unreachable!()
+}
+
 fn concurrent(
     rig: &mut Rig,
     scratch: &Scratch,
@@ -294,25 +342,7 @@ fn concurrent(
     close(rig);
     clear(rig, dir);
 
-    prefix(rig, path);
-    let now = Instant::now();
-    analyze(rig, Input::Cancel);
-    let cancel = now.elapsed();
-    assert!(
-        matches!(
-            &summary(rig).outcome,
-            ScanOutcome::Stopped { problem } if problem.kind == ProblemKind::Cancelled
-        ),
-        "{:?}",
-        summary(rig).outcome
-    );
-    let stopped = summary(rig);
-    assert!(
-        stopped
-            .digest
-            .as_ref()
-            .is_some_and(|d| d.bytes < stopped.fingerprint.len)
-    );
+    let cancel = cancel_scan(rig, path, dir, expected);
     assert!(load::progress(&rig.session, job) > Some(start));
     close(rig);
     load::cancel_encode(rig, job);
