@@ -11,16 +11,15 @@
 //! one frame, so a unit's index is its frame's display index.
 
 use splot_decode::{
-    BitDepth, DecodeError, DecodeLimitName, DecodeLimitThreshold, DecodeLimits, Decoder,
-    DecoderSettings, ExtendedLayerId, FrameDelay, OperatingPointSelection, Picture, PictureSamples,
-    PlaneId, PlaneRef, ReconSample, ThreadCount,
+    BitDepth, DecodeError, DecodeLimitThreshold, DecodeLimits, Decoder, DecoderSettings,
+    ExtendedLayerId, FrameDelay, OperatingPointSelection, Picture, PictureSamples, PlaneId,
+    PlaneRef, ReconSample, ThreadCount,
 };
 
 use studio_domain::layers::{LayerDecodeSelection, LayerScope};
 use studio_domain::preview::GrainPolicy;
 
 use crate::picture::{Frame, Plane, Samples};
-use crate::source::{FRAMES_IN_FLIGHT, MEMORY_BUDGET_BYTES};
 
 /// Threads a preview decoder works with, so that a preview next to a
 /// running encode takes at most this many cores from it.
@@ -51,8 +50,12 @@ pub(crate) const fn document_limits() -> DecodeLimits {
 /// references, frames in flight and pictures being shown.
 pub const DECODE_STORE_BYTES: u64 = 1 << 30;
 
+/// Keep the original luma limit (8 GiB / 224 planes / 2 bytes per sample).
+/// Encoder lookahead does not affect the streams that Studio can decode.
+const MAX_DECODE_LUMA_SAMPLES: u64 = 19_173_961;
+
 /// A streaming decoder for pictures: `threads` workers, one frame in
-/// flight, and frame sizes and decoded bytes bounded like a job's.
+/// flight, and limits on picture size and reference storage.
 ///
 /// # Errors
 /// When the decoder's threads cannot start.
@@ -115,16 +118,9 @@ pub(crate) fn preview_decoder_settings(
     limits: DecodeLimits,
     grain: GrainPolicy,
 ) -> DecoderSettings {
-    let largest = MEMORY_BUDGET_BYTES / (2 * FRAMES_IN_FLIGHT);
     let limits = limits
-        .with_limit(
-            DecodeLimitName::MaxLumaSamplesPerFrame,
-            DecodeLimitThreshold::max(largest),
-        )
-        .with_limit(
-            DecodeLimitName::MaxReferenceStoreBytes,
-            DecodeLimitThreshold::max(DECODE_STORE_BYTES),
-        );
+        .with_max_luma_samples_per_frame(DecodeLimitThreshold::max(MAX_DECODE_LUMA_SAMPLES))
+        .with_max_reference_store_bytes(DecodeLimitThreshold::max(DECODE_STORE_BYTES));
     let threads =
         std::num::NonZeroUsize::new(threads).map_or(ThreadCount::Auto, ThreadCount::Fixed);
     DecoderSettings::default()
@@ -160,4 +156,12 @@ fn view<'a, T: ReconSample>(plane: PlaneRef<'a, T>, samples: Samples<'a>) -> Opt
     let stride = plane.stride_samples();
     let offset = rect.y().checked_mul(stride)?.checked_add(rect.x())?;
     Plane::new(samples, offset, stride, rect.width(), rect.height())
+}
+
+#[test]
+fn preview_keeps_5k_within_the_decode_limit() {
+    let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip);
+    let limit = settings.limits.max_luma_samples_per_frame();
+    assert!(limit.allows(5120 * 2880));
+    assert!(!limit.allows(7680 * 4320));
 }

@@ -14,7 +14,7 @@
 //! the app's real `AppState` with the intents and engine events listed below
 //! and draws it with `studio_app::render`. Advanced's engine line says so.
 //!
-//! Scenarios: `empty` (default), `engine-missing`, `probing`, `probed`, `unreadable`,
+//! Scenarios: `empty` (default), `engine-missing`, `probing`, `probed`, `unreadable`, `too-large`,
 //! `running` (known frame count), `running-unknown`, `cancelling`,
 //! `completed`, `cancelled`, `failed`, `lost`; for ordinary files read with
 //! `FFmpeg`: `ordinary` (audio, subtitles, chapters, two video tracks and cover
@@ -624,6 +624,10 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             FailureCode::UnsupportedSource,
             "Unsupported Y4M: interlaced content (Itop) is not encoded by this build.",
         ),
+        "too-large" => refused(
+            FailureCode::TooLarge,
+            "a 4160x2160 job needs about 8226 MiB, over the 8192 MiB budget",
+        ),
         "unsupported" => refused(
             FailureCode::UnsupportedSource,
             "The video is HDR (PQ transfer). Only SDR video is encoded",
@@ -641,7 +645,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
     });
     if matches!(
         name,
-        "probed" | "unreadable" | "ordinary" | "unsupported" | "tool-missing-file"
+        "probed" | "unreadable" | "too-large" | "ordinary" | "unsupported" | "tool-missing-file"
     ) {
         return Ok(d.state);
     }

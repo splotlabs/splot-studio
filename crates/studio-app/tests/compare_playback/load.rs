@@ -95,6 +95,13 @@ pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
             .get(index)
             .is_some_and(|job| job.state() == ItemState::Waiting)
     });
+    // Completed rows show read-only settings. Select the waiting job
+    // and use a slower preset so it stays active through the last click.
+    rig.dispatch(Intent::RowSelected(
+        i32::try_from(index).unwrap_or_else(|e| unreachable!("{e}")),
+    ));
+    rig.dispatch(Intent::PresetEdited(5));
+    assert_eq!(rig.session.state().settings().preset.get(), 5);
     rig.dispatch(Intent::ConvertRequested);
     rig.settle("encode progress", ANSWER_TIMEOUT, |s| {
         progress(s, index) > Some(0)

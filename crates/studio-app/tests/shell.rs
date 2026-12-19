@@ -443,7 +443,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
-    disabled_convert_cannot_invoke(&window);
+    probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
     analyze_file_drag_drop_target_feedback(&platform, &window);
@@ -1088,7 +1088,20 @@ fn contrast_ratio(a: Rgb8Pixel, b: Rgb8Pixel) -> f64 {
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
 }
 
-fn disabled_convert_cannot_invoke(window: &AppWindow) {
+fn probe_refusals_disable_convert(window: &AppWindow) {
+    disabled_convert_cannot_invoke(
+        window,
+        FailureCode::UnsupportedSource,
+        "The video is HDR (PQ transfer). Only SDR video is encoded.",
+    );
+    disabled_convert_cannot_invoke(
+        window,
+        FailureCode::TooLarge,
+        "a 4160x2160 job needs about 8226 MiB, over the 8192 MiB budget",
+    );
+}
+
+fn disabled_convert_cannot_invoke(window: &AppWindow, code: FailureCode, message: &str) {
     let now = Instant::now();
     let mut refused = AppState::default();
     refused.apply(
@@ -1103,7 +1116,7 @@ fn disabled_convert_cannot_invoke(window: &AppWindow) {
         now,
     );
     let effects = refused.apply(
-        Intent::FilesOpened(vec![PathBuf::from("/media/hdr.mov")]),
+        Intent::FilesOpened(vec![PathBuf::from("/media/refused.mov")]),
         now,
     );
     let request = effects
@@ -1113,13 +1126,13 @@ fn disabled_convert_cannot_invoke(window: &AppWindow) {
             Effect::Probe { request } => Some(request),
             _ => None,
         })
-        .unwrap_or_else(|| unreachable!("FilesOpened must emit Effect::Probe for HDR refusal"));
+        .unwrap_or_else(|| unreachable!("FilesOpened must emit Effect::Probe for the source"));
     refused.apply(
         Intent::ProbeAnswered {
             id: request.id,
             result: Err(ProbeFailure {
-                code: Some(FailureCode::UnsupportedSource),
-                message: "The video is HDR (PQ transfer). Only SDR video is encoded.".into(),
+                code: Some(code),
+                message: message.into(),
             }),
         },
         now,
@@ -1133,16 +1146,16 @@ fn disabled_convert_cannot_invoke(window: &AppWindow) {
     assert_eq!(
         window.get_source_view(),
         studio_app::SourceView::Unreadable,
-        "unsupported HDR probe failure must put Encode into Unreadable refused state"
+        "{code:?} must put Encode into Unreadable refused state"
     );
     assert!(
-        window.get_source_problem().contains("HDR"),
-        "HDR refusal reason must be displayed, got: {:?}",
+        window.get_source_problem().contains(message),
+        "{code:?} refusal reason must be displayed, got: {:?}",
         window.get_source_problem()
     );
     assert!(
         !window.get_can_encode(),
-        "unsupported HDR source must keep Convert disabled"
+        "{code:?} must keep Convert disabled"
     );
     for _ in 0..10 {
         press(window, Key::Tab);
