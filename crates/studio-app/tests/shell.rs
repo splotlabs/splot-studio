@@ -443,16 +443,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
-    disabled_convert_cannot_invoke(
-        &window,
-        FailureCode::UnsupportedSource,
-        "The video is HDR (PQ transfer). Only SDR video is encoded.",
-    );
-    disabled_convert_cannot_invoke(
-        &window,
-        FailureCode::TooLarge,
-        "a 4160x2160 job needs about 8226 MiB, over the 8192 MiB budget",
-    );
+    probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
     analyze_file_drag_drop_target_feedback(&platform, &window);
@@ -1095,6 +1086,19 @@ fn contrast_ratio(a: Rgb8Pixel, b: Rgb8Pixel) -> f64 {
     let l1 = srgb_luminance(a);
     let l2 = srgb_luminance(b);
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+fn probe_refusals_disable_convert(window: &AppWindow) {
+    disabled_convert_cannot_invoke(
+        window,
+        FailureCode::UnsupportedSource,
+        "The video is HDR (PQ transfer). Only SDR video is encoded.",
+    );
+    disabled_convert_cannot_invoke(
+        window,
+        FailureCode::TooLarge,
+        "a 4160x2160 job needs about 8226 MiB, over the 8192 MiB budget",
+    );
 }
 
 fn disabled_convert_cannot_invoke(window: &AppWindow, code: FailureCode, message: &str) {
