@@ -19,6 +19,7 @@ export struct ExportForm {
     threads: string,
     runs: string,
     hash-output: bool,
+    measure-stages: bool,
     use-range: bool,
     first: string,
     last: string,
@@ -80,6 +81,7 @@ export component ExportSetup inherits Rectangle {
     property <string> threads: "1";
     property <string> runs: "5";
     property <bool> hash-output;
+    property <bool> measure-stages;
     property <string> title: root.benchmark ? "Decode Benchmark" : root.frame ? "Export Frame" : root.hashes ? "Frame Hashes" : "Export Decoded Video";
     property <int> format-index: root.frame ? 1 : 0;
     property <int> range-index;
@@ -282,6 +284,16 @@ export component ExportSetup inherits Rectangle {
                             text: root.hash-output ? "Each timed run hashes native samples." : "Timed runs discard pictures. Studio verifies sample hashes before and after the runs.";
                             wrap: word-wrap;
                         }
+                        CheckField {
+                            text: "Measure decoder stages";
+                            description: "Compare three pairs of hash passes with stage timing off and on.";
+                            checked <=> root.measure-stages;
+                            enabled: !DecodeExport.busy;
+                        }
+                        if root.measure-stages: Caption {
+                            text: "Adds six hash passes. Stage times include earlier frames and can overlap.";
+                            wrap: word-wrap;
+                        }
                     }
 
                     if !root.frame && !root.benchmark: CheckField {
@@ -385,6 +397,7 @@ export component ExportSetup inherits Rectangle {
                                 threads: root.threads,
                                 runs: root.runs,
                                 hash-output: root.hash-output,
+                                measure-stages: root.measure-stages,
                                 use-range: root.range-index == 1,
                                 first: root.first,
                                 last: root.last,

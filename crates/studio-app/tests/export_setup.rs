@@ -97,13 +97,9 @@ fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf, target: Expo
                 return;
             }
             let session = session.borrow();
-            let pending = Draft::new(
-                purpose,
-                session.export_sources(),
-                session.analysis().shown().map(Document::id),
-                session.export_frame_source().as_ref(),
-            )
-            .unwrap_or_else(|error| unreachable!("{error}"));
+            let pending = session
+                .export_draft(purpose)
+                .unwrap_or_else(|error| unreachable!("{error}"));
             let window = window
                 .upgrade()
                 .unwrap_or_else(|| unreachable!("The window closed."));
@@ -278,13 +274,13 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert_eq!(layout["endianness"], "little");
     assert_eq!(std::fs::read(source)?, CLIP);
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
-    check_benchmark(&scratch, &window, &mut rig)?;
+    check_benchmark(&scratch, &platform, &window, &mut rig)?;
     check_compact_export_setup_scrollable_dialog(&platform, &window);
     rig.session.borrow_mut().shutdown()?;
     let queue = scratch.0.join("queue.json");
-    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==34));
+    assert!(matches!(journal::load(&queue),Loaded::Found(j) if j.version==35));
     let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&queue)?)?;
-    data["version"] = 33.into();
+    data["version"] = 34.into();
     std::fs::write(&queue, serde_json::to_vec(&data)?)?;
     assert!(!matches!(journal::load(&queue), Loaded::Found(_)));
     check_extract(&scratch, &window)?;
@@ -294,9 +290,18 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
 
 fn check_benchmark(
     scratch: &Scratch,
+    platform: &MinimalSoftwareWindow,
     window: &AppWindow,
     rig: &mut Rig,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    rig.session.borrow_mut().start_hello(
+        studio_domain::protocol::BuildIdentity {
+            name: "export-test".into(),
+            version: "0".into(),
+        },
+        Instant::now(),
+    );
+    rig.wait(|s| s.state().capabilities().is_some())?;
     let path = scratch.0.join("benchmark.json");
     wire_window(window, rig, path.clone(), ExportPurpose::Benchmark);
     rig.prepared = false;
@@ -304,8 +309,17 @@ fn check_benchmark(
     let export = window.global::<DecodeExport>();
     export.invoke_open(ExportPurpose::Benchmark);
     assert!(window.get_export_open());
-    press(window, Key::Tab);
-    press(window, Key::Return);
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); 800 * 680];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, 800);
+    });
+    let stages =
+        find_popup_item_bounds(window, "Measure decoder stages").ok_or("Missing stage checkbox")?;
+    click_bounds_center(window, stages);
+    let confirm =
+        find_popup_item_bounds(window, "Choose Destination").ok_or("Missing destination button")?;
+    click_bounds_center(window, confirm);
     assert!(!window.get_export_open());
     rig.wait(|s| !s.export_active())?;
     assert!(rig.saved && rig.prepared);
@@ -320,6 +334,15 @@ fn check_benchmark(
     let bytes = std::fs::read_to_string(path)?;
     assert!(!bytes.contains("decoded samples"));
     let report: serde_json::Value = serde_json::from_str(&bytes)?;
+    assert!(row.detail.contains("Stage report"));
+    assert_eq!(
+        report["stage_profile"]["on"]["captures"][0]["status"],
+        "complete"
+    );
+    assert_eq!(
+        report["settings"]["profile"]["codec_revision"],
+        report["build"]["codec"]
+    );
     assert_eq!(report["settings"]["sink"], "null");
     assert_eq!(report["settings"]["threads"], 1);
     assert_eq!(report["runs"].as_array().map(Vec::len), Some(5));

@@ -4,12 +4,23 @@
 //! c17-decode-baseline. Expected visible bytes come from AVM.
 
 use super::*;
-use studio_domain::export::{BenchmarkSettings, BenchmarkSink};
+use studio_domain::export::{BenchmarkSettings, BenchmarkSink, ProfileBuild};
+
+fn profile(job: &mut ExportRequest) -> &mut ProfileBuild {
+    let ExportFormat::Benchmark { settings, .. } = &mut job.format else {
+        unreachable!("Expected a benchmark")
+    };
+    settings.profile.insert(ProfileBuild {
+        engine_version: env!("CARGO_PKG_VERSION").into(),
+        codec_revision: env!("SPLOT_CODEC_REVISION").into(),
+    })
+}
 
 fn report(path: &Path, sink: BenchmarkSink) -> ExportFormat {
     ExportFormat::Benchmark {
         path: WirePath::from_path(path),
         settings: BenchmarkSettings {
+            profile: None,
             sink,
             threads: 1,
             repetitions: 5,
@@ -128,8 +139,86 @@ fn check_report(
         "c17 {depth} {frames} {range:?} {threads} {sink:?} {stats:?} {}",
         data["host"]
     );
-    refused(&run(job)?, FailureCode::DestinationExists);
+    assert_eq!(data["schema"], "splot-decode-benchmark-v1");
+    assert!(data.get("stage_profile").is_none());
+    refused(&run(job.clone())?, FailureCode::DestinationExists);
     assert_eq!(fs::read_to_string(out)?, bytes);
+
+    check_profile(job, dir.path(), frames, hash)
+}
+
+fn check_profile(mut job: ExportRequest, dir: &Path, frames: u64, hash: &str) -> TestResult {
+    let range = job.range;
+    let measured = dir.join("measured.json");
+    profile(&mut job);
+    if let ExportFormat::Benchmark { path, .. } = &mut job.format {
+        *path = WirePath::from_path(&measured);
+    }
+    done(&run(job)?, frames, 1);
+    let bytes = fs::read_to_string(measured)?;
+    assert!(!bytes.contains("measured.json") && !bytes.contains("fixtures"));
+    let data: serde_json::Value = serde_json::from_str(&bytes)?;
+    assert_eq!(data["schema"], "splot-decode-benchmark-v2");
+    assert_eq!(data["samples_sha256"], hash);
+    assert_eq!(
+        data["settings"]["profile"]["codec_revision"],
+        data["build"]["codec"]
+    );
+    let stage = &data["stage_profile"];
+    assert_eq!(stage["event_limit"], 131_072);
+    assert!(
+        stage["hardware_counters"]
+            .as_str()
+            .is_some_and(|s| s.contains("Unavailable"))
+    );
+    for mode in ["off", "on"] {
+        let mut samples = stage[mode]["runs"]
+            .as_array()
+            .ok_or("profile passes")?
+            .iter()
+            .filter_map(|run| run["pass_wall_ns"].as_i64())
+            .collect::<Vec<_>>();
+        samples.sort_unstable();
+        assert_eq!(samples.len(), 3);
+        assert_eq!(stage[mode]["pass_wall"]["median_ns"], samples[1]);
+    }
+    assert_eq!(
+        stage["median_delta_ns"],
+        stage["on"]["pass_wall"]["median_ns"].as_i64().ok_or("on")?
+            - stage["off"]["pass_wall"]["median_ns"]
+                .as_i64()
+                .ok_or("off")?
+    );
+    let captures = stage["on"]["captures"].as_array().ok_or("captures")?;
+    assert_eq!(captures.len(), 3);
+    for capture in captures {
+        assert_eq!(capture["dropped_events"], 0);
+        assert_eq!(capture["events_without_rows"], 0);
+        assert_eq!(
+            capture["status"],
+            if range == ExportRange::All {
+                "complete"
+            } else {
+                "partial"
+            }
+        );
+        let rows = capture["rows"].as_array().ok_or("rows")?;
+        assert!(
+            rows.iter()
+                .any(|row| row["unit"] == 0 && row["obu_offset"].is_u64())
+        );
+        let sum: u64 = rows
+            .iter()
+            .filter_map(|row| row["time"]["inclusive_ns"].as_u64())
+            .sum();
+        assert_eq!(capture["recorded"]["inclusive_ns"], sum);
+        assert!(
+            capture["recorded"]["covered_ns"]
+                .as_u64()
+                .ok_or("coverage")?
+                <= sum
+        );
+    }
     Ok(())
 }
 
@@ -138,12 +227,19 @@ fn failed_cancelled_and_interrupted_runs_publish_no_report() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = input(dir.path(), "source.ivf", IVF_10)?;
     let out = dir.path().join("report.json");
-    let job = request(
+    let mut job = request(
         &path,
         10,
         ChromaLayout::Yuv420,
         report(&out, BenchmarkSink::Null),
     )?;
+    profile(&mut job);
+    let mut changed = job.clone();
+    profile(&mut changed).codec_revision = "0".repeat(40);
+    refused(&run(changed)?, FailureCode::UnsupportedSource);
+    let mut changed = job.clone();
+    profile(&mut changed).engine_version = "other".into();
+    refused(&run(changed)?, FailureCode::UnsupportedSource);
     let mut beyond = job.clone();
     beyond.range = ExportRange::Inclusive { first: 3, last: 4 };
     refused(&run(beyond)?, FailureCode::UnsupportedSource);

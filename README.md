@@ -68,7 +68,8 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 1. Open a stream in **Analyze → Inspect → Summary**. Select **Benchmark…**.
 2. Check the sample depth and chroma layout. Select a whole stream or an inclusive output range. The form counts from 1. The JSON indices start at 0.
 3. Set 1–64 decoder threads and 3–31 timed runs. Select the film grain policy. To include SHA-256 work in each run, select **Hash samples during timed runs**.
-4. Choose a new JSON destination. For multiple inputs, choose a folder. Check **Jobs** for the selected interval's median, 95th percentile and median absolute deviation (MAD). Stop a running job in **Jobs**.
+4. To record task times, select **Measure decoder stages**. This adds six hash passes.
+5. Choose a new JSON destination. For multiple inputs, choose a folder. Check **Jobs** for the selected interval's median, 95th percentile and median absolute deviation (MAD). Stop a running job in **Jobs**.
 
 Studio reads and verifies up to 64 MiB per stream once. It uses the default operating point, all output layers and a frame delay of one. Each pass starts a new decoder. The warmup and final verification passes hash the selected native samples. A null run releases pictures and checks the output count. A hash run also checks the digest. The report includes CPU and build details when available. It contains no media.
 
@@ -76,7 +77,13 @@ Each run records nanoseconds. The selected interval starts after decoder setup o
 
 Parallel work can cross output boundaries. A short interval can show a large timing variation. Compare runs with the same input hash, range, sample hash, settings, hardware and build policy. Record concurrent activity and thermal conditions separately. The benchmark does not change affinity or priority. A five-minute cooperative limit applies per job. A stopped or incomplete job gives no complete timing summary.
 
-Benchmark jobs require queue version 34. Before you return to the previous build, finish or cancel these jobs, clear their temporary files and remove all benchmark rows. Wait for a successful queue save. The previous build cannot restore any part of a version 34 queue.
+**Stage measurements** use the same memory input, output range, decoder policy and build. Studio runs three pairs with recording off/on, on/off and off/on. Each pass must match the warmup sample hash. The version 2 JSON report gives the median difference (on minus off), P95 and MAD for whole passes with SHA-256. These times include decoder setup and teardown. They exclude report retrieval and aggregation. A negative difference can result from run variation. The original timed runs keep their selected sink and have recording off.
+
+A stage row identifies the temporal unit and the coded OBU byte offset within that unit. The recording includes prerequisite frames and can include work beyond the final selected output. Studio marks range attribution as partial even if the decoder drains. A serial walk groups parsing and reconstruction. Split tasks follow the decoder scheduler. Inclusive nanoseconds include waits and can overlap. Covered nanoseconds count overlapping intervals once within each group. Do not add group totals to estimate elapsed time. Studio does not request hardware counters or assign time to individual blocks.
+
+Each capture retains up to 131,072 calls and 4,096 detail rows. Check the capture status, drain flag, dropped calls and calls without rows. Stage totals include retained calls without rows. A complete benchmark can have partial stage data. The event capacity in bytes covers recorder storage only.
+
+Benchmark jobs require queue version 34. Stage measurements require version 35. Before you return to an older build, finish or cancel unsupported jobs. Clear their temporary files and remove their rows. Wait for a successful queue save. Older builds cannot restore a queue with a newer version.
 
 ### Preview and export a range for one output
 
