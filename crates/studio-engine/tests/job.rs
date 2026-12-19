@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use common::{Clip, TestResult, decode, leftovers, run_announced, run_job, settings, spec};
-use splot_encode::SourceFrame;
+use splot_encode::{ContentDescription, Encoder, SourceFrame, y4m::Y4mReader};
 use studio_domain::job::{
     CheckKind, CheckOutcome, ChromaLayout, Disclosure, FailureCode, Rational, SourceColor,
     SourceFacts, Stage,
@@ -93,18 +93,37 @@ fn one_frame_8_bit_420_to_ivf() -> TestResult {
     Ok(())
 }
 
-/// Ten frames: more than the eight-frame lookahead, so packets arrive late
-/// and the tail only after the flush. The IVF and OBU of one job decode to
-/// the same pictures.
+/// Keep input after the first packet so the job must drain both before
+/// and after the flush.
 #[test]
 fn multi_frame_10_bit_ivf_and_obu_decode_identically() -> TestResult {
-    let clip = Clip::new(24, 16, "420p10", 10);
+    let mut clip = Clip::new(24, 16, "420p10", 0);
+    let header = *Y4mReader::new(clip.header().as_bytes())?.header();
+    let config = studio_engine::job::config(
+        &header,
+        ContentDescription::default(),
+        settings(OutputKind::Ivf),
+    )?;
+    let first_packet = Encoder::new(config)?.packet_delay().frames + 1;
+    clip.frames = usize::try_from(first_packet)? + 2;
     let (ivf_dir, events) = encode_ok(&clip, OutputKind::Ivf)?;
-    let lagged = events.iter().any(|e| {
-        matches!(e, Event::Progress { progress } if progress.frames_encoded < progress.frames_read)
+    let first = events.iter().find_map(|event| match event {
+        Event::Progress { progress } if progress.frames_encoded == 1 => Some(progress.frames_read),
+        _ => None,
     });
-    assert!(lagged, "the encoder never held frames back");
-    // The second mini-GOP's first packet needs seven coded frames.
+    assert_eq!(first, Some(first_packet));
+    let before_flush = events.iter().take_while(
+        |event| !matches!(event, Event::Stage { stage } if *stage == Stage::Finalizing),
+    );
+    assert!(
+        before_flush
+            .filter_map(|event| match event {
+                Event::Progress { progress } => Some(progress.frames_encoded),
+                _ => None,
+            })
+            .max()
+            .is_some_and(|count| count > 0 && count < clip.frames as u64)
+    );
     let ahead = events.iter().any(|e| {
         matches!(e, Event::Progress { progress }
             if progress.frames_coded_milli > progress.frames_encoded * 1000)
@@ -118,11 +137,11 @@ fn multi_frame_10_bit_ivf_and_obu_decode_identically() -> TestResult {
         })
         .collect();
     assert!(coded.is_sorted(), "the coded count went back: {coded:?}");
-    assert_eq!(coded.last(), Some(&10_000));
+    assert_eq!(coded.last(), Some(&(clip.frames as u64 * 1000)));
     let (obu_dir, _) = encode_ok(&clip, OutputKind::Av2AnnexB)?;
     let ivf = decode(&ivf_dir.path().join("out.ivf"))?;
     let obu = decode(&obu_dir.path().join("out.obu"))?;
-    assert_eq!(ivf.len(), 24 * 16 * 3 / 2 * 2 * 10);
+    assert_eq!(ivf.len(), 24 * 16 * 3 / 2 * 2 * clip.frames);
     assert!(ivf == obu, "IVF and OBU decode differently");
 
     let bytes = fs::read(ivf_dir.path().join("out.ivf"))?;
