@@ -25,6 +25,13 @@ impl Journal {
             .rows()
             .iter()
             .map(|job| match job.request.format {
+                ExportFormat::Benchmark { .. }
+                    if job
+                        .benchmark()
+                        .is_some_and(|result| result.report_sha256.is_some()) =>
+                {
+                    36
+                }
                 ExportFormat::Benchmark { ref settings, .. } if settings.profile.is_some() => 35,
                 ExportFormat::Benchmark { .. } => 34,
                 ExportFormat::Reproducer { .. } => 33,

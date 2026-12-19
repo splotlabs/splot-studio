@@ -4,6 +4,8 @@
 //! Repeat an authenticated memory workload. Report elapsed intervals, never CPU time.
 
 mod profile;
+mod results;
+pub(crate) use results::read;
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -12,8 +14,8 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use studio_domain::export::{
-    BenchmarkSettings, BenchmarkSink, BenchmarkStats, ExportArtifactKind, ExportProgress,
-    ExportRange, ExportRequest, ExportStage,
+    BenchmarkResult, BenchmarkSettings, BenchmarkSink, BenchmarkStats, ExportArtifactKind,
+    ExportProgress, ExportRange, ExportRequest, ExportStage,
 };
 use studio_domain::job::{FailureCode, WirePath};
 
@@ -214,7 +216,7 @@ pub(super) fn write(
     settings: &BenchmarkSettings,
     control: &dyn ExportControl,
     deadline: Instant,
-) -> Result<(Verified, u64, BenchmarkStats), Stop> {
+) -> Result<(Verified, u64, BenchmarkResult), Stop> {
     if matches!(request.range,ExportRange::Inclusive{last,..} if last >= MAX_DOCUMENT_UNITS as u64)
     {
         return Err(unsupported("Select an output within the document limit."));
@@ -223,6 +225,7 @@ pub(super) fn write(
     let mut file = Artifact::create(control, ExportArtifactKind::Benchmark, path, source.id())?;
     control.await_prepared()?;
     let cpu = cpu_name();
+    let engine = results::engine_digest(control);
     let start = Instant::now();
     let now = || {
         let current = Instant::now();
@@ -274,7 +277,7 @@ pub(super) fn write(
         "format":request.expected, "settings":settings, "frame_delay":1,
         "host":{"cpu":cpu, "os":std::env::consts::OS,"arch":std::env::consts::ARCH,
             "available_threads":std::thread::available_parallelism().ok(), "backend":warmup.backend},
-        "build":{"studio":env!("CARGO_PKG_VERSION"),"commit":option_env!("SPLOT_STUDIO_BUILD_COMMIT").filter(|s| s.len()==40 && s.bytes().all(|b|b.is_ascii_hexdigit())),
+        "build":{"studio":env!("CARGO_PKG_VERSION"),"engine_sha256":engine,"commit":option_env!("SPLOT_STUDIO_BUILD_COMMIT").filter(|s| s.len()==40 && s.bytes().all(|b|b.is_ascii_hexdigit())),
             "codec":env!("SPLOT_CODEC_REVISION"), "compiler":env!("STUDIO_RUSTC"), "target":env!("STUDIO_TARGET"),
             "profile":env!("STUDIO_PROFILE"), "engine_opt_level":env!("STUDIO_OPT_LEVEL")},
         "outputs":warmup.timing.outputs, "prerequisite_outputs":prerequisites,
@@ -294,7 +297,11 @@ pub(super) fn write(
         .map_err(|e| artifact::failed(control, e))?;
     let verified = file.verify()?;
     now()?;
-    Ok((verified, warmup.timing.outputs, summary))
+    let result = BenchmarkResult {
+        stats: summary,
+        report_sha256: Some(verified.sha256.clone()),
+    };
+    Ok((verified, warmup.timing.outputs, result))
 }
 
 fn cpu_name() -> Option<String> {

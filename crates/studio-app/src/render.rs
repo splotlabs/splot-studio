@@ -715,6 +715,7 @@ fn focused_job_action_live(row: &JobRow, action: &str, actions_enabled: bool) ->
         "export" => row.can_export,
         "result" => row.can_open_result,
         "trace" => row.can_trace,
+        "benchmark" => row.can_benchmark,
         "clone" => row.can_clone_settings && actions_enabled,
         "reencode" => row.can_reencode && actions_enabled,
         "pass" => row.can_encode_with_pass && actions_enabled,
@@ -755,6 +756,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
                 can_reencode: job.can_reencode(),
                 can_encode_with_pass: job.can_encode_with_pass(),
                 can_open_result: job.has_result(),
+                can_benchmark: matches!(job.work, crate::jobs::Work::Export(file) if file.benchmark().is_some_and(|b| b.report_sha256.is_some())),
                 can_trace: matches!(job.work, crate::jobs::Work::Convert(item) if crate::state::trace_digest(item).is_some()),
             }
         })

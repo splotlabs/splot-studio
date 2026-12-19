@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod analysis;
+pub mod benchmark;
 pub mod blocks;
 pub mod buffer;
 pub mod compare;

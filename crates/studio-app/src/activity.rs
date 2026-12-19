@@ -344,6 +344,7 @@ impl Activity {
             | Event::HeadersCompared { .. }
             | Event::HeaderComparisonFailed { .. }
             | Event::ReductionReady { .. }
+            | Event::BenchmarkRead { .. }
             | Event::CompareScanProgress { .. }
             | Event::CompareScanned { .. }
             | Event::CompareMetricRows { .. }

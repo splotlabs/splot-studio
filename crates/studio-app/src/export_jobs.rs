@@ -261,8 +261,9 @@ impl ExportJob {
                 );
                 self.verified_frames == Some(*frames)
                     && benchmark.is_some() == expected
-                    && benchmark
-                        .is_none_or(|stats| stats.median_ns > 0 && stats.median_ns <= stats.p95_ns)
+                    && benchmark.as_ref().is_none_or(|result| {
+                        result.stats.median_ns > 0 && result.stats.median_ns <= result.stats.p95_ns
+                    })
                     && reported.len() == self.request.format.destinations().count()
                     && reported
                         .iter()
@@ -311,6 +312,13 @@ impl ExportJob {
             count.is_none_or(|count| frames <= count)
         } else {
             count == Some(frames)
+        }
+    }
+
+    pub(crate) fn benchmark(&self) -> Option<&studio_domain::export::BenchmarkResult> {
+        match &self.phase {
+            Phase::Finished(ExportOutcome::Completed { benchmark, .. }) => benchmark.as_ref(),
+            _ => None,
         }
     }
 

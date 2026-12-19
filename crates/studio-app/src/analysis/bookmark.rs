@@ -19,7 +19,7 @@ use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineTarget;
 
 use super::document::{same_file, whole_digest};
-use super::{Analysis, Document, Effect, Input, Origin, Phase, extent};
+use super::{Analysis, Asked, Document, Effect, Input, Origin, Phase, extent};
 
 /// The place of the selection of one document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +74,44 @@ impl Analysis {
             evidence.first = index / super::evidence::VIEW_ROWS * super::evidence::VIEW_ROWS;
             self.pick_evidence(at, index, &mut out);
         }
+        out
+    }
+
+    /// A check of the held file can turn into a fresh progressive read.
+    pub(crate) fn pending_source_check(&self) -> Option<(u64, u64)> {
+        let doc = self.shown()?;
+        doc.relinking.as_ref()?;
+        self.pending
+            .iter()
+            .find_map(|(&request, &(document, asked))| {
+                (document == doc.id() && matches!(asked, Asked::VerifySource | Asked::Open))
+                    .then_some((document, request))
+            })
+    }
+
+    /// Retire only the request that the originating view cancelled.
+    pub(crate) fn cancel_visit(&mut self, document: u64, request: u64) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(at) = self.index_of(document) else {
+            return out;
+        };
+        let doc = &mut self.documents[at];
+        match self.pending.get(&request) {
+            Some(&(id, Asked::VerifySource)) if id == document => doc.relinking = None,
+            Some(&(id, Asked::Open)) if id == document && doc.relinking.is_some() => {
+                // Keep the expected digest if the read finishes before cancellation.
+                self.cancel(at, &mut out);
+                return out;
+            }
+            Some(&(id, Asked::Locate { .. }))
+                if id == document && doc.locating == Some(request) =>
+            {
+                doc.locating = None;
+            }
+            _ => return out,
+        }
+        self.stop_request(request);
+        self.dirty = true;
         out
     }
 

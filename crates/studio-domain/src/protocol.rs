@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 72;
+pub const PROTOCOL_VERSION: u32 = 73;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -175,6 +175,11 @@ pub struct MediaTool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
+    /// Read a completed job report in a dedicated Inspect process.
+    ReadBenchmark {
+        /// Accepted destination and workload.
+        job: Box<crate::benchmark::ReadBenchmark>,
+    },
     /// Opens a session and asks for the engine's identity and capabilities.
     Hello {
         /// The app build.
@@ -899,6 +904,13 @@ pub enum ErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// Checked report or a verified source OBU location.
+    BenchmarkRead {
+        /// Summary and optional absolute offset for a visit.
+        result: Box<crate::benchmark::Measurement>,
+        /// Set only after source verification.
+        offset: Option<u64>,
+    },
     /// Answers [`Command::Hello`].
     Hello {
         /// The engine build.

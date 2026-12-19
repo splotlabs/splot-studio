@@ -95,14 +95,14 @@ pub use render::{
     render_preview, render_trace,
 };
 pub use ui::{
-    AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BlockMotionView,
-    BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView, CompareArrangement,
-    ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyTableRow,
-    EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow,
-    FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, JobAction, JobRow, JobView, Motion,
-    NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow, ReferenceLinkRow,
-    References, RowState, SourceView, StageInspector, StageState, StatisticsUi, TimelineUi, Tone,
-    TooltipState, ViewMode, WorkspaceView,
+    AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
+    BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView,
+    CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
+    EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
+    FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
+    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow,
+    ReferenceLinkRow, References, RowState, SourceView, StageInspector, StageState, StatisticsUi,
+    TimelineUi, Tone, TooltipState, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, EncoderDecisions,
