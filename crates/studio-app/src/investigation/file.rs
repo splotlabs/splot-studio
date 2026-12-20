@@ -315,7 +315,8 @@ pub fn save(
     };
     // The same limits as an open, so a saved file always opens.
     check(&file)?;
-    let mut bytes = serde_json::to_vec_pretty(&file)?;
+    // Indentation alone can push two four-point curves past the file limit.
+    let mut bytes = serde_json::to_vec(&file)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(FileError::Size);

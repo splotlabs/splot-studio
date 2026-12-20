@@ -30,6 +30,7 @@ fn captures(rig: &mut Rig, scratch: &Scratch, depth: u8) -> (PairId, [StreamInpu
             .all(|i| i.state() != ItemState::Probing)
     });
     rig.dispatch(Intent::RowSelected(0));
+    enable_mode_trials(rig);
     rig.dispatch(Intent::TraceEdited(Some(whole_frames(1))));
     let (tx, rx) = mpsc::channel();
     studio_app::bind_experiment(&rig.window, move |input| {
@@ -438,7 +439,10 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
         let path = scratch.media(&format!("motion-{depth}-{frames}-{changed}.y4m"));
         fs::write(&path, &bytes).unwrap_or_else(|e| unreachable!("{e}"));
         let mut settings = rig.session.state().option_request().clone();
-        settings.values.clear();
+        settings.values = serde_json::from_str(include_str!(
+            "../../../studio-engine/tests/inspect/fixtures/c14-trace-motion.json"
+        ))
+        .unwrap_or_else(|e| unreachable!("{e}"));
         if changed {
             if rate {
                 settings.values.insert(

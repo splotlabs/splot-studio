@@ -18,6 +18,10 @@ available for individual inspection.
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
+A search can select a mode without comparing several candidates. The trace
+contains only the trials that the encoder recorded. Check the event counts
+before you compare costs.
+
 ## Compare two jobs or trials
 
 1. Enable **Capture encoder decisions** for a native Y4M input.
@@ -140,10 +144,12 @@ to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect
-process reads two IVF encodes made with Splot v0.9.0
-(`4ef84379cfdfb2388ad42973e0adfdd86470f740`). Only CRF changes from 22 to 44.
-Both use preset 9 and capture every kind on frame 0, with a 131,072-event
-limit and a 64 MiB event budget.
+process reads two IVF encodes. With Splot v0.16.0
+(`2f91fe336ddff56ea16734aae9c1445e0fd11baf`), use preset 9 and the
+[still frame settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-still.json).
+These settings retain the search for the observations from Splot v0.9.0.
+Only CRF changes from 22 to 44. Capture every kind on frame 0, with a
+131,072-event limit and a 64 MiB event budget.
 
 The Studio test generator in `crates/studio-engine/tests/common/mod.rs` uses
 the repository licence. It needs no external media or random seed. Generate
@@ -187,7 +193,8 @@ the bound. The second skips the shape because of early exit.
 The `clip` generator in `crates/studio-engine/src/inspect/trace/tests.rs`
 uses the repository licence and seed `0x2545f491`. It generates six
 64×64 progressive Y4M frames at 30 fps with the same plane layout.
-Compare preset 8 at CRF 30 with a constant rate of 16 kbit/s, 100 ms of
+Use preset 8 with the [motion settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-motion.json)
+for both encodes. Compare CRF 30 with a constant rate of 16 kbit/s, 100 ms of
 buffer and 50 ms of initial fill. Read display frame 5 in the rate-controlled
 capture. Only the last attempt has output bytes.
 

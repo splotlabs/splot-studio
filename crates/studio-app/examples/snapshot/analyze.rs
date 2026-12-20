@@ -28,6 +28,7 @@
 //! `analyze-case` and `analyze-case-consent` show a reduced validator failure.
 //! `analyze-extraction` shows output 2 with its two earlier references.
 //! `analyze-extract-consent` shows the media confirmation for that range.
+//! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
@@ -143,7 +144,11 @@ impl Scenario {
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
         if matches!(
             name,
-            "analyze-atlas" | "analyze-alpha" | "analyze-extraction" | "analyze-extract-consent"
+            "analyze-atlas"
+                | "analyze-alpha"
+                | "analyze-extraction"
+                | "analyze-extract-consent"
+                | "analyze-hdr"
         ) {
             show_inspector(window);
         }
@@ -758,7 +763,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::EvidenceView(3));
             scenario.settle()?;
         }
-        "analyze-layers" => layer_evidence(&mut scenario)?,
+        "analyze-layers" | "analyze-hdr" => layer_evidence(&mut scenario, name)?,
         "analyze-buffer" => {
             use studio_app::analysis::BufferInput;
             let bytes =
@@ -1048,14 +1053,28 @@ fn block_evidence(scenario: &mut Scenario, name: &str) -> Result<(), String> {
     scenario.settle()
 }
 
-fn layer_evidence(scenario: &mut Scenario) -> Result<(), String> {
-    let bytes = include_bytes!(
-        "../../../studio-engine/tests/inspect/fixtures/syn-output-ci-2frame-64x64.ivf"
-    );
-    let path = scenario.file("content interpretation.ivf", bytes)?;
+fn layer_evidence(scenario: &mut Scenario, name: &str) -> Result<(), String> {
+    let (label, bytes, offset) = if name == "analyze-hdr" {
+        (
+            "HDR metadata.obu",
+            include_bytes!("../../../studio-engine/tests/inspect/fixtures/c19-hdr-metadata.obu")
+                .as_slice(),
+            "1421",
+        )
+    } else {
+        (
+            "content interpretation.ivf",
+            include_bytes!(
+                "../../../studio-engine/tests/inspect/fixtures/syn-output-ci-2frame-64x64.ivf"
+            )
+            .as_slice(),
+            "83",
+        )
+    };
+    let path = scenario.file(label, bytes)?;
     scenario.input(Input::Open(vec![path]));
     scenario.settle()?;
-    scenario.input(Input::GoTo("83".into()));
+    scenario.input(Input::GoTo(offset.into()));
     scenario.input(Input::EvidenceView(3));
     scenario.settle()
 }

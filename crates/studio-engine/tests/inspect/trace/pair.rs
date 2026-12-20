@@ -31,6 +31,8 @@ fn encode_pair(dir: &Path, source: &Path) -> Result<PairRequest, Box<dyn Error>>
         let mut job = spec(source, &output, OutputKind::Ivf);
         job.settings.base.preset = SpeedPreset::new(9)?;
         job.settings.base.crf = Crf::new(crf)?;
+        job.settings.values =
+            serde_json::from_str(include_str!("../fixtures/c14-trace-still.json"))?;
         job.trace = Some(Box::new(TraceRequest {
             max_events: MAX_TRACE_EVENTS,
             max_bytes: MAX_TRACE_BYTES,

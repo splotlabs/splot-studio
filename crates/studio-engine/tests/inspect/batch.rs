@@ -659,7 +659,7 @@ fn validation_matches_the_index_beyond_the_old_resident_limit() -> TestResult {
     Ok(())
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
 

@@ -116,7 +116,8 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
 const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("partition", &[
         "breakout_area", "chroma_fast", "estimate_residual", "ext_four_way_margin", "ext_partitions",
-        "ext_three_way_margin", "extended_sdp", "hme_depth_floor", "intra_gate", "leaf_reuse",
+        "ext_three_way_margin", "extended_sdp", "fast_partition", "hme_depth_floor", "intra_gate",
+        "leaf_reuse",
         "max_block_log2", "max_pb_aspect_ratio", "min_block_log2", "none_breakout",
         "partition_early_exit", "pd0_leaf_bits", "pd_window",
         "ref_intra_margin", "ref_intra_refresh", "sb256_min_height", "sdp", "sdp_chroma_search",
@@ -135,7 +136,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "bawp", "bawp_search", "cdf_avg_across_tiles", "cdf_carry", "cdf_update_tile",
         "compound_amvd", "compound_candidates", "compound_local_warp", "compound_refs",
         "compound_skip_sad", "compound_types", "disable_cdf_update", "drl_bits",
-        "drl_reorder_always", "eighth_pel_max_qindex", "explicit_refs", "global_motion",
+        "drl_reorder_always", "eighth_pel_max_qindex", "explicit_refs", "fast_me", "global_motion",
         "global_motion_predict", "hme_range", "hme_ref_prune", "implicit_mask", "implicit_output",
         "interintra", "interintra_search", "interp_filter_search", "intra_only", "jmvd_scales",
         "large_inter", "layer_records", "long_term_id_bits", "max_tlayer_id", "me_range",
@@ -166,10 +167,10 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("gop", &[
         "bitrate_mini_gop_size", "delta_q_res", "key_qindex_boost", "lookahead_frames",
         "mini_gop_size", "reference_layers", "segmentation", "ssim_aq", "tf_frames", "tf_strength",
-        "tpl_delta_q", "u_delta_q", "v_delta_q", "y_dc_delta_q",
+        "tpl_delta_q", "tpl_pyramid", "u_delta_q", "v_delta_q", "y_dc_delta_q",
     ]),
     ("mode_decision", &[
-        "light_leaf", "mds0_budgets", "psy_rd", "skip_early_breakout",
+        "fast_md", "light_leaf", "mds0_budgets", "psy_rd", "skip_early_breakout",
     ]),
     ("threading", &[
         "wavefront",
@@ -205,6 +206,10 @@ pub(crate) fn title(descriptor: &OptionDescriptor) -> String {
 
 fn preset_title(key: &str) -> String {
     match key {
+        "fast_md" => return "Fast mode decision".to_owned(),
+        "fast_me" => return "Fast motion search".to_owned(),
+        "fast_partition" => return "Fast partition search".to_owned(),
+        "tpl_pyramid" => return "Adaptive mini-GOP and TPL pyramid".to_owned(),
         "rdoq" => return "Rate-distortion optimized quantization".to_owned(),
         "psy_rd" => return "Psychovisual rate-distortion tuning".to_owned(),
         "ssim_aq" => return "SSIM adaptive quantization".to_owned(),

@@ -1,0 +1,14 @@
+{
+  "preset.chroma_fast": false,
+  "preset.compound_types": 1,
+  "preset.estimate_residual": false,
+  "preset.fast_filter_search": 0,
+  "preset.hme_depth_floor": 0,
+  "preset.hme_ref_prune": 0,
+  "preset.intra_gate": 255,
+  "preset.intra_modes": [4, 3, 3, 2],
+  "preset.light_leaf": 255,
+  "preset.min_block_log2": 3,
+  "preset.reference_layers": 255,
+  "preset.skip_early_breakout": 0
+}

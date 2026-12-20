@@ -1115,3 +1115,39 @@ at byte 356 (8-bit) and byte 737 (10-bit) in the original IVF files.
 The capture covers prerequisites and has partial status. Select **Analyze**
 on the row for temporal unit 2. Verify the OBU header offset. Replace the
 source or report and check that Studio refuses the same link.
+
+### c19-hdr-metadata
+
+`c19-hdr-metadata.obu` is a deliberately inconsistent 10-bit 64 × 64 I420
+stream. It uses two copies of `syn-mlayer2-crossref-10bit.obu` from the
+[preview fixtures](../../preview/fixtures/README.md) at Studio `267bc4f`.
+The same source and PolyForm Noncommercial terms apply. No random seed is
+necessary. Insert these bytes before original byte 33 of the first copy.
+Insert the last line before original byte 774 of that copy.
+
+```text
+03 60 60 44
+08 20 21 01 03 e8 01 90 80
+1c 20 21 02 33 c2 86 c4 1d 4c 0b b8 84 d0 3e 80 3d 13 40 42 00 98 96 80 00 00 00 32 80
+08 20 21 01 03 84 01 90 80
+```
+
+The SHA-256 of the result is
+`176915163ee7f9473c872a8de9daf0ff91b2c11a41be524cdeb7dcb05d42772a`.
+The independent expectations below use the inserted bytes and AV2 v1.0.0
+§§ 5.15, 5.17, 6.14, 6.16 and 7.3.8.11. Spans start at the header and
+exclude the length prefix. The end is exclusive.
+
+| Selected OBU | Expected interpretation for embedded layer 1 |
+| --- | --- |
+| 800 | Inherit from layer 0. Bytes [34, 37) specify primaries 9, PQ 16, matrix 9 and limited range. Bytes [38, 46) declare MaxCLL 1000 and MaxFALL 400 cd/m². |
+| 800 and 1421 | Bytes [47, 75) declare mastering display primaries (13250, 34500), (7500, 3000), (34000, 16000) and white point (15635, 16450). Multiply each coordinate by 0.00002. The luminance codes 10000000 and 50 specify 1000 and 0.005 cd/m². |
+| 1421 | Bytes [817, 825) change MaxCLL to 900. Validation reports `metadata/hdr-cll-repeat-content-differs` at 817. The mastering declaration persists. |
+| 2843 | The new sequence resets both layers at byte 2120. Color is unspecified. Neither HDR declaration applies. |
+
+The tests in `../layers/hdr.rs` vary the second declaration and check
+the validator locations. They also replace the color code of the existing
+10-bit PQ fixture with HLG or BT.709, and add BT.709 to the first 8-bit
+picture of `syn-frame-sef-families-64x64.ivf`. Both source identities are in
+the preview manifest. The HLG case declares two zero light codes, which
+specify no bounds. No case measures brightness or tests HDR rendering.

@@ -412,6 +412,16 @@ impl Rig {
     }
 }
 
+// These checks need several candidates with recorded mode costs.
+fn enable_mode_trials(rig: &mut Rig) {
+    let mut settings = rig.session.state().option_request().clone();
+    settings.values = serde_json::from_str(include_str!(
+        "../../studio-engine/tests/inspect/fixtures/c14-trace-still.json"
+    ))
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.dispatch(Intent::ReplaceOptions(settings));
+}
+
 fn whole_frames(frame_count: u64) -> TraceRequest {
     TraceRequest {
         frame_count,
@@ -446,6 +456,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     let mut rig = Rig::open(&platform, &window, &scratch, engine());
     rig.dispatch(Intent::PresetEdited(10));
     rig.dispatch(Intent::CrfEdited(40));
+    enable_mode_trials(&mut rig);
 
     // A complete trace of both frames of a real encode.
     let source = scratch.media("clip.y4m");

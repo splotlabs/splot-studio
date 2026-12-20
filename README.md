@@ -63,6 +63,21 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 | **Decode Benchmark** | Time repeated decoding in memory and save a local JSON report without media or file paths |
 
+### Inspect HDR metadata
+
+1. Select an OBU in **Analyze**. Open **Inspect → Layers**.
+2. Check the color primaries, transfer (including PQ or HLG), matrix and range.
+   For the selected temporal layer, check content light and mastering display
+   separately. Each record shows the state at the end of the temporal unit.
+3. Select **Show OBU at byte …** to inspect a declaration in Syntax. Check its
+   layer, lifetime and inheritance. An **Unresolved** declaration does not
+   establish an effective value. An unspecified bound has no numeric value.
+4. Select **Show Metadata Findings** to see validator results for the whole
+   stream. Check the reported coverage. Select a finding to go to its source.
+
+These values come from the bitstream. Studio does not measure screen brightness,
+render calibrated HDR or accept HDR input for Encode.
+
 ### Measure decoder time
 
 1. Open a stream in **Analyze → Inspect → Summary**. Select **Benchmark…**.

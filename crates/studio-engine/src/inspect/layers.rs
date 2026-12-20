@@ -16,7 +16,7 @@ use splot_core::annexb::ObuEnvelope;
 use splot_core::headers::layer_config_record::{
     LayerConfigurationRecord, LcrSeqProfileTierLevelInfo, LcrXlayerInfo,
 };
-use splot_core::headers::metadata::{MetadataGroupObu, MetadataShortObu};
+use splot_core::headers::metadata::{MetadataGroupObu, MetadataShortObu, MetadataType};
 use splot_core::headers::operating_point_set::{
     OperatingPointPayload, OperatingPointSet, OpsMlayerSource,
 };
@@ -39,6 +39,7 @@ use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 
 mod atlas;
 pub(crate) mod canvas;
+mod hdr;
 
 const REPLAY_BYTES: u64 = 512 << 20;
 const REPLAY_OBUS: u64 = 1 << 20;
@@ -97,7 +98,10 @@ fn inspect_input(
     let mut evidence = Replay {
         query,
         selection,
-        parser: Parser::new(),
+        parser: Parser::with_hdr_metadata(),
+        anchor_temporal: TemporalLayerId::BASE,
+        later_targets: BTreeSet::new(),
+        hdr_scopes: BTreeSet::new(),
         presence: BTreeMap::new(),
         declarations: BTreeMap::new(),
         declaration_rows: 0,
@@ -112,13 +116,13 @@ fn inspect_input(
     let mut framing_error = None;
     'replay: loop {
         check_cancel(cancelled)?;
-        let (bytes, offset) = match units.next_unit() {
-            Ok(Some(StreamUnit::AnnexBObu { offset, bytes })) => (bytes, offset),
+        let (bytes, offset, ivf) = match units.next_unit() {
+            Ok(Some(StreamUnit::AnnexBObu { offset, bytes })) => (bytes, offset, false),
             Ok(Some(StreamUnit::IvfFrame {
                 payload_offset,
                 payload,
                 ..
-            })) => (payload, payload_offset),
+            })) => (payload, payload_offset, true),
             Ok(Some(StreamUnit::IvfWarning(_))) => break,
             Ok(None) => {
                 clean_end = true;
@@ -143,13 +147,36 @@ fn inspect_input(
                 break 'replay;
             }
         }
+        // A complete IVF packet ends its last unit even without a delimiter.
+        // The parser already handled any delimiters inside the packet.
+        if ivf {
+            evidence.parser.end_temporal_unit();
+            if evidence.anchor_unit.is_some() {
+                evidence.unit_complete = true;
+                break;
+            }
+        }
     }
     let capped = query.source_len > REPLAY_BYTES && units.get_ref().get_ref().limit() == 0;
     if clean_end && !capped && evidence.anchor_unit.is_some() {
         evidence.parser.end_temporal_unit();
         evidence.unit_complete = true;
     }
-    evidence.finish(capped, framing_error)
+    if evidence.anchor_unit.is_none() {
+        return Err(if capped || evidence.observed == REPLAY_OBUS {
+            Refusal::new(
+                AnalysisFailure::LimitReached,
+                "Layer replay reached its read limit before the selected OBU.",
+            )
+        } else {
+            let message = framing_error.map_or_else(
+                || "Layer replay stopped before the selected OBU.".to_owned(),
+                |error| format!("Cannot read framing before the selected OBU. {error}"),
+            );
+            Refusal::new(AnalysisFailure::Unsupported, message)
+        });
+    }
+    Ok(evidence.finish())
 }
 
 type Triple = (LayerScope, u8, u8);
@@ -159,6 +186,9 @@ struct Replay {
     query: Query,
     selection: OperatingPointTracker,
     parser: Parser,
+    anchor_temporal: TemporalLayerId,
+    later_targets: BTreeSet<(u8, u8)>,
+    hdr_scopes: BTreeSet<LayerScope>,
     presence: BTreeMap<Triple, (u64, u64, u64)>,
     declarations: BTreeMap<DeclarationKey, Vec<LayerRow>>,
     declaration_rows: usize,
@@ -179,10 +209,21 @@ impl Replay {
         let facts = self.parser.observe(obu);
         if offset > self.query.offset {
             self.unit_complete = self.anchor_unit.is_some() && facts.previous_unit.is_some();
-            return self.unit_complete || self.anchor_unit.is_none();
+            if self.unit_complete || self.anchor_unit.is_none() {
+                return true;
+            }
+            // Presence stops at the selection. Effective metadata covers the
+            // rest of its temporal unit, including layers first seen there.
+            let x = obu.header.extended_layer_id;
+            if !x.is_global() {
+                self.later_targets
+                    .insert((x.get(), obu.header.embedded_layer_id.get()));
+            }
+            return false;
         }
         if offset == self.query.offset {
             self.anchor_unit = Some(facts.temporal_unit + 1);
+            self.anchor_temporal = obu.header.temporal_layer_id;
         }
         let _ = self.selection.observe(obu);
         let scope = scope(obu.header.extended_layer_id);
@@ -230,6 +271,7 @@ impl Replay {
             } => Some(parsed),
             _ => None,
         });
+        let is_hdr = |kind| matches!(kind, MetadataType::HdrCll | MetadataType::HdrMdcv);
         let (id, sub_id, rows) = match parsed {
             Some(ParsedObu::OperatingPointSet(ops)) => {
                 let rows = if ops.payloads.is_empty() {
@@ -276,6 +318,9 @@ impl Replay {
                 )
             }
             Some(ParsedObu::MetadataShort(metadata)) => {
+                if is_hdr(metadata.metadata_type) {
+                    self.hdr_scopes.insert(scope);
+                }
                 let metadata = short_metadata(&metadata);
                 let type_id = metadata.type_id;
                 let suffix = u8::from(metadata.suffix);
@@ -287,6 +332,9 @@ impl Replay {
             }
             Some(ParsedObu::MetadataGroup(group)) => {
                 const MAX_GROUP_ROWS: usize = 64;
+                if group.units.iter().any(|entry| is_hdr(entry.metadata_type)) {
+                    self.hdr_scopes.insert(scope);
+                }
                 self.catalog_limited |= group.units.len() > MAX_GROUP_ROWS;
                 let rows = group_metadata(&group)
                     .take(MAX_GROUP_ROWS)
@@ -313,23 +361,12 @@ impl Replay {
         }
     }
 
-    fn finish(self, capped: bool, framing_error: Option<String>) -> Result<Report, Refusal> {
-        if self.anchor_unit.is_none() {
-            return Err(if capped || self.observed == REPLAY_OBUS {
-                Refusal::new(
-                    AnalysisFailure::LimitReached,
-                    "Layer replay reached its read limit before the selected OBU.",
-                )
-            } else {
-                let message = framing_error.map_or_else(
-                    || "Layer replay stopped before the selected OBU.".to_owned(),
-                    |error| format!("Cannot read framing before the selected OBU. {error}"),
-                );
-                Refusal::new(AnalysisFailure::Unsupported, message)
-            });
-        }
+    fn finish(self) -> Report {
         let mut rows = Vec::new();
-        let mut pairs = BTreeSet::new();
+        let mut pairs = self.later_targets;
+        if !self.unit_complete {
+            pairs.clear();
+        }
         for ((scope, embedded, temporal), (first, last, count)) in self.presence {
             let member = match scope {
                 LayerScope::Global => None,
@@ -355,30 +392,55 @@ impl Replay {
             });
         }
         rows.extend(self.declarations.into_values().flatten());
+        let mut hdr_rows = Vec::new();
+        if pairs.is_empty() && self.unit_complete {
+            hdr_rows.extend(hdr::global_failure(&self.parser, self.anchor_temporal));
+        }
         // Include inherited state for layers that have not yet emitted an OBU.
         for xlayer in 0..31 {
             for embedded in 0..8 {
+                let x = ExtendedLayerId::from_bits(xlayer);
+                let m = EmbeddedLayerId::from_bits(embedded);
                 let native = if self.unit_complete {
-                    self.parser.content_interpretation(
-                        ExtendedLayerId::from_bits(xlayer),
-                        EmbeddedLayerId::from_bits(embedded),
-                    )
+                    self.parser.content_interpretation(x, m)
                 } else {
                     EffectiveContentInterpretation::Unavailable
                 };
-                if !matches!(&native, EffectiveContentInterpretation::Unavailable)
-                    || pairs.contains(&(xlayer, embedded))
+                if matches!(&native, EffectiveContentInterpretation::Unavailable)
+                    && !pairs.contains(&(xlayer, embedded))
                 {
-                    let (origin, value) = content(&native);
-                    rows.push(LayerRow {
-                        scope: LayerScope::Extended { id: xlayer },
-                        origin,
-                        fact: LayerFact::ContentInterpretation { embedded, value },
-                    });
+                    continue;
                 }
+                let (origin, value) = content(&native);
+                let scope = LayerScope::Extended { id: xlayer };
+                let metadata = self
+                    .unit_complete
+                    .then(|| self.parser.hdr_metadata(x, m, self.anchor_temporal));
+                let seen = self.hdr_scopes.contains(&scope)
+                    || self.hdr_scopes.contains(&LayerScope::Global);
+                let hdr = hdr::fact(metadata, embedded, self.anchor_temporal.get(), seen, &value);
+                let target = if let Some(fact) = hdr {
+                    hdr_rows.push(LayerRow {
+                        scope,
+                        origin: None,
+                        fact,
+                    });
+                    &mut hdr_rows
+                } else {
+                    &mut rows
+                };
+                target.push(LayerRow {
+                    scope,
+                    origin,
+                    fact: LayerFact::ContentInterpretation { embedded, value },
+                });
             }
         }
-        Ok((
+        if !hdr_rows.is_empty() {
+            hdr_rows.append(&mut rows);
+            rows = hdr_rows;
+        }
+        (
             LayerEvidence {
                 element: self.query.element,
                 offset: self.query.offset,
@@ -389,7 +451,7 @@ impl Replay {
                 catalog_limited: self.catalog_limited,
             },
             rows,
-        ))
+        )
     }
 }
 
@@ -673,6 +735,109 @@ fn check_cancel(cancelled: &dyn Fn() -> bool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_delimiter_keeps_later_hdr_declarations_in_their_layer() -> Result<(), Refusal> {
+        let bytes = include_bytes!("../../tests/inspect/fixtures/c19-hdr-metadata.obu");
+        let query = Query {
+            element: 0,
+            offset: 1,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (_, rows) = inspect_input(bytes.as_slice(), query, &|| false)?;
+        let presence: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.fact, LayerFact::Presence { .. }))
+            .map(|row| row.scope)
+            .collect();
+        assert_eq!(presence, [LayerScope::Global]);
+        let mut targets = rows
+            .iter()
+            .filter(|row| matches!(row.fact, LayerFact::Hdr { .. }));
+        assert_eq!(
+            targets.next().map(|row| row.scope),
+            Some(LayerScope::Extended { id: 0 })
+        );
+        assert!(targets.all(|row| row.scope == LayerScope::Extended { id: 0 }));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_global_group_without_layer_context_reports_one_failure() -> Result<(), Refusal> {
+        // A global metadata group with a truncated content light payload.
+        let bytes = [
+            17, 0xa4, 31, 0, 0, 1, 16, 4, 0x64, 0, 0, 0, 0, 1, 1, 3, 232, 0x80,
+        ];
+        let query = Query {
+            element: 0,
+            offset: 1,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (evidence, rows) = inspect_input(bytes.as_slice(), query, &|| false)?;
+        assert!(evidence.metadata_complete);
+        assert!(
+            matches!(
+                rows.first(),
+                Some(LayerRow {
+                    scope: LayerScope::Global,
+                    fact: LayerFact::Hdr {
+                        content_light: studio_domain::layers::HdrField::Unavailable {
+                            reason, offset: Some(1)
+                        },
+                        ..
+                    },
+                    ..
+                }) if reason == "Malformed metadata"
+            ),
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn hdr_requires_a_complete_unit_and_honors_cancellation() -> Result<(), Refusal> {
+        let bytes = include_bytes!("../../tests/inspect/fixtures/c19-hdr-metadata.obu");
+        let truncated = &bytes[..805];
+        let query = Query {
+            element: 0,
+            offset: 38,
+            source_len: truncated.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (evidence, rows) = inspect_input(truncated, query, &|| false)?;
+        assert!(!evidence.metadata_complete);
+        assert!(evidence.temporal_unit.is_none());
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.fact, LayerFact::Hdr { .. }))
+        );
+        assert!(matches!(
+            inspect_input(bytes.as_slice(), query, &|| true),
+            Err(Refusal {
+                code: AnalysisFailure::Cancelled,
+                ..
+            })
+        ));
+        assert!(matches!(
+            inspect_input(
+                bytes.as_slice(),
+                Query {
+                    offset: REPLAY_BYTES,
+                    ..query
+                },
+                &|| false
+            ),
+            Err(Refusal {
+                code: AnalysisFailure::LimitReached,
+                ..
+            })
+        ));
+        Ok(())
+    }
 
     #[test]
     fn malformed_prefix_of_a_large_source_is_not_a_replay_limit() {
