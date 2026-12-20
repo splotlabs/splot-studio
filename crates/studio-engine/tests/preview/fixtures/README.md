@@ -107,6 +107,10 @@ the test. A successful refusal means the operation is unsupported.
 
 ## c18-load
 
+The full `cargo xtask ci` suite runs the 32 MiB workload by default.
+The fast suite skips this test. Set `SPLOT_C18_LOAD=2048` for the
+optional 2 GiB workload.
+
 Run each size separately on the native target. Keep the revision, compiler,
 OS version, CPU model and power settings with the test log. Use the same
 profile for the app and engine. Allow at least 3 GiB of temporary space for
@@ -117,7 +121,7 @@ git rev-parse HEAD
 rustc -vV
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
 cargo build --locked -p studio-engine
-SPLOT_C18_LOAD=32 cargo test --locked -p studio-app --test compare_playback -- --nocapture
+cargo test --locked -p studio-app --test compare_playback -- --nocapture
 SPLOT_C18_LOAD=2048 cargo test --locked -p studio-app --test compare_playback -- --nocapture
 ```
 

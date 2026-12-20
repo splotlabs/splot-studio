@@ -386,7 +386,7 @@ fn source_hash(path: PathBuf) -> String {
 
 pub(super) fn run(rig: &mut Rig, scratch: &Scratch, outputs: [&Path; 2]) {
     let (count, expected) = match std::env::var("SPLOT_C18_LOAD").as_deref() {
-        Ok("32") => (
+        Ok("32") | Err(std::env::VarError::NotPresent) => (
             32,
             "37eede5bc4a9d625ced6c1b3c680bb4a3cf48bbcd0fa4c6b9fb6eb63048b0017",
         ),
@@ -394,7 +394,6 @@ pub(super) fn run(rig: &mut Rig, scratch: &Scratch, outputs: [&Path; 2]) {
             2048,
             "80e04bda1d42d5376bd71c5a184339f548c5759ef2198d65b6656c26941da940",
         ),
-        Err(std::env::VarError::NotPresent) => return,
         _ => unreachable!("Set SPLOT_C18_LOAD to 32 or 2048."),
     };
     let (stop, receiver) = mpsc::channel();
