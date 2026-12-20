@@ -116,13 +116,13 @@ fn inspect_input(
     let mut framing_error = None;
     'replay: loop {
         check_cancel(cancelled)?;
-        let (bytes, offset) = match units.next_unit() {
-            Ok(Some(StreamUnit::AnnexBObu { offset, bytes })) => (bytes, offset),
+        let (bytes, offset, ivf) = match units.next_unit() {
+            Ok(Some(StreamUnit::AnnexBObu { offset, bytes })) => (bytes, offset, false),
             Ok(Some(StreamUnit::IvfFrame {
                 payload_offset,
                 payload,
                 ..
-            })) => (payload, payload_offset),
+            })) => (payload, payload_offset, true),
             Ok(Some(StreamUnit::IvfWarning(_))) => break,
             Ok(None) => {
                 clean_end = true;
@@ -145,6 +145,15 @@ fn inspect_input(
             };
             if evidence.observe(&obu) {
                 break 'replay;
+            }
+        }
+        // A complete IVF packet ends its last unit even without a delimiter.
+        // The parser already handled any delimiters inside the packet.
+        if ivf {
+            evidence.parser.end_temporal_unit();
+            if evidence.anchor_unit.is_some() {
+                evidence.unit_complete = true;
+                break;
             }
         }
     }

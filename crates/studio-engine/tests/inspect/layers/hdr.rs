@@ -4,6 +4,7 @@
 //! c19-hdr-metadata. File coordinates exclude the OBU length prefix.
 
 use super::*;
+use splot_core::ivf::{IvfHeader, write_ivf_frame, write_ivf_header};
 use studio_domain::layers::{HdrField, MasteringDisplay};
 use studio_domain::validation::{Severity, ValidationCompletion, ValidationSettings};
 
@@ -191,6 +192,66 @@ fn fields(rows: &[LayerRow], layer: u8) -> Result<Fields<'_>, Box<dyn Error>> {
             _ => None,
         })
         .ok_or_else(|| format!("Missing HDR evidence for layer {layer}.").into())
+}
+
+#[test]
+fn ivf_packet_ends_and_in_packet_delimiters_bound_hdr_updates() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    // The first two temporal units start at bytes 0 and 814. Each starts
+    // with a two-byte delimiter. IVF adds 32 file bytes and 12 per packet.
+    for (name, packets, first, second) in [
+        (
+            "no-delimiters",
+            vec![&LAYERS[2..814], &LAYERS[816..1435]],
+            80,
+            869,
+        ),
+        (
+            "two-packets",
+            vec![&LAYERS[..814], &LAYERS[814..1435]],
+            82,
+            873,
+        ),
+        ("one-packet", vec![&LAYERS[..1435]], 82, 861),
+    ] {
+        let mut bytes = Vec::new();
+        write_ivf_header(
+            &mut bytes,
+            &IvfHeader::new(*b"AV02", 64, 64, 30, 1, u32::try_from(packets.len())?),
+        )?;
+        for (index, packet) in packets.iter().enumerate() {
+            write_ivf_frame(&mut bytes, index as u64, packet)?;
+        }
+        let source = dir.path().join(format!("{name}.ivf"));
+        fs::write(&source, bytes)?;
+        let mut inspect = Inspect::spawn()?;
+        let opened = inspect.open(1, &source)?;
+        let elements = inspect.all(1, opened.elements)?;
+        for (offset, unit, expected) in [(first, 1, 1000), (second, 2, 900)] {
+            let at = elements
+                .iter()
+                .position(|row| matches!(row, Element::Obu { obu } if obu.header.offset == offset))
+                .ok_or("Missing IVF content light OBU.")?;
+            let (_, evidence, rows) =
+                report(&mut inspect, at as u64, LayerDecodeSelection::Default)?;
+            assert_eq!(evidence.temporal_unit, Some(unit), "{name}");
+            let (light, _) = fields(&rows, 1)?;
+            let HdrField::Declared {
+                origin,
+                value,
+                unresolved: None,
+            } = light
+            else {
+                return Err(format!("Missing IVF light levels for {name}.").into());
+            };
+            assert_eq!(
+                (value[0], origin.offset),
+                (Some(expected), offset),
+                "{name}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
