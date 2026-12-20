@@ -100,6 +100,7 @@ fn inspect_input(
         selection,
         parser: Parser::with_hdr_metadata(),
         anchor_temporal: TemporalLayerId::BASE,
+        later_targets: BTreeSet::new(),
         hdr_scopes: BTreeSet::new(),
         presence: BTreeMap::new(),
         declarations: BTreeMap::new(),
@@ -152,7 +153,21 @@ fn inspect_input(
         evidence.parser.end_temporal_unit();
         evidence.unit_complete = true;
     }
-    evidence.finish(capped, framing_error)
+    if evidence.anchor_unit.is_none() {
+        return Err(if capped || evidence.observed == REPLAY_OBUS {
+            Refusal::new(
+                AnalysisFailure::LimitReached,
+                "Layer replay reached its read limit before the selected OBU.",
+            )
+        } else {
+            let message = framing_error.map_or_else(
+                || "Layer replay stopped before the selected OBU.".to_owned(),
+                |error| format!("Cannot read framing before the selected OBU. {error}"),
+            );
+            Refusal::new(AnalysisFailure::Unsupported, message)
+        });
+    }
+    Ok(evidence.finish())
 }
 
 type Triple = (LayerScope, u8, u8);
@@ -163,6 +178,7 @@ struct Replay {
     selection: OperatingPointTracker,
     parser: Parser,
     anchor_temporal: TemporalLayerId,
+    later_targets: BTreeSet<(u8, u8)>,
     hdr_scopes: BTreeSet<LayerScope>,
     presence: BTreeMap<Triple, (u64, u64, u64)>,
     declarations: BTreeMap<DeclarationKey, Vec<LayerRow>>,
@@ -184,7 +200,17 @@ impl Replay {
         let facts = self.parser.observe(obu);
         if offset > self.query.offset {
             self.unit_complete = self.anchor_unit.is_some() && facts.previous_unit.is_some();
-            return self.unit_complete || self.anchor_unit.is_none();
+            if self.unit_complete || self.anchor_unit.is_none() {
+                return true;
+            }
+            // Presence stops at the selection. Effective metadata covers the
+            // rest of its temporal unit, including layers first seen there.
+            let x = obu.header.extended_layer_id;
+            if !x.is_global() {
+                self.later_targets
+                    .insert((x.get(), obu.header.embedded_layer_id.get()));
+            }
+            return false;
         }
         if offset == self.query.offset {
             self.anchor_unit = Some(facts.temporal_unit + 1);
@@ -326,23 +352,12 @@ impl Replay {
         }
     }
 
-    fn finish(self, capped: bool, framing_error: Option<String>) -> Result<Report, Refusal> {
-        if self.anchor_unit.is_none() {
-            return Err(if capped || self.observed == REPLAY_OBUS {
-                Refusal::new(
-                    AnalysisFailure::LimitReached,
-                    "Layer replay reached its read limit before the selected OBU.",
-                )
-            } else {
-                let message = framing_error.map_or_else(
-                    || "Layer replay stopped before the selected OBU.".to_owned(),
-                    |error| format!("Cannot read framing before the selected OBU. {error}"),
-                );
-                Refusal::new(AnalysisFailure::Unsupported, message)
-            });
-        }
+    fn finish(self) -> Report {
         let mut rows = Vec::new();
-        let mut pairs = BTreeSet::new();
+        let mut pairs = self.later_targets;
+        if !self.unit_complete {
+            pairs.clear();
+        }
         for ((scope, embedded, temporal), (first, last, count)) in self.presence {
             let member = match scope {
                 LayerScope::Global => None,
@@ -416,7 +431,7 @@ impl Replay {
             hdr_rows.append(&mut rows);
             rows = hdr_rows;
         }
-        Ok((
+        (
             LayerEvidence {
                 element: self.query.element,
                 offset: self.query.offset,
@@ -427,7 +442,7 @@ impl Replay {
                 catalog_limited: self.catalog_limited,
             },
             rows,
-        ))
+        )
     }
 }
 
@@ -711,6 +726,33 @@ fn check_cancel(cancelled: &dyn Fn() -> bool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_delimiter_keeps_later_hdr_declarations_in_their_layer() -> Result<(), Refusal> {
+        let bytes = include_bytes!("../../tests/inspect/fixtures/c19-hdr-metadata.obu");
+        let query = Query {
+            element: 0,
+            offset: 1,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (_, rows) = inspect_input(bytes.as_slice(), query, &|| false)?;
+        let presence: Vec<_> = rows
+            .iter()
+            .filter(|row| matches!(row.fact, LayerFact::Presence { .. }))
+            .map(|row| row.scope)
+            .collect();
+        assert_eq!(presence, [LayerScope::Global]);
+        let mut targets = rows
+            .iter()
+            .filter(|row| matches!(row.fact, LayerFact::Hdr { .. }));
+        assert_eq!(
+            targets.next().map(|row| row.scope),
+            Some(LayerScope::Extended { id: 0 })
+        );
+        assert!(targets.all(|row| row.scope == LayerScope::Extended { id: 0 }));
+        Ok(())
+    }
 
     #[test]
     fn malformed_global_group_without_layer_context_reports_one_failure() -> Result<(), Refusal> {
