@@ -1,0 +1,6 @@
+{
+  "preset.chroma_fast": false,
+  "preset.estimate_residual": false,
+  "preset.intra_modes": 3,
+  "preset.light_leaf": 255
+}

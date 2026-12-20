@@ -68,6 +68,16 @@ fn clip(path: &Path, depth: u8, frames: usize) -> TestResult {
 
 fn spec(source: &Path, destination: &Path, output: OutputKind) -> TestResult<JobSpec> {
     let facts = crate::source::probe(source, None)?;
+    // Keep the search from the trace guide explicit. The fast presets changed in v0.16.
+    let mut settings: OptionRequest = EncoderSettings {
+        output,
+        preset: SpeedPreset::new(8)?,
+        crf: Crf::new(30)?,
+    }
+    .into();
+    settings.values = serde_json::from_str(include_str!(
+        "../../../tests/inspect/fixtures/c14-trace-motion.json"
+    ))?;
     Ok(JobSpec {
         purpose: JobPurpose::Encode,
         source: WirePath::from_path(source),
@@ -75,12 +85,7 @@ fn spec(source: &Path, destination: &Path, output: OutputKind) -> TestResult<Job
         video_stream: facts.video_stream,
         omissions_acknowledged: false,
         destination: WirePath::from_path(destination),
-        settings: EncoderSettings {
-            output,
-            preset: SpeedPreset::new(8)?,
-            crf: Crf::new(30)?,
-        }
-        .into(),
+        settings,
         identity: Some(options_identity()),
         pass_artifact: None,
         pass_digest: None,
