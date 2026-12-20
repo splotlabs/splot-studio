@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, SharedString};
 use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus};
 
 use super::{model, refill};
@@ -28,16 +28,23 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
 
 pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
     let target = window.global::<Layers>();
-    let Some(state) = document.and_then(|doc| doc.summary().map(|_| &doc.layers)) else {
-        target.set_shown(false);
-        target.set_has_hdr(false);
-        target.set_rows(model(Vec::new()));
+    let Some(doc) = document.filter(|doc| doc.summary().is_some() && doc.layers.shown) else {
+        if target.get_shown() {
+            target.set_shown(false);
+            target.set_has_hdr(false);
+            target.set_rows(model(Vec::new()));
+            target.set_status(SharedString::default());
+            target.set_request(SharedString::default());
+            target.set_decode(SharedString::default());
+            target.set_can_reset(false);
+            target.set_page(SharedString::default());
+            target.set_has_previous(false);
+            target.set_has_next(false);
+        }
         return;
     };
-    target.set_shown(state.shown);
-    if !state.shown {
-        return;
-    }
+    let state = &doc.layers;
+    target.set_shown(true);
     target.set_status(status(state).into());
     target.set_request(
         format!(

@@ -10,7 +10,8 @@ use studio_domain::syntax::SyntaxSpan;
 
 use super::{model, refill};
 use crate::analysis::{
-    Analysis, Bytes, Document, LINE_BYTES, Phase, Selected, VISIBLE_ROWS, WINDOW_BYTES, extent,
+    Analysis, Bytes, Document, InspectDetail, LINE_BYTES, Phase, Selected, VISIBLE_ROWS,
+    WINDOW_BYTES, extent,
 };
 use crate::present::analysis::{self as text, Property as PropertyText};
 use crate::present::file_name;
@@ -35,7 +36,13 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     super::blocks::render_document(&window.global::<crate::ui::Blocks>(), analysis.shown());
     super::layers::render(window, analysis.shown());
     let global = window.global::<Global>();
-    render_workbench(&global, analysis.workbench());
+    let mut layout = analysis.workbench();
+    if layout.inspect_detail == InspectDetail::Layers
+        && !window.global::<crate::ui::Layers>().get_shown()
+    {
+        layout.inspect_detail = InspectDetail::Summary;
+    }
+    render_workbench(&global, layout);
     super::references::render_document(&window.global::<crate::ui::References>(), analysis.shown());
     global.set_visible_rows(int(VISIBLE_ROWS));
     let documents: Vec<SharedString> = analysis
@@ -116,7 +123,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     global.set_can_back(doc.can_go_back());
     global.set_can_forward(doc.can_go_forward());
 
-    render_inspector(&global, doc, summary, analysis.workbench());
+    render_inspector(&global, doc, summary, layout);
 }
 
 fn render_workbench(global: &Global<'_>, wb: crate::analysis::WorkbenchLayout) {

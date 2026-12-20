@@ -369,6 +369,9 @@ impl Replay {
         }
         rows.extend(self.declarations.into_values().flatten());
         let mut hdr_rows = Vec::new();
+        if pairs.is_empty() && self.unit_complete {
+            hdr_rows.extend(hdr::global_failure(&self.parser, self.anchor_temporal));
+        }
         // Include inherited state for layers that have not yet emitted an OBU.
         for xlayer in 0..31 {
             for embedded in 0..8 {
@@ -708,6 +711,40 @@ fn check_cancel(cancelled: &dyn Fn() -> bool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_global_group_without_layer_context_reports_one_failure() -> Result<(), Refusal> {
+        // A global metadata group with a truncated content light payload.
+        let bytes = [
+            17, 0xa4, 31, 0, 0, 1, 16, 4, 0x64, 0, 0, 0, 0, 1, 1, 3, 232, 0x80,
+        ];
+        let query = Query {
+            element: 0,
+            offset: 1,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (evidence, rows) = inspect_input(bytes.as_slice(), query, &|| false)?;
+        assert!(evidence.metadata_complete);
+        assert!(
+            matches!(
+                rows.first(),
+                Some(LayerRow {
+                    scope: LayerScope::Global,
+                    fact: LayerFact::Hdr {
+                        content_light: studio_domain::layers::HdrField::Unavailable {
+                            reason, offset: Some(1)
+                        },
+                        ..
+                    },
+                    ..
+                }) if reason == "Malformed metadata"
+            ),
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 3);
+        Ok(())
+    }
 
     #[test]
     fn hdr_requires_a_complete_unit_and_honors_cancellation() -> Result<(), Refusal> {

@@ -27,6 +27,10 @@ pub(crate) struct Detail {
 )]
 pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
     let scope = scope_name(row.scope);
+    let target_name = |embedded, temporal| match row.scope {
+        LayerScope::Global => scope.clone(),
+        LayerScope::Extended { .. } => format!("{scope}, embedded {embedded}, temporal {temporal}"),
+    };
     let mut details = Vec::new();
     match row.fact {
         LayerFact::Presence {
@@ -36,14 +40,8 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             last,
             member,
         } => {
-            let label = match row.scope {
-                LayerScope::Global => scope.clone(),
-                LayerScope::Extended { .. } => {
-                    format!("{scope}, embedded {embedded}, temporal {temporal}")
-                }
-            };
             details.push(detail(
-                label,
+                target_name(embedded, temporal),
                 format!("Observed OBUs {count} · Latest header byte {last}"),
                 match (row.scope, member) {
                     (LayerScope::Global, _) => "Global scope has no layer membership.",
@@ -219,7 +217,7 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             content_light,
             mastering_display,
         } => {
-            let target = format!("{scope}, embedded {embedded}, temporal {temporal}");
+            let target = target_name(embedded, temporal);
             details.push(hdr_field("Content light", &target, content_light, light_levels));
             details.push(hdr_field(
                 "Mastering display",

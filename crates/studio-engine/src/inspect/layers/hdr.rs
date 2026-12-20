@@ -5,8 +5,28 @@
 //! declaration need not establish an effective value.
 
 use splot_core::hls_state::ancillary::MetadataPersistence;
-use splot_parser::{HdrDeclaration, HdrMetadata, HdrStatus, HdrUncertainty};
-use studio_domain::layers::{ContentState, HdrField, HdrOrigin, LayerFact, MasteringDisplay};
+use splot_core::types::{EmbeddedLayerId, ExtendedLayerId, TemporalLayerId};
+use splot_parser::{HdrDeclaration, HdrMetadata, HdrStatus, HdrUncertainty, Parser};
+use studio_domain::layers::{
+    ContentState, HdrField, HdrOrigin, LayerFact, LayerRow, LayerScope, MasteringDisplay,
+};
+
+// With only global OBUs, a parser failure applies to every layer.
+// Read it once and omit the target layer from the report.
+pub(super) fn global_failure(parser: &Parser, temporal: TemporalLayerId) -> Option<LayerRow> {
+    let metadata = parser.hdr_metadata(ExtendedLayerId::BASE, EmbeddedLayerId::BASE, temporal);
+    Some(LayerRow {
+        scope: LayerScope::Global,
+        origin: None,
+        fact: fact(
+            Some(metadata),
+            0,
+            temporal.get(),
+            false,
+            &ContentState::Unavailable,
+        )?,
+    })
+}
 
 pub(super) fn fact(
     metadata: Option<HdrMetadata>,

@@ -542,6 +542,22 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
                 && r.origin == "Show OBU at byte 47")
     );
     rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "hdr-layers.ppm");
+    assert!(panel.get_has_hdr());
+    let other = scratch.0.join("SDR beside HDR.ivf");
+    fs::write(&other, CONTENT).unwrap_or_else(|error| unreachable!("{error}"));
+    rig.session.analysis_input(Input::Open(vec![other]));
+    rig.idle("the second document without layer inspection");
+    let panel = rig.window.global::<Layers>();
+    assert_eq!(rig.global().get_inspect_detail(), 0);
+    assert!(!panel.get_shown());
+    assert!(!panel.get_has_hdr());
+    assert_eq!(panel.get_rows().row_count(), 0);
+    assert!(panel.get_status().is_empty() && panel.get_page().is_empty());
+    rig.session.analysis_input(Input::Close);
+    rig.idle("the first document with HDR metadata");
+    let panel = rig.window.global::<Layers>();
+    assert_eq!(rig.global().get_inspect_detail(), 3);
+    assert!(panel.get_has_hdr());
     panel.invoke_open_origin(index);
     rig.idle("the conflicting content light declaration");
     assert_eq!(selected_header(rig), Some(817));
