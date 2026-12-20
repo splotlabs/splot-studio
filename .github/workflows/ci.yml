@@ -134,6 +134,7 @@ jobs:
         run: |
           python3 -B .github/scripts/test_verify_stable_downloads.py
           python3 -B .github/scripts/test_stable_release.py
+          python3 -B .github/scripts/test_qualification.py
           python3 -B .github/scripts/test_release_trigger.py
           python3 -B .github/scripts/test_release_pr.py
           python3 -B packaging/velopack/test_sign.py
@@ -149,9 +150,13 @@ jobs:
 
       - name: Full gate
         if: matrix.task == 'full'
+        shell: bash
         env:
           SPLOT_STUDIO_VISUAL_ARTIFACTS: ${{ runner.temp }}/visual-regression
-        run: cargo xtask ci
+          STUDIO_COMMIT: ${{ inputs.release-commit || github.sha }}
+        run: |
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B .github/scripts/qualification.py \
+            --job-summary --commit "$STUDIO_COMMIT"
 
       # actions/upload-artifact v7.0.2
       - name: Upload visual regression failure artifacts

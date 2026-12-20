@@ -157,6 +157,7 @@ struct Encode {
     dir: tempfile::TempDir,
     job: JobSpec,
     report: JobReport,
+    elapsed_us: u128,
 }
 
 impl Encode {
@@ -177,8 +178,14 @@ impl Encode {
         if let Some(edit) = edit {
             edit(&mut job.settings)?;
         }
+        let start = std::time::Instant::now();
         let report = completed(&job)?;
-        Ok(Self { dir, job, report })
+        Ok(Self {
+            dir,
+            job,
+            report,
+            elapsed_us: start.elapsed().as_micros(),
+        })
     }
 
     fn output(&self) -> TestResult<PathBuf> {
@@ -251,6 +258,25 @@ fn a_trace_does_not_change_the_output_at_both_depths() -> TestResult {
             Some(&OptionValue::Bool(false))
         );
         assert!(manifest.preprocessing.contains_key("preset.tf_frames"));
+        let source = manifest.pairing.ok_or("Missing source digest.")?.source;
+        assert_eq!(
+            plain
+                .report
+                .timing
+                .ok_or("Missing control timing.")?
+                .trace_us,
+            0
+        );
+        println!(
+            "c18-trace {}",
+            serde_json::json!({
+                "codec": summary.codec_revision, "engine": manifest.engine, "depth": depth,
+                "off_us": plain.elapsed_us, "on_us": traced.elapsed_us,
+                "write_us": traced.report.timing.ok_or("Missing trace timing.")?.trace_us,
+                "sidecar_bytes": summary.bytes, "source_sha256": source.sha256,
+                "output_sha256": summary.output.sha256,
+            })
+        );
     }
     Ok(())
 }
