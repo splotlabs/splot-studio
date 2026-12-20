@@ -192,7 +192,12 @@ fn ci(fast: bool) -> Result<(), String> {
             "visual_regression",
         ])?;
     } else {
-        run::cargo(&["test", "--workspace", "--all-targets", "--locked"])?;
+        let mut tests = vec!["test", "--workspace", "--all-targets", "--locked"];
+        // Keep each qualification record with its test, even when tests run in parallel.
+        if std::env::var_os("SPLOT_STUDIO_QUALIFICATION").is_some() {
+            tests.extend(["--", "--show-output", "--color", "never"]);
+        }
+        run::cargo(&tests)?;
         run::cargo(&["test", "--workspace", "--doc", "--locked"])?;
     }
     println!("\nxtask: ci{} passed", if fast { " --fast" } else { "" });

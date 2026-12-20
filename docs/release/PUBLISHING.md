@@ -112,6 +112,38 @@ version is public and immutable. The app, engine and domain use the same
 version. The publisher uses the changelog section from the tagged
 commit. Installer aliases remain the same for later releases.
 
+### Review native qualification
+
+Use a clean checkout of the exact release commit. Run the full gate on the
+native target after the prerequisites for `cargo xtask doctor` are ready.
+Use a new report directory under `target` or outside the checkout.
+
+```sh
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+python3 -B .github/scripts/test_qualification.py
+python3 -B .github/scripts/qualification.py target/c18
+python3 -B .github/scripts/qualification.py target/c18 --check --build PATH_TO_BUILD.json
+```
+
+The first command after the export runs the synthetic `c18-report-fixture`.
+The next command runs `cargo xtask ci` once. The last command checks the
+report and the package identity. Omit `--build PATH_TO_BUILD.json` if no
+package is available. Use the same host target and pinned compiler.
+
+Read `qualification.md` with `evidence.json`. Check failures against the
+run log and visual diff artifacts. A stopped gate leaves later tests
+unverified. A passed refusal confirms the documented limit. A passed
+local regression does not supply an independent decoder result.
+Only Linux x64 compares pixels with the committed baseline. The headless
+tests cannot verify a physical display or an installed release.
+
+See the [fixtures and load policy](../../crates/studio-engine/tests/preview/fixtures/README.md#c18-coverage-gate).
+The trace test uses three generated 64 × 64 frames at each depth. It times
+the complete in-process job with tracing off, then on, and checks output
+equality. The trace write time is part of the second job. Do not infer a
+regression from one pair. Keep the report with the run evidence. Do not
+add reports or media to the public release assets.
+
 ### Override the version or release notes
 
 Use the release workflow's `reviewed-head` input to mark the proposal
