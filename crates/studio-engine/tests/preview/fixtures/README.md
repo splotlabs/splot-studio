@@ -121,7 +121,7 @@ git rev-parse HEAD
 rustc -vV
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1
 cargo build --locked -p studio-engine
-cargo test --locked -p studio-app --test compare_playback -- --nocapture
+SPLOT_C18_LOAD=32 cargo test --locked -p studio-app --test compare_playback -- --nocapture
 SPLOT_C18_LOAD=2048 cargo test --locked -p studio-app --test compare_playback -- --nocapture
 ```
 
