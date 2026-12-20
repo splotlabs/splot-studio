@@ -1288,6 +1288,23 @@ fn exits_within(live: &mut Live, limit: Duration) -> Result<Option<i32>, Box<dyn
     }
 }
 
+// Preset 10 can read 17 frames before it returns the first packet.
+// Keep enough input for the next mini-GOP and an active FFmpeg pipe.
+const CANCEL_FRAMES: usize = 40;
+
+fn wait_for_packet_before_end(live: &mut Live) -> TestResult {
+    let events = live.read_until(|e| {
+        terminal(e) || matches!(e, Event::Progress { progress } if progress.frames_encoded >= 1)
+    })?;
+    assert!(
+        matches!(events.last().map(|event| &event.body),
+            Some(Event::Progress { progress }) if progress.frames_read < CANCEL_FRAMES as u64),
+        "Expected an encoded packet before the input ended. Got {:?}.",
+        events.last()
+    );
+    Ok(())
+}
+
 /// A cancel during one long codec call (a whole mini-GOP of 640x360 frames)
 /// stops it cooperatively through the encoder's token: `Cancelled` well
 /// before [`CANCEL_GRACE`] (the forced path cannot emit it earlier), the
@@ -1298,7 +1315,7 @@ fn a_cancel_inside_a_long_codec_call_is_bounded() -> TestResult {
     for by_eof in [false, true] {
         let dir = tempfile::tempdir()?;
         let src = dir.path().join("big.y4m");
-        Clip::new(640, 360, "420", 12).write(&src)?;
+        Clip::new(640, 360, "420", CANCEL_FRAMES).write(&src)?;
         let dst = dir.path().join("out.ivf");
         let mut live = Live::spawn()?;
         live.send(
@@ -1308,10 +1325,7 @@ fn a_cancel_inside_a_long_codec_call_is_bounded() -> TestResult {
                 live: None,
             },
         )?;
-        // The first unit is out; the next call codes the whole mini-GOP.
-        live.read_until(
-            |e| matches!(e, Event::Progress { progress } if progress.frames_encoded >= 1),
-        )?;
+        wait_for_packet_before_end(&mut live)?;
         let asked = Instant::now();
         let stdin = if by_eof {
             drop(live.stdin.take());
@@ -1581,7 +1595,7 @@ fn tools_of(live: &Live, needle: &Path) -> Vec<u32> {
 #[test]
 fn a_cancel_leaves_no_ffmpeg_behind() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let src = mp4(dir.path(), 640, 360, 12)?;
+    let src = mp4(dir.path(), 640, 360, CANCEL_FRAMES)?;
     let dst = dir.path().join("out.ivf");
     let mut live = Live::spawn()?;
     live.send(
@@ -1591,7 +1605,7 @@ fn a_cancel_leaves_no_ffmpeg_behind() -> TestResult {
             live: None,
         },
     )?;
-    live.read_until(|e| matches!(e, Event::Progress { progress } if progress.frames_encoded >= 1))?;
+    wait_for_packet_before_end(&mut live)?;
     #[cfg(target_os = "linux")]
     let decoders = tools_of(&live, &src);
     #[cfg(target_os = "linux")]
