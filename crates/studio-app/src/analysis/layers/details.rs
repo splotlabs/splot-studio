@@ -6,9 +6,9 @@
 use std::fmt::Write as _;
 
 use studio_domain::layers::{
-    AtlasGeometry, CanvasStatus, ContentState, LayerDecodeSelection, LayerFact, LayerRow,
-    LayerScope, MetadataDeclaration, OperatingPointLayerSource, OperatingPointLayers,
-    ProfileTierLevel,
+    AtlasGeometry, CanvasStatus, ContentState, HdrField, HdrOrigin, LayerDecodeSelection,
+    LayerFact, LayerRow, LayerScope, MasteringDisplay, MetadataDeclaration,
+    OperatingPointLayerSource, OperatingPointLayers, ProfileTierLevel,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,6 +213,21 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             let scope = format!("{scope}, embedded {embedded}");
             content(&mut details, &scope, row.origin, value);
         }
+        LayerFact::Hdr {
+            embedded,
+            temporal,
+            content_light,
+            mastering_display,
+        } => {
+            let target = format!("{scope}, embedded {embedded}, temporal {temporal}");
+            details.push(hdr_field("Content light", &target, content_light, light_levels));
+            details.push(hdr_field(
+                "Mastering display",
+                &target,
+                mastering_display,
+                display_volume,
+            ));
+        }
         LayerFact::Metadata { name, declaration } => {
             details.push(detail("Observed metadata OBU", name, &scope, row.origin));
             if let Some(declaration) = declaration.as_ref() {
@@ -369,7 +384,15 @@ fn content(details: &mut Vec<Detail>, scope: &str, origin: Option<u64>, value: C
             let color = color_codes.map_or_else(
                 || "Color primaries, transfer and matrix unspecified".into(),
                 |[primaries, transfer, matrix]| {
-                    format!("Color primaries {primaries} · Transfer {transfer} · Matrix {matrix}")
+                    let name = match transfer {
+                        2 => " (unspecified)",
+                        16 => " (PQ)",
+                        18 => " (HLG)",
+                        _ => "",
+                    };
+                    format!(
+                        "Color primaries {primaries} · Transfer {transfer}{name} · Matrix {matrix}"
+                    )
                 },
             );
             details.push(detail(
@@ -507,6 +530,105 @@ fn with_codes(first: &str, codes: &[Option<String>]) -> String {
     for code in codes.iter().flatten() {
         line.push_str(" · ");
         line.push_str(code);
+    }
+    line
+}
+
+fn hdr_field<V>(
+    label: &str,
+    target: &str,
+    field: HdrField<V>,
+    show: impl FnOnce(V) -> String,
+) -> Detail {
+    match field {
+        HdrField::Absent => detail(label, "No applicable declaration", target, None),
+        HdrField::Unavailable { reason, offset } => {
+            detail(label, format!("Unresolved · {reason}"), target, offset)
+        }
+        HdrField::Declared {
+            value,
+            origin,
+            unresolved,
+        } => {
+            let title = if unresolved.is_some() {
+                format!("{label} · Unresolved")
+            } else {
+                format!("{label} · Declared")
+            };
+            let mut text = show(value);
+            if let Some(reason) = unresolved {
+                text.push_str(" · ");
+                text.push_str(&reason);
+            }
+            detail(
+                title,
+                text,
+                &hdr_context(target, &origin),
+                Some(origin.offset),
+            )
+        }
+    }
+}
+
+fn hdr_context(target: &str, origin: &HdrOrigin) -> String {
+    let mut context = target.to_owned();
+    if let Some(layer) = origin.inherited_from {
+        let _ = write!(context, " · Inherited from embedded layer {layer}");
+    }
+    let position = if origin.suffix { "Suffix" } else { "Prefix" };
+    let lifetime = &origin.lifetime;
+    let _ = write!(
+        context,
+        " · {lifetime} ({}) · {position} · {} B",
+        origin.persistence_idc, origin.size
+    );
+    if let Some(i) = origin.group_index {
+        let _ = write!(context, " · Group index {i}");
+    }
+    let source = format!(
+        "{}, embedded {}, temporal {}",
+        scope_name(origin.scope),
+        origin.embedded,
+        origin.temporal
+    );
+    if source != target {
+        let _ = write!(context, " · Source {source}");
+    }
+    let _ = write!(context, " · Scope code {}", origin.layer_idc);
+    with_codes(
+        &context,
+        &[
+            optional_hex("Extended mask", origin.xlayer_map),
+            optional_hex("Embedded mask", origin.embedded_map.map(u32::from)),
+        ],
+    )
+}
+
+fn light_levels(values: [Option<u16>; 2]) -> String {
+    let [cll, fall] =
+        values.map(|v| v.map_or_else(|| "unspecified".into(), |v| format!("{v} cd/m²")));
+    format!("MaxCLL {cll} · MaxFALL {fall}")
+}
+
+fn display_volume(display: MasteringDisplay) -> String {
+    let [min, max] = display.luminance.map(|v| {
+        v.map_or_else(
+            || "unspecified".into(),
+            |v| format!("{}.{:04} cd/m²", v / 10000, v % 10000),
+        )
+    });
+    let mut line = format!("Min {min} · Max {max}");
+    for (name, pair) in ["P0", "P1", "P2", "White"]
+        .into_iter()
+        .zip(display.coordinates)
+    {
+        let [x, y] = pair.map(|v| {
+            v.map_or_else(
+                || "unspecified".into(),
+                |v| format!("0.{:05}", u32::from(v) * 2),
+            )
+        });
+        let _ = write!(line, "\n{name} (x {x}, y {y})");
     }
     line
 }

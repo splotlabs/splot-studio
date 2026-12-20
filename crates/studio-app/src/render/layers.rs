@@ -19,6 +19,10 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     global.on_show_canvas(on(LayerInput::Canvas));
     global.on_open_origin(on(LayerInput::Origin));
     global.on_request_point(on(LayerInput::Decode));
+    global.on_metadata_findings({
+        let send = send.clone();
+        move || send(Input::Layer(LayerInput::MetadataFindings))
+    });
     global.on_reset_point(move || send(Input::Layer(LayerInput::DecodeDefault)));
 }
 
@@ -26,6 +30,7 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
     let target = window.global::<Layers>();
     let Some(state) = document.and_then(|doc| doc.summary().map(|_| &doc.layers)) else {
         target.set_shown(false);
+        target.set_has_hdr(false);
         target.set_rows(model(Vec::new()));
         return;
     };
@@ -57,6 +62,8 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
         .into(),
     );
     let page = state.current.as_ref();
+    target
+        .set_has_hdr(page.is_some_and(|p| p.has_hdr) && !state.loading() && state.error.is_none());
     let rows = page.map_or_else(Vec::new, |page| {
         page.rows
             .iter()

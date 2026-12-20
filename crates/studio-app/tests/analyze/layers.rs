@@ -29,6 +29,7 @@ mod canvases;
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     effective_metadata_and_origin(rig, scratch);
     inherited_unspecified_metadata(rig, scratch);
+    hdr_sources_and_findings(rig, scratch);
     atlas_outputs(rig, scratch);
     alpha_inputs(rig, scratch);
     canvases::check(rig, scratch);
@@ -519,4 +520,65 @@ fn selected_header(rig: &Rig) -> Option<u64> {
         return None;
     };
     Some(obu.header.offset)
+}
+
+fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
+    let bytes =
+        include_bytes!("../../../studio-engine/tests/inspect/fixtures/c19-hdr-metadata.obu");
+    open(rig, scratch, "HDR metadata.obu", bytes, 1421);
+    let index = record(rig, |row| {
+        row.label == "Content light · Declared"
+            && row.context.contains("Inherited from embedded layer 0")
+            && row.value.contains("MaxCLL 900 cd/m²")
+            && row.origin == "Show OBU at byte 817"
+    });
+    let panel = rig.window.global::<Layers>();
+    assert!(
+        panel
+            .get_rows()
+            .iter()
+            .any(|r| r.label == "Mastering display · Declared"
+                && r.value.contains("0.0050 cd/m²")
+                && r.origin == "Show OBU at byte 47")
+    );
+    rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "hdr-layers.ppm");
+    panel.invoke_open_origin(index);
+    rig.idle("the conflicting content light declaration");
+    assert_eq!(selected_header(rig), Some(817));
+    assert_eq!(rig.global().get_evidence_tab(), 1);
+    rig.global().invoke_evidence_view(3);
+    rig.idle("the HDR declarations");
+    rig.tab_to(Key::Return, |input| {
+        matches!(input, Input::Layer(LayerInput::MetadataFindings))
+    });
+    rig.idle("metadata validation from Layers");
+    assert_eq!(rig.global().get_evidence_tab(), 2);
+    assert_eq!(rig.global().get_evidence_rows().row_count(), 1);
+    rig.global().invoke_evidence_pick(0);
+    rig.idle("the HDR conflict location");
+    assert_eq!(selected_header(rig), Some(817));
+    rig.session.analysis_input(Input::GoTo("2843".into()));
+    rig.global().invoke_evidence_view(3);
+    rig.idle("the sequence after the HDR reset");
+    assert!(
+        !rig.window
+            .global::<Layers>()
+            .get_rows()
+            .iter()
+            .any(|r| r.value.contains("MaxCLL 900"))
+    );
+
+    let mut enhanced = bytes.to_vec();
+    enhanced[818] = 0x23;
+    open(rig, scratch, "Enhanced update.obu", &enhanced, 1421);
+    record(rig, |row| {
+        row.label == "Content light · Unresolved"
+            && row.value.contains("Enhanced update")
+            && row.origin == "Show OBU at byte 817"
+    });
+    open(rig, scratch, "New source.ivf", CONTENT, 83);
+    assert!(!rig.window.global::<Layers>().get_has_hdr());
+    rig.global().invoke_evidence_view(2);
+    rig.idle("the new source without HDR findings");
+    assert_eq!(rig.global().get_evidence_rows().row_count(), 0);
 }

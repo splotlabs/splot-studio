@@ -18,6 +18,8 @@ use super::{
 
 #[path = "layers/atlas.rs"]
 mod atlas;
+#[path = "layers/hdr.rs"]
+mod hdr;
 
 type TestResult = Result<(), Box<dyn Error>>;
 type Report = (u64, LayerEvidence, Vec<LayerRow>);

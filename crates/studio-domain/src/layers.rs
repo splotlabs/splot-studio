@@ -222,6 +222,70 @@ pub enum CanvasStatus {
     },
 }
 
+/// Origin and scope of a declaration in one extended layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HdrOrigin {
+    /// OBU header byte in the source file.
+    pub offset: u64,
+    /// Header and payload length in bytes.
+    pub size: u32,
+    /// Zero-based entry for grouped metadata.
+    pub group_index: Option<usize>,
+    /// Source extended layer.
+    pub scope: LayerScope,
+    /// Source embedded layer.
+    pub embedded: u8,
+    /// Source temporal layer.
+    pub temporal: u8,
+    /// Source of inherited color information, if applicable.
+    pub inherited_from: Option<u8>,
+    /// Prefix or suffix placement.
+    pub suffix: bool,
+    /// Raw layer scope.
+    pub layer_idc: u8,
+    /// Signaled lifetime code.
+    pub persistence_idc: u8,
+    /// Lifetime reported by the codec.
+    pub lifetime: String,
+    /// Extended layer mask, when explicit.
+    pub xlayer_map: Option<u32>,
+    /// Embedded layer mask for this extended layer, when explicit.
+    pub embedded_map: Option<u8>,
+}
+
+/// A declaration remains available for inspection when its effect is uncertain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HdrField<V> {
+    /// No declaration applies.
+    Absent,
+    /// Splot could read the declaration.
+    Declared {
+        /// Source and scope.
+        origin: HdrOrigin,
+        /// Declared values. Individual codes can be unspecified.
+        value: V,
+        /// When present, the declaration does not establish an effective value.
+        unresolved: Option<String>,
+    },
+    /// No reliable declaration is available.
+    Unavailable {
+        /// Reason from the native inspection.
+        reason: String,
+        /// OBU that interrupted resolution, when known.
+        offset: Option<u64>,
+    },
+}
+
+/// Mastering display codes. Each coordinate and bound can be unspecified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteringDisplay {
+    /// Three primaries in stream order, then the white point, in units of 0.00002.
+    pub coordinates: [[Option<u16>; 2]; 4],
+    /// Lower and upper bounds in units of 0.0001 cd/m².
+    pub luminance: [Option<u32>; 2],
+}
+
 /// One raw OBU declaration, observed layer, or effective metadata state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -367,6 +431,17 @@ pub enum LayerFact {
         embedded: u8,
         /// Native effective state.
         value: ContentState,
+    },
+    /// HDR declarations at a complete temporal unit.
+    Hdr {
+        /// Target embedded layer.
+        embedded: u8,
+        /// Target temporal layer.
+        temporal: u8,
+        /// `MaxCLL` and `MaxFALL` in cd/m².
+        content_light: HdrField<[Option<u16>; 2]>,
+        /// Mastering display color volume.
+        mastering_display: HdrField<MasteringDisplay>,
     },
     /// An AV2 § 5.17 metadata OBU declaration.
     Metadata {

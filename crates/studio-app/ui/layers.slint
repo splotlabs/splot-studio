@@ -19,6 +19,7 @@ export global Layers {
     in property <string> request;
     in property <string> decode;
     in property <bool> can-reset;
+    in property <bool> has-hdr;
     in property <[LayerDetail]> rows;
     in property <string> page;
     in property <bool> has-previous;
@@ -28,6 +29,7 @@ export global Layers {
     callback request-point(int);
     callback show-canvas(int);
     callback reset-point();
+    callback metadata-findings();
 }
 
 export component LayerPanel inherits VerticalLayout {
@@ -82,6 +84,15 @@ export component LayerPanel inherits VerticalLayout {
             width: scroller.visible-width;
             padding: Tokens.space-1;
             spacing: Tokens.space-2;
+            if Layers.has-hdr: findings := ActionButton {
+                compact: true;
+                text: "Show Metadata Findings";
+                description: "Open metadata findings for the whole stream. Run validation if necessary.";
+                changed has-focus => {
+                    if self.has-focus { scroller.reveal(self.y, self.height); }
+                }
+                clicked => { Layers.metadata-findings(); }
+            }
             for row[index] in Layers.rows: entry := Rectangle {
                 border-radius: Tokens.radius-small;
                 background: Tokens.raised;

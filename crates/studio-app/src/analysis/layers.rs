@@ -23,6 +23,8 @@ pub enum LayerInput {
     Page(i32),
     /// Show the source OBU of a visible record.
     Origin(i32),
+    /// Open validation findings for metadata in this document.
+    MetadataFindings,
     /// Display a verified layout from this page.
     Canvas(i32),
     /// Request the operating point of a visible declaration.
@@ -61,6 +63,7 @@ pub(crate) struct Inspection {
     pub first: u64,
     pub count: u64,
     pub rows: Vec<Detail>,
+    pub has_hdr: bool,
     pub previous: Vec<u64>,
 }
 
@@ -175,6 +178,24 @@ impl Analysis {
                     self.cancel_timeline_location(at);
                     self.evidence_input(at, Input::EvidenceView(1), out);
                     self.go_to(at, &origin.to_string(), out);
+                }
+            }
+            LayerInput::MetadataFindings
+                if state.shown
+                    && !state.loading()
+                    && state.error.is_none()
+                    && state.current.as_ref().is_some_and(|p| p.has_hdr) =>
+            {
+                self.cancel_timeline_location(at);
+                self.apply_evidence_tab(at, 2, true, out);
+                let evidence = &mut self.documents[at].evidence;
+                evidence.finding_query.clear();
+                evidence.rule_query = "metadata/".into();
+                evidence.severity = 0;
+                evidence.layer = 0;
+                evidence.first = 0;
+                if evidence.validation.is_none() && evidence.running.is_none() {
+                    self.evidence_input(at, Input::Validate, out);
                 }
             }
             LayerInput::Decode(index) if state.shown => {
@@ -365,6 +386,7 @@ impl Analysis {
                     first: 0,
                     count: 0,
                     rows: Vec::new(),
+                    has_hdr: false,
                     previous: Vec::new(),
                 });
                 if total != 0 {
@@ -394,9 +416,15 @@ impl Analysis {
                     }
                     page.first = first;
                     page.count = rows.len() as u64;
+                    page.has_hdr = rows
+                        .iter()
+                        .any(|row| matches!(row.fact, LayerFact::Hdr { .. }));
                     // Put the effective state first when its records are on this page.
                     rows.sort_by_key(|row| {
-                        !matches!(row.fact, LayerFact::ContentInterpretation { .. })
+                        !matches!(
+                            row.fact,
+                            LayerFact::ContentInterpretation { .. } | LayerFact::Hdr { .. }
+                        )
                     });
                     page.rows = rows.into_iter().flat_map(details::detail_rows).collect();
                 } else {

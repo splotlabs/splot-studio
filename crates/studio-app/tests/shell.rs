@@ -2437,6 +2437,23 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             .unwrap_or_else(|| unreachable!("Missing canvas control"));
     click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
     assert_eq!(canvas.get(), Some(0));
+    let findings = Rc::new(Cell::new(false));
+    panel.on_metadata_findings({
+        let findings = findings.clone();
+        move || findings.set(true)
+    });
+    panel.set_has_hdr(true);
+    let _ = pixels(platform, window);
+    let (x, y, right, bottom) = find_item_rect(
+        window,
+        "Show Metadata Findings",
+        false,
+        Some(AccessibleRole::Button),
+    )
+    .unwrap_or_else(|| unreachable!("Missing metadata findings control"));
+    click_at(window, f32::midpoint(x, right), f32::midpoint(y, bottom));
+    assert!(findings.take());
+    panel.set_has_hdr(false);
     panel.set_rows(slint::ModelRc::default());
     analysis.set_inspect_detail(0);
     let playback = window.global::<studio_app::Playback>();

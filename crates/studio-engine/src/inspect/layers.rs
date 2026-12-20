@@ -16,7 +16,7 @@ use splot_core::annexb::ObuEnvelope;
 use splot_core::headers::layer_config_record::{
     LayerConfigurationRecord, LcrSeqProfileTierLevelInfo, LcrXlayerInfo,
 };
-use splot_core::headers::metadata::{MetadataGroupObu, MetadataShortObu};
+use splot_core::headers::metadata::{MetadataGroupObu, MetadataShortObu, MetadataType};
 use splot_core::headers::operating_point_set::{
     OperatingPointPayload, OperatingPointSet, OpsMlayerSource,
 };
@@ -39,6 +39,7 @@ use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 
 mod atlas;
 pub(crate) mod canvas;
+mod hdr;
 
 const REPLAY_BYTES: u64 = 512 << 20;
 const REPLAY_OBUS: u64 = 1 << 20;
@@ -97,7 +98,9 @@ fn inspect_input(
     let mut evidence = Replay {
         query,
         selection,
-        parser: Parser::new(),
+        parser: Parser::with_hdr_metadata(),
+        anchor_temporal: TemporalLayerId::BASE,
+        hdr_scopes: BTreeSet::new(),
         presence: BTreeMap::new(),
         declarations: BTreeMap::new(),
         declaration_rows: 0,
@@ -159,6 +162,8 @@ struct Replay {
     query: Query,
     selection: OperatingPointTracker,
     parser: Parser,
+    anchor_temporal: TemporalLayerId,
+    hdr_scopes: BTreeSet<LayerScope>,
     presence: BTreeMap<Triple, (u64, u64, u64)>,
     declarations: BTreeMap<DeclarationKey, Vec<LayerRow>>,
     declaration_rows: usize,
@@ -183,6 +188,7 @@ impl Replay {
         }
         if offset == self.query.offset {
             self.anchor_unit = Some(facts.temporal_unit + 1);
+            self.anchor_temporal = obu.header.temporal_layer_id;
         }
         let _ = self.selection.observe(obu);
         let scope = scope(obu.header.extended_layer_id);
@@ -230,6 +236,7 @@ impl Replay {
             } => Some(parsed),
             _ => None,
         });
+        let is_hdr = |kind| matches!(kind, MetadataType::HdrCll | MetadataType::HdrMdcv);
         let (id, sub_id, rows) = match parsed {
             Some(ParsedObu::OperatingPointSet(ops)) => {
                 let rows = if ops.payloads.is_empty() {
@@ -276,6 +283,9 @@ impl Replay {
                 )
             }
             Some(ParsedObu::MetadataShort(metadata)) => {
+                if is_hdr(metadata.metadata_type) {
+                    self.hdr_scopes.insert(scope);
+                }
                 let metadata = short_metadata(&metadata);
                 let type_id = metadata.type_id;
                 let suffix = u8::from(metadata.suffix);
@@ -287,6 +297,9 @@ impl Replay {
             }
             Some(ParsedObu::MetadataGroup(group)) => {
                 const MAX_GROUP_ROWS: usize = 64;
+                if group.units.iter().any(|entry| is_hdr(entry.metadata_type)) {
+                    self.hdr_scopes.insert(scope);
+                }
                 self.catalog_limited |= group.units.len() > MAX_GROUP_ROWS;
                 let rows = group_metadata(&group)
                     .take(MAX_GROUP_ROWS)
@@ -355,28 +368,50 @@ impl Replay {
             });
         }
         rows.extend(self.declarations.into_values().flatten());
+        let mut hdr_rows = Vec::new();
         // Include inherited state for layers that have not yet emitted an OBU.
         for xlayer in 0..31 {
             for embedded in 0..8 {
+                let x = ExtendedLayerId::from_bits(xlayer);
+                let m = EmbeddedLayerId::from_bits(embedded);
                 let native = if self.unit_complete {
-                    self.parser.content_interpretation(
-                        ExtendedLayerId::from_bits(xlayer),
-                        EmbeddedLayerId::from_bits(embedded),
-                    )
+                    self.parser.content_interpretation(x, m)
                 } else {
                     EffectiveContentInterpretation::Unavailable
                 };
-                if !matches!(&native, EffectiveContentInterpretation::Unavailable)
-                    || pairs.contains(&(xlayer, embedded))
+                if matches!(&native, EffectiveContentInterpretation::Unavailable)
+                    && !pairs.contains(&(xlayer, embedded))
                 {
-                    let (origin, value) = content(&native);
-                    rows.push(LayerRow {
-                        scope: LayerScope::Extended { id: xlayer },
-                        origin,
-                        fact: LayerFact::ContentInterpretation { embedded, value },
-                    });
+                    continue;
                 }
+                let (origin, value) = content(&native);
+                let scope = LayerScope::Extended { id: xlayer };
+                let metadata = self
+                    .unit_complete
+                    .then(|| self.parser.hdr_metadata(x, m, self.anchor_temporal));
+                let seen = self.hdr_scopes.contains(&scope)
+                    || self.hdr_scopes.contains(&LayerScope::Global);
+                let hdr = hdr::fact(metadata, embedded, self.anchor_temporal.get(), seen, &value);
+                let target = if let Some(fact) = hdr {
+                    hdr_rows.push(LayerRow {
+                        scope,
+                        origin: None,
+                        fact,
+                    });
+                    &mut hdr_rows
+                } else {
+                    &mut rows
+                };
+                target.push(LayerRow {
+                    scope,
+                    origin,
+                    fact: LayerFact::ContentInterpretation { embedded, value },
+                });
             }
+        }
+        if !hdr_rows.is_empty() {
+            hdr_rows.append(&mut rows);
+            rows = hdr_rows;
         }
         Ok((
             LayerEvidence {
@@ -673,6 +708,48 @@ fn check_cancel(cancelled: &dyn Fn() -> bool) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_requires_a_complete_unit_and_honors_cancellation() -> Result<(), Refusal> {
+        let bytes = include_bytes!("../../tests/inspect/fixtures/c19-hdr-metadata.obu");
+        let truncated = &bytes[..805];
+        let query = Query {
+            element: 0,
+            offset: 38,
+            source_len: truncated.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (evidence, rows) = inspect_input(truncated, query, &|| false)?;
+        assert!(!evidence.metadata_complete);
+        assert!(evidence.temporal_unit.is_none());
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.fact, LayerFact::Hdr { .. }))
+        );
+        assert!(matches!(
+            inspect_input(bytes.as_slice(), query, &|| true),
+            Err(Refusal {
+                code: AnalysisFailure::Cancelled,
+                ..
+            })
+        ));
+        assert!(matches!(
+            inspect_input(
+                bytes.as_slice(),
+                Query {
+                    offset: REPLAY_BYTES,
+                    ..query
+                },
+                &|| false
+            ),
+            Err(Refusal {
+                code: AnalysisFailure::LimitReached,
+                ..
+            })
+        ));
+        Ok(())
+    }
 
     #[test]
     fn malformed_prefix_of_a_large_source_is_not_a_replay_limit() {
