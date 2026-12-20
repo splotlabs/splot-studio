@@ -76,7 +76,7 @@ fn app_resources() -> (u64, Duration) {
     (rss, Duration::from_secs_f64(seconds))
 }
 
-fn progress(s: &Session, index: usize) -> Option<u64> {
+pub(super) fn progress(s: &Session, index: usize) -> Option<u64> {
     let job = &s.state().items()[index];
     let activity = job.activity()?;
     (job.state() == ItemState::Running
@@ -84,8 +84,7 @@ fn progress(s: &Session, index: usize) -> Option<u64> {
     .then(|| activity.progress().frames_coded_milli)
 }
 
-pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
-    let path = scratch.media("load.y4m");
+pub(super) fn start_encode(rig: &mut Rig, path: PathBuf) -> usize {
     write_c05_paired_clock_y4m(&path, 4096, false);
     let index = rig.session.state().items().len();
     rig.dispatch(Intent::FilesOpened(vec![path]));
@@ -106,6 +105,11 @@ pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
     rig.settle("encode progress", ANSWER_TIMEOUT, |s| {
         progress(s, index) > Some(0)
     });
+    index
+}
+
+pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
+    let index = start_encode(rig, scratch.media("load.y4m"));
     let active = |s: &Session| {
         progress(s, index).unwrap_or_else(|| unreachable!("encode ended during measurement"))
     };
@@ -175,6 +179,10 @@ pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
         latency[19]
     );
     rig.window.show().unwrap_or_else(|e| unreachable!("{e}"));
+    cancel_encode(rig, index);
+}
+
+pub(super) fn cancel_encode(rig: &mut Rig, index: usize) {
     rig.dispatch(Intent::CancelRequested);
     rig.settle("encode cancelled", JOB_TIMEOUT, |s| !s.state().running());
     assert_eq!(
@@ -186,10 +194,20 @@ pub(super) fn qualify(rig: &mut Rig, scratch: &Scratch) {
 #[cfg(unix)]
 fn measure_hidden(rig: &mut Rig, index: usize, end: u64, peak_rss: u64) {
     wait_for_exit();
+    let (cpu, elapsed) = idle_cpu(rig);
+    assert!(progress(&rig.session, index) > Some(end));
+    assert_eq!(preview_pids(), [] as [u32; 0]);
+    eprintln!(
+        "app peak sampled RSS {peak_rss} KiB, hidden CPU {cpu:?} over {elapsed:?}, preview workers 0"
+    );
+}
+
+#[cfg(unix)]
+pub(super) fn idle_cpu(rig: &mut Rig) -> (Duration, Duration) {
     let (_, before) = app_resources();
-    let hidden = Instant::now();
-    // Handle encode events without requesting any idle Compare repaints.
-    let until = hidden + Duration::from_secs(1);
+    let start = Instant::now();
+    // Process worker replies without requesting idle Compare repaints.
+    let until = start + Duration::from_secs(1);
     while Instant::now() < until {
         if let Ok((route, delivery, _ack)) = rig
             .rx
@@ -199,13 +217,10 @@ fn measure_hidden(rig: &mut Rig, index: usize, end: u64, peak_rss: u64) {
         }
     }
     let (_, after) = app_resources();
-    let elapsed = hidden.elapsed();
-    assert!(progress(&rig.session, index) > Some(end));
-    assert_eq!(preview_pids(), [] as [u32; 0]);
-    eprintln!(
-        "app peak sampled RSS {peak_rss} KiB, hidden CPU {:?} over {elapsed:?}, preview workers 0",
+    (
         after
             .checked_sub(before)
-            .unwrap_or_else(|| unreachable!("CPU time decreased"))
-    );
+            .unwrap_or_else(|| unreachable!("CPU time decreased")),
+        start.elapsed(),
+    )
 }

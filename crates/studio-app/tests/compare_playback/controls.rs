@@ -10,7 +10,7 @@ use slint::private_unstable_api::re_exports::{
 
 use super::*;
 
-fn paired(row: u64) -> Position {
+pub(super) fn paired(row: u64) -> Position {
     Position {
         a: Some(row),
         b: Some(row),
