@@ -170,14 +170,24 @@ def render(evidence, build, oracle, *, inline=False):
             if test.get("missing"):
                 detail += " · Missing evidence"
         else:
-            state = "Passed"
-            if name == TRACE:
-                for depth, line in zip((8, 10), records):
-                    notes.extend(measurements(name, line, build, depth))
-            elif name == LOAD:
-                notes.extend(measurements(name, records[0], build))
-            elif count:
-                detail = link(coverage(name, records, build["codec"], oracle))
+            # A rejected record must still reach the operator with the other results.
+            try:
+                if name == TRACE:
+                    pair = [measurements(name, line, build, depth)
+                            for depth, line in zip((8, 10), records)]
+                    for note in pair:
+                        notes.extend(note)
+                elif name == LOAD:
+                    notes.extend(measurements(name, records[0], build))
+                elif count:
+                    detail = link(coverage(name, records, build["codec"], oracle))
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
+                failed = True
+                state = "Failed"
+                detail = link("Rejected evidence")
+                print(f"{label}. {error}", file=sys.stderr)
+            else:
+                state = "Passed"
         lines.append(f"| {label} | {state} | {detail} |")
         if name == REFUSAL and state == "Passed":
             lines.append("| Y4M for these inputs | Unsupported | Refused without publication |")
