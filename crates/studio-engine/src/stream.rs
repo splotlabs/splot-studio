@@ -52,7 +52,7 @@ pub const DECODE_STORE_BYTES: u64 = 1 << 30;
 
 /// Keep the original luma limit (8 GiB / 224 planes / 2 bytes per sample).
 /// Encoder lookahead does not affect the streams that Studio can decode.
-const MAX_DECODE_LUMA_SAMPLES: u64 = 19_173_961;
+pub(crate) const MAX_DECODE_LUMA_SAMPLES: u64 = 19_173_961;
 
 /// A streaming decoder for pictures: `threads` workers, one frame in
 /// flight, and limits on picture size and reference storage.

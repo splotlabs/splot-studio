@@ -19,6 +19,8 @@
 use studio_domain::compare::DifferenceDisplay;
 use studio_domain::preview::{ColorBasis, ColorMatrix, PictureBox, PictureView, SamplePlane};
 
+pub mod scopes;
+
 /// One plane's samples, row by row.
 #[derive(Debug, Clone, Copy)]
 pub enum Samples<'a> {
