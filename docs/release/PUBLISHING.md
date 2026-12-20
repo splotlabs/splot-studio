@@ -114,10 +114,12 @@ commit. Installer aliases remain the same for later releases.
 
 ### Review native qualification
 
-Full CI and stable release runs attach one `c18-qualification` artifact per
-native target and attempt. GitHub deletes each artifact after one day.
-Review the Markdown and JSON files before they expire. The workflow keeps
-these files outside the Cargo cache and public release assets.
+Open the run summary for full CI or a stable release. Each native job
+shows its results and the exact JSON evidence in the summary.
+Expand **Native evidence** to read the JSON. CI does not upload report
+files, cache them or add them to the release assets.
+
+To generate local files, follow these steps.
 
 Use a clean checkout of the exact release commit. Run the full gate on the
 native target after the prerequisites for `cargo xtask doctor` are ready.

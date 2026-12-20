@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-from stable_release import REPOSITORY, ROOT, command, file_digest, head, require
+from stable_release import REPOSITORY, ROOT, command, file_digest, head, require, summarize
 
 GATE = ["cargo", "xtask", "ci"]
 FIXTURES = "crates/studio-engine/tests/preview/fixtures"
@@ -132,7 +132,10 @@ def coverage(name, records, codec, oracle):
     return ", ".join(rows)
 
 
-def render(evidence, build, oracle):
+def render(evidence, build, oracle, *, inline=False):
+    def link(label):
+        return label if inline else f"[{label}](evidence.json)"
+
     require(evidence["build"] == build and evidence["command"] == GATE, "Stale build or command.")
     tests = evidence["tests"]
     require(set(tests) == set(CASES), "Incomplete test inventory.")
@@ -144,7 +147,7 @@ def render(evidence, build, oracle):
         f"Studio {build['commit']} · Splot {build['codec']}", "",
         f"{host} · {build['target']} · {build['rustc']} · dev/test", "",
         "This run covers the test build only. Installer and physical display checks are separate.", "",
-        f"[Native results and fixture hashes](evidence.json) · SHA-256 {digest}", "",
+        f"{link('Native results and fixture hashes')} · SHA-256 {digest}", "",
         "| Check | Result | Evidence |", "| --- | --- | --- |",
     ]
     failed = evidence["exit"] != 0
@@ -154,7 +157,9 @@ def render(evidence, build, oracle):
         test = tests[name]
         records = test["records"]
         result = test["result"]
-        detail = f"[Test result](evidence.json) · {len(records)}/{count} records" if count else "[Test result](evidence.json)"
+        detail = link("Test result")
+        if count:
+            detail += f" · {len(records)}/{count} records"
         if name == NATIVE and (not oracle or test.get("missing")):
             failed = True
             state = "Unverified"
@@ -172,7 +177,7 @@ def render(evidence, build, oracle):
             elif name == LOAD:
                 notes.extend(measurements(name, records[0], build))
             elif count:
-                detail = f"[{coverage(name, records, build['codec'], oracle)}](evidence.json)"
+                detail = link(coverage(name, records, build["codec"], oracle))
         lines.append(f"| {label} | {state} | {detail} |")
         if name == REFUSAL and state == "Passed":
             lines.append("| Y4M for these inputs | Unsupported | Refused without publication |")
@@ -196,6 +201,9 @@ def render(evidence, build, oracle):
                      f"from Splot {oracle['splot_revision']} · {oracle['license']}")
     else:
         lines.append("AVM hash pairs unavailable. Independent verification is missing.")
+    if inline:
+        lines.extend(["", "<details><summary>Native evidence</summary>", "",
+                      "~~~json", encode(evidence).decode().rstrip(), "~~~", "", "</details>"])
     return "\n".join(lines) + "\n", failed
 
 
@@ -230,18 +238,24 @@ def check_build(build, package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("directory", type=Path)
+    destination = parser.add_mutually_exclusive_group(required=True)
+    destination.add_argument("directory", type=Path, nargs="?")
+    destination.add_argument("--job-summary", action="store_true", help="Write only the Actions summary.")
     parser.add_argument("--check", action="store_true", help="Check an existing report.")
     parser.add_argument("--build", type=Path, help="Compare package BUILD.json with this run.")
     parser.add_argument("--commit", help="Require the checked-out CI or release commit.")
     args = parser.parse_args()
+    if args.job_summary:
+        require(not args.check, "Supply a local directory for --check.")
+        require(os.getenv("GITHUB_STEP_SUMMARY"), "Run --job-summary in GitHub Actions.")
     require(Path.cwd().resolve() == ROOT, "Run this command from the Studio root.")
     require(not command("git", "status", "--porcelain"), "Use a clean Studio checkout.")
     build = identity()
     require(not args.commit or args.commit == build["commit"], "Wrong source commit.")
     oracle = json.loads(ORACLE.read_bytes()) if ORACLE.exists() else None
-    data = args.directory / "evidence.json"
-    summary = args.directory / "qualification.md"
+    if args.directory:
+        data = args.directory / "evidence.json"
+        summary = args.directory / "qualification.md"
     if args.check:
         original = data.read_bytes()
         evidence = json.loads(original)
@@ -249,7 +263,8 @@ def main():
     else:
         require(not os.getenv("CARGO_BUILD_TARGET") and not os.getenv("SPLOT_STUDIO_VISUAL_BASELINE_DIR"),
                 "Use the native target and the default visual baseline.")
-        args.directory.mkdir(parents=True)
+        if args.directory:
+            args.directory.mkdir(parents=True)
         evidence = run_gate()
         evidence["build"] = build
         if os.getenv("GITHUB_RUN_ID"):
@@ -257,8 +272,10 @@ def main():
                                f"{int(os.environ['GITHUB_RUN_ID'])}/attempts/{int(os.environ['GITHUB_RUN_ATTEMPT'])}")
         require(head() == build["commit"] and not command("git", "status", "--porcelain"),
                 "The checkout changed during qualification.")
-    markdown, failed = render(evidence, build, oracle)
-    if args.check:
+    markdown, failed = render(evidence, build, oracle, inline=args.job_summary)
+    if args.job_summary:
+        summarize(markdown)
+    elif args.check:
         require(summary.read_bytes() == markdown.encode(), "Stale summary or changed evidence.")
     else:
         with data.open("xb") as file:
@@ -267,7 +284,7 @@ def main():
             file.write(markdown.encode())
     if args.build:
         check_build(build, json.loads(args.build.read_bytes()))
-    require(not failed, "Qualification failed or evidence is incomplete. See qualification.md.")
+    require(not failed, "Qualification failed or evidence is incomplete. See the report.")
 
 
 if __name__ == "__main__":

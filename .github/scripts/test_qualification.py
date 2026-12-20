@@ -47,6 +47,12 @@ class Qualification(unittest.TestCase):
         self.assertIn("children) unverified", summary)
         self.assertIn("](evidence.json)", summary)
         self.assertNotIn(b"private path", q.encode(run))
+        inline, failed = q.render(run, BUILD, None, inline=True)
+        self.assertTrue(failed)
+        self.assertIn("Pixel golden | Failed", inline)
+        self.assertNotIn("evidence.json", inline)
+        self.assertIn("~~~json\n" + q.encode(run).decode() + "~~~", inline)
+        self.assertNotIn("private path", inline)
         with self.assertRaisesRegex(ValueError, "Different load build"):
             q.measurements(q.LOAD, f"c18-load {json.dumps(record)}", dict(BUILD, version="1.0.1"))
 

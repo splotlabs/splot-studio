@@ -156,19 +156,7 @@ jobs:
           STUDIO_COMMIT: ${{ inputs.release-commit || github.sha }}
         run: |
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B .github/scripts/qualification.py \
-            "$RUNNER_TEMP/c18" --commit "$STUDIO_COMMIT"
-
-      # actions/upload-artifact v7.0.2
-      - name: Upload native qualification
-        if: matrix.task == 'full' && !cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: c18-qualification-${{ matrix.name }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/c18/qualification.md
-            ${{ runner.temp }}/c18/evidence.json
-          retention-days: 1
-          if-no-files-found: error
+            --job-summary --commit "$STUDIO_COMMIT"
 
       # actions/upload-artifact v7.0.2
       - name: Upload visual regression failure artifacts
