@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Document output metadata and the one exact picture retained for sample queries.
+//! Document output metadata, recent native outputs and the displayed sample source.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use splot_core::headers::ContentInterpretation;
@@ -217,5 +218,56 @@ impl Recent {
             grain,
             picture: Rc::clone(picture),
         });
+    }
+}
+
+// Keep a contiguous suffix of this decoder session. Replaying a suffix leaves
+// the decoder at its high-water mark, ready to continue with the next output.
+#[derive(Default)]
+pub(super) struct History {
+    frames: VecDeque<(Rc<DocumentPicture>, usize)>,
+    bytes: usize,
+    replay: Option<usize>,
+}
+
+impl History {
+    pub fn keep(&mut self, frame: &Rc<DocumentPicture>) {
+        const MAX_BYTES: usize = 192 << 20;
+        const MAX_FRAMES: usize = 256;
+        let bytes = [PlaneId::Y, PlaneId::U, PlaneId::V]
+            .into_iter()
+            .filter_map(|id| frame.picture.plane(id))
+            .map(|plane| match plane {
+                PictureSamples::Eight(p) => std::mem::size_of_val(p.samples()),
+                PictureSamples::Ten(p) => std::mem::size_of_val(p.samples()),
+            })
+            .sum::<usize>();
+        self.frames.push_back((Rc::clone(frame), bytes));
+        self.bytes += bytes;
+        while self.bytes > MAX_BYTES || self.frames.len() > MAX_FRAMES {
+            let Some((_, size)) = self.frames.pop_front() else {
+                break;
+            };
+            self.bytes -= size;
+        }
+    }
+
+    pub fn seek(&mut self, ordinal: u64) -> bool {
+        self.replay = self
+            .frames
+            .iter()
+            .position(|(p, _)| p.output.ordinal == ordinal);
+        self.replay.is_some()
+    }
+
+    pub fn stop_replay(&mut self) {
+        self.replay = None;
+    }
+
+    pub fn next(&mut self) -> Option<Rc<DocumentPicture>> {
+        let at = self.replay.take()?;
+        let (picture, _) = self.frames.get(at)?;
+        self.replay = Some(at + 1);
+        Some(Rc::clone(picture))
     }
 }

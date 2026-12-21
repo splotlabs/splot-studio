@@ -179,6 +179,39 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
 }
 
 #[test]
+fn replay_reuses_native_outputs_then_continues_the_same_decoder()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let target = three_frame_document(dir.path())?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut open = Target::open(&target, &context).map_err(|e| format!("{e:?}"))?;
+    let mut read = |at, grain| {
+        if let Some(index) = at {
+            open.seek(&context, index, grain)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        match open.next(&context) {
+            Ok(Some((_, Decoded::Document(frame)))) => Ok(frame),
+            _ => Err("expected a document frame".to_owned()),
+        }
+    };
+    let first = read(Some(0), GrainPolicy::Apply)?;
+    let second = read(None, GrainPolicy::Apply)?;
+    assert!(Rc::ptr_eq(&first, &read(Some(0), GrainPolicy::Apply)?));
+    assert!(Rc::ptr_eq(&second, &read(None, GrainPolicy::Apply)?));
+    assert_eq!(read(None, GrainPolicy::Apply)?.output.ordinal, 2);
+    assert!(!Rc::ptr_eq(&first, &read(Some(0), GrainPolicy::Skip)?));
+    Ok(())
+}
+
+#[test]
 fn zoom_keeps_the_payload_limit_in_samples() {
     let zoom = PictureView::Zoom {
         x: 0,

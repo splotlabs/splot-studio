@@ -27,7 +27,7 @@ use studio_domain::preview::{
 };
 
 use self::replay::DocumentInput;
-use super::document::DocumentPicture;
+use super::document::{DocumentPicture, History};
 use super::{Context, Decoded, Outcome, Stopped};
 use crate::inspect::document::HashReader;
 use crate::output::FileId;
@@ -57,6 +57,7 @@ struct Session {
     next_send: usize,
     /// The display index of the next picture.
     next_out: u64,
+    history: History,
     drained: bool,
     document: Option<DocumentInput>,
 }
@@ -322,6 +323,12 @@ impl ResultPictures {
         } else {
             self.encoded_seek_start(index)?
         };
+        if let Some(session) = self.session.as_mut() {
+            session.history.stop_replay();
+            if document && session.grain == grain && session.history.seek(index) {
+                return Ok(());
+            }
+        }
         let reusable = self.session.as_ref().is_some_and(|session| {
             session.grain == grain
                 && (document || !session.drained)
@@ -363,6 +370,7 @@ impl ResultPictures {
                 grain,
                 next_send: start,
                 next_out: start as u64,
+                history: History::default(),
                 drained: false,
                 document: input,
             });
@@ -376,7 +384,7 @@ impl ResultPictures {
             if document {
                 context.progress(PictureStage::Replay, at, Some(index));
             }
-            if self.picture(context)?.is_none() {
+            if self.next(context)?.is_none() {
                 return Err(super::out_of_range(index, self.frame_count()));
             }
         }
@@ -401,11 +409,19 @@ impl ResultPictures {
     }
 
     pub fn next(&mut self, context: &Context<'_>) -> Outcome<Option<(u64, Decoded)>> {
+        context.check()?;
+        if let Some(picture) = self.session.as_mut().and_then(|s| s.history.next()) {
+            return Ok(Some((picture.output.ordinal, Decoded::Document(picture))));
+        }
         let Some((index, picture)) = self.picture(context)? else {
             return Ok(None);
         };
         let decoded = if self.is_document() {
-            Decoded::Document(Rc::new(self.document_picture(index, picture)?))
+            let picture = Rc::new(self.document_picture(index, picture)?);
+            if let Some(session) = &mut self.session {
+                session.history.keep(&picture);
+            }
+            Decoded::Document(picture)
         } else {
             Decoded::Picture(Box::new(picture))
         };
