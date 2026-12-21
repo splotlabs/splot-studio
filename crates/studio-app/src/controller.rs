@@ -268,49 +268,7 @@ impl Controller {
         ctl.apply_reduce_motion(window);
         ctl.probe_os_reduce_motion();
 
-        let on = |intent: fn(i32) -> Intent| {
-            let ctl = Rc::downgrade(&ctl);
-            move |value| with(&ctl, |ctl| ctl.dispatch(intent(value)))
-        };
-        window.on_quality_selected(on(Intent::QualitySelected));
-        window.on_priority_selected(on(Intent::PrioritySelected));
-        window.on_output_selected(on(Intent::OutputSelected));
-        window.on_track_selected(on(Intent::VideoTrackSelected));
-        window.on_preset_edited(on(Intent::PresetEdited));
-        window.on_crf_edited(on(Intent::CrfEdited));
-        window.on_row_selected(on(Intent::RowSelected));
-        window.on_row_action(on(Intent::RowAction));
-        window.on_remove_requested(on(Intent::RemoveRequested));
-        let on = |intent: fn() -> Intent| {
-            let ctl = Rc::downgrade(&ctl);
-            move || with(&ctl, |ctl| ctl.dispatch(intent()))
-        };
-        window.on_open_requested(on(|| Intent::AddRequested));
-        window.on_change_requested(on(|| Intent::ReplaceRequested));
-        window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
-        window.on_encode_requested(on(|| Intent::ConvertRequested));
-        window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));
-        window.on_omissions_declined(on(|| Intent::OmissionsDeclined));
-        window.on_reset_requested(on(|| Intent::ResetRequested));
-        window.on_cancel_requested(on(|| Intent::CancelRequested));
-        window.on_clear_finished(on(|| Intent::ClearFinished));
-        window.on_reveal_requested({
-            let ctl = Rc::downgrade(&ctl);
-            move || {
-                with(&ctl, |ctl| {
-                    let path = ctl
-                        .session
-                        .borrow()
-                        .state()
-                        .focus()
-                        .filter(|i| i.state() == crate::queue::ItemState::Completed)
-                        .map(|i| i.destination().path.clone());
-                    if let Some(path) = path {
-                        ctl.reveal(path);
-                    }
-                });
-            }
-        });
+        Self::wire_queue(&ctl, window);
         ctl.wire_updates(window, data_dir);
         ctl.wire_advanced(window);
         ctl.wire_presets(window);
@@ -339,6 +297,52 @@ impl Controller {
             ctl.dispatch(Intent::FilesOpened(files));
         }
         ctl
+    }
+
+    fn wire_queue(ctl: &Rc<Self>, window: &AppWindow) {
+        let on = |intent: fn(i32) -> Intent| {
+            let ctl = Rc::downgrade(ctl);
+            move |value| with(&ctl, |ctl| ctl.dispatch(intent(value)))
+        };
+        window.on_quality_selected(on(Intent::QualitySelected));
+        window.on_priority_selected(on(Intent::PrioritySelected));
+        window.on_output_selected(on(Intent::OutputSelected));
+        window.on_track_selected(on(Intent::VideoTrackSelected));
+        window.on_preset_edited(on(Intent::PresetEdited));
+        window.on_crf_edited(on(Intent::CrfEdited));
+        window.on_row_selected(on(Intent::RowSelected));
+        window.on_row_action(on(Intent::RowAction));
+        window.on_remove_requested(on(Intent::RemoveRequested));
+        let on = |intent: fn() -> Intent| {
+            let ctl = Rc::downgrade(ctl);
+            move || with(&ctl, |ctl| ctl.dispatch(intent()))
+        };
+        window.on_open_requested(on(|| Intent::AddRequested));
+        window.on_change_requested(on(|| Intent::ReplaceRequested));
+        window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
+        window.on_encode_requested(on(|| Intent::ConvertRequested));
+        window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));
+        window.on_omissions_declined(on(|| Intent::OmissionsDeclined));
+        window.on_reset_requested(on(|| Intent::ResetRequested));
+        window.on_cancel_requested(on(|| Intent::CancelRequested));
+        window.on_clear_finished(on(|| Intent::ClearFinished));
+        window.on_reveal_requested({
+            let ctl = Rc::downgrade(ctl);
+            move || {
+                with(&ctl, |ctl| {
+                    let path = ctl
+                        .session
+                        .borrow()
+                        .state()
+                        .focus()
+                        .filter(|i| i.state() == crate::queue::ItemState::Completed)
+                        .map(|i| i.destination().path.clone());
+                    if let Some(path) = path {
+                        ctl.reveal(path);
+                    }
+                });
+            }
+        });
     }
 
     /// Draws every part of the window once.
@@ -515,7 +519,7 @@ impl Controller {
                     );
                 }
                 WinitWindowEvent::Focused(false) => {
-                    w.global::<crate::ViewerKeys>().set_pan_held(false)
+                    w.global::<crate::ViewerKeys>().set_pan_held(false);
                 }
                 _ => {}
             }
@@ -892,7 +896,7 @@ impl Controller {
         let ctl = Rc::downgrade(self);
         playback.on_zoom_region(move |x, y, w, h| {
             with(&ctl, |ctl| {
-                ctl.preview_input(Input::ZoomRegion([x, y, w, h]))
+                ctl.preview_input(Input::ZoomRegion([x, y, w, h]));
             });
         });
         let ctl = Rc::downgrade(self);

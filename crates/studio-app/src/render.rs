@@ -522,7 +522,7 @@ pub fn render_counters(window: &AppWindow, state: &AppState, now: Instant) {
 /// Public so renderer snapshots can show pictures without an engine.
 pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, dirty: Dirty) {
     render_stage(window, state, preview, dirty, |picture| {
-        window.global::<Playback>().set_image(image(picture))
+        window.global::<Playback>().set_image(image(picture));
     });
 }
 

@@ -395,12 +395,12 @@ impl Session {
             lab.curves = curves;
         }
         let exports = state.take_restored_exports();
-        let restored_workbench = state.take_restored_workbench();
+
         let reduce_motion = state
             .take_restored_reduce_motion()
             .unwrap_or(crate::motion::ReduceMotionPref::System);
         let mut analysis = Analysis::restored(view);
-        if let Some(workbench) = restored_workbench {
+        if let Some(workbench) = state.take_restored_workbench() {
             analysis.set_workbench(workbench);
         }
         let mut session = Self {

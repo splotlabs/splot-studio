@@ -1824,7 +1824,7 @@ fn restored_selection_opens_on_the_first_matching_displayable_page() {
                 }]
             ));
         } else {
-            assert!(effects.is_empty());
+            assert_eq!(effects, []);
         }
     }
     assert!(doc(&analysis).timeline().can_cancel());
@@ -1840,7 +1840,7 @@ fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
     use studio_domain::timeline::TimelineTarget;
     let (mut analysis, _) = opened(40);
     let scan = analysis.input(Input::TimelineBuild)[0].request_id;
-    assert!(analysis.input(Input::SyncTimelineOutput(1)).is_empty());
+    assert_eq!(analysis.input(Input::SyncTimelineOutput(1)), []);
     for outputs in [1, 2] {
         let request = analysis.input(Input::TimelineRefresh)[0].request_id;
         let mut reply = live_page(scan);
@@ -1851,7 +1851,7 @@ fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
         page.outputs = outputs;
         let effects = analysis.event(request, reply);
         if outputs == 1 {
-            assert!(effects.is_empty());
+            assert_eq!(effects, []);
         } else {
             assert!(matches!(
                 commands(&effects)[..],
