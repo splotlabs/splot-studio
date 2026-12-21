@@ -416,11 +416,9 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     studio_app::render_analysis(&window, &Analysis::new());
     assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
     assert_eq!(window.get_workspace_index(), 1);
-    press(&window, Key::Tab);
-    press(&window, Key::Tab);
-    press(&window, Key::Tab);
-    press(&window, Key::Tab);
-    press(&window, Key::Tab);
+    for _ in 0..5 {
+        press(&window, Key::Tab);
+    }
     press(&window, " ");
     assert_eq!(
         (opened.get(), analyze_opened.get()),
@@ -552,6 +550,13 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
     click_at(window, 600., 400.);
     assert_eq!(picked.get(), (2728, 1176));
 
+    check_temporary_pan(window, &picked);
+    let logical = |pixel: usize| f32::from(u16::try_from(pixel).unwrap_or_default()) / 2.;
+    check_zoom_gestures(window, &picked, logical(left), logical(top));
+}
+
+fn check_temporary_pan(window: &AppWindow, picked: &Cell<(i32, i32)>) {
+    let playback = window.global::<studio_app::Playback>();
     // Releasing Ctrl during a drag must not turn its mouse-up into a pick.
     let pan = Rc::new(Cell::new((0., 0.)));
     let movement = pan.clone();
@@ -583,8 +588,6 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
     assert_eq!(playback.get_tool(), 0);
     click_at(window, 600., 400.);
     assert_eq!(picked.get(), (2728, 1176));
-    let logical = |pixel: usize| f32::from(u16::try_from(pixel).unwrap_or_default()) / 2.;
-    check_zoom_gestures(window, &picked, logical(left), logical(top));
 }
 
 fn check_zoom_gestures(window: &AppWindow, picked: &Cell<(i32, i32)>, left: f32, top: f32) {

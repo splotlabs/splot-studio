@@ -1055,7 +1055,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     // Select on the shared wipe zooms both pictures without reading a sample.
     rig.pointer(right, inside, Some(true));
     rig.pointer(right + 96., inside + 64., None);
-    assert!(rig.sent().is_empty());
+    assert_eq!(rig.sent(), []);
     rig.pointer(right + 96., inside + 64., Some(false));
     let region = rig.sent();
     assert!(

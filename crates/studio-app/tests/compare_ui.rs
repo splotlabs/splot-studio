@@ -759,6 +759,17 @@ fn check_real_incompatible_pair(
     );
 }
 
+fn selectors(window: &AppWindow, session: &Session) -> [slint::ModelRc<SharedString>; 4] {
+    studio_app::render_compare_pictures(window, session.compare_pictures());
+    let global = window.global::<ComparePictures>();
+    [
+        global.get_mode_labels(),
+        global.get_surface_labels(),
+        global.get_zoom_labels(),
+        global.get_gain_labels(),
+    ]
+}
+
 fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let scratch = ScratchDir::new("compare-ui-real");
     let a_path = scratch.write_new("baseline-8bit.ivf", IVF_8BIT_A);
@@ -781,17 +792,7 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Exact { .. })
     ));
-    let selectors = |session: &Session| {
-        studio_app::render_compare_pictures(window, session.compare_pictures());
-        let global = window.global::<ComparePictures>();
-        [
-            global.get_mode_labels(),
-            global.get_surface_labels(),
-            global.get_zoom_labels(),
-            global.get_gain_labels(),
-        ]
-    };
-    let initial = selectors(&session);
+    let initial = selectors(window, &session);
     let _ = session.compare_pictures_input(PictureInput::Seek(2));
     let _ = session.compare_pictures_input(PictureInput::Sample(Some(17), Some(9)));
     settle_session(&mut session, &rx, deadline, |s| {
@@ -800,7 +801,7 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     });
     assert_eq!(
         initial,
-        selectors(&session),
+        selectors(window, &session),
         "a seek must preserve selector models"
     );
     let baseline_sample = pictures::view(session.compare_pictures()).sample_lines;
@@ -1127,6 +1128,29 @@ fn check_zero_size_initial_layout_no_recursion(
     window.set_workspace(WorkspaceView::Encode);
 }
 
+fn click_zoom_actions(window: &AppWindow) {
+    let pictures = window.global::<ComparePictures>();
+    let zooms = Rc::new(RefCell::new(Vec::new()));
+    pictures.on_choose_zoom({
+        let zooms = zooms.clone();
+        move |index| zooms.borrow_mut().push(index)
+    });
+    for label in ["Actual pixels (1:1)", "Fit"] {
+        let item = find_visible_accessible_item(window, label)
+            .unwrap_or_else(|| unreachable!("missing {label}"));
+        let bounds = item.geometry();
+        let pos = item.map_to_window(bounds.origin);
+        click_logical(
+            window,
+            LogicalPosition::new(
+                pos.x + bounds.size.width / 2.,
+                pos.y + bounds.size.height / 2.,
+            ),
+        );
+    }
+    assert_eq!(*zooms.borrow(), [1, 0]);
+}
+
 fn check_ds2_compare_toolbar_ergonomics(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     window.set_workspace(WorkspaceView::Compare);
     let cmp = window.global::<Comparison>();
@@ -1198,25 +1222,7 @@ fn check_ds2_compare_toolbar_ergonomics(platform: &MinimalSoftwareWindow, window
     click_logical(window, position);
     assert_eq!(*tool_choices.borrow(), vec![1]);
 
-    let zooms = Rc::new(RefCell::new(Vec::new()));
-    pictures.on_choose_zoom({
-        let zooms = zooms.clone();
-        move |index| zooms.borrow_mut().push(index)
-    });
-    for label in ["Actual pixels (1:1)", "Fit"] {
-        let item = find_visible_accessible_item(window, label)
-            .unwrap_or_else(|| unreachable!("missing {label}"));
-        let bounds = item.geometry();
-        let pos = item.map_to_window(bounds.origin);
-        click_logical(
-            window,
-            LogicalPosition::new(
-                pos.x + bounds.size.width / 2.,
-                pos.y + bounds.size.height / 2.,
-            ),
-        );
-    }
-    assert_eq!(*zooms.borrow(), [1, 0]);
+    click_zoom_actions(window);
 
     // Compact 460x540 keeps both direct zoom actions within bounds.
     window.window().set_size(PhysicalSize::new(460, 540));
