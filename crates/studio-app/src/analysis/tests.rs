@@ -1781,6 +1781,20 @@ fn live_page(scan: u64) -> Event {
 }
 
 #[test]
+fn a_non_frame_selection_keeps_manual_playback_available_while_indexing() {
+    for (row, restoring) in [(0, false), (1, true)] {
+        let (mut analysis, engine) = opened(40);
+        let clicked = analysis.input(Input::RowClicked(row));
+        engine.settle(&mut analysis, clicked);
+        analysis.input(Input::TimelineBuild);
+        let document = &mut analysis.documents[0];
+        document.auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
+        assert!(document.timeline.busy());
+        assert_eq!(document.restoring_picture(), restoring);
+    }
+}
+
+#[test]
 fn restored_selection_opens_on_the_first_matching_displayable_page() {
     use studio_domain::timeline::{
         TimelineBucket, TimelineEntry, TimelineQuantizer, TimelineTarget,
