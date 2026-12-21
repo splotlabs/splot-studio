@@ -1774,6 +1774,15 @@ fn verified_identity_scan_seeds_session_thumbnails_and_clear_removes_them() -> T
     ));
     assert_eq!(count()?, 0);
     assert_eq!(fs::read(folder.join("unrelated"))?, b"keep");
+    // A thumbnail directory that cannot be opened must not turn a successful
+    // index removal into an index failure.
+    fs::rename(&folder, dir.path().join("previous-thumbnails"))?;
+    fs::write(&folder, b"unrelated file")?;
+    assert!(matches!(
+        inspect.ask(Command::AnalysisClearCache)?,
+        Event::AnalysisCacheCleared
+    ));
+    assert_eq!(fs::read(&folder)?, b"unrelated file");
     assert_eq!(fs::read(path)?, bytes);
     Ok(())
 }
