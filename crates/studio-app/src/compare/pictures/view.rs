@@ -596,7 +596,7 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     // selected row, so stepping does not flicker. They keep their own labels.
     let (current, usable) = match (&want, &pictures.shown) {
         (Some(key), Some(shown)) => (
-            shown.key == *key,
+            shown.key == *key || shown.key.same_pan(key),
             shown.key.epoch == key.epoch
                 && shown.key.surface == key.surface
                 && std::mem::discriminant(&shown.key.content)

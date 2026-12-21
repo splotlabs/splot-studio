@@ -590,8 +590,6 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
                 .map(|i| image(preview.thumbnail(i.id())))
                 .collect(),
         ));
-    }
-    if dirty.thumbs || dirty.view || dirty.picture {
         render_filmstrip(window, preview);
     }
     if dirty.view {

@@ -1127,6 +1127,29 @@ fn check_large_viewport_zoom(
             let _ = session.preview_input(PreviewInput::Pan { dx: 8, dy: 0 });
         }
     }
+    // Finish background thumbnails first. Preempting a pending thumbnail
+    // legitimately changes the filmstrip once, moving a settled view does not.
+    settle_session(session, rx, deadline, |s| {
+        s.preview()
+            .filmstrip()
+            .items
+            .iter()
+            .all(|cell| cell.state == studio_app::preview::FilmstripCellState::Picture)
+    });
+    // Give the engine no opportunity to deliver a picture during a drag.
+    for _ in 0..32 {
+        let outcome = session.preview_input(PreviewInput::Pan { dx: 8, dy: 0 });
+        assert!(!outcome.analysis && !outcome.preview.thumbs);
+    }
+    let left = |s: &Session| match s.preview().view().picture?.header.view {
+        PictureView::Zoom { x, .. } => Some(x),
+        _ => None,
+    };
+    settle_session(session, rx, deadline, |s| left(s) != Some(86));
+    assert_eq!(left(session), Some(87));
+    assert!(session.preview().waiting());
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    assert_eq!(left(session), Some(118));
     let _ = session.preview_input(resize(512, 256));
     let _ = session.preview_input(PreviewInput::Zoom(0));
     settle_session(session, rx, deadline, |s| {

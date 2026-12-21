@@ -171,6 +171,16 @@ pub struct Effect {
     pub command: Command,
 }
 
+/// A move on the same grid can wait for the in-flight picture. Changing
+/// magnification must still supersede it.
+pub(crate) fn same_grid(a: PictureView, b: PictureView) -> bool {
+    match (a, b) {
+        (PictureView::Native { .. }, PictureView::Native { .. }) => true,
+        (PictureView::Zoom { factor: a, .. }, PictureView::Zoom { factor: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
 /// What the window must redraw.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Dirty {
@@ -178,7 +188,7 @@ pub struct Dirty {
     pub picture: bool,
     /// Its labels, state and controls.
     pub view: bool,
-    /// The row thumbnails.
+    /// The row thumbnails and document filmstrip.
     pub thumbs: bool,
 }
 
@@ -200,6 +210,17 @@ struct Key {
     size: PictureBox,
 }
 
+impl Key {
+    fn same_pan(&self, other: &Self) -> bool {
+        matches!(self.target, PictureTarget::Document { .. })
+            && self.target == other.target
+            && self.frame == other.frame
+            && self.options == other.options
+            && self.size == other.size
+            && same_grid(self.view, other.view)
+    }
+}
+
 /// The picture on the stage and what it is.
 #[derive(Debug, Clone)]
 struct Shown {
@@ -213,9 +234,11 @@ struct Shown {
 
 impl Shown {
     fn shows(&self, key: &Key) -> bool {
+        self.size == key.size && self.picture.header.view == key.view && self.same_frame(key)
+    }
+
+    fn same_frame(&self, key: &Key) -> bool {
         self.target.as_ref() == Some(&key.target)
-            && self.size == key.size
-            && self.picture.header.view == key.view
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
@@ -734,6 +757,13 @@ impl Preview {
             self.viewer.accept_picture(&shown.picture.header);
             self.accept_layer_decode(&shown);
         }
+        self.dirty.thumbs |= self.shown.as_ref().is_none_or(|old| {
+            old.target != shown.target
+                || old.picture.header.frame != shown.picture.header.frame
+                || old.picture.header.origin != shown.picture.header.origin
+                || old.picture.header.frame_count != shown.picture.header.frame_count
+                || old.picture.header.options != shown.picture.header.options
+        });
         self.shown = Some(shown);
         self.follow_filmstrip();
         self.stage_failure = None;
@@ -741,7 +771,6 @@ impl Preview {
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
-        self.dirty.thumbs = true;
     }
 
     /// The frame the user is at: the one asked for, or the one shown.

@@ -392,7 +392,7 @@ pub(super) struct Viewer {
     pub(super) options: PictureOptions,
     pub(super) tool: ViewerTool,
     zoom: u8,
-    origin: Option<(u32, u32)>,
+    pub(super) origin: Option<(u32, u32)>,
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
     sample: Option<Sample>,
@@ -796,7 +796,6 @@ impl Preview {
             self.viewer.origin = Some(position);
             self.before_next = None;
             self.failed = None;
-            self.dirty.view = true;
         }
     }
 

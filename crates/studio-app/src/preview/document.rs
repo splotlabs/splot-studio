@@ -263,6 +263,7 @@ impl Preview {
         if self.shown.is_some() {
             self.document_notice = message;
         } else {
+            self.dirty.thumbs = true;
             self.stage_failure = Some(message);
             self.dirty.picture = true;
         }
@@ -279,6 +280,7 @@ impl Preview {
         self.before_next = None;
         self.shown = None;
         self.document_progress.clear();
+        self.dirty.thumbs = true;
         self.stage_failure = Some(message);
         if let Some(Want::Picture(key)) = self.want() {
             self.failed = Some(key);

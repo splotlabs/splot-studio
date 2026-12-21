@@ -226,6 +226,15 @@ struct Key {
 }
 
 impl Key {
+    fn same_pan(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+            && self.position == other.position
+            && self.surface == other.surface
+            && self.content == other.content
+            && self.size == other.size
+            && crate::preview::same_grid(self.view, other.view)
+    }
+
     /// Whether a picture of `width` x `height` in `view` of a `frame` fits
     /// the view and the box of this request.
     fn fits(&self, view: PictureView, width: u16, height: u16, frame: (u32, u32)) -> bool {
@@ -1050,7 +1059,7 @@ impl Pictures {
         } else if self
             .inflight
             .as_ref()
-            .is_none_or(|(_, pending)| *pending != key)
+            .is_none_or(|(_, pending)| *pending != key && !pending.same_pan(&key))
             && let Some([a, b]) = self.outputs(key.position)
         {
             let grain = self
@@ -1427,7 +1436,6 @@ impl Pictures {
         if moved != (x, y) {
             self.origin = Some(moved);
             self.failed = None;
-            self.dirty = true;
         }
     }
 
@@ -1722,7 +1730,10 @@ impl Pictures {
             debug_assert_eq!(generation, pictures.generation);
             self.progress.clear();
             self.dirty = true;
-            if self.want().as_ref() != Some(&key) {
+            if self
+                .want()
+                .is_none_or(|wanted| wanted != key && !key.same_pan(&wanted))
+            {
                 return self.pump();
             }
             match self.check(&key, &pictures) {

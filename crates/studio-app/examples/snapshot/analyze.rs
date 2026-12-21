@@ -20,6 +20,7 @@
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-pan` shows the settled position after a burst of pointer moves.
 //! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
@@ -331,6 +332,13 @@ impl Scenario {
             return Ok(());
         }
         self.wait_until(|session| !session.preview().waiting())?;
+        if name == "analyze-pan" {
+            for _ in 0..32 {
+                self.session
+                    .preview_input(preview::Input::Pan { dx: 8, dy: -8 });
+            }
+            self.wait_until(|session| !session.preview().waiting())?;
+        }
         if self.session.preview().view().viewer.magnification != 8 {
             return Err("The viewer did not reach 8:1.".into());
         }
@@ -546,7 +554,7 @@ impl Scenario {
             )?
         } else if matches!(
             name,
-            "analyze-fit" | "analyze-zoom" | "analyze-zoom-pending"
+            "analyze-fit" | "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
         ) {
             self.file(
                 "wide.ivf",
@@ -771,6 +779,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-fit"
         | "analyze-zoom"
         | "analyze-zoom-pending"
+        | "analyze-pan"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -916,6 +925,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-fit"
                 | "analyze-zoom"
                 | "analyze-zoom-pending"
+                | "analyze-pan"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

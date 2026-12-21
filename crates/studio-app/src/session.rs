@@ -910,7 +910,13 @@ impl Session {
         } else {
             None
         };
-        let mut effects = self.analysis.sync_shown_picture(block_picture);
+        // Inspection is suspended during a drag, but the selected output and
+        // its analysis are still valid until the frame itself changes.
+        let mut effects = if self.preview.moving_view() {
+            Vec::new()
+        } else {
+            self.analysis.sync_shown_picture(block_picture)
+        };
         let picture = block_picture
             .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
         effects.extend(self.analysis.sync_overlay(picture));

@@ -495,12 +495,15 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
             factor: 2
         }
     );
-    let effects = pictures.input(Input::Pan(1, 0));
+    assert!(pictures.input(Input::Pan(1, 0)).is_empty());
+    let effects = pictures.pictures(answer(&moved, frame));
+    let presented = view(&pictures);
+    assert_eq!(presented.presented.map(|p| p.0), Some(moved.generation));
+    assert!(presented.message.is_empty());
     let request = asked(&effects);
     assert!(matches!(request.view, PictureView::Zoom { x: 798, .. }));
-    // The answer of the replaced pan is not shown.
+    // A duplicate from the previous position still cannot replace the next pair.
     assert_eq!(pictures.pictures(answer(&moved, frame)), []);
-    assert_ne!(view(&pictures).message, "");
     // An answer whose sides have two origins is refused.
     let mut split = PairHeader {
         generation: request.generation,
