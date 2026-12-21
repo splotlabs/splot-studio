@@ -43,7 +43,6 @@ impl PictureBox {
         height: 108,
     };
 
-
     /// Live encoding previews and thumbnails have a smaller transfer budget.
     pub const PREVIEW_LIMIT: Self = Self {
         width: 1280,
