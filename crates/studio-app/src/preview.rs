@@ -779,7 +779,7 @@ impl Preview {
             shown.picture.header.origin,
             PictureOrigin::Document | PictureOrigin::Canvas(_)
         ) {
-            self.viewer.accept_picture(&shown.picture.header);
+            self.viewer.accept_picture(&shown);
             self.accept_layer_decode(&shown);
         }
         // Encode row posters are independent of the frame on stage.

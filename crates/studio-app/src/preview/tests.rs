@@ -2369,3 +2369,59 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
     preview.input(Input::Grain(GrainPolicy::Skip));
     assert!(preview.scope_result().is_none());
 }
+
+#[test]
+fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() {
+    use studio_domain::preview::scopes::SignalScope;
+    let full = document_subject(7);
+    let mut prefix = full.clone();
+    let Subject::Document { digest, .. } = &mut prefix else {
+        unreachable!()
+    };
+    digest.bytes = 100;
+    let (mut preview, opening) = shown(prefix);
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let measure = Input::MeasureScope(SampleRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    let pending = preview.input(measure);
+    assert_eq!(preview.scope_job(), Some(only(&pending).request_id));
+    let resize = preview.input(Input::Resized {
+        stage: PictureBox::clamped(320, 180),
+        thumb: THUMB,
+    });
+    let replacement = only(&resize).request_id;
+    assert!(!preview.scope_running());
+    none(preview.input(Input::CancelScope));
+    assert_eq!(preview.document_request_generation(), Some(replacement));
+    preview.picture(output_picture(replacement, 0, None));
+    assert!(!preview.waiting());
+
+    let request = preview.input(measure);
+    let Command::PictureScope {
+        generation, query, ..
+    } = &only(&request).command
+    else {
+        unreachable!()
+    };
+    let mut histogram = vec![0; 1024];
+    histogram[64] = 1;
+    preview.scope_answer(
+        *generation,
+        query,
+        0,
+        SignalScope {
+            histogram,
+            columns: vec![[64, 64]],
+        },
+    );
+    assert!(preview.scope_partial());
+    assert!(matches!(preview.scope_result(), Some((_, _, Ok(_)))));
+    let verified = preview.sync(stage(full));
+    preview.picture(output_picture(only(&verified).request_id, 0, None));
+    assert!(!preview.scope_partial());
+    assert!(preview.scope_result().is_none());
+}

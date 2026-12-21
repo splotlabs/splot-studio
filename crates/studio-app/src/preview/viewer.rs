@@ -6,8 +6,8 @@
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
     CanvasInputs, CanvasKey, CanvasSource, DocumentPictureInfo, GrainPolicy, PictureBox,
-    PictureFailure, PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureView,
-    SamplePlane, SamplePoint, SampleRect,
+    PictureFailure, PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureTarget,
+    PictureView, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Command;
 
@@ -532,7 +532,8 @@ impl Viewer {
         self.pan_remainder = (0, 0);
     }
 
-    pub(super) fn accept_picture(&mut self, header: &PictureHeader) {
+    pub(super) fn accept_picture(&mut self, shown: &super::Shown) {
+        let header = &shown.picture.header;
         self.retain_sample_for(header.frame, header.options.surface, header.options.grain);
         if let Some(pick) = self.pick {
             let point = if self.canvas.is_some() {
@@ -552,7 +553,9 @@ impl Viewer {
         }
         self.info = header.document_info.as_deref().copied();
         if self.scope.as_ref().is_some_and(|s| {
-            Some(s.query.output) != header.output || Some(s.query.info) != self.info
+            Some(s.query.output) != header.output
+                || Some(s.query.info) != self.info
+                || !matches!(&shown.target, Some(PictureTarget::Document { digest, .. }) if digest == &s.digest)
         }) {
             self.scope = None;
         }

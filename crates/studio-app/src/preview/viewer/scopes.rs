@@ -3,13 +3,14 @@
 
 //! A single cancellable measurement of the displayed document output.
 
-use super::{Command, Effect, Preview, SampleRect, plane};
+use super::{Command, Effect, PictureTarget, Preview, SampleRect, plane};
 use studio_domain::preview::scopes::{MAX_COLUMNS, PAGE_COLUMNS, ScopeQuery, SignalScope};
 
 #[derive(Debug)]
 pub(super) struct Scope {
     generation: u64,
     pub(super) query: ScopeQuery,
+    pub(super) digest: Box<studio_domain::analysis::SourceDigest>,
     data: SignalScope,
     error: Option<String>,
 }
@@ -77,7 +78,7 @@ impl Preview {
 
     pub(crate) fn scope_partial(&self) -> bool {
         matches!(self.shown.as_ref().and_then(|s|s.target.as_ref()),
-            Some(studio_domain::preview::PictureTarget::Document{fingerprint,digest,..}) if digest.bytes<fingerprint.len)
+            Some(PictureTarget::Document { fingerprint, digest, .. }) if digest.bytes < fingerprint.len)
     }
 
     pub(crate) fn scope_query(&self) -> Option<ScopeQuery> {
@@ -111,15 +112,21 @@ impl Preview {
         let Some(mut query) = self.scope_query() else {
             return Vec::new();
         };
-        let Some(target) = self.shown.as_ref().and_then(|s| s.target.clone()) else {
+        let Some(target) = self.shown.as_ref().and_then(|s| s.target.as_ref()) else {
             return Vec::new();
         };
+        let PictureTarget::Document { digest, .. } = target else {
+            return Vec::new();
+        };
+        let digest = digest.clone();
+        let target = target.clone();
         let bounds = query.region;
         query.region = region;
         let mut out = self.begin_inspection();
         let generation = self.take_generation();
         let mut scope = Scope {
             generation,
+            digest,
             query,
             data: SignalScope::default(),
             error: None,
