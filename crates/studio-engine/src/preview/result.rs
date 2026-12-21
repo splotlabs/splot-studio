@@ -346,14 +346,13 @@ impl ResultPictures {
             } else {
                 let decoder = if document {
                     // Keep the decoder fed while the previous output is converted to RGB.
-                    // Auto also bounds the number of frames in flight by the worker count.
+                    // Limit read-ahead separately so larger pools do not pin more pictures.
                     let threads = std::thread::available_parallelism()
                         .map_or(1, usize::from)
-                        .min(8);
+                        .min(16);
+                    let delay = FrameDelay::from_count_or_auto(threads.min(8));
                     stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
-                        .and_then(|settings| {
-                            Decoder::new(settings.with_frame_delay(FrameDelay::Auto))
-                        })
+                        .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))
                 } else {
                     stream::decoder(PREVIEW_DECODE_THREADS)
                 };

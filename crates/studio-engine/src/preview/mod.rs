@@ -18,7 +18,7 @@
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
-//! `ffmpeg` child, or a Splot decoder with up to eight workers for a document
+//! `ffmpeg` child, or a Splot decoder with up to sixteen workers for a document
 //! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
 //! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
@@ -1769,8 +1769,8 @@ impl Previews {
             return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
-        let started = Instant::now();
-        let mut shown = started;
+        let mut started = None;
+        let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end
         // on the stream's last frame, so it is sent if nothing follows it.
         let mut skipped = None;
@@ -1793,11 +1793,19 @@ impl Previews {
             };
             let (offset, next_offset) = clock.offsets(open, index, &decoded);
             let now = Instant::now();
-            let due = started.checked_add(offset).unwrap_or(now);
-            let next_due = started.checked_add(next_offset).unwrap_or(due);
-            // Late: the next frame is already due. Skipped, unless nothing
-            // was shown for a while.
-            if last.is_some() && now >= next_due && now < shown + MIN_PLAYBACK_INTERVAL {
+            // Opening the decoder and obtaining the first output are startup time.
+            let start = *started.get_or_insert(now);
+            let due = start.checked_add(offset).unwrap_or(now);
+            let next_due = start.checked_add(next_offset).unwrap_or(due);
+            // Indexed sources know the next deadline. For a document we only
+            // have a lateness estimate. Keep showing decoded frames as fast as
+            // the writer can take them instead of throttling a slow decoder.
+            if last.is_some()
+                && now >= next_due
+                && now < shown + MIN_PLAYBACK_INTERVAL
+                && (matches!(clock, PlayClock::Indexed(_))
+                    || context.shared.lock().picture.is_some())
+            {
                 skipped = Some((index, decoded));
                 continue;
             }

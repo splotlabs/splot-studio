@@ -69,9 +69,9 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-#[test]
-fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
--> Result<(), Box<dyn std::error::Error>> {
+fn three_frame_document(
+    dir: &std::path::Path,
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
     use sha2::{Digest as _, Sha256};
     use studio_domain::analysis::SourceDigest;
     use studio_domain::job::{SourceFingerprint, WirePath};
@@ -79,10 +79,9 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
 
     let bytes =
         include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("document.ivf");
+    let path = dir.join("document.ivf");
     std::fs::write(&path, bytes)?;
-    let target = PictureTarget::Document {
+    Ok(PictureTarget::Document {
         document: 1,
         path: WirePath::from_path(&path),
         fingerprint: SourceFingerprint::of(&std::fs::metadata(&path)?),
@@ -91,7 +90,49 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
             bytes: bytes.len() as u64,
         }),
         selection: LayerDecodeSelection::Default,
+    })
+}
+
+#[test]
+fn late_document_playback_keeps_feeding_a_ready_writer() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let target = three_frame_document(dir.path())?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
     };
+    let mut shown = Vec::new();
+    let result = Previews::default().playback(
+        &context,
+        &target,
+        0,
+        Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(64, 64),
+            options: PictureOptions::default(),
+        },
+        &mut None,
+        &mut |header, _| {
+            if header.frame == 0 {
+                std::thread::sleep(MIN_PLAYBACK_INTERVAL * 2);
+            }
+            shown.push(header.frame);
+        },
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(shown, [0, 1, 2]);
+    Ok(())
+}
+
+#[test]
+fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let target = three_frame_document(dir.path())?;
     let shared = Shared::default();
     let context = Context {
         shared: &shared,
