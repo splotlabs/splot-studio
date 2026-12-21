@@ -1382,19 +1382,36 @@ fn timeline_picture(
     generation: u64,
     index: u64,
 ) -> Result<PictureHeader, Box<dyn Error>> {
+    Ok(preview_frame(
+        preview,
+        target,
+        generation,
+        PictureFrame::Index { index },
+        PictureBox {
+            width: 64,
+            height: 64,
+        },
+    )?
+    .0)
+}
+
+fn preview_frame(
+    preview: &mut Inspect,
+    target: PictureTarget,
+    generation: u64,
+    frame: PictureFrame,
+    size: PictureBox,
+) -> Result<(PictureHeader, Vec<u8>), Box<dyn Error>> {
     preview.send(vec![Command::Picture {
         generation,
         target,
-        frame: PictureFrame::Index { index },
+        frame,
         view: PictureView::Fit,
         options: PictureOptions {
             grain: GrainPolicy::Skip,
             ..PictureOptions::default()
         },
-        size: PictureBox {
-            width: 64,
-            height: 64,
-        },
+        size,
     }])?;
     loop {
         let (reply, pixels) =
@@ -1402,8 +1419,7 @@ fn timeline_picture(
         match reply.body {
             Event::Picture { picture } => {
                 assert_eq!(picture.generation, generation);
-                assert!(pixels.is_some());
-                return Ok(picture);
+                return Ok((picture, pixels.ok_or("missing pixels")?));
             }
             Event::PictureProgress { .. } => {}
             other => return Err(format!("Expected a picture. {other:?}").into()),
@@ -1709,7 +1725,7 @@ fn verified_identity_scan_seeds_session_thumbnails_and_clear_removes_them() -> T
     let bytes = include_bytes!("inspect/fixtures/syn-bridge-celu-64x64.ivf");
     fs::write(&path, bytes)?;
     let mut inspect = Inspect::spawn_in("inspect", Some(dir.path()))?;
-    inspect.open(1, &path)?;
+    let opened = inspect.open(1, &path)?;
     let Event::AnalysisIdentityScanned { summary, .. } =
         inspect.ask(Command::AnalysisIdentityScan {
             document: 1,
@@ -1727,7 +1743,30 @@ fn verified_identity_scan_seeds_session_thumbnails_and_clear_removes_them() -> T
             .count())
     };
     assert!(summary.matches_structure);
-    assert!(count()? > 0);
+    assert_eq!(count()?, 2);
+    // Two temporal units in one packet. The filmstrip must retain the
+    // packet span and time used by playback, including for the second output.
+    let target = PictureTarget::Document {
+        document: 1,
+        path: WirePath::from_path(&path),
+        fingerprint: opened.fingerprint,
+        digest: opened.digest.ok_or("missing source digest")?,
+        selection: studio_domain::layers::LayerDecodeSelection::Default,
+    };
+    let mut warm = Inspect::spawn_in("preview", Some(dir.path()))?;
+    let mut cold = Inspect::spawn_mode("preview")?;
+    for index in 0..2 {
+        let read = |worker: &mut Inspect| {
+            preview_frame(
+                worker,
+                target.clone(),
+                index + 1,
+                PictureFrame::Filmstrip { index },
+                PictureBox::FILMSTRIP,
+            )
+        };
+        assert_eq!(read(&mut warm)?, read(&mut cold)?);
+    }
     fs::write(folder.join("unrelated"), b"keep")?;
     assert!(matches!(
         inspect.ask(Command::AnalysisClearCache)?,

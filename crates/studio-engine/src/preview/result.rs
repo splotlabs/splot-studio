@@ -115,11 +115,18 @@ impl DocumentPicture {
         };
         let provenance = picture.provenance();
         let props = picture.props();
-        let unit_len = props.duration.unsigned_abs();
+        // Preview submits a complete packet. A split index submission also
+        // records its offset inside that packet in the high word.
+        let span = props.duration.unsigned_abs();
+        let delta = span >> 32;
+        let unit_len = span & u64::from(u32::MAX);
+        let unit_offset = props
+            .user_data
+            .checked_sub(delta)
+            .ok_or_else(|| unreadable("Invalid document packet offset."))?;
         if props.user_data != provenance.display.user_data
-            || provenance.display.offset.get() >= unit_len
-            || props
-                .user_data
+            || provenance.display.offset.get() >= unit_len.saturating_sub(delta)
+            || unit_offset
                 .checked_add(unit_len)
                 .is_none_or(|end| end > verified_bytes)
         {
@@ -148,7 +155,7 @@ impl DocumentPicture {
             });
         let output = OutputEvent {
             ordinal: index,
-            unit_offset: provenance.display.user_data,
+            unit_offset,
             unit_len,
             coded_offset: Some(file_offset(provenance.coded)?),
             showing_offset: Some(file_offset(provenance.display)?),

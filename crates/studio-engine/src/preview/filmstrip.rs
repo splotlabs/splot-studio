@@ -90,7 +90,7 @@ impl Drop for Writer {
 /// The identity scan cannot publish any pixels before verifying the full
 /// digest. Keep at most 32 MiB of reduced RGB, never a queue of native frames.
 pub(crate) struct Scan {
-    pub(crate) time_base: Option<(u32, u32)>,
+    time_base: Option<(u32, u32)>,
     bytes: u64,
     sender: SyncSender<DocumentPicture>,
     worker: thread::JoinHandle<Pending>,
@@ -132,6 +132,31 @@ impl Scan {
             sender,
             worker,
         })
+    }
+
+    pub(crate) fn submission(
+        &mut self,
+        unit: &splot_parser::Unit<'_>,
+    ) -> Result<splot_decode::DataProps, String> {
+        self.time_base = unit
+            .record
+            .map(|r| (r.header.timebase_numerator, r.header.timebase_denominator))
+            .filter(|(num, den)| *num != 0 && *den != 0);
+        // Inspect splits IVF packets into temporal units. Keep the true submission
+        // offset for OBU evidence and carry the enclosing span for Preview.
+        let offset = unit.offset.get();
+        let (start, len, pts) = unit.record.map_or((offset, unit.bytes.len(), 0), |r| {
+            (r.offset.get(), r.len, r.pts)
+        });
+        let span = offset
+            .checked_sub(start)
+            .filter(|delta| *delta < len as u64 && len <= crate::stream::MAX_UNIT_BYTES)
+            .and_then(|delta| i64::try_from((delta << 32) | len as u64).ok())
+            .ok_or("Invalid packet span for the document output.")?;
+        Ok(splot_decode::DataProps::default()
+            .with_user_data(offset)
+            .with_pts(i64::from_ne_bytes(pts.to_ne_bytes()))
+            .with_duration(span))
     }
 
     pub(crate) fn capture(&self, ordinal: u64, picture: splot_decode::Picture) {

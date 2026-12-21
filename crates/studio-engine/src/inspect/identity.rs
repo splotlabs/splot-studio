@@ -404,17 +404,7 @@ impl IdentityIndex {
             // The submission token is the file offset of its first byte.
             let mut props = DataProps::default().with_user_data(unit.offset.get());
             if let Some(scan) = thumbnails.as_deref_mut() {
-                scan.time_base = unit
-                    .record
-                    .map(|r| (r.header.timebase_numerator, r.header.timebase_denominator))
-                    .filter(|(num, den)| *num != 0 && *den != 0);
-                let pts = unit.record.map_or(0, |r| r.pts);
-                props = props
-                    .with_pts(i64::from_ne_bytes(pts.to_ne_bytes()))
-                    .with_duration(
-                        i64::try_from(unit.bytes.len())
-                            .map_err(|_| "The temporal unit is too large.")?,
-                    );
+                props = scan.submission(&unit)?;
             }
             if decoder
                 .send_data(unit.bytes, props)
