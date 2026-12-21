@@ -781,12 +781,28 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Exact { .. })
     ));
+    let selectors = |session: &Session| {
+        studio_app::render_compare_pictures(window, session.compare_pictures());
+        let global = window.global::<ComparePictures>();
+        [
+            global.get_mode_labels(),
+            global.get_surface_labels(),
+            global.get_zoom_labels(),
+            global.get_gain_labels(),
+        ]
+    };
+    let initial = selectors(&session);
     let _ = session.compare_pictures_input(PictureInput::Seek(2));
     let _ = session.compare_pictures_input(PictureInput::Sample(Some(17), Some(9)));
     settle_session(&mut session, &rx, deadline, |s| {
         let v = pictures::view(s.compare_pictures());
         v.stage == PictureStage::Picture && v.message.is_empty() && !v.sample_copy.is_empty()
     });
+    assert_eq!(
+        initial,
+        selectors(&session),
+        "a seek must preserve selector models"
+    );
     let baseline_sample = pictures::view(session.compare_pictures()).sample_lines;
     assert!(
         baseline_sample.iter().any(|line| !line.is_empty()),
