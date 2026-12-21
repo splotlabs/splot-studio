@@ -22,7 +22,7 @@ impl Preview {
     /// The box live pictures are asked for at a job's start.
     #[must_use]
     pub fn live_box(&self) -> PictureBox {
-        self.viewport.for_zoom(1)
+        self.viewport.preview()
     }
 
     /// The live pictures job `job` makes from its start, as generation 0.

@@ -17,10 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::SourceDigest;
 use crate::job::{ChromaLayout, SourceFingerprint, WirePath};
 
-/// The widest picture the engine sends, in pixels.
-pub const MAX_PICTURE_WIDTH: u16 = 1280;
-/// The tallest picture the engine sends, in pixels.
-pub const MAX_PICTURE_HEIGHT: u16 = 720;
+/// Bound a viewer RGB payload to 48 MiB, allowing 4K in either orientation.
+pub const MAX_PICTURE_EDGE: u16 = 4096;
 /// Bytes per pixel of a picture payload: 8-bit R, G, B.
 pub const PICTURE_BYTES_PER_PIXEL: u32 = 3;
 /// The largest supported integer zoom.
@@ -28,7 +26,7 @@ pub const MAX_PICTURE_ZOOM: u8 = 16;
 
 /// The largest picture payload.
 pub const MAX_PICTURE_BYTES: u32 =
-    MAX_PICTURE_WIDTH as u32 * MAX_PICTURE_HEIGHT as u32 * PICTURE_BYTES_PER_PIXEL;
+    MAX_PICTURE_EDGE as u32 * MAX_PICTURE_EDGE as u32 * PICTURE_BYTES_PER_PIXEL;
 
 /// A physical viewport on request, or the sample dimensions of an RGB payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +38,21 @@ pub struct PictureBox {
 }
 
 impl PictureBox {
+    /// Live encoding previews and thumbnails have a smaller transfer budget.
+    pub const PREVIEW_LIMIT: Self = Self {
+        width: 1280,
+        height: 720,
+    };
+
+    /// Bound a lightweight preview independently of the inspection viewport.
+    #[must_use]
+    pub fn preview(self) -> Self {
+        Self {
+            width: self.width.min(Self::PREVIEW_LIMIT.width),
+            height: self.height.min(Self::PREVIEW_LIMIT.height),
+        }
+    }
+
     /// Preserve physical dimensions until the magnification is known.
     #[must_use]
     pub fn viewport(width: u32, height: u32) -> Self {
@@ -60,9 +73,11 @@ impl PictureBox {
         } else {
             1
         };
+        // The wire carries physical pixels as u16, even at 16×.
+        let samples = MAX_PICTURE_EDGE.min(u16::MAX / factor);
         Self {
-            width: self.width.div_ceil(factor).min(MAX_PICTURE_WIDTH) * factor,
-            height: self.height.div_ceil(factor).min(MAX_PICTURE_HEIGHT) * factor,
+            width: self.width.div_ceil(factor).min(samples) * factor,
+            height: self.height.div_ceil(factor).min(samples) * factor,
         }
     }
 
@@ -76,9 +91,9 @@ impl PictureBox {
     #[must_use]
     pub const fn is_valid(self) -> bool {
         self.width >= 1
-            && self.width <= MAX_PICTURE_WIDTH
+            && self.width <= MAX_PICTURE_EDGE
             && self.height >= 1
-            && self.height <= MAX_PICTURE_HEIGHT
+            && self.height <= MAX_PICTURE_EDGE
     }
 }
 
@@ -556,12 +571,12 @@ mod tests {
     fn payload_length_is_bounded() {
         assert_eq!(header(4, 2).payload_len(), Some(24));
         assert_eq!(
-            header(MAX_PICTURE_WIDTH, MAX_PICTURE_HEIGHT).payload_len(),
+            header(MAX_PICTURE_EDGE, MAX_PICTURE_EDGE).payload_len(),
             Some(MAX_PICTURE_BYTES)
         );
         assert_eq!(header(0, 2).payload_len(), None);
-        assert_eq!(header(MAX_PICTURE_WIDTH + 1, 2).payload_len(), None);
-        assert_eq!(header(2, MAX_PICTURE_HEIGHT + 1).payload_len(), None);
+        assert_eq!(header(MAX_PICTURE_EDGE + 1, 2).payload_len(), None);
+        assert_eq!(header(2, MAX_PICTURE_EDGE + 1).payload_len(), None);
     }
 
     #[test]
@@ -571,7 +586,7 @@ mod tests {
         let big = PictureBox::clamped(u32::MAX, u32::MAX);
         assert_eq!(
             (big.width, big.height),
-            (MAX_PICTURE_WIDTH, MAX_PICTURE_HEIGHT)
+            (MAX_PICTURE_EDGE, MAX_PICTURE_EDGE)
         );
         assert!(small.is_valid() && big.is_valid());
     }

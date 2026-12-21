@@ -510,10 +510,16 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
         );
     }
 
+    // A native frame fits the 2728×1176 physical viewport on a 2× display.
+    let mut native = slint::SharedPixelBuffer::new(1920, 1080);
+    native.make_mut_slice().fill(color);
+    playback.set_image(slint::Image::from_rgb8(native));
     playback.set_magnification(1);
     let frame = pixels_sized(platform, window, 3456, 2090);
     let (left, top, right, bottom) = spot_in(&frame, 3456, color);
-    assert_eq!((right - left + 1, bottom - top + 1), (1280, 720));
+    assert_eq!((right - left + 1, bottom - top + 1), (1920, 1080));
+    click_at(window, 600., 400.);
+    assert_eq!(picked.get(), (1920, 1080));
 
     let mut zoom = slint::SharedPixelBuffer::new(341, 147);
     zoom.make_mut_slice().fill(color);

@@ -587,11 +587,15 @@ impl Viewer {
 
 impl Preview {
     pub(crate) fn stage_box(&self) -> PictureBox {
-        if self.document_id().is_some() {
-            self.viewport.for_zoom(self.viewer.zoom)
-        } else {
-            self.live_box()
+        if matches!(self.scene.stage, Some(super::Subject::Live { .. })) {
+            return self.live_box();
         }
+        let zoom = if self.document_id().is_some() {
+            self.viewer.zoom
+        } else {
+            1
+        };
+        self.viewport.for_zoom(zoom)
     }
 
     pub(crate) fn history_view(&self, document: u64) -> Option<HistoryView> {

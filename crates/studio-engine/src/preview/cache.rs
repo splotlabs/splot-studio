@@ -9,7 +9,7 @@ use studio_domain::preview::{PictureHeader, PictureView};
 
 use super::Display;
 
-/// The most pixel bytes kept: about 24 pictures of the largest size.
+/// The most pixel bytes kept: about 24 pictures at 1280×720.
 pub const CACHE_BYTES: usize = 64 << 20;
 
 /// Bounds retained headers and file paths even for one-pixel views.

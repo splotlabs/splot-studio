@@ -69,8 +69,7 @@ pub(crate) use viewer::{
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
-/// The memory answered pictures may hold, in bytes: about a dozen
-/// full-size (1280x720) pictures, or many more stage-sized ones.
+/// The memory answered pictures may hold, in bytes (about five 1080p pictures).
 pub const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many times in a row the preview process may die before the preview
@@ -832,8 +831,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            width.saturating_sub(u32::from(self.live_box().width)) / 2,
-            height.saturating_sub(u32::from(self.live_box().height)) / 2,
+            width.saturating_sub(u32::from(self.stage_box().width)) / 2,
+            height.saturating_sub(u32::from(self.stage_box().height)) / 2,
         )
     }
 
@@ -844,8 +843,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            x.min(width.saturating_sub(u32::from(self.live_box().width))),
-            y.min(height.saturating_sub(u32::from(self.live_box().height))),
+            x.min(width.saturating_sub(u32::from(self.stage_box().width))),
+            y.min(height.saturating_sub(u32::from(self.stage_box().height))),
         )
     }
 

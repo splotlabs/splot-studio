@@ -48,9 +48,7 @@ use std::time::{Duration, Instant};
 use splot_encode::{CancelToken, Packet};
 use studio_domain::job::{Failure, FailureCode, JobPurpose, JobSpec, SourceFacts, WirePath};
 use studio_domain::options::OptionRequest;
-use studio_domain::preview::{
-    MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, PictureBox, PictureFailure, PictureHeader,
-};
+use studio_domain::preview::{PictureBox, PictureFailure, PictureHeader};
 use studio_domain::protocol::{
     Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_message,
     write_picture,
@@ -563,10 +561,13 @@ fn start_live<'scope>(
 }
 
 fn invalid_box(size: PictureBox) -> Option<String> {
-    (!size.is_valid()).then(|| {
+    (!size.is_valid() || size != size.preview()).then(|| {
         format!(
-            "the live picture box {}x{} is outside 1x1 to {MAX_PICTURE_WIDTH}x{MAX_PICTURE_HEIGHT}",
-            size.width, size.height
+            "the live picture box {}x{} is outside 1x1 to {}x{}",
+            size.width,
+            size.height,
+            PictureBox::PREVIEW_LIMIT.width,
+            PictureBox::PREVIEW_LIMIT.height
         )
     })
 }

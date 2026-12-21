@@ -447,7 +447,13 @@ fn wide_compare_zoom_uses_the_physical_pane_and_covers_partial_samples() {
         gap: 4,
     });
     let fit = asked(&resized);
-    assert_eq!((fit.size.width, fit.size.height), (1280, 720));
+    assert_eq!((fit.size.width, fit.size.height), (2727, 1175));
+    pictures.pictures(answer(&fit, frame));
+    let native = asked(&pictures.input(Input::Zoom(1)));
+    assert_eq!(native.view, PictureView::Native { x: 0, y: 0 });
+    assert_eq!(rendered(&native, frame), (1920, 1080, native.view));
+    pictures.pictures(answer(&native, frame));
+    let fit = asked(&pictures.input(Input::Zoom(0)));
     pictures.pictures(answer(&fit, frame));
     let zoom = ZOOMS.iter().position(|zoom| *zoom == 8).unwrap_or_default();
     let request = asked(&pictures.input(Input::Zoom(zoom)));

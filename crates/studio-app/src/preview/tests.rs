@@ -297,8 +297,8 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
             generation,
             PictureOrigin::Source,
             frame,
-            studio_domain::preview::MAX_PICTURE_WIDTH,
-            studio_domain::preview::MAX_PICTURE_HEIGHT,
+            PictureBox::PREVIEW_LIMIT.width,
+            PictureBox::PREVIEW_LIMIT.height,
         ))
     };
     let key = |index| Key {
@@ -1372,6 +1372,30 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
     ));
     preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
     assert_eq!(preview.view().viewer.sample_copy, "");
+}
+
+#[test]
+fn full_hd_inspection_uses_the_physical_stage_while_live_stays_bounded() {
+    let viewport = PictureBox::viewport(2728, 1176);
+    let resize = Input::Resized {
+        stage: viewport,
+        thumb: THUMB,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let fit = preview.input(resize);
+    assert!(matches!(only(&fit).command, Command::Picture {
+        size, view: PictureView::Fit, ..
+    } if size == viewport));
+    preview.picture(output_picture(only(&fit).request_id, 0, None));
+    let native = preview.input(Input::Zoom(1));
+    assert!(matches!(only(&native).command, Command::Picture {
+        size, view: PictureView::Native { x: 0, y: 0 }, ..
+    } if size == viewport));
+
+    let (mut live, _) = shown(live_subject(1, 7, "a.y4m"));
+    live.input(resize);
+    assert_eq!(live.start_live(7), Some(PictureBox::PREVIEW_LIMIT));
 }
 
 #[test]

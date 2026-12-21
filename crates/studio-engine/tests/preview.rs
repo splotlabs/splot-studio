@@ -288,6 +288,41 @@ fn y4m(dir: &Path, name: &str, clip: &Clip) -> Fallible<PathBuf> {
     Ok(path)
 }
 
+#[test]
+fn full_hd_survives_the_viewer_round_trip_without_cropping() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = y4m(dir.path(), "full-hd.y4m", &Clip::new(1920, 1080, "420", 1))?;
+    let target = source_target(&path);
+    let mut preview = Preview::spawn()?;
+    let stage = PictureBox::viewport(2728, 1176);
+    let mut fitted = Vec::new();
+    for (generation, view, zoom) in [(1, PictureView::Fit, 0), (2, NATIVE, 1)] {
+        let (header, pixels) = preview
+            .ask(
+                generation,
+                &target,
+                PictureFrame::Index { index: 0 },
+                view,
+                stage.for_zoom(zoom),
+            )?
+            .map_err(|code| format!("1080p {view:?}: {code:?}"))?;
+        assert_eq!(
+            (header.width, header.height, header.view),
+            (1920, 1080, view)
+        );
+        assert_eq!(pixels.len(), 1920 * 1080 * 3);
+        if view == PictureView::Fit {
+            fitted = pixels;
+        } else {
+            assert!(
+                pixels == fitted,
+                "1:1 must preserve every sample of the unscaled Fit picture"
+            );
+        }
+    }
+    preview.finish()
+}
+
 /// Every source frame at full size, in a scrambled order with jumps back
 /// and repeats, equals the clip's own samples, at both depths; the poster
 /// is one second in or the last frame.
@@ -833,7 +868,7 @@ fn refusals_name_their_reason() -> TestResult {
         (
             9,
             PictureBox {
-                width: 1281,
+                width: studio_domain::preview::MAX_PICTURE_EDGE + 1,
                 height: 10,
             },
         ),
@@ -841,7 +876,7 @@ fn refusals_name_their_reason() -> TestResult {
             10,
             PictureBox {
                 width: 10,
-                height: 721,
+                height: studio_domain::preview::MAX_PICTURE_EDGE + 1,
             },
         ),
     ] {

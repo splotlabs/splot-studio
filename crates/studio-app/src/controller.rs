@@ -153,7 +153,7 @@ fn geometry(window: &AppWindow) -> Input {
     };
     Input::Resized {
         stage: size(window.get_stage_px_width(), window.get_stage_px_height()),
-        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()).for_zoom(1),
+        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()).preview(),
     }
 }
 

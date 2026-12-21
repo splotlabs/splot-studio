@@ -142,12 +142,14 @@ fn zoom_keeps_the_payload_limit_in_samples() {
         factor: 8,
     };
     for (view, width, height, valid) in [
-        (zoom, 10240, 5760, true),
-        (zoom, 10241, 5760, false),
-        (zoom, 10240, 5761, false),
+        (zoom, 32768, 32768, true),
+        (zoom, 32769, 5760, false),
+        (zoom, 10240, 32769, false),
         (zoom, 7, 720, false),
-        (PictureView::Fit, 1281, 720, false),
-        (PictureView::Native { x: 0, y: 0 }, 1280, 721, false),
+        (PictureView::Fit, 2728, 1176, true),
+        (PictureView::Native { x: 0, y: 0 }, 2728, 1176, true),
+        (PictureView::Fit, 4097, 720, false),
+        (PictureView::Native { x: 0, y: 0 }, 1280, 4097, false),
     ] {
         let display = Display {
             view,
