@@ -107,6 +107,18 @@ impl<'a> Plane<'a> {
         }
     }
 
+    /// Native views use the exact sample at each luma position. A short
+    /// chroma edge repeats its last sample, just as in the area filter.
+    fn native(&self, x: usize, y: usize, full: (usize, usize)) -> f32 {
+        let x = if self.width < full.0 { x / 2 } else { x };
+        let y = if self.height < full.1 { y / 2 } else { y };
+        let index = self.offset + y.min(self.height - 1) * self.stride + x.min(self.width - 1);
+        match self.samples {
+            Samples::Narrow(values) => f32::from(values[index]),
+            Samples::Wide(values) => f32::from(values[index]),
+        }
+    }
+
     /// The sum of squared differences of the code values of this plane and
     /// `other`, exactly. `None` when the sizes differ or the sum does not
     /// fit 64 bits.
@@ -337,20 +349,6 @@ pub fn render(
 ) -> Rendered {
     let (width, height) = frame.size();
     let (ow, oh, used) = layout(width, height, view, size);
-    let origin = crop_origin(used);
-    let resample = |plane: &Plane<'_>| {
-        // Chroma is subsampled by 2 exactly when it is narrower (shorter).
-        let sub_x = if plane.width < width { 2 } else { 1 };
-        let sub_y = if plane.height < height { 2 } else { 1 };
-        let ax = axis(width, ow, sub_x, plane.width, origin.map(|o| o.0));
-        let ay = axis(height, oh, sub_y, plane.height, origin.map(|o| o.1));
-        resample(plane, &ax, &ay, ow)
-    };
-    let luma = resample(&frame.luma);
-    let chroma = frame
-        .chroma
-        .as_ref()
-        .map(|[cb, cr]| (resample(cb), resample(cr)));
     let mut pixels = Vec::with_capacity(ow * oh * 3);
     let scale = f32::from(1_u16 << frame.bit_depth.saturating_sub(8).min(8));
     let black = 16.0 * scale;
@@ -364,12 +362,12 @@ pub fn render(
         ColorMatrix::Monochrome => (0.0, 0.0),
     };
     let kg = 1.0 - kr - kb;
-    for (i, &y) in luma.iter().enumerate() {
+    let mut write = |y: f32, chroma: Option<(f32, f32)>| {
         let y = (y - black) / luma_range;
-        let rgb = match &chroma {
+        let rgb = match chroma {
             Some((cb, cr)) if basis.matrix != ColorMatrix::Monochrome => {
-                let cb = (cb[i] - mid) / chroma_range;
-                let cr = (cr[i] - mid) / chroma_range;
+                let cb = (cb - mid) / chroma_range;
+                let cr = (cr - mid) / chroma_range;
                 // G from Cb and Cr directly, so neutral chroma gives
                 // exactly R = G = B = Y.
                 let r = y + 2.0 * (1.0 - kr) * cr;
@@ -379,7 +377,36 @@ pub fn render(
             }
             _ => [y, y, y],
         };
-        pixels.extend(rgb.map(to_byte));
+        pixels.extend_from_slice(&[to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]);
+    };
+    if let Some((left, top)) = crop_origin(used) {
+        let full = (width, height);
+        for y in top..top + oh {
+            for x in left..left + ow {
+                let chroma = frame
+                    .chroma
+                    .as_ref()
+                    .map(|[cb, cr]| (cb.native(x, y, full), cr.native(x, y, full)));
+                write(frame.luma.native(x, y, full), chroma);
+            }
+        }
+    } else {
+        let resample = |plane: &Plane<'_>| {
+            // Chroma is subsampled by 2 exactly when it is narrower (shorter).
+            let sub_x = if plane.width < width { 2 } else { 1 };
+            let sub_y = if plane.height < height { 2 } else { 1 };
+            let ax = axis(width, ow, sub_x, plane.width);
+            let ay = axis(height, oh, sub_y, plane.height);
+            resample(plane, &ax, &ay, ow)
+        };
+        let luma = resample(&frame.luma);
+        let chroma = frame
+            .chroma
+            .as_ref()
+            .map(|[cb, cr]| (resample(cb), resample(cr)));
+        for (i, &y) in luma.iter().enumerate() {
+            write(y, chroma.as_ref().map(|(cb, cr)| (cb[i], cr[i])));
+        }
     }
     rendered(pixels, ow, oh, used)
 }
@@ -396,13 +423,21 @@ pub fn render_plane(
 ) -> Rendered {
     let (width, height) = plane.size();
     let (ow, oh, used) = layout(width, height, view, size);
-    let origin = crop_origin(used);
-    let x = axis(width, ow, 1, width, origin.map(|xy| xy.0));
-    let y = axis(height, oh, 1, height, origin.map(|xy| xy.1));
     let max = f32::from((1_u16 << bit_depth.clamp(1, 15)) - 1);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
-    for value in resample(plane, &x, &y, ow) {
-        pixels.extend([to_byte(value / max); 3]);
+    let mut write = |value| pixels.extend_from_slice(&[to_byte(value / max); 3]);
+    if let Some((left, top)) = crop_origin(used) {
+        for y in top..top + oh {
+            for x in left..left + ow {
+                write(plane.native(x, y, (width, height)));
+            }
+        }
+    } else {
+        let x = axis(width, ow, 1, width);
+        let y = axis(height, oh, 1, height);
+        for value in resample(plane, &x, &y, ow) {
+            write(value);
+        }
     }
     rendered(pixels, ow, oh, used)
 }
@@ -460,8 +495,8 @@ pub fn render_difference(
         f32::from(max),
         f32::from(display.gain),
     );
-    let across = axis(columns, ow, 1, columns, None);
-    let down = axis(rows, oh, 1, rows, None);
+    let across = axis(columns, ow, 1, columns);
+    let down = axis(rows, oh, 1, rows);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
     for value in resample(&plane, &across, &down, ow) {
         let scaled = (value - bias) * gain / max;
@@ -518,19 +553,14 @@ impl Axis {
 }
 
 /// The taps along one axis: `out` outputs over `full` luma samples, on a
-/// plane of `len` samples subsampled by `sub`. With `origin`, one luma
-/// sample per output from there (the native view); otherwise each output
-/// averages its share of the frame (an area filter).
-fn axis(full: usize, out: usize, sub: usize, len: usize, origin: Option<usize>) -> Axis {
+/// plane of `len` samples subsampled by `sub`. Each output averages its
+/// share of the frame (an area filter).
+fn axis(full: usize, out: usize, sub: usize, len: usize) -> Axis {
     let mut starts = Vec::with_capacity(out + 1);
     let mut taps = Vec::with_capacity(out * 2);
     let last = len.saturating_sub(1);
     for i in 0..out {
         starts.push(taps.len());
-        if let Some(origin) = origin {
-            taps.push((((origin + i) / sub).min(last), 1.0));
-            continue;
-        }
         // Luma span of output i, in plane samples. Sizes are far below
         // 2^52, so they are exact as `f64`.
         #[allow(clippy::cast_precision_loss)]
@@ -907,6 +937,19 @@ mod tests {
             px(0)
         );
         assert_eq!(px(2), [128; 3]);
+
+        // An odd origin crosses the chroma boundary after one sample.
+        let zoom = render(
+            &frame,
+            basis_of(ColorMatrix::Bt601),
+            PictureView::Zoom {
+                x: 1,
+                y: 1,
+                factor: 8,
+            },
+            PictureBox::clamped(16, 8),
+        );
+        assert_eq!(zoom.pixels, out.pixels[15..21]);
     }
 
     #[test]
