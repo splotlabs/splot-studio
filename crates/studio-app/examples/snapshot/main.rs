@@ -1289,10 +1289,7 @@ fn render_headless_case(
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
-        if matches!(
-            name,
-            "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
-        ) {
+        if analyze::zoom_scenario(name) {
             runtime.capture_rgb(&adapter, width, height)?;
             analyze.zoom_viewer(&window, name)?;
         }
@@ -1583,10 +1580,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
-        if matches!(
-            name,
-            "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
-        ) {
+        if analyze::zoom_scenario(name) {
             window.window().take_snapshot()?;
             analyze.zoom_viewer(&window, name)?;
         }

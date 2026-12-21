@@ -552,10 +552,7 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
-        } else if matches!(
-            name,
-            "analyze-fit" | "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
-        ) {
+        } else if name == "analyze-fit" || zoom_scenario(name) {
             self.file(
                 "wide.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"),
@@ -908,6 +905,14 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         other => return Err(format!("unknown scenario {other:?}")),
     }
     Ok(Some(scenario))
+}
+
+/// Scenarios that zoom only once the stage has its physical dimensions.
+pub(super) fn zoom_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
+    )
 }
 
 fn canvas_scenario(name: &str) -> bool {
