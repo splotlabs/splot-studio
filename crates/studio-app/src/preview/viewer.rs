@@ -583,7 +583,7 @@ impl Preview {
             self.viewer.zoom = view.zoom;
             self.viewer.origin = view.origin;
             self.viewer.info = None;
-            self.refresh_document_view();
+            self.replace_document_picture();
             self.viewer.pick = view.pick;
             return self.pump();
         }
@@ -597,7 +597,7 @@ impl Preview {
             if plane_changed {
                 self.viewer.origin = None;
             }
-            self.refresh_document_view();
+            self.replace_document_picture();
         }
     }
 
@@ -608,7 +608,7 @@ impl Preview {
         {
             self.viewer.options.grain = grain;
             self.reset_layer_decode_feedback();
-            self.refresh_document_view();
+            self.replace_document_picture();
         }
     }
 
@@ -742,6 +742,13 @@ impl Preview {
         self.refresh_document_view();
     }
 
+    fn replace_document_picture(&mut self) {
+        self.shown = None;
+        self.dirty.picture = true;
+        self.refresh_document_view();
+    }
+
+    // Zoom keeps the current pixels and their transform until the new view arrives.
     fn refresh_document_view(&mut self) {
         if let Some(ordinal) = self.current_frame()
             && (self.viewer.canvas.is_none() || self.viewer.pick.is_some())
@@ -758,8 +765,6 @@ impl Preview {
         self.before_next = None;
         self.failed = None;
         self.stage_failure = None;
-        self.shown = None;
-        self.dirty.picture = true;
         self.dirty.view = true;
     }
 

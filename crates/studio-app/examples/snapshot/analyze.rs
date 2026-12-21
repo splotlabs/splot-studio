@@ -19,6 +19,7 @@
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
+//! `analyze-zoom-pending` captures the moment before the new pixels arrive.
 //! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
@@ -314,13 +315,21 @@ impl Scenario {
     }
 
     /// Zoom after laying out the open document, when Slint knows the physical stage size.
-    pub fn zoom_viewer(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+    pub fn zoom_viewer(
+        &mut self,
+        window: &studio_app::AppWindow,
+        name: &str,
+    ) -> Result<(), String> {
         slint::platform::update_timers_and_animations();
         self.session.preview_input(preview::Input::Resized {
             stage: stage_size(window),
             thumb: PictureBox::clamped(64, 36),
         });
         self.session.preview_input(preview::Input::Zoom(8));
+        if name == "analyze-zoom-pending" {
+            self.paint_preview(window);
+            return Ok(());
+        }
         self.wait_until(|session| !session.preview().waiting())?;
         if self.session.preview().view().viewer.magnification != 8 {
             return Err("The viewer did not reach 8:1.".into());
@@ -535,7 +544,10 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
-        } else if matches!(name, "analyze-fit" | "analyze-zoom") {
+        } else if matches!(
+            name,
+            "analyze-fit" | "analyze-zoom" | "analyze-zoom-pending"
+        ) {
             self.file(
                 "wide.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"),
@@ -758,6 +770,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-playback"
         | "analyze-fit"
         | "analyze-zoom"
+        | "analyze-zoom-pending"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -902,6 +915,7 @@ fn playback_scenario(name: &str) -> bool {
             "analyze-playback"
                 | "analyze-fit"
                 | "analyze-zoom"
+                | "analyze-zoom-pending"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

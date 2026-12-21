@@ -1061,6 +1061,7 @@ fn check_real_live_session_resize(
 }
 
 fn check_large_viewport_zoom(
+    window: &AppWindow,
     session: &mut Session,
     rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
     deadline: Instant,
@@ -1070,6 +1071,41 @@ fn check_large_viewport_zoom(
         thumb: PictureBox::clamped(64, 36),
     };
     let _ = session.preview_input(resize(2728, 1176));
+    // No engine replies are delivered between these inputs. The old picture
+    // and its sample mapping must stay on screen throughout the wheel burst.
+    let playback = window.global::<Playback>();
+    for zoom in [2, 4, 8] {
+        let _ = session.preview_input(PreviewInput::Zoom(zoom));
+        assert!(session.preview().waiting());
+        studio_app::render_preview(
+            window,
+            session.state(),
+            session.preview(),
+            PreviewDirty {
+                picture: true,
+                view: true,
+                thumbs: false,
+            },
+        );
+        assert_eq!(playback.get_state(), StageState::Picture);
+        assert!(playback.get_decode_work().is_empty());
+        assert_eq!(playback.get_magnification(), 0);
+        let size = playback.get_image().size();
+        assert_eq!((size.width, size.height), (512, 256));
+    }
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    // Consecutive steps anchor on the displayed center sample (256, 128).
+    assert_eq!(
+        session.preview().view().picture.map(|p| p.header.view),
+        Some(PictureView::Zoom {
+            x: 256 - 170,
+            y: 128 - 73,
+            factor: 8
+        })
+    );
+    // A direct jump from Fit centers the whole viewport instead.
+    let _ = session.preview_input(PreviewInput::Zoom(0));
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
     let _ = session.preview_input(PreviewInput::Zoom(8));
     for left in [85, 86] {
         settle_session(session, rx, deadline, |s| !s.preview().waiting());
@@ -1127,7 +1163,7 @@ fn check_real_distant_block_evidence_and_return(
             && s.preview().view().state == PreviewStageState::Picture
             && s.preview().view().viewer.can_sample
     });
-    check_large_viewport_zoom(session, rx, deadline);
+    check_large_viewport_zoom(window, session, rx, deadline);
     let _ = session.block_overlay_input(BlockOverlayInput::Mode(1));
     settle_session(session, rx, deadline, |s| !s.analysis().waiting());
     let _ = session.block_overlay_input(BlockOverlayInput::Pick {

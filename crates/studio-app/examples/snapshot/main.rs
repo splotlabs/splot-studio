@@ -1289,9 +1289,9 @@ fn render_headless_case(
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
-        if name == "analyze-zoom" {
+        if matches!(name, "analyze-zoom" | "analyze-zoom-pending") {
             runtime.capture_rgb(&adapter, width, height)?;
-            analyze.zoom_viewer(&window)?;
+            analyze.zoom_viewer(&window, name)?;
         }
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
@@ -1580,9 +1580,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
-        if name == "analyze-zoom" {
+        if matches!(name, "analyze-zoom" | "analyze-zoom-pending") {
             window.window().take_snapshot()?;
-            analyze.zoom_viewer(&window)?;
+            analyze.zoom_viewer(&window, name)?;
         }
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
