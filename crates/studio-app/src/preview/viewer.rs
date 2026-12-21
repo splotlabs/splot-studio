@@ -521,6 +521,15 @@ impl Viewer {
         })
     }
 
+    pub(super) fn restore_transform(&mut self, view: PictureView) {
+        (self.zoom, self.origin) = match view {
+            PictureView::Fit => (0, None),
+            PictureView::Native { x, y } => (1, Some((x, y))),
+            PictureView::Zoom { x, y, factor } => (factor, Some((x, y))),
+        };
+        self.pan_remainder = (0, 0);
+    }
+
     pub(super) fn accept_picture(&mut self, header: &PictureHeader) {
         self.retain_sample_for(header.frame, header.options.surface, header.options.grain);
         if let Some(pick) = self.pick {

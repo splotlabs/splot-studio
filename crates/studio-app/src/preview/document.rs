@@ -243,7 +243,13 @@ impl Preview {
         let Some(request_id) = self.document_request_generation() else {
             return Vec::new();
         };
-        self.inflight = None;
+        if let Some(Sent::Picture { key, .. }) = self.inflight.take()
+            && let Some(shown) = &self.shown
+            && shown.same_frame(&key)
+        {
+            // A cancelled zoom must not restart on the next unrelated input.
+            self.viewer.restore_transform(shown.picture.header.view);
+        }
         self.playing = false;
         self.replay = false;
         self.document_progress.clear();
