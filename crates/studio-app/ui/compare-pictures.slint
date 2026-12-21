@@ -108,7 +108,8 @@ component Pane inherits Rectangle {
     in property <image> picture;
     in property <bool> has-picture;
     in property <string> label;
-    in property <int> magnification;
+    // Both branches of paint-scale must be floats so Fit keeps fractional zoom.
+    in property <float> magnification;
     in property <bool> marker;
     in property <float> marker-x;
     in property <float> marker-y;

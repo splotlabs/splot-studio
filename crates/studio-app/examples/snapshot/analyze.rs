@@ -17,7 +17,8 @@
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
 //! unset) with the real preview engine; `analyze-compact` renders that live
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
-//! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
+//! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
+//! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
 //! `analyze-benchmark` shows the hash sink and optional decoder stage timing controls.
@@ -517,6 +518,11 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
+        } else if name == "analyze-fit" {
+            self.file(
+                "wide.ivf",
+                include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"),
+            )?
         } else if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
@@ -726,6 +732,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     match name {
         "analyze-empty"
         | "analyze-playback"
+        | "analyze-fit"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -868,6 +875,7 @@ fn playback_scenario(name: &str) -> bool {
         || matches!(
             name,
             "analyze-playback"
+                | "analyze-fit"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

@@ -461,6 +461,61 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     closing_studio_requests_event_loop_exit(&exit_requests);
 }
 
+fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.set_workspace(WorkspaceView::Analyze);
+    let analysis = window.global::<studio_app::Analysis>();
+    analysis.set_state(studio_app::AnalysisState::Open);
+    analysis.set_task(0);
+    analysis.set_can_playback(true);
+    analysis.set_navigator_open(false);
+    analysis.set_dock_open(true);
+    analysis.set_dock_height(188);
+    window
+        .global::<studio_app::TimelineUi>()
+        .set_available(true);
+    let playback = window.global::<studio_app::Playback>();
+    let color = Rgb8Pixel::new(21, 187, 93);
+    let mut image = slint::SharedPixelBuffer::new(1280, 720);
+    image.make_mut_slice().fill(color);
+    playback.set_image(slint::Image::from_rgb8(image));
+    playback.set_state(studio_app::StageState::Picture);
+    playback.set_transport(true);
+    playback.set_can_sample(true);
+    let picked = Rc::new(Cell::new((0, 0)));
+    let result = picked.clone();
+    playback.on_pick_sample(move |_, _, w, h| result.set((w, h)));
+
+    // The same wide viewer shrinks a cached preview at 1× and enlarges it at 2×.
+    for (scale_factor, width, height) in [(1.0, 1728, 1045), (2.0, 3456, 2090)] {
+        window
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        window.window().set_size(PhysicalSize::new(width, height));
+        pixels_sized(platform, window, width, height);
+        let frame = pixels_sized(platform, window, width, height);
+        let stage_h = window.get_stage_px_height();
+        let (left, top, right, bottom) = spot_in(&frame, width as usize, color);
+        let w = i32::try_from(right - left + 1).unwrap_or_default();
+        let h = i32::try_from(bottom - top + 1).unwrap_or_default();
+        assert_eq!(h, stage_h, "Fit should use the entire viewer height");
+        assert!(
+            (w * 9 - h * 16).abs() <= 5,
+            "Fit distorted the 16:9 picture"
+        );
+        click_at(window, 600., 400.);
+        assert_eq!(
+            picked.get(),
+            (w, h),
+            "sample mapping must match the painted picture"
+        );
+    }
+
+    playback.set_magnification(1);
+    let frame = pixels_sized(platform, window, 3456, 2090);
+    let (left, top, right, bottom) = spot_in(&frame, 3456, color);
+    assert_eq!((right - left + 1, bottom - top + 1), (1280, 720));
+}
+
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     use slint::private_unstable_api::re_exports::{ItemTreeRc, Orientation};
 
@@ -510,6 +565,7 @@ fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             );
         }
     }
+    analyze_fit_and_actual_pixels(platform, window);
     window
         .window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });

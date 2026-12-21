@@ -192,7 +192,8 @@ export component Stage inherits PressFocus {
     in property <bool> can-end: true;
     in property <bool> precise;
     in property <int> tool;
-    in property <int> magnification;
+    // Both branches of paint-scale must be floats so Fit keeps fractional zoom.
+    in property <float> magnification;
     in property <bool> can-sample;
     in property <bool> use-block-overlay: true;
     in property <bool> linked-pan;
