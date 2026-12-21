@@ -4,7 +4,7 @@
 //! The preview process: pictures of sources and finished outputs, and
 //! video-only playback, over the same framed protocol as the worker.
 //!
-//! Three threads. The caller's thread reads commands and never decodes: a
+//! Three transport threads and a lazy, bounded filmstrip worker. The caller's thread reads commands and never decodes: a
 //! `Picture`, `Play` or `StopPlayback` replaces the one request slot (an
 //! older request not yet started is dropped unanswered, as the protocol
 //! allows) and bumps a serial number that every running piece of work
@@ -40,13 +40,13 @@ mod cache;
 mod canvas;
 mod compare;
 mod document;
+pub(crate) mod filmstrip;
 mod result;
 mod source;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -1042,7 +1042,7 @@ enum Decoded {
     },
     /// A Splot decoder picture.
     Picture(Box<splot_decode::Picture>),
-    Document(Rc<DocumentPicture>),
+    Document(Arc<DocumentPicture>),
 }
 
 impl Decoded {
@@ -1187,12 +1187,11 @@ impl Target {
         }
     }
 
-    fn basis(&self, frame: &Frame<'_>, decoded: &Decoded) -> Outcome<ColorBasis> {
+    fn basis(&self, frame: &Frame<'_>) -> Outcome<ColorBasis> {
         let (w, h) = frame.size();
-        let matrix = match (self, decoded) {
-            (_, Decoded::Document(picture)) => picture.matrix()?,
-            (Self::Source(s), _) => s.matrix(),
-            (Self::Reference(r), _) => {
+        let matrix = match self {
+            Self::Source(s) => s.matrix(),
+            Self::Reference(r) => {
                 let domain = r.reader.domain();
                 let full_range = domain.full_range.ok_or_else(|| {
                     Stopped::unavailable(
@@ -1207,7 +1206,7 @@ impl Target {
                     frame.chroma.is_none(),
                 )?
             }
-            (Self::Result(r), _) => r.matrix(),
+            Self::Result(r) => r.matrix(),
         };
         Ok(picture::basis(
             matrix,
@@ -1343,6 +1342,7 @@ struct Previews {
     targets: Vec<Entry>,
     cache: cache::Cache<PictureTarget>,
     recent: Recent,
+    filmstrip: filmstrip::Writer,
     canvas: Option<canvas::Retained>,
     /// The decoded outputs of the comparison row last asked for.
     pair: compare::Pair,
@@ -1792,6 +1792,10 @@ impl Previews {
             return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
+        let thumbnails = match &*open {
+            Target::Result(result) => result.thumbnails.clone(),
+            _ => None,
+        };
         let mut started = None;
         let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end
@@ -1814,6 +1818,10 @@ impl Previews {
                 }
                 return Ok(());
             };
+            if let (Some(cache), Decoded::Document(picture)) = (&thumbnails, &decoded) {
+                open.check_document()?;
+                self.filmstrip.offer(cache, grain, picture);
+            }
             let (offset, next_offset) = clock.offsets(open, index, &decoded);
             let now = Instant::now();
             // Opening the decoder and obtaining the first output are startup time.
@@ -1973,29 +1981,74 @@ fn render(
     generation: u64,
     previous: Option<(&PictureHeader, &[u8])>,
 ) -> Outcome<(PictureHeader, Vec<u8>)> {
-    let frame = decoded.frame().ok_or_else(|| {
-        Stopped::unavailable(
-            PictureFailure::Unreadable,
-            "the frame's planes are inconsistent",
-        )
-    })?;
-    let mut options = display.options;
-    // The default request reads the one imported variant. Report that variant.
+    let mut display = display;
     if let Target::Reference(reference) = open {
-        options.grain = reference.grain;
+        display.options.grain = reference.grain;
     }
-    let (time, output, document_info) = match decoded {
-        Decoded::Document(picture) => {
+    let source = match decoded {
+        Decoded::Document(picture) => FrameSource::Document(picture),
+        _ => FrameSource::Other(open, decoded, index),
+    };
+    render_frame(source, open.frame_count(), display, generation, previous)
+}
+
+enum FrameSource<'a> {
+    Document(&'a DocumentPicture),
+    Other(&'a Target, &'a Decoded, u64),
+}
+
+fn render_frame(
+    source: FrameSource<'_>,
+    frame_count: Option<u64>,
+    display: Display,
+    generation: u64,
+    previous: Option<(&PictureHeader, &[u8])>,
+) -> Outcome<(PictureHeader, Vec<u8>)> {
+    let (frame, origin, index, time, output, document_info) = match source {
+        FrameSource::Document(picture) => {
             let info = picture.info().ok_or_else(|| {
                 Stopped::unavailable(
                     PictureFailure::Unreadable,
                     "The decoder returned invalid geometry.",
                 )
             })?;
-            (picture.time, Some(picture.output), Some(Box::new(info)))
+            (
+                crate::stream::frame(&picture.picture),
+                PictureOrigin::Document,
+                picture.output.ordinal,
+                picture.time,
+                Some(picture.output),
+                Some(Box::new(info)),
+            )
         }
-        _ => (open.time(index), None, None),
+        FrameSource::Other(open, decoded, index) => (
+            decoded.frame(),
+            open.origin(),
+            index,
+            open.time(index),
+            None,
+            None,
+        ),
     };
+    let frame = frame.ok_or_else(|| {
+        Stopped::unavailable(
+            PictureFailure::Unreadable,
+            "the frame's planes are inconsistent",
+        )
+    })?;
+    let basis = || match source {
+        FrameSource::Document(picture) => {
+            let (w, h) = frame.size();
+            Ok(picture::basis(
+                picture.matrix()?,
+                frame.chroma.is_none(),
+                u32::try_from(w).unwrap_or(u32::MAX),
+                u32::try_from(h).unwrap_or(u32::MAX),
+            ))
+        }
+        FrameSource::Other(open, ..) => open.basis(&frame),
+    };
+    let options = display.options;
     let planes = document_info.as_deref().and_then(|info| {
         if !display.planar || options.surface != PictureSurface::Rgb {
             return None;
@@ -2020,20 +2073,20 @@ fn render(
     });
     let planar = planes.is_some();
     let (rendered, (w, h), basis) = if let Some(rendered) = planes {
-        (rendered, frame.size(), open.basis(&frame, decoded)?)
+        (rendered, frame.size(), basis()?)
     } else {
-        render_surface(&frame, display, previous, || open.basis(&frame, decoded))?
+        render_surface(&frame, display, previous, basis)?
     };
     let header = PictureHeader {
         planar,
         generation,
-        origin: open.origin(),
+        origin,
         frame: index,
         output,
         options,
         document_info,
         time,
-        frame_count: open.frame_count(),
+        frame_count,
         width: rendered.width,
         height: rendered.height,
         frame_width: u32::try_from(w).unwrap_or(u32::MAX),

@@ -163,7 +163,7 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
     let stage = PictureFrame::Index { index: 0 };
     let first = show(stage, PictureView::Fit)?;
     let thumb = show(PictureFrame::Filmstrip { index: 1 }, PictureView::Fit)?;
-    assert!(Rc::ptr_eq(&first, &thumb));
+    assert!(Arc::ptr_eq(&first, &thumb));
     for x in [28, 29] {
         let zoomed = show(
             stage,
@@ -173,7 +173,7 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
                 factor: 8,
             },
         )?;
-        assert!(Rc::ptr_eq(&first, &zoomed));
+        assert!(Arc::ptr_eq(&first, &zoomed));
     }
     Ok(())
 }
@@ -204,10 +204,10 @@ fn replay_reuses_native_outputs_then_continues_the_same_decoder()
     };
     let first = read(Some(0), GrainPolicy::Apply)?;
     let second = read(None, GrainPolicy::Apply)?;
-    assert!(Rc::ptr_eq(&first, &read(Some(0), GrainPolicy::Apply)?));
-    assert!(Rc::ptr_eq(&second, &read(None, GrainPolicy::Apply)?));
+    assert!(Arc::ptr_eq(&first, &read(Some(0), GrainPolicy::Apply)?));
+    assert!(Arc::ptr_eq(&second, &read(None, GrainPolicy::Apply)?));
     assert_eq!(read(None, GrainPolicy::Apply)?.output.ordinal, 2);
-    assert!(!Rc::ptr_eq(&first, &read(Some(0), GrainPolicy::Skip)?));
+    assert!(!Arc::ptr_eq(&first, &read(Some(0), GrainPolicy::Skip)?));
     Ok(())
 }
 

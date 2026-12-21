@@ -11,7 +11,6 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
@@ -96,6 +95,75 @@ fn changed() -> Stopped {
         PictureFailure::SourceChanged,
         "The document changed. Open it again in Analyze.",
     )
+}
+
+impl DocumentPicture {
+    pub(super) fn from_output(
+        verified_bytes: u64,
+        ivf_time_base: Option<(u32, u32)>,
+        index: u64,
+        picture: Picture,
+    ) -> Outcome<Self> {
+        let file_offset = |location: ObuLocation| {
+            location
+                .user_data
+                .checked_add(location.offset.get())
+                .filter(|absolute| *absolute < verified_bytes)
+                .ok_or_else(|| {
+                    unreadable("The decoder returned an OBU outside the verified bytes.")
+                })
+        };
+        let provenance = picture.provenance();
+        let props = picture.props();
+        let unit_len = props.duration.unsigned_abs();
+        if props.user_data != provenance.display.user_data
+            || provenance.display.offset.get() >= unit_len
+            || props
+                .user_data
+                .checked_add(unit_len)
+                .is_none_or(|end| end > verified_bytes)
+        {
+            return Err(unreadable(
+                "The decoder returned an invalid display location.",
+            ));
+        }
+        let time = ivf_time_base.and_then(|(num, den)| {
+            let pts = u64::from_ne_bytes(props.pts.to_ne_bytes());
+            Some(MediaTime {
+                num: pts.checked_mul(u64::from(num))?,
+                den: u64::from(den),
+            })
+        });
+        let interval = picture
+            .content_interpretation()
+            .and_then(|content| content.timing_info)
+            .filter(|timing| timing.equal_picture_interval && timing.time_scale != 0)
+            .and_then(|timing| {
+                let ticks = u64::from(timing.num_ticks_per_picture_minus_1?) + 1;
+                let num = u64::from(timing.num_units_in_display_tick).checked_mul(ticks)?;
+                (num != 0).then_some(MediaTime {
+                    num,
+                    den: u64::from(timing.time_scale),
+                })
+            });
+        let output = OutputEvent {
+            ordinal: index,
+            unit_offset: provenance.display.user_data,
+            unit_len,
+            coded_offset: Some(file_offset(provenance.coded)?),
+            showing_offset: Some(file_offset(provenance.display)?),
+            sequence_offset: Some(file_offset(provenance.sequence_header)?),
+            extended_layer: picture.extended_layer_id().get(),
+            embedded_layer: picture.embedded_layer_id().get(),
+            temporal_layer: picture.temporal_layer_id().get(),
+            interval,
+        };
+        Ok(DocumentPicture {
+            picture,
+            output,
+            time,
+        })
+    }
 }
 
 impl ResultPictures {
@@ -427,7 +495,12 @@ impl ResultPictures {
             return Ok(None);
         };
         let decoded = if self.is_document() {
-            let picture = Rc::new(self.document_picture(index, picture)?);
+            let picture = Arc::new(DocumentPicture::from_output(
+                self.verified_bytes,
+                self.ivf_time_base,
+                index,
+                picture,
+            )?);
             if let Some(session) = &mut self.session {
                 session.history.keep(&picture);
             }
@@ -436,67 +509,6 @@ impl ResultPictures {
             Decoded::Picture(Box::new(picture))
         };
         Ok(Some((index, decoded)))
-    }
-
-    fn file_offset(&self, location: ObuLocation) -> Outcome<u64> {
-        location
-            .user_data
-            .checked_add(location.offset.get())
-            .filter(|absolute| *absolute < self.verified_bytes)
-            .ok_or_else(|| unreadable("The decoder returned an OBU outside the verified bytes."))
-    }
-
-    fn document_picture(&self, index: u64, picture: Picture) -> Outcome<DocumentPicture> {
-        let provenance = picture.provenance();
-        let props = picture.props();
-        let unit_len = props.duration.unsigned_abs();
-        if props.user_data != provenance.display.user_data
-            || provenance.display.offset.get() >= unit_len
-            || props
-                .user_data
-                .checked_add(unit_len)
-                .is_none_or(|end| end > self.verified_bytes)
-        {
-            return Err(unreadable(
-                "The decoder returned an invalid display location.",
-            ));
-        }
-        let time = self.ivf_time_base.and_then(|(num, den)| {
-            let pts = u64::from_ne_bytes(props.pts.to_ne_bytes());
-            Some(MediaTime {
-                num: pts.checked_mul(u64::from(num))?,
-                den: u64::from(den),
-            })
-        });
-        let interval = picture
-            .content_interpretation()
-            .and_then(|content| content.timing_info)
-            .filter(|timing| timing.equal_picture_interval && timing.time_scale != 0)
-            .and_then(|timing| {
-                let ticks = u64::from(timing.num_ticks_per_picture_minus_1?) + 1;
-                let num = u64::from(timing.num_units_in_display_tick).checked_mul(ticks)?;
-                (num != 0).then_some(MediaTime {
-                    num,
-                    den: u64::from(timing.time_scale),
-                })
-            });
-        let output = OutputEvent {
-            ordinal: index,
-            unit_offset: provenance.display.user_data,
-            unit_len,
-            coded_offset: Some(self.file_offset(provenance.coded)?),
-            showing_offset: Some(self.file_offset(provenance.display)?),
-            sequence_offset: Some(self.file_offset(provenance.sequence_header)?),
-            extended_layer: picture.extended_layer_id().get(),
-            embedded_layer: picture.embedded_layer_id().get(),
-            temporal_layer: picture.temporal_layer_id().get(),
-            interval,
-        };
-        Ok(DocumentPicture {
-            picture,
-            output,
-            time,
-        })
     }
 
     /// The session's next picture in display order; `None` at the end.

@@ -622,3 +622,25 @@ fn filmstrip_survives_restart_and_repairs_corrupt_pixels() -> TestResult {
     assert_ne!(fs::read(&entry)?[byte], original[byte] ^ 1);
     Ok(())
 }
+
+#[test]
+fn playback_fills_filmstrip_without_a_thumbnail_request() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let target = IVF_8.write(dir.path(), 1)?;
+    let mut preview = Preview::spawn_in(true, Some(dir.path()))?;
+    preview.send(1, play(1, &target, 0))?;
+    loop {
+        match preview.picture_answer(1)?.0.body {
+            Event::Picture { .. } => {}
+            Event::PlaybackEnded { frame: Some(3), .. } => break,
+            other => return Err(format!("unexpected {other:?}").into()),
+        }
+    }
+    preview.finish()?;
+    let cells = fs::read_dir(dir.path().join("analysis-thumbnails"))?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("index-"))
+        .count();
+    assert!(cells > 0);
+    Ok(())
+}
