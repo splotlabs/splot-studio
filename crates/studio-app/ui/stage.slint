@@ -440,7 +440,15 @@ export component Stage inherits PressFocus {
         background: root.quiet ? Tokens.track : Tokens.stage;
         border-width: root.quiet ? 1px : 0px;
         border-color: Tokens.border;
-        clip: true;
+        // A rounded clip allocates a full-size offscreen layer in FemtoVG.
+        // A letterboxed frame already clears the corners. Keep the clip for
+        // overlays, zoomed crops and frames extending into the corner arcs.
+        clip: !(root.precise && root.state == StageState.picture
+            && (!root.use-block-overlay || BlockOverlay.mode == 0)
+            && root.paint-x >= 0px && root.paint-y >= 0px
+            && root.paint-width + root.paint-x <= root.width
+            && root.paint-height + root.paint-y <= root.height
+            && (root.paint-x >= self.border-radius || root.paint-y >= self.border-radius));
 
         if root.state == StageState.picture && !root.precise && !root.native: Image {
             width: parent.width;

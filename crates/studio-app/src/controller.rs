@@ -56,6 +56,7 @@ pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
     pending_planes: RefCell<Option<Arc<crate::engine::Planes>>>,
+    playback_slot: RefCell<Option<(Route, crate::engine::PictureSlot)>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
     /// Fires once [`activity::CANCEL_TIMEOUT`] after Cancel.
@@ -130,11 +131,23 @@ fn deliver(route: Route, delivery: Delivery) {
             return;
         }
         ctl.check_visible();
-        let outcome = ctl
-            .session
-            .borrow_mut()
-            .deliver(route, delivery, Instant::now());
-        ctl.handle(outcome);
+        if matches!(route, Route::Preview(_)) {
+            // The final picture precedes PlaybackEnded even when both arrive
+            // between redraws. Never let a control message overtake the slot.
+            ctl.flush_playback();
+            if let Delivery::Pictures(slot) = &delivery
+                && ctl.session.borrow().preview().playing_document()
+                && let Some(window) = ctl.window.upgrade()
+                && window.window().has_winit_window()
+            {
+                // Leave the reader's latest-only slot occupied until paint.
+                // New frames replace it without posting more UI work.
+                ctl.playback_slot.replace(Some((route, slot.clone())));
+                window.window().request_redraw();
+                return;
+            }
+        }
+        ctl.consume(route, delivery);
     }
 }
 
@@ -172,6 +185,24 @@ fn physical(logical: f32, scale: f32) -> i64 {
 }
 
 impl Controller {
+    fn consume(self: &Rc<Self>, route: Route, delivery: Delivery) {
+        let outcome = self
+            .session
+            .borrow_mut()
+            .deliver(route, delivery, Instant::now());
+        self.handle(outcome);
+    }
+
+    fn flush_playback(self: &Rc<Self>) {
+        if let Some((route, slot)) = self.playback_slot.take() {
+            if self.updates.frozen() {
+                drop(slot.take());
+            } else {
+                self.consume(route, Delivery::Pictures(slot));
+            }
+        }
+    }
+
     /// Wires every callback of `window` to `session`, draws it and starts
     /// the engine handshake. `files` are added as if picked.
     pub fn start(
@@ -186,6 +217,7 @@ impl Controller {
             window: window.as_weak(),
             session: RefCell::new(session),
             pending_planes: RefCell::default(),
+            playback_slot: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
@@ -436,6 +468,11 @@ impl Controller {
                 return EventResult::Propagate;
             };
             desktop.update(&w, event);
+            if matches!(event, WinitWindowEvent::RedrawRequested)
+                && let Some(ctl) = weak_ctl.upgrade()
+            {
+                ctl.flush_playback();
+            }
             // The pointer can be over a picture while the keyboard focus is
             // still in the toolbar, or before any item has taken focus.
             match event {

@@ -115,7 +115,7 @@ impl Planes {
 
     // Only for consumers that explicitly need CPU pixels, such as a report crop.
     pub fn rgb(&self) -> SharedPixelBuffer<Rgb8Pixel> {
-        let [y, u, v] = self.slices();
+        let [luma, cb, cr] = self.slices();
         let sample = |plane: &[u8], i: usize| {
             if self.depth == 8 {
                 f32::from(plane[i])
@@ -125,10 +125,13 @@ impl Planes {
         };
         let convert = studio_domain::preview::rgb_transform(self.depth, self.matrix);
         let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(self.width, self.height);
-        let w = self.width as usize;
+        let width = self.width as usize;
         for (i, dst) in pixels.make_mut_slice().iter_mut().enumerate() {
-            let c = (i / w / 2) * w.div_ceil(2) + (i % w / 2);
-            let [r, g, b] = convert(sample(y, i), Some((sample(u, c), sample(v, c))));
+            let chroma = (i / width / 2) * width.div_ceil(2) + (i % width / 2);
+            let [r, g, b] = convert(
+                sample(luma, i),
+                Some((sample(cb, chroma), sample(cr, chroma))),
+            );
             *dst = Rgb8Pixel { r, g, b };
         }
         pixels

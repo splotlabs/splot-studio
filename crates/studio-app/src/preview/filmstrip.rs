@@ -339,7 +339,13 @@ impl Preview {
         if active < self.filmstrip.first_visible {
             self.filmstrip.first_visible = active;
         } else if active >= self.filmstrip.first_visible.saturating_add(visible) {
-            self.filmstrip.first_visible = active.saturating_sub(visible.saturating_sub(1));
+            // Keep the visible page stable during playback. Sliding by one on
+            // every frame invalidates every cell, even the cached thumbnails.
+            self.filmstrip.first_visible = if self.playing {
+                active
+            } else {
+                active.saturating_sub(visible.saturating_sub(1))
+            };
         }
         self.clamp_filmstrip_viewport();
     }

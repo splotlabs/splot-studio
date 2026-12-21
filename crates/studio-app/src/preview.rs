@@ -752,6 +752,10 @@ impl Preview {
         self.dirty.thumbs = true;
     }
 
+    pub(crate) fn playing_document(&self) -> bool {
+        self.playing && self.document_id().is_some()
+    }
+
     fn show(&mut self, shown: Shown) {
         self.before_next = None;
         if matches!(

@@ -605,13 +605,14 @@ pub(crate) fn render_stage(
         );
     }
     if dirty.thumbs {
-        window.set_row_thumbs(model(
-            state
-                .items()
-                .iter()
-                .map(|i| image(preview.thumbnail(i.id())))
-                .collect(),
-        ));
+        let rows = state
+            .items()
+            .iter()
+            .map(|i| image(preview.thumbnail(i.id())))
+            .collect();
+        if let Some(model) = refill(&window.get_row_thumbs(), rows) {
+            window.set_row_thumbs(model);
+        }
         render_filmstrip(window, preview);
     }
     if dirty.view {
@@ -691,7 +692,9 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
             accessible: item.accessible.into(),
         })
         .collect();
-    ui.set_items(model(items));
+    if let Some(model) = refill(&ui.get_items(), items) {
+        ui.set_items(model);
+    }
 }
 
 fn image(picture: Option<&Picture>) -> Image {

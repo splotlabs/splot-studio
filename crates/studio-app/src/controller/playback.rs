@@ -193,7 +193,7 @@ impl Textures {
         let scale = if frame.depth == 8 { 1.0 } else { 4.0 };
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Studio SDR matrix"),
-            contents: &[kr, kb, scale, 0.0].map(f32::to_le_bytes).as_flattened(),
+            contents: [kr, kb, scale, 0.0].map(f32::to_le_bytes).as_flattened(),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let target = || {

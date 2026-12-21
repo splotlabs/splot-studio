@@ -867,7 +867,13 @@ fn render_session_window(platform: &MinimalSoftwareWindow, window: &AppWindow, s
             thumbs: true,
         },
     );
+    let strip = window.global::<FilmstripUi>();
+    let rows = strip.get_items();
     studio_app::render_filmstrip(window, session.preview());
+    assert!(
+        rows == strip.get_items(),
+        "an unchanged filmstrip must retain its row model"
+    );
     render_once(platform, window);
 }
 

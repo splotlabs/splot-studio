@@ -1523,6 +1523,32 @@ fn playback_continues_when_a_new_frame_requires_a_smaller_crop_origin() {
 }
 
 #[test]
+fn playback_follows_by_page_until_the_user_scrolls() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(11), true, Vec::new());
+    let play = only(&preview.input(Input::PlayPause)).request_id;
+    for (frame, first) in [(1, 0), (3, 0), (4, 4), (6, 4), (8, 7)] {
+        preview.picture(output_picture(play, frame, None));
+        let strip = preview.filmstrip();
+        assert_eq!(strip.first_visible, first);
+        assert!(
+            strip
+                .items
+                .iter()
+                .any(|cell| cell.committed && cell.ordinal == frame)
+        );
+    }
+    preview.filmstrip_input(FilmstripInput::ScrollBy(-3));
+    preview.picture(output_picture(play, 9, None));
+    assert_eq!(preview.filmstrip().first_visible, 4);
+}
+
+#[test]
 fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));

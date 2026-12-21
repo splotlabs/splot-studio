@@ -258,6 +258,10 @@ impl Scenario {
             if stages {
                 stage_region(self, window, name)?;
             }
+            if name == "analyze-playback" {
+                // Exercise the same existing model that receives playback updates.
+                studio_app::render_filmstrip(window, self.session.preview());
+            }
             if long && matches!(name, "analyze-playback" | "analyze-compact") {
                 let strip = self.session.preview().filmstrip();
                 if strip.total > 8 {
