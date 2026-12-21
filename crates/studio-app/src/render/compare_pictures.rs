@@ -65,18 +65,18 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_grid_height(int(u64::from(rows)));
     global.set_magnification(view.magnification);
     labels(&global.get_mode_labels(), &view.modes, |rows| {
-        global.set_mode_labels(rows)
+        global.set_mode_labels(rows);
     });
     global.set_mode_index(int(view.mode as u64));
     global.set_single(view.single);
     global.set_showing_b(view.showing_b);
     global.set_difference(view.difference);
     labels(&global.get_surface_labels(), &view.surfaces, |rows| {
-        global.set_surface_labels(rows)
+        global.set_surface_labels(rows);
     });
     global.set_surface_index(int(view.surface as u64));
     labels(&global.get_zoom_labels(), &view.zooms, |rows| {
-        global.set_zoom_labels(rows)
+        global.set_zoom_labels(rows);
     });
     global.set_zoom_index(int(view.zoom as u64));
     global.set_tool(view.tool);
@@ -85,7 +85,7 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_shared(view.shared);
     global.set_signed(view.signed);
     labels(&global.get_gain_labels(), &view.gains, |rows| {
-        global.set_gain_labels(rows)
+        global.set_gain_labels(rows);
     });
     global.set_gain_index(int(view.gain as u64));
     global.set_wipe(view.wipe);
@@ -100,12 +100,12 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_row_status(view.row_status.into());
     global.set_row_unmatched(view.row_unmatched);
     labels(&global.get_notes(), &view.notes, |rows| {
-        global.set_notes(rows)
+        global.set_notes(rows);
     });
     global.set_sample_x(view.sample_x.into());
     global.set_sample_y(view.sample_y.into());
     labels(&global.get_sample_lines(), &view.sample_lines, |rows| {
-        global.set_sample_lines(rows)
+        global.set_sample_lines(rows);
     });
     global.set_sample_problem(view.sample_problem);
     global.set_sample_copy(view.sample_copy.into());

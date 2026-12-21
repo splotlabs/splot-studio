@@ -596,16 +596,6 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     let blocked = pictures.blocked(plan, want.as_ref());
     // The pictures of the row before stay while the engine decodes the
     // selected row, so stepping does not flicker. They keep their own labels.
-    let (same_frame, usable) = match (&want, &pictures.shown) {
-        (Some(key), Some(shown)) => (
-            shown.key.same_frame(key),
-            shown.key.epoch == key.epoch
-                && shown.key.surface == key.surface
-                && std::mem::discriminant(&shown.key.content)
-                    == std::mem::discriminant(&key.content),
-        ),
-        _ => (false, false),
-    };
     let waiting = || {
         if pictures.progress.is_empty() {
             "Studio decodes the pictures of this row.".to_owned()
@@ -615,31 +605,25 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     };
     if let Some(message) = blocked {
         view.message = message;
-    } else if usable {
+    } else if let (Some(key), Some(shown)) = (&want, &pictures.shown)
+        && shown.key.epoch == key.epoch
+        && shown.key.surface == key.surface
+        && std::mem::discriminant(&shown.key.content) == std::mem::discriminant(&key.content)
+    {
         view.stage = Stage::Picture;
-        view.presented = pictures
-            .shown
-            .as_ref()
-            .map(|shown| (shown.pictures.generation, shown.key.position));
-        view.current = want
-            .as_ref()
-            .zip(pictures.shown.as_ref())
-            .is_some_and(|(key, shown)| shown.key == *key || shown.key.same_pan(key));
+        view.presented = Some((shown.pictures.generation, shown.key.position));
+        view.current = shown.key == *key || shown.key.same_pan(key);
         // A change of scale still displays the selected pair. Only indicate
         // decoding when the user is waiting for different picture content.
-        if !same_frame {
+        if !shown.key.same_frame(key) {
             view.message = waiting();
         }
         (view.arrangement, view.panes) = pictures.panes();
-        view.magnification = pictures
-            .shown
-            .as_ref()
-            .and_then(super::Shown::geometry)
-            .map_or(0, |(view, ..)| match view {
-                PictureView::Fit => 0,
-                PictureView::Native { .. } => 1,
-                PictureView::Zoom { factor, .. } => i32::from(factor),
-            });
+        view.magnification = shown.geometry().map_or(0, |(view, ..)| match view {
+            PictureView::Fit => 0,
+            PictureView::Native { .. } => 1,
+            PictureView::Zoom { factor, .. } => i32::from(factor),
+        });
     } else {
         view.stage = Stage::Loading;
         view.message = waiting();
