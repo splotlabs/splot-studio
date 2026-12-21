@@ -17,7 +17,9 @@
 //! of [`basis`] picks one and the picture says it was assumed.
 
 use studio_domain::compare::DifferenceDisplay;
-use studio_domain::preview::{ColorBasis, ColorMatrix, PictureBox, PictureView, SamplePlane};
+use studio_domain::preview::{
+    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SamplePlane,
+};
 
 /// One plane's samples, row by row.
 #[derive(Debug, Clone, Copy)]
@@ -347,6 +349,18 @@ pub fn render(
     view: PictureView,
     size: PictureBox,
 ) -> Rendered {
+    render_rgb(frame, basis, view, size, None)
+}
+
+/// During a drag, only the newly exposed rows and columns need conversion.
+/// The caller matches the source, frame, surface and grain policy.
+pub(crate) fn render_rgb(
+    frame: &Frame<'_>,
+    basis: ColorBasis,
+    view: PictureView,
+    size: PictureBox,
+    previous: Option<(&PictureHeader, &[u8])>,
+) -> Rendered {
     let (width, height) = frame.size();
     let (ow, oh, used) = layout(width, height, view, size);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
@@ -362,7 +376,7 @@ pub fn render(
         ColorMatrix::Monochrome => (0.0, 0.0),
     };
     let kg = 1.0 - kr - kb;
-    let mut write = |y: f32, chroma: Option<(f32, f32)>| {
+    let write = |pixels: &mut Vec<u8>, y: f32, chroma: Option<(f32, f32)>| {
         let y = (y - black) / luma_range;
         let rgb = match chroma {
             Some((cb, cr)) if basis.matrix != ColorMatrix::Monochrome => {
@@ -381,13 +395,38 @@ pub fn render(
     };
     if let Some((left, top)) = crop_origin(used) {
         let full = (width, height);
-        for y in top..top + oh {
-            for x in left..left + ow {
+        let overlap = previous.and_then(|(header, rgb)| {
+            let (x, y) = crop_origin(header.view)?;
+            let stride = usize::from(header.width);
+            let start = x.max(left);
+            let end = (x + stride).min(left + ow);
+            (basis == header.basis && start < end).then_some((
+                start..end,
+                y..y + usize::from(header.height),
+                stride,
+                rgb,
+                start - x,
+            ))
+        });
+        let convert = |pixels: &mut Vec<u8>, y, columns: std::ops::Range<usize>| {
+            for x in columns {
                 let chroma = frame
                     .chroma
                     .as_ref()
                     .map(|[cb, cr]| (cb.native(x, y, full), cr.native(x, y, full)));
-                write(frame.luma.native(x, y, full), chroma);
+                write(pixels, frame.luma.native(x, y, full), chroma);
+            }
+        };
+        for y in top..top + oh {
+            if let Some((cols, rows, stride, rgb, offset)) = &overlap
+                && rows.contains(&y)
+            {
+                let at = ((y - rows.start) * stride + offset) * 3;
+                convert(&mut pixels, y, left..cols.start);
+                pixels.extend_from_slice(&rgb[at..at + 3 * cols.len()]);
+                convert(&mut pixels, y, cols.end..left + ow);
+            } else {
+                convert(&mut pixels, y, left..left + ow);
             }
         }
     } else {
@@ -405,7 +444,11 @@ pub fn render(
             .as_ref()
             .map(|[cb, cr]| (resample(cb), resample(cr)));
         for (i, &y) in luma.iter().enumerate() {
-            write(y, chroma.as_ref().map(|(cb, cr)| (cb[i], cr[i])));
+            write(
+                &mut pixels,
+                y,
+                chroma.as_ref().map(|(cb, cr)| (cb[i], cr[i])),
+            );
         }
     }
     rendered(pixels, ow, oh, used)

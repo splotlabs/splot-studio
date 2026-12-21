@@ -1616,7 +1616,9 @@ impl Previews {
         };
         context.check()?;
         open.check_document()?;
-        let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
+        let previous = self.cache.previous(target, index, display);
+        let (header, pixels) =
+            render(open, index, &decoded, display, context.generation, previous)?;
         open.check_document()?;
         if foreground {
             self.recent.keep(target, grain, &decoded);
@@ -1776,7 +1778,7 @@ impl Previews {
             let Some((index, decoded)) = open.next(context)? else {
                 if let Some((index, decoded)) = skipped.take() {
                     let (header, pixels) =
-                        render(open, index, &decoded, display, context.generation)?;
+                        render(open, index, &decoded, display, context.generation, None)?;
                     open.check_document()?;
                     self.recent.keep(target, grain, &decoded);
                     show(header, pixels);
@@ -1799,7 +1801,8 @@ impl Previews {
                 continue;
             }
             skipped = None;
-            let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
+            let (header, pixels) =
+                render(open, index, &decoded, display, context.generation, None)?;
             if !context.wait_until(due) {
                 return Err(Stopped::Superseded);
             }
@@ -1903,6 +1906,7 @@ fn elapsed(start: MediaTime, time: Option<MediaTime>) -> Duration {
 fn render_surface(
     frame: &Frame<'_>,
     display: Display,
+    previous: Option<(&PictureHeader, &[u8])>,
     rgb: impl FnOnce() -> Outcome<ColorBasis>,
 ) -> Outcome<(picture::Rendered, (usize, usize), ColorBasis)> {
     let Display { view, size, .. } = display;
@@ -1922,7 +1926,7 @@ fn render_surface(
     } else {
         let basis = rgb()?;
         (
-            picture::render(frame, basis, view, size),
+            picture::render_rgb(frame, basis, view, size, previous),
             frame.size(),
             basis,
         )
@@ -1935,6 +1939,7 @@ fn render(
     decoded: &Decoded,
     display: Display,
     generation: u64,
+    previous: Option<(&PictureHeader, &[u8])>,
 ) -> Outcome<(PictureHeader, Vec<u8>)> {
     let frame = decoded.frame().ok_or_else(|| {
         Stopped::unavailable(
@@ -1948,7 +1953,7 @@ fn render(
         options.grain = reference.grain;
     }
     let (rendered, (w, h), basis) =
-        render_surface(&frame, display, || open.basis(&frame, decoded))?;
+        render_surface(&frame, display, previous, || open.basis(&frame, decoded))?;
     let (time, output, document_info) = match decoded {
         Decoded::Document(picture) => {
             let info = picture.info().ok_or_else(|| {

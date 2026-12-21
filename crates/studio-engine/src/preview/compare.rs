@@ -438,6 +438,7 @@ impl Previews {
             &held.decoded,
             display,
             context.generation,
+            self.cache.previous(&output.target, output.ordinal, display),
         )?;
         entry.target.check_document()?;
         self.cache
