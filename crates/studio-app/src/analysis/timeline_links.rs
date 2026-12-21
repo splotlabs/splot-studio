@@ -186,6 +186,8 @@ impl Timeline {
         self.page().is_some_and(|page| match (page.view, target) {
             (TimelineView::Coded, TimelineTarget::Coded { index })
             | (TimelineView::Output, TimelineTarget::Output { index }) => index < page.total,
+            // The filmstrip uses output order even when the graph uses coded order.
+            (TimelineView::Coded, TimelineTarget::Output { index }) => index < page.outputs,
             // A coded frame can be indexed before its display event arrives.
             (TimelineView::Coded, TimelineTarget::CodedOffset { offset }) => page
                 .buckets

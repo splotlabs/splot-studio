@@ -1836,6 +1836,35 @@ fn restored_selection_opens_on_the_first_matching_displayable_page() {
 }
 
 #[test]
+fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
+    use studio_domain::timeline::TimelineTarget;
+    let (mut analysis, _) = opened(40);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    assert!(analysis.input(Input::SyncTimelineOutput(1)).is_empty());
+    for outputs in [1, 2] {
+        let request = analysis.input(Input::TimelineRefresh)[0].request_id;
+        let mut reply = live_page(scan);
+        let Event::AnalysisTimeline { page, .. } = &mut reply else {
+            unreachable!()
+        };
+        page.total = 3;
+        page.outputs = outputs;
+        let effects = analysis.event(request, reply);
+        if outputs == 1 {
+            assert!(effects.is_empty());
+        } else {
+            assert!(matches!(
+                commands(&effects)[..],
+                [Command::AnalysisTimelineLocate {
+                    target: TimelineTarget::Output { index: 1 },
+                    ..
+                }]
+            ));
+        }
+    }
+}
+
+#[test]
 fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
     use studio_domain::timeline::TimelineTarget;
     let (mut analysis, _) = opened(40);
