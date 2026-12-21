@@ -1061,6 +1061,8 @@ impl Pictures {
         if settled {
             if self.inflight.is_some() {
                 self.cancel(&mut out);
+                // Settling back on the displayed pair can restore Retry.
+                self.dirty = true;
             } else {
                 self.stop_play_inflight(&mut out);
             }

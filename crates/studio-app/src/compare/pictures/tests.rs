@@ -1511,6 +1511,23 @@ fn unreadable_side_a(asked: &Asked) -> PairPictures {
     pictures
 }
 
+#[test]
+fn panning_back_to_an_unreadable_pair_redraws_retry() {
+    let (mut pictures, effects) = shown(&alike(0));
+    pictures.pictures(answer(&asked(&effects), FRAME));
+    pictures.input(Input::Resized { width: 32, height: 24, gap: 0 });
+    let zoom = asked(&pictures.input(Input::Zoom(1)));
+    pictures.pictures(unreadable_side_a(&zoom));
+    assert!(view(&pictures).can_retry);
+    pictures.input(Input::Pan(1, 0));
+    assert!(!view(&pictures).can_retry);
+    assert!(pictures.take_dirty());
+    let cancel = pictures.input(Input::Pan(-1, 0));
+    assert!(matches!(cancel.as_slice(), [Effect::Send(_, Command::StopPlayback)]));
+    assert!(pictures.take_dirty());
+    assert!(view(&pictures).can_retry);
+}
+
 /// Item 4 of #383: a row with one side that the engine could not read is
 /// settled. Only the user asks for it again.
 #[test]
