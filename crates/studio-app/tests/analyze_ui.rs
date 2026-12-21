@@ -257,6 +257,7 @@ fn check_compact_inspect_stage_and_resize_stability(
         window.get_stage_px_height()
     );
 
+    check_playback_repaint(platform, window);
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
@@ -270,6 +271,31 @@ fn check_compact_inspect_stage_and_resize_stability(
         0,
         "resizing Analyze Inspect must not silently change the selected frame"
     );
+}
+
+// A new picture and new byte offsets must not resize the stage or leave
+// stale pixels while the neighboring panes are cached.
+fn check_playback_repaint(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let playback = window.global::<Playback>();
+    playback.set_playing(true);
+    playback.set_output_unit("byte 0x10".into());
+    let first = pixels(platform, window);
+    let extent = (window.get_stage_px_width(), window.get_stage_px_height());
+    let color = Rgb8Pixel::new(0x20, 0xA0, 0x50);
+    let mut next = SharedPixelBuffer::new(64, 36);
+    next.make_mut_slice().fill(color);
+    playback.set_image(Image::from_rgb8(next));
+    playback.set_output_unit("byte 0x1234".into());
+    let second = pixels(platform, window);
+    assert!(!first.contains(&color));
+    assert!(second.contains(&color));
+    assert_eq!(
+        extent,
+        (window.get_stage_px_width(), window.get_stage_px_height())
+    );
+    playback.set_playing(false);
+    playback.set_output_unit(SharedString::default());
+    playback.set_image(sample_picture());
 }
 
 fn check_dock_splitter_sync_in_short_wide_viewport(

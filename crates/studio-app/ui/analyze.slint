@@ -1094,6 +1094,7 @@ export component AnalyzeView inherits Rectangle {
 
     // Compact Stream Header & Task Strip (normal mode).
     if Analysis.state != AnalysisState.empty && !Analysis.focus-viewer: PanelCard {
+        cache-rendering-hint: Playback.playing;
         vertical-stretch: 0;
         background: Tokens.raised;
 
@@ -1453,6 +1454,7 @@ export component AnalyzeView inherits Rectangle {
             spacing: 0px;
 
             if root.show-nav: NavigatorPane {
+                cache-rendering-hint: Playback.playing;
                 width: clamp(Analysis.navigator-width, 220, root.nav-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;

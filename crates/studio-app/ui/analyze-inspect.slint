@@ -120,6 +120,7 @@ export component ViewerPane inherits PanelCard {
                 // Viewer toolbar ordered by inspection importance:
                 // Surface -> Overlay -> Select/Pan -> zoom cluster -> Fit -> 1:1 -> Focus -> secondary actions.
                 VerticalLayout {
+                    cache-rendering-hint: Playback.playing;
                     vertical-stretch: 0;
                     spacing: Tokens.space-1;
 
@@ -400,6 +401,7 @@ export component ViewerPane inherits PanelCard {
 // overlay details, parent partition, geometry) plus 1-click drill-downs for
 // Layers, References, Blocks, Stages, and Entropy, and inline ByteView when opened.
 export component InspectInspectorPane inherits VerticalLayout {
+    cache-rendering-hint: Playback.playing;
     in property <bool> restore-follow-pending: false;
     in property <int> restore-follow-kind: 0;
     in property <int> restore-follow-index: -1;
@@ -597,17 +599,17 @@ export component InspectInspectorPane inherits VerticalLayout {
                             spacing-horizontal: Tokens.space-2;
                             spacing-vertical: Tokens.space-1;
 
-                            for link[index] in [
-                                { label: "Temporal Unit", value: Playback.output-unit },
-                                { label: "Coded Frame", value: Playback.output-coded },
-                                { label: "Showing Frame", value: Playback.output-showing },
-                                { label: "Sequence Header", value: Playback.output-sequence }
-                            ]: LinkButton {
+                            // Byte offsets change every frame. Keep the buttons and
+                            // their focus stable while their descriptions update.
+                            for label[index] in ["Temporal Unit", "Coded Frame", "Showing Frame", "Sequence Header"]: LinkButton {
+                                property <string> location: index == 0 ? Playback.output-unit
+                                    : index == 1 ? Playback.output-coded
+                                    : index == 2 ? Playback.output-showing : Playback.output-sequence;
                                 compact: true;
-                                visible: link.value != "";
-                                enabled: link.value != "";
-                                text: link.label;
-                                description: "Show " + link.label + " at " + link.value;
+                                visible: self.location != "";
+                                enabled: self.visible;
+                                text: label;
+                                description: "Show " + label + " at " + self.location;
                                 clicked => {
                                     Playback.show-bytes(index);
                                     if Analysis.bytes-shown {
@@ -951,6 +953,7 @@ export component NavigationDock inherits PanelCard {
             }
 
             if TimelineUi.available && (root.split-mode || root.narrow-tab == 1 || !FilmstripUi.available): VerticalLayout {
+                cache-rendering-hint: Playback.playing;
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
                 spacing: Tokens.space-1;

@@ -933,6 +933,9 @@ export component AppWindow inherits Window {
         // Unified Apple-like top chrome bar: Workspace switcher first in Tab
         // order, followed by Investigation, Jobs, and Experiment.
         chrome-bar := Rectangle {
+            // FemtoVG traverses the whole window for each video frame. Cache
+            // only independent controls so motion never invalidates their layer.
+            cache-rendering-hint: Playback.playing;
             property <bool> compact-chrome: root.width < 640px;
             height: self.compact-chrome
                 ? (root.height < 640px ? 74px : Tokens.toolbar-height * 2 - 12px)

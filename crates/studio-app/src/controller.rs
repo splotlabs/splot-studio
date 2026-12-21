@@ -186,10 +186,28 @@ fn physical(logical: f32, scale: f32) -> i64 {
 
 impl Controller {
     fn consume(self: &Rc<Self>, route: Route, delivery: Delivery) {
+        let picture =
+            matches!(delivery, Delivery::Pictures(_)) && matches!(route, Route::Preview(_));
         let outcome = self
             .session
             .borrow_mut()
             .deliver(route, delivery, Instant::now());
+        // A playing document has no paused sample, overlay or reference.
+        // Leave jobs, Compare and export controls out of its frame loop.
+        if picture
+            && outcome
+                == (Outcome {
+                    preview: outcome.preview,
+                    ..Outcome::nothing()
+                })
+            && self.session.borrow().preview().playing_document()
+            && let Some(window) = self.window.upgrade()
+        {
+            if outcome.preview.any() {
+                self.draw_stage(&window, &self.session.borrow(), outcome.preview);
+            }
+            return;
+        }
         self.handle(outcome);
     }
 
@@ -338,9 +356,17 @@ impl Controller {
             view: true,
             thumbs: true,
         };
-        crate::render::render_stage(window, session.state(), session.preview(), all, |picture| {
-            self.show_picture(window, picture)
-        });
+        self.draw_stage(window, &session, all);
+    }
+
+    fn draw_stage(&self, window: &AppWindow, session: &Session, dirty: Dirty) {
+        crate::render::render_stage(
+            window,
+            session.state(),
+            session.preview(),
+            dirty,
+            |picture| self.show_picture(window, picture),
+        );
     }
 
     /// Applies an intent and handles what it leads to.
@@ -1024,13 +1050,7 @@ impl Controller {
             self.render_advanced(window, session);
         }
         if outcome.preview.any() {
-            crate::render::render_stage(
-                window,
-                session.state(),
-                session.preview(),
-                outcome.preview,
-                |picture| self.show_picture(window, picture),
-            );
+            self.draw_stage(window, session, outcome.preview);
         }
         if outcome.analysis {
             investigation::render_documents(window, session);

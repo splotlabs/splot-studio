@@ -16,7 +16,8 @@
 //! `analyze-changed` (the file was replaced since) and `analyze-missing`
 //! (nothing is at its path any more). `analyze-playback` decodes an AV2 file
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
-//! unset) with the real preview engine; `analyze-compact` renders that live
+//! unset) with the real preview engine. `analyze-playing` shows it immediately
+//! after Play, before the next output arrives. `analyze-compact` renders that live
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
 //! byte-offset notice and scrolls a longer filmstrip). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
@@ -316,6 +317,12 @@ impl Scenario {
                     })?
                     .render(window);
             }
+            if name == "analyze-playing" {
+                self.session.preview_input(preview::Input::PlayPause);
+                if !self.session.preview().view().playing {
+                    return Err("The playback fixture could not start.".into());
+                }
+            }
             self.paint_preview(window);
             studio_app::render_filmstrip(window, self.session.preview());
         }
@@ -612,6 +619,11 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
+        } else if name == "analyze-playing" {
+            self.file(
+                "playback.ivf",
+                include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"),
+            )?
         } else if name == "analyze-fit" || zoom_scenario(name) {
             self.file("wide.ivf", WIDE)?
         } else if name == "analyze-entropy-state" {
@@ -850,6 +862,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     match name {
         "analyze-empty"
         | "analyze-playback"
+        | "analyze-playing"
         | "analyze-fit"
         | "analyze-zoom"
         | "analyze-zoom-pending"
@@ -1039,6 +1052,7 @@ fn playback_scenario(name: &str) -> bool {
         || matches!(
             name,
             "analyze-playback"
+                | "analyze-playing"
                 | "analyze-restored"
                 | "analyze-fit"
                 | "analyze-zoom"
