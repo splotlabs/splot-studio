@@ -250,6 +250,7 @@ impl Controller {
 struct Converter {
     pipeline: wgpu::ComputePipeline,
     textures: Option<Textures>,
+    submissions: [Option<wgpu::SubmissionIndex>; 2],
 }
 
 impl Converter {
@@ -269,6 +270,7 @@ impl Converter {
         Self {
             pipeline,
             textures: None,
+            submissions: [None, None],
         }
     }
 
@@ -278,6 +280,17 @@ impl Converter {
         queue: &wgpu::Queue,
         frame: &Planes,
     ) -> Option<wgpu::Texture> {
+        // The staging belt remaps asynchronously. Retire the older upload
+        // before submitting a third, even across a format change. Only the
+        // upload worker waits; a stalled device falls back to RGB.
+        if let Some(index) = &self.submissions[0] {
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(index.clone()),
+                    timeout: Some(std::time::Duration::from_millis(100)),
+                })
+                .ok()?;
+        }
         let key = (frame.width, frame.height, frame.depth, frame.matrix);
         if self.textures.as_ref().is_none_or(|t| t.key != key) {
             self.textures = Some(Textures::new(device, &self.pipeline, frame));
@@ -303,7 +316,8 @@ impl Converter {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(frame.width.div_ceil(8), frame.height.div_ceil(8), 1);
         }
-        queue.submit([encoder.finish()]);
+        self.submissions.swap(0, 1);
+        self.submissions[1] = Some(queue.submit([encoder.finish()]));
         textures.staging.recall();
         Some(output.clone())
     }

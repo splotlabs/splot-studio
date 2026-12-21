@@ -22,6 +22,12 @@ fn playback_shader_matches_sdr_and_reuses_textures() -> Result<(), Box<dyn std::
     let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))??;
     let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor::default()))??;
     let mut gpu = Converter::new(&device);
+    // No readbacks or external polling between these uploads. The worker
+    // must recycle staging even when consecutively submitted formats change.
+    for seed in 0..12 {
+        let frame = Planes::chart(if seed < 6 { 8 } else { 10 }, ColorMatrix::Bt709, seed);
+        assert!(gpu.convert(&device, &queue, &frame).is_some());
+    }
     for matrix in [ColorMatrix::Bt601, ColorMatrix::Bt709, ColorMatrix::Bt2020] {
         for depth in [8, 10] {
             let mut images = Vec::new();
