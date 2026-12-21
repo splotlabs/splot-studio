@@ -86,3 +86,71 @@ impl Drop for Writer {
         }
     }
 }
+
+/// The identity scan cannot publish any pixels before verifying the full
+/// digest. Keep at most 32 MiB of reduced RGB, never a queue of native frames.
+pub(crate) struct Scan {
+    pub(crate) time_base: Option<(u32, u32)>,
+    bytes: u64,
+    sender: SyncSender<DocumentPicture>,
+    worker: thread::JoinHandle<Pending>,
+}
+
+struct Pending {
+    cache: Thumbnails,
+    cells: Vec<(PictureHeader, Vec<u8>)>,
+}
+
+impl Scan {
+    pub(crate) fn start(
+        digest: &studio_domain::analysis::SourceDigest,
+        selection: studio_domain::layers::LayerDecodeSelection,
+        grain: GrainPolicy,
+    ) -> Option<Self> {
+        let cache = Thumbnails::open(digest, selection)?;
+        let (sender, receiver) = mpsc::sync_channel::<DocumentPicture>(2);
+        let worker = thread::Builder::new()
+            .name("index-filmstrip".into())
+            .spawn(move || {
+                let mut cells = Vec::new();
+                for picture in receiver {
+                    if cache.get(picture.output.ordinal, grain).is_none()
+                        && let Some(cell) = thumbnail(&picture, grain)
+                    {
+                        cells.push(cell);
+                        if cells.len() == 512 {
+                            break;
+                        }
+                    }
+                }
+                Pending { cache, cells }
+            })
+            .ok()?;
+        Some(Self {
+            time_base: None,
+            bytes: digest.bytes,
+            sender,
+            worker,
+        })
+    }
+
+    pub(crate) fn capture(&self, ordinal: u64, picture: splot_decode::Picture) {
+        if let Ok(picture) =
+            DocumentPicture::from_output(self.bytes, self.time_base, ordinal, picture)
+        {
+            let _ = self.sender.send(picture);
+        }
+    }
+
+    pub(crate) fn publish(self, cancelled: &dyn Fn() -> bool) {
+        drop(self.sender);
+        if let Ok(Pending { cache, cells }) = self.worker.join() {
+            for (header, pixels) in cells {
+                if cancelled() {
+                    break;
+                }
+                let _ = cache.put(&header, &pixels);
+            }
+        }
+    }
+}

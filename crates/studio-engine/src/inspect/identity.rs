@@ -26,6 +26,7 @@ use studio_domain::preview::GrainPolicy;
 use studio_domain::timeline::TimelineQuantizer;
 
 use super::document::{Checked, HashReader, Refusal};
+use crate::preview::filmstrip;
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -303,7 +304,16 @@ impl IdentityIndex {
             (state.grain, state.fingerprint.len, state.selection)
         };
         let mut hashed = HashReader::new(Checked::new(file.take(len), cancelled));
-        let result = self.decode(BufReader::new(&mut hashed), grain, selection, cancelled);
+        let mut thumbnails = expected
+            .filter(|digest| digest.bytes == len)
+            .and_then(|digest| filmstrip::Scan::start(digest, selection, grain));
+        let result = self.decode(
+            BufReader::new(&mut hashed),
+            grain,
+            selection,
+            thumbnails.as_mut(),
+            cancelled,
+        );
         let digest = hashed.finish();
         let mut state = self.state();
         if let Some(expected) = expected.filter(|expected| expected.bytes == digest.bytes) {
@@ -335,6 +345,11 @@ impl IdentityIndex {
                 Err(message) => IdentityCompletion::Stopped { message },
             }
         };
+        let verified = state.matches_structure && state.completion == IdentityCompletion::Complete;
+        drop(state);
+        if verified && let Some(scan) = thumbnails {
+            scan.publish(cancelled);
+        }
         Ok(())
     }
 
@@ -343,6 +358,7 @@ impl IdentityIndex {
         reader: impl Read,
         grain: GrainPolicy,
         selection: LayerDecodeSelection,
+        mut thumbnails: Option<&mut filmstrip::Scan>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let observed = self.clone();
@@ -379,14 +395,27 @@ impl IdentityIndex {
                     ));
                 }
                 decoder.drain();
-                return self.receive(&mut decoder, cancelled);
+                return self.receive(&mut decoder, thumbnails.as_deref(), cancelled);
             };
             self.index_unit(&unit, &mut parser, cancelled)?;
             if self.stopped(cancelled) {
                 return Ok(());
             }
             // The submission token is the file offset of its first byte.
-            let props = DataProps::default().with_user_data(unit.offset.get());
+            let mut props = DataProps::default().with_user_data(unit.offset.get());
+            if let Some(scan) = thumbnails.as_deref_mut() {
+                scan.time_base = unit
+                    .record
+                    .map(|r| (r.header.timebase_numerator, r.header.timebase_denominator))
+                    .filter(|(num, den)| *num != 0 && *den != 0);
+                let pts = unit.record.map_or(0, |r| r.pts);
+                props = props
+                    .with_pts(i64::from_ne_bytes(pts.to_ne_bytes()))
+                    .with_duration(
+                        i64::try_from(unit.bytes.len())
+                            .map_err(|_| "The temporal unit is too large.")?,
+                    );
+            }
             if decoder
                 .send_data(unit.bytes, props)
                 .map_err(|error| decode_failed(&error))?
@@ -394,7 +423,7 @@ impl IdentityIndex {
             {
                 return Err("The decoder refused an identity scan submission.".into());
             }
-            self.receive(&mut decoder, cancelled)?;
+            self.receive(&mut decoder, thumbnails.as_deref(), cancelled)?;
         }
         Ok(())
     }
@@ -442,7 +471,12 @@ impl IdentityIndex {
         Ok(())
     }
 
-    fn receive(&self, decoder: &mut Decoder, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    fn receive(
+        &self,
+        decoder: &mut Decoder,
+        thumbnails: Option<&filmstrip::Scan>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         while !self.stopped(cancelled) {
             let Some(picture) = decoder
                 .wait_picture()
@@ -454,6 +488,7 @@ impl IdentityIndex {
             let coded = file_offset(location.coded);
             let showing = file_offset(location.display);
             let mut state = self.state();
+            let ordinal = state.output.count;
             state.append(
                 IdentityKind::Output,
                 [
@@ -472,6 +507,10 @@ impl IdentityIndex {
                     .timeline
                     .output(coded, showing, picture_interval(&picture));
                 state.timeline_result(result);
+            }
+            drop(state);
+            if let Some(scan) = thumbnails {
+                scan.capture(ordinal, picture);
             }
         }
         Ok(())

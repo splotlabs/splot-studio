@@ -81,7 +81,15 @@ impl Inspect {
     }
 
     fn spawn_mode(mode: &str) -> Result<Self, Box<dyn Error>> {
-        let mut child = Process::new(BIN)
+        Self::spawn_in(mode, None)
+    }
+
+    fn spawn_in(mode: &str, cache: Option<&Path>) -> Result<Self, Box<dyn Error>> {
+        let mut process = Process::new(BIN);
+        if let Some(dir) = cache {
+            process.env(studio_domain::analysis::FILMSTRIP_DIR_VAR, dir);
+        }
+        let mut child = process
             .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1691,5 +1699,42 @@ fn only_the_file_a_job_published_opens_as_its_result() -> TestResult {
 
     fs::remove_file(&encoded)?;
     assert_eq!(failure(&open(4)?), Some(AnalysisFailure::Missing));
+    Ok(())
+}
+
+#[test]
+fn verified_identity_scan_seeds_session_thumbnails_and_clear_removes_them() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("bridge.ivf");
+    let bytes = include_bytes!("inspect/fixtures/syn-bridge-celu-64x64.ivf");
+    fs::write(&path, bytes)?;
+    let mut inspect = Inspect::spawn_in("inspect", Some(dir.path()))?;
+    inspect.open(1, &path)?;
+    let Event::AnalysisIdentityScanned { summary, .. } =
+        inspect.ask(Command::AnalysisIdentityScan {
+            document: 1,
+            grain: GrainPolicy::Skip,
+            selection: studio_domain::layers::LayerDecodeSelection::Default,
+        })?
+    else {
+        return Err("missing identity result".into());
+    };
+    let folder = dir.path().join("analysis-thumbnails");
+    let count = || -> std::io::Result<usize> {
+        Ok(fs::read_dir(&folder)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("index-"))
+            .count())
+    };
+    assert!(summary.matches_structure);
+    assert!(count()? > 0);
+    fs::write(folder.join("unrelated"), b"keep")?;
+    assert!(matches!(
+        inspect.ask(Command::AnalysisClearCache)?,
+        Event::AnalysisCacheCleared
+    ));
+    assert_eq!(count()?, 0);
+    assert_eq!(fs::read(folder.join("unrelated"))?, b"keep");
+    assert_eq!(fs::read(path)?, bytes);
     Ok(())
 }
