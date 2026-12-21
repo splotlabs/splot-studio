@@ -126,8 +126,8 @@ pub(super) struct FilmstripFailures {
 impl FilmstripFailures {
     fn from_key(key: &Key) -> Option<FailureKey> {
         match key.frame {
-            PictureFrame::Index { index } => Some((index, key.options, key.size)),
-            PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
+            PictureFrame::Filmstrip { index } => Some((index, key.options, key.size)),
+            _ => None,
         }
     }
 
@@ -398,7 +398,7 @@ impl Preview {
         let target = subject.target()?;
         Some(Key {
             target,
-            frame: PictureFrame::Index { index: ordinal },
+            frame: PictureFrame::Filmstrip { index: ordinal },
             view: PictureView::Fit,
             options: self.viewer.options,
             size: self.filmstrip_box(),
@@ -460,8 +460,8 @@ impl Preview {
                 purpose: Purpose::Filmstrip,
                 ..
             }) => match key.frame {
-                PictureFrame::Index { index } => Some(index),
-                PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
+                PictureFrame::Filmstrip { index } => Some(index),
+                _ => None,
             },
             _ => None,
         };

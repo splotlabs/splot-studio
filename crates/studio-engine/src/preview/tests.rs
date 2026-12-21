@@ -70,6 +70,71 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest as _, Sha256};
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let bytes =
+        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("document.ivf");
+    std::fs::write(&path, bytes)?;
+    let target = PictureTarget::Document {
+        document: 1,
+        path: WirePath::from_path(&path),
+        fingerprint: SourceFingerprint::of(&std::fs::metadata(&path)?),
+        digest: Box::new(SourceDigest {
+            sha256: crate::artifact::hex(&Sha256::digest(bytes)),
+            bytes: bytes.len() as u64,
+        }),
+        selection: LayerDecodeSelection::Default,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut previews = Previews::default();
+    let mut show = |frame, view| {
+        let display = Display {
+            view,
+            size: PictureBox::clamped(64, 64),
+            options: PictureOptions::default(),
+        };
+        let result = previews.picture(&context, &target, frame, display);
+        assert!(result.is_ok(), "{result:?}");
+        let Some(Decoded::Document(picture)) =
+            previews.recent.get(&target, 0, display.options.grain)
+        else {
+            return Err("The displayed frame was evicted");
+        };
+        Ok(picture)
+    };
+    let stage = PictureFrame::Index { index: 0 };
+    let first = show(stage, PictureView::Fit)?;
+    let thumb = show(PictureFrame::Filmstrip { index: 1 }, PictureView::Fit)?;
+    assert!(Rc::ptr_eq(&first, &thumb));
+    for x in [28, 29] {
+        let zoomed = show(
+            stage,
+            PictureView::Zoom {
+                x,
+                y: 28,
+                factor: 8,
+            },
+        )?;
+        assert!(Rc::ptr_eq(&first, &zoomed));
+    }
+    Ok(())
+}
+
+#[test]
 fn superseded_samples_are_not_queued() {
     let shared = Shared::default();
     let context = Context {

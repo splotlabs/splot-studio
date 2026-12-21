@@ -219,6 +219,7 @@ impl Shown {
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
+                PictureFrame::Filmstrip { .. } => false,
                 PictureFrame::Canvas { key } => {
                     self.picture.header.origin == PictureOrigin::Canvas(key)
                 }

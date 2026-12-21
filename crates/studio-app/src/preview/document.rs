@@ -176,10 +176,7 @@ impl Preview {
             Some(Sent::Picture { key, .. }) => {
                 key.options == header.options
                     && super::viewer::valid_geometry(header, key.view, key.size)
-                    && key.frame
-                        == PictureFrame::Index {
-                            index: header.frame,
-                        }
+                    && matches!(key.frame, PictureFrame::Index { index } | PictureFrame::Filmstrip { index } if index == header.frame)
             }
             Some(Sent::Play {
                 options,

@@ -141,7 +141,7 @@ fn answer(effect: &Effect) -> Picture {
     let index = match frame {
         PictureFrame::Poster => 42,
         PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
-        PictureFrame::Index { index } => *index,
+        PictureFrame::Index { index } | PictureFrame::Filmstrip { index } => *index,
     };
     picture(PictureHeader {
         view: *view,
@@ -1509,7 +1509,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         first.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             view: PictureView::Fit,
             ..
         }
@@ -1525,7 +1525,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req1.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 1 },
+            frame: PictureFrame::Filmstrip { index: 1 },
             ..
         }
     ));
@@ -1539,7 +1539,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req2.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 2 },
+            frame: PictureFrame::Filmstrip { index: 2 },
             ..
         }
     ));
@@ -1548,7 +1548,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req3.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 3 },
+            frame: PictureFrame::Filmstrip { index: 3 },
             ..
         }
     ));
@@ -1607,7 +1607,7 @@ fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     assert!(matches!(
         only(&retried).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -1631,7 +1631,7 @@ fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
     assert!(matches!(
         first.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -1641,7 +1641,7 @@ fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
     assert!(matches!(
         only(&after_crash).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 1 },
+            frame: PictureFrame::Filmstrip { index: 1 },
             ..
         }
     ));
@@ -1690,7 +1690,7 @@ fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip()
     assert!(matches!(
         only(&resumed).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -2157,7 +2157,7 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
         assert!(matches!(
             only(&thumbs).command,
             Command::Picture {
-                frame: PictureFrame::Index { index: 0 },
+                frame: PictureFrame::Filmstrip { index: 0 },
                 ..
             }
         ));

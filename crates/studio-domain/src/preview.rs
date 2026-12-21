@@ -337,6 +337,11 @@ pub enum PictureFrame {
         /// The index.
         index: u64,
     },
+    /// A background thumbnail that must not replace the displayed native frame.
+    Filmstrip {
+        /// Zero-based index in display order.
+        index: u64,
+    },
     /// A representative frame for a thumbnail, chosen by the engine. The
     /// answer says which frame it is.
     Poster,

@@ -1452,7 +1452,7 @@ impl Previews {
             } => match frame {
                 PictureFrame::Index { index } => self.sample(context, &target, index, grain, point),
                 PictureFrame::Canvas { key } => self.canvas_sample(context, &target, key, point),
-                PictureFrame::Poster => Err(Stopped::unavailable(
+                PictureFrame::Poster | PictureFrame::Filmstrip { .. } => Err(Stopped::unavailable(
                     PictureFailure::InvalidRequest,
                     "Select a document picture.",
                 )),
@@ -1566,7 +1566,10 @@ impl Previews {
         display: Display,
     ) -> Outcome<()> {
         let grain = display.options.grain;
-        self.recent.prepare(target, grain);
+        let foreground = !matches!(frame, PictureFrame::Filmstrip { .. });
+        if foreground {
+            self.recent.prepare(target, grain);
+        }
         display.check(target)?;
         let entry = open(&mut self.targets, &mut self.cache, target, context)?;
         entry.target.prepare(grain);
@@ -1574,9 +1577,8 @@ impl Previews {
             (PictureFrame::Canvas { key }, _) => {
                 return canvas::show(&mut self.canvas, context, entry, key, display);
             }
-            (PictureFrame::Index { index }, _) | (PictureFrame::Poster, Some(index)) => {
-                (index, None)
-            }
+            (PictureFrame::Index { index } | PictureFrame::Filmstrip { index }, _)
+            | (PictureFrame::Poster, Some(index)) => (index, None),
             (PictureFrame::Poster, None) => {
                 let (index, decoded) = entry.target.poster(context, grain)?;
                 entry.poster = Some(index);
@@ -1603,9 +1605,11 @@ impl Previews {
         };
         context.check()?;
         open.check_document()?;
-        self.recent.keep(target, grain, &decoded);
         let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
         open.check_document()?;
+        if foreground {
+            self.recent.keep(target, grain, &decoded);
+        }
         self.cache.put(target.clone(), display, &header, &pixels);
         self.release_references();
         context.picture(header, pixels);
@@ -1785,12 +1789,11 @@ impl Previews {
             }
             skipped = None;
             let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
-            self.recent.keep(target, grain, &decoded);
-            drop(decoded);
             if !context.wait_until(due) {
                 return Err(Stopped::Superseded);
             }
             open.check_document()?;
+            self.recent.keep(target, grain, &decoded);
             show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
