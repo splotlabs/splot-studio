@@ -34,16 +34,23 @@ export component Scrubber inherits PressFocus {
     in property <string> label: "Frame";
     // What Left and Right move by.
     in property <int> step: 1;
+    // A thumbnail range scrolls by pages and shows its extent on the track.
+    in property <int> page-size: 1;
     callback seek(int);
 
     property <float> last: max(1, root.count - 1);
     property <float> drag;
     property <float> shown: touch.pressed ? root.drag : root.value;
-    property <length> knob: 14px;
+    property <bool> range-mode: root.page-size > 1;
+    property <length> grip-offset;
+    property <length> knob: root.range-mode
+        ? clamp(root.width * root.page-size / (root.last + root.page-size), 28px, root.width - 1px)
+        : 14px;
+    property <length> knob-height: root.range-mode ? 8px : 14px;
     property <length> track-width: root.width - root.knob;
 
     min-width: 48px;
-    height: 30px;
+    height: root.range-mode ? 18px : 30px;
     horizontal-stretch: 1;
     accessible-role: slider;
     accessible-label: root.label;
@@ -83,7 +90,7 @@ export component Scrubber inherits PressFocus {
         }
         if event.text == Key.PageUp || event.text == Key.PageDown {
             root.keyboard-used();
-            root.go(root.value + (event.text == Key.PageUp ? -1 : 1) * max(1, round(root.count / 10)));
+            root.go(root.value + (event.text == Key.PageUp ? -1 : 1) * (root.range-mode ? root.page-size : max(1, round(root.count / 10))));
             return accept;
         }
         if event.text == Key.Home || event.text == Key.End {
@@ -99,21 +106,21 @@ export component Scrubber inherits PressFocus {
         x: -3px;
         y: (root.height - self.height) / 2;
         width: root.width + 6px;
-        height: root.knob + 10px;
-        radius: (root.knob + 4px) / 2;
+        height: root.knob-height + 10px;
+        radius: (root.knob-height + 4px) / 2;
     }
 
-    track := Rectangle {
-        x: root.knob / 2;
+    Rectangle {
+        x: root.range-mode ? 0px : root.knob / 2;
         y: (root.height - self.height) / 2;
-        width: root.track-width;
+        width: root.range-mode ? root.width : root.track-width;
         height: 4px;
         border-radius: 2px;
         background: Tokens.track;
         border-width: 1px;
         border-color: Tokens.border;
 
-        Rectangle {
+        if !root.range-mode: Rectangle {
             x: 0;
             width: parent.width * root.shown / root.last;
             height: parent.height;
@@ -123,12 +130,12 @@ export component Scrubber inherits PressFocus {
     }
 
     Rectangle {
-        x: track.x + track.width * root.shown / root.last - root.knob / 2;
+        x: root.track-width * root.shown / root.last;
         y: (root.height - self.height) / 2;
         width: root.knob;
-        height: root.knob;
-        border-radius: root.knob / 2;
-        background: Tokens.selected;
+        height: root.knob-height;
+        border-radius: root.knob-height / 2;
+        background: root.range-mode ? (touch.has-hover || touch.pressed ? Tokens.accent : Tokens.text-secondary) : Tokens.selected;
         border-width: 1px;
         border-color: root.enabled ? Tokens.border-strong : Tokens.border;
         drop-shadow-blur: 2px;
@@ -143,13 +150,17 @@ export component Scrubber inherits PressFocus {
             if self.pressed {
                 root.pointer-used();
                 root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                root.drag = root.at(self.mouse-x);
+                let offset = self.mouse-x - root.track-width * root.value / root.last - root.knob / 2;
+                root.grip-offset = root.range-mode && abs(offset) <= root.knob / 2 ? offset : 0px;
+                root.drag = root.at(self.mouse-x - root.grip-offset);
                 root.go(root.drag);
             }
         }
         moved => {
-            root.drag = root.at(self.mouse-x);
-            root.go(root.drag);
+            if self.pressed {
+                root.drag = root.at(self.mouse-x - root.grip-offset);
+                root.go(root.drag);
+            }
         }
     }
 }

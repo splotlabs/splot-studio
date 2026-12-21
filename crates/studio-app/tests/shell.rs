@@ -689,6 +689,65 @@ fn analyze_dropdowns(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     pixels_sized(platform, window, 3456, 2090);
 }
 
+fn scroll_thumbnails(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let strip = window.global::<studio_app::FilmstripUi>();
+    let weak = window.as_weak();
+    strip.on_scroll_by(move |delta| {
+        if let Some(window) = weak.upgrade() {
+            let ui = window.global::<studio_app::FilmstripUi>();
+            ui.set_first_visible(ui.get_first_visible() + delta);
+        }
+    });
+    let picks = Rc::new(Cell::new(0));
+    let count = picks.clone();
+    strip.on_pick(move |_| count.set(count.get() + 1));
+    strip.set_available(true);
+    strip.set_total(130);
+    pixels_sized(platform, window, 3456, 2090);
+    let slider = || {
+        find_item_rect(
+            window,
+            "Scroll thumbnails",
+            false,
+            Some(AccessibleRole::Slider),
+        )
+    };
+    let (left, top, right, bottom) =
+        slider().unwrap_or_else(|| unreachable!("missing filmstrip slider"));
+    let y = top.midpoint(bottom);
+    let position = LogicalPosition::new(left + 3., y);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    let position = LogicalPosition::new(left.midpoint(right), y);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    assert!((55..75).contains(&strip.get_first_visible()));
+    press(window, Key::End);
+    let last = strip.get_first_visible();
+    assert!((112..=127).contains(&last));
+    press(window, Key::LeftArrow);
+    assert_eq!(strip.get_first_visible(), last - 1);
+    press(window, Key::Home);
+    assert_eq!(strip.get_first_visible(), 0);
+    assert_eq!(picks.get(), 0);
+    strip.set_total(2);
+    pixels_sized(platform, window, 3456, 2090);
+    assert!(slider().is_none());
+    strip.set_available(false);
+}
+
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     use slint::private_unstable_api::re_exports::{ItemTreeRc, Orientation};
 
@@ -740,6 +799,7 @@ fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     }
     analyze_fit_and_actual_pixels(platform, window);
     analyze_dropdowns(platform, window);
+    scroll_thumbnails(platform, window);
     window
         .window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });

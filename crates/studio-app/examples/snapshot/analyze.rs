@@ -18,7 +18,7 @@
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
 //! unset) with the real preview engine; `analyze-compact` renders that live
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
-//! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
+//! byte-offset notice and scrolls a longer filmstrip). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
 //! `analyze-surface-menu` and `analyze-overlay-menu` hover the final viewer menu option.
@@ -259,6 +259,14 @@ impl Scenario {
                 stage_region(self, window, name)?;
             }
             if long && matches!(name, "analyze-playback" | "analyze-compact") {
+                let strip = self.session.preview().filmstrip();
+                if strip.total > 8 {
+                    self.session
+                        .filmstrip_input(preview::FilmstripInput::ScrollBy(
+                            i64::try_from((strip.total - 8) / 2).unwrap_or_default(),
+                        ));
+                    self.wait_until(|session| thumbnails_ready(session.preview()))?;
+                }
                 self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
             }
             if let Some(mode) = mode {
@@ -651,17 +659,10 @@ impl Scenario {
                 .analysis()
                 .shown()
                 .is_some_and(|doc| doc.timeline().page().is_some_and(|page| page.complete));
-            let strip = session.preview().filmstrip();
-            let strip_done = !strip.available
-                || (!strip.items.is_empty()
-                    && strip.items.iter().all(|cell| {
-                        !matches!(
-                            cell.state,
-                            preview::FilmstripCellState::Queued
-                                | preview::FilmstripCellState::Decoding
-                        )
-                    }));
-            preview_done && timeline_done && strip_done && !session.analysis().waiting()
+            preview_done
+                && timeline_done
+                && thumbnails_ready(session.preview())
+                && !session.analysis().waiting()
         })?;
         if self
             .session
@@ -1015,6 +1016,18 @@ fn canvas_scenario(name: &str) -> bool {
         name,
         "analyze-atlas" | "analyze-alpha" | "analyze-canvas-pair"
     )
+}
+
+fn thumbnails_ready(preview: &preview::Preview) -> bool {
+    let strip = preview.filmstrip();
+    !strip.available
+        || (!strip.items.is_empty()
+            && strip.items.iter().all(|cell| {
+                !matches!(
+                    cell.state,
+                    preview::FilmstripCellState::Queued | preview::FilmstripCellState::Decoding
+                )
+            }))
 }
 
 fn playback_scenario(name: &str) -> bool {

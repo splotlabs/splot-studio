@@ -1558,7 +1558,7 @@ export component AnalyzeView inherits Rectangle {
         if root.show-dock: NavigationDock {
             vertical-stretch: 0;
             height: root.effective-dock-height * 1px;
-            compact-dock: root.effective-dock-height < 148;
+            compact-dock: root.effective-dock-height < (root.width < 984px ? 182 : 148);
             narrow-tab <=> root.dock-narrow-tab;
         }
     }
