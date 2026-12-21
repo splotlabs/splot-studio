@@ -18,8 +18,9 @@
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
-//! `ffmpeg` child, or a Splot decoder of [`crate::stream::PREVIEW_DECODE_THREADS`]
-//! threads holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
+//! `ffmpeg` child, or a Splot decoder with up to eight workers for a document
+//! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
+//! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
 //! [`cache::CACHE_BYTES`]. A request's own memory is one decoded frame and
 //! one picture of at most [`studio_domain::preview::MAX_PICTURE_BYTES`].

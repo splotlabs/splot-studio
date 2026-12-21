@@ -154,24 +154,19 @@ impl<'a> Plane<'a> {
         Some(sum)
     }
 
-    /// Adds `weight` times the samples `lo..hi` of row `y` to `acc[0..]`.
-    fn add_row(&self, y: usize, lo: usize, hi: usize, weight: f32, acc: &mut [f32]) {
-        let start = self.offset + y * self.stride;
-        match self.samples {
-            Samples::Narrow(s) => {
-                if let Some(row) = s.get(start + lo..start + hi) {
-                    for (a, &v) in acc.iter_mut().zip(row) {
-                        *a += weight * f32::from(v);
-                    }
+    fn add_row(&self, y: usize, weight: f32, acc: &mut [f32]) {
+        match self.row(y) {
+            Some(Samples::Narrow(row)) => {
+                for (a, &v) in acc.iter_mut().zip(row) {
+                    *a += weight * f32::from(v);
                 }
             }
-            Samples::Wide(s) => {
-                if let Some(row) = s.get(start + lo..start + hi) {
-                    for (a, &v) in acc.iter_mut().zip(row) {
-                        *a += weight * f32::from(v);
-                    }
+            Some(Samples::Wide(row)) => {
+                for (a, &v) in acc.iter_mut().zip(row) {
+                    *a += weight * f32::from(v);
                 }
             }
+            None => {}
         }
     }
 }
@@ -352,34 +347,26 @@ pub fn render(
     render_rgb(frame, basis, view, size, None)
 }
 
-/// During a drag, only the newly exposed rows and columns need conversion.
-/// The caller matches the source, frame, surface and grain policy.
-pub(crate) fn render_rgb(
-    frame: &Frame<'_>,
-    basis: ColorBasis,
-    view: PictureView,
-    size: PictureBox,
-    previous: Option<(&PictureHeader, &[u8])>,
-) -> Rendered {
-    let (width, height) = frame.size();
-    let (ow, oh, used) = layout(width, height, view, size);
-    let mut pixels = Vec::with_capacity(ow * oh * 3);
-    let scale = f32::from(1_u16 << frame.bit_depth.saturating_sub(8).min(8));
+fn rgb_transform(
+    bit_depth: u8,
+    matrix: ColorMatrix,
+) -> impl Fn(f32, Option<(f32, f32)>) -> [u8; 3] {
+    let scale = f32::from(1_u16 << bit_depth.saturating_sub(8).min(8));
     let black = 16.0 * scale;
     let luma_range = 219.0 * scale;
     let mid = 128.0 * scale;
     let chroma_range = 224.0 * scale;
-    let (kr, kb) = match basis.matrix {
+    let (kr, kb) = match matrix {
         ColorMatrix::Bt601 => (0.299, 0.114),
         ColorMatrix::Bt709 => (0.2126, 0.0722),
         ColorMatrix::Bt2020 => (0.2627, 0.0593),
         ColorMatrix::Monochrome => (0.0, 0.0),
     };
     let kg = 1.0 - kr - kb;
-    let write = |pixels: &mut Vec<u8>, y: f32, chroma: Option<(f32, f32)>| {
+    move |y, chroma| {
         let y = (y - black) / luma_range;
         let rgb = match chroma {
-            Some((cb, cr)) if basis.matrix != ColorMatrix::Monochrome => {
+            Some((cb, cr)) if matrix != ColorMatrix::Monochrome => {
                 let cb = (cb - mid) / chroma_range;
                 let cr = (cr - mid) / chroma_range;
                 // G from Cb and Cr directly, so neutral chroma gives
@@ -391,8 +378,23 @@ pub(crate) fn render_rgb(
             }
             _ => [y, y, y],
         };
-        pixels.extend_from_slice(&[to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]);
-    };
+        [to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]
+    }
+}
+
+/// During a drag, only the newly exposed rows and columns need conversion.
+/// The caller matches the source, frame, surface and grain policy.
+pub(crate) fn render_rgb(
+    frame: &Frame<'_>,
+    basis: ColorBasis,
+    view: PictureView,
+    size: PictureBox,
+    previous: Option<(&PictureHeader, &[u8])>,
+) -> Rendered {
+    let (width, height) = frame.size();
+    let (ow, oh, used) = layout(width, height, view, size);
+    let mut pixels = vec![0; ow * oh * 3];
+    let rgb = rgb_transform(frame.bit_depth, basis.matrix);
     if let Some((left, top)) = sample_origin(used, (ow, oh) == (width, height)) {
         let full = (width, height);
         let overlap = previous.and_then(|(header, rgb)| {
@@ -408,48 +410,60 @@ pub(crate) fn render_rgb(
                 start - x,
             ))
         });
-        let convert = |pixels: &mut Vec<u8>, y, columns: std::ops::Range<usize>| {
-            for x in columns {
+        let convert = |out: &mut [u8], y, start| {
+            for (i, dst) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let x = start + i;
                 let chroma = frame
                     .chroma
                     .as_ref()
                     .map(|[cb, cr]| (cb.native(x, y, full), cr.native(x, y, full)));
-                write(pixels, frame.luma.native(x, y, full), chroma);
+                *dst = rgb(frame.luma.native(x, y, full), chroma);
             }
         };
-        for y in top..top + oh {
-            if let Some((cols, rows, stride, rgb, offset)) = &overlap
-                && rows.contains(&y)
-            {
-                let at = ((y - rows.start) * stride + offset) * 3;
-                convert(&mut pixels, y, left..cols.start);
-                pixels.extend_from_slice(&rgb[at..at + 3 * cols.len()]);
-                convert(&mut pixels, y, cols.end..left + ow);
-            } else {
-                convert(&mut pixels, y, left..left + ow);
+        rgb_bands(&mut pixels, ow, |first, band| {
+            for (row, dst) in band.chunks_exact_mut(ow * 3).enumerate() {
+                let y = top + first + row;
+                if let Some((cols, rows, stride, source, offset)) = &overlap
+                    && rows.contains(&y)
+                {
+                    let at = ((y - rows.start) * stride + offset) * 3;
+                    let (before, rest) = dst.split_at_mut(3 * (cols.start - left));
+                    let (copy, after) = rest.split_at_mut(3 * cols.len());
+                    convert(before, y, left);
+                    copy.copy_from_slice(&source[at..at + copy.len()]);
+                    convert(after, y, cols.end);
+                } else {
+                    convert(dst, y, left);
+                }
             }
-        }
+        });
     } else {
-        let resample = |plane: &Plane<'_>| {
-            // Chroma is subsampled by 2 exactly when it is narrower (shorter).
+        let filter = |plane: &Plane<'_>| {
             let sub_x = if plane.width < width { 2 } else { 1 };
             let sub_y = if plane.height < height { 2 } else { 1 };
-            let ax = axis(width, ow, sub_x, plane.width);
-            let ay = axis(height, oh, sub_y, plane.height);
-            resample(plane, &ax, &ay, ow)
+            (
+                axis(width, ow, sub_x, plane.width),
+                axis(height, oh, sub_y, plane.height),
+            )
         };
-        let luma = resample(&frame.luma);
+        let luma = filter(&frame.luma);
         let chroma = frame
             .chroma
-            .as_ref()
-            .map(|[cb, cr]| (resample(cb), resample(cr)));
-        for (i, &y) in luma.iter().enumerate() {
-            write(
-                &mut pixels,
-                y,
-                chroma.as_ref().map(|(cb, cr)| (cb[i], cr[i])),
-            );
-        }
+            .map(|planes| planes.map(|plane| filter(&plane)));
+        rgb_bands(&mut pixels, ow, |first, band| {
+            let rows = first..first + band.len() / (ow * 3);
+            let scaled =
+                |plane, (ax, ay): &(Axis, Axis)| resample_rows(plane, ax, ay, ow, rows.clone());
+            let y = scaled(&frame.luma, &luma);
+            let uv = frame
+                .chroma
+                .as_ref()
+                .zip(chroma.as_ref())
+                .map(|([u, v], [a, b])| (scaled(u, a), scaled(v, b)));
+            for (i, dst) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *dst = rgb(y[i], uv.as_ref().map(|(cb, cr)| (cb[i], cr[i])));
+            }
+        });
     }
     rendered(pixels, ow, oh, used)
 }
@@ -647,30 +661,72 @@ fn axis(full: usize, out: usize, sub: usize, len: usize) -> Axis {
     Axis { starts, taps }
 }
 
+/// Independent horizontal bands keep the filter taps and RGB rounding identical
+/// at every worker count. Small crops and thumbnails stay on the caller.
+fn rgb_bands(pixels: &mut [u8], width: usize, paint: impl Fn(usize, &mut [u8]) + Sync) {
+    let workers = (pixels.len() / (3 * 65_536)).min(12);
+    if workers < 2 {
+        paint(0, pixels);
+        return;
+    }
+    let workers = workers.min(std::thread::available_parallelism().map_or(1, usize::from));
+    let stride = width * 3;
+    let rows = (pixels.len() / stride).div_ceil(workers * 2);
+    let bands = std::sync::Mutex::new(pixels.chunks_mut(rows * stride).enumerate());
+    let work = || loop {
+        let next = bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next();
+        let Some((i, band)) = next else { break };
+        paint(i * rows, band);
+    };
+    std::thread::scope(|scope| {
+        // If a helper cannot start, the caller still drains all remaining bands.
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, work)
+                .is_err()
+            {
+                break;
+            }
+        }
+        work();
+    });
+}
+
 /// The plane resampled to `ax` x `ay`, as code values.
 fn resample(plane: &Plane<'_>, ax: &Axis, ay: &Axis, out_width: usize) -> Vec<f32> {
-    let lo = ax.taps.iter().map(|t| t.0).min().unwrap_or(0);
-    let hi = ax
-        .taps
-        .iter()
-        .map(|t| t.0 + 1)
-        .max()
-        .unwrap_or(0)
-        .min(plane.width);
-    let mut acc = vec![0.0_f32; hi.saturating_sub(lo)];
-    let rows = ay.starts.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(out_width * rows);
-    for oy in 0..rows {
+    resample_rows(
+        plane,
+        ax,
+        ay,
+        out_width,
+        0..ay.starts.len().saturating_sub(1),
+    )
+}
+
+fn resample_rows(
+    plane: &Plane<'_>,
+    ax: &Axis,
+    ay: &Axis,
+    out_width: usize,
+    rows: std::ops::Range<usize>,
+) -> Vec<f32> {
+    // The filter covers the entire plane. Axis construction clips every tap
+    // to the visible sample grid, including the last odd chroma column.
+    let mut acc = vec![0.0_f32; plane.width];
+    let mut out = Vec::with_capacity(out_width * rows.len());
+    for oy in rows {
         acc.fill(0.0);
         for &(y, weight) in ay.taps(oy) {
-            plane.add_row(y.min(plane.height - 1), lo, hi, weight, &mut acc);
+            plane.add_row(y, weight, &mut acc);
         }
         for ox in 0..out_width {
-            let value: f32 = ax
-                .taps(ox)
-                .iter()
-                .map(|&(x, w)| w * acc.get(x - lo).copied().unwrap_or(0.0))
-                .sum();
+            let mut value = 0.0;
+            for &(x, weight) in ax.taps(ox) {
+                value += weight * acc[x];
+            }
             out.push(value);
         }
     }
@@ -904,6 +960,50 @@ mod tests {
         let Some(frame) = frame else { unreachable!() };
         let out = render(&frame, basis_of(ColorMatrix::Bt709), PictureView::Fit, BOX);
         assert_eq!((out.width, out.height), (4, 2));
+    }
+
+    #[test]
+    fn large_fit_and_native_keep_every_row_in_order() -> Result<(), &'static str> {
+        // Each 2x2 block has one colour. Halving the frame must reproduce
+        // those exact colours, even at boundaries between worker bands.
+        let (w, h) = (1024, 514);
+        for depth in [8, 10] {
+            let mut planes = flat(w, h, [0; 3]);
+            for (p, plane) in planes.iter_mut().enumerate() {
+                for (i, sample) in plane.iter_mut().enumerate() {
+                    let block = if p == 0 {
+                        i / w / 2 * (w / 2) + (i % w) / 2
+                    } else {
+                        i
+                    };
+                    *sample = u16::try_from((block + p * 67) % 220 + 16).unwrap_or_default()
+                        << (depth - 8);
+                }
+            }
+            let frame = Frame::packed(&planes, sizes420(w, h), depth).ok_or("bad frame")?;
+            let basis = basis_of(ColorMatrix::Bt709);
+            let native = render(
+                &frame,
+                basis,
+                PictureView::Native { x: 0, y: 0 },
+                PictureBox::clamped(1024, 514),
+            );
+            let fit = render(
+                &frame,
+                basis,
+                PictureView::Fit,
+                PictureBox::clamped(512, 257),
+            );
+            for (i, pixel) in fit.pixels.as_chunks::<3>().0.iter().enumerate() {
+                let start = 3 * (i / 512 * 2 * w + i % 512 * 2);
+                assert_eq!(
+                    pixel,
+                    &native.pixels[start..start + 3],
+                    "pixel {i} at {depth} bits"
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

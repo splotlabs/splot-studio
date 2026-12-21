@@ -16,7 +16,7 @@ use std::rc::Rc;
 use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
 use splot_core::types::ObuType;
 use splot_decode::{
-    DataProps, DecodeError, DecodeLimits, Decoder, ObuLocation, Picture, SendStatus,
+    DataProps, DecodeError, DecodeLimits, Decoder, FrameDelay, ObuLocation, Picture, SendStatus,
 };
 use splot_parser::{FramingError, Obu, Parser, RandomAccessKind, UnitReader};
 use studio_domain::analysis::SourceDigest;
@@ -345,12 +345,15 @@ impl ResultPictures {
                 session.decoder
             } else {
                 let decoder = if document {
-                    stream::preview_decoder_for_selection(
-                        PREVIEW_DECODE_THREADS,
-                        DecodeLimits::DEFAULT,
-                        grain,
-                        self.selection,
-                    )
+                    // Keep the decoder fed while the previous output is converted to RGB.
+                    // Auto also bounds the number of frames in flight by the worker count.
+                    let threads = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(8);
+                    stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
+                        .and_then(|settings| {
+                            Decoder::new(settings.with_frame_delay(FrameDelay::Auto))
+                        })
                 } else {
                     stream::decoder(PREVIEW_DECODE_THREADS)
                 };
