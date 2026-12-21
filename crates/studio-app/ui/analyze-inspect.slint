@@ -118,7 +118,7 @@ export component ViewerPane inherits PanelCard {
                 }
 
                 // Viewer toolbar ordered by inspection importance:
-                // Surface -> Overlay -> Select/Pan -> zoom cluster -> 1:1 -> Focus -> secondary actions.
+                // Surface -> Overlay -> Select/Pan -> zoom cluster -> Fit -> 1:1 -> Focus -> secondary actions.
                 VerticalLayout {
                     vertical-stretch: 0;
                     spacing: Tokens.space-1;
@@ -211,18 +211,19 @@ export component ViewerPane inherits PanelCard {
                     if root.single-row-toolbar: ActionButton {
                         compact: true;
                         focus-on-tab-navigation: false;
-                        active: Playback.zoom == 1;
-                        text: "1:1";
-                        description: "One decoded sample per physical display pixel.";
-                        clicked => { Playback.choose-zoom(1); }
+                        active: Playback.zoom == 0;
+                        text: "Fit";
+                        description: "Fit the entire picture in the viewer.";
+                        clicked => { Playback.choose-zoom(0); }
                     }
 
                     if root.single-row-toolbar: ActionButton {
                         compact: true;
-                        text: "Zoom Sel";
-                        description: "Zoom and center the selected block or sample.";
-                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
-                        clicked => { Playback.zoom-selection(); }
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 1;
+                        text: "1:1";
+                        description: "One decoded sample per physical display pixel.";
+                        clicked => { Playback.choose-zoom(1); }
                     }
 
                     if root.single-row-toolbar && !Playback.canvas: ToggleChip {
@@ -307,18 +308,19 @@ export component ViewerPane inherits PanelCard {
                     ActionButton {
                         compact: true;
                         focus-on-tab-navigation: false;
-                        active: Playback.zoom == 1;
-                        text: "1:1";
-                        description: "One decoded sample per physical display pixel.";
-                        clicked => { Playback.choose-zoom(1); }
+                        active: Playback.zoom == 0;
+                        text: "Fit";
+                        description: "Fit the entire picture in the viewer.";
+                        clicked => { Playback.choose-zoom(0); }
                     }
 
                     ActionButton {
                         compact: true;
-                        text: "Zoom Sel";
-                        description: "Zoom and center the selected block or sample.";
-                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
-                        clicked => { Playback.zoom-selection(); }
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 1;
+                        text: "1:1";
+                        description: "One decoded sample per physical display pixel.";
+                        clicked => { Playback.choose-zoom(1); }
                     }
 
                     if !Playback.canvas: ToggleChip {
@@ -564,6 +566,13 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 clicked => { root.copy(Playback.sample-copy); }
                             }
                         }
+                    }
+
+                    if Playback.has-sample-selection: ActionButton {
+                        compact: true;
+                        text: "Zoom to Sample";
+                        description: "Center the selected sample at 8× or higher.";
+                        clicked => { Playback.zoom-sample(); }
                     }
 
                     // Linked bitstream jumps for the active output picture (quiet links, distinct from exports).

@@ -63,6 +63,16 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 | **Decode Benchmark** | Time repeated decoding in memory and save a local JSON report without media or file paths |
 
+### Zoom into a picture
+
+In **Analyze → Inspect** or a **Compare** view with a shared sample grid, choose **Select**.
+Click to inspect a sample or block. Drag a rectangle to see its size in source samples,
+then release to zoom in. Press **Esc** while dragging to cancel.
+
+Double-click the picture to switch between **Fit** and **1:1**. Hold **Ctrl** and
+scroll to zoom at the pointer. When zoomed in, hold **Ctrl** and drag to pan.
+The inspector also offers **Zoom to Sample** or **Zoom to Block** for a selection.
+
 ### Inspect HDR metadata
 
 1. Select an OBU in **Analyze**. Open **Inspect → Layers**.

@@ -210,31 +210,65 @@ pub(crate) fn fit_rect_view(
     // Add ~50% surrounding context (minimum 8 samples) so neighbouring partitions stay visible.
     let padded_w = rel_w.saturating_add((rel_w / 2).max(8));
     let padded_h = rel_h.saturating_add((rel_h / 2).max(8));
-    let stage_w = u32::from(stage_box.width);
-    let stage_h = u32::from(stage_box.height);
-    let min_stage = stage_w.min(stage_h);
-
-    let chosen = [16_u8, 8, 4, 2, 1].into_iter().find(|&factor| {
-        let f = u32::from(factor);
-        let request = stage_box.for_zoom(factor);
-        f <= min_stage
-            && padded_w.saturating_mul(f) <= stage_w.min(u32::from(request.width))
-            && padded_h.saturating_mul(f) <= stage_h.min(u32::from(request.height))
+    let factor = fitting_zoom(stage_box, padded_w, padded_h);
+    let center = (rel_x + rel_w / 2, rel_y + rel_h / 2);
+    let origin = (factor > 0).then(|| {
+        anchored_origin(
+            (visible.width, visible.height),
+            stage_box,
+            factor,
+            center,
+            (0.5, 0.5),
+        )
     });
-    match chosen {
-        Some(factor) => {
-            let center = (rel_x + rel_w / 2, rel_y + rel_h / 2);
-            let origin = anchored_origin(
-                (visible.width, visible.height),
-                stage_box,
-                factor,
-                center,
-                (0.5, 0.5),
-            );
-            Some((factor, Some(origin)))
-        }
-        None => Some((0, None)),
+    Some((factor, origin))
+}
+
+fn fitting_zoom(viewport: PictureBox, width: u32, height: u32) -> u8 {
+    ZOOMS
+        .into_iter()
+        .rev()
+        .find(|&factor| {
+            let request = viewport.for_zoom(factor);
+            let f = u32::from(factor);
+            width.saturating_mul(f) <= u32::from(viewport.width.min(request.width))
+                && height.saturating_mul(f) <= u32::from(viewport.height.min(request.height))
+        })
+        .unwrap_or(0)
+}
+
+// Fit may show a reduced preview. Integer zoom paints a 1:1 sample buffer.
+pub(crate) fn sample_grid(view: PictureView, frame: (u32, u32), shown: (u16, u16)) -> (u32, u32) {
+    match view {
+        PictureView::Fit => frame,
+        _ => (u32::from(shown.0), u32::from(shown.1)),
     }
+}
+
+/// Map the drag relative to the pixels still on screen, even during a pending pan.
+pub(crate) fn region_zoom(
+    view: PictureView,
+    frame: (u32, u32),
+    shown: (u16, u16),
+    [x, y, width, height]: [i32; 4],
+    viewport: PictureBox,
+) -> Option<(u8, (u32, u32))> {
+    let (columns, rows) = sample_grid(view, frame, shown);
+    let (left, top) = match view {
+        PictureView::Fit => (0, 0),
+        PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => (x, y),
+    };
+    let axis = |origin: u32, size: u32, start: i32, span: i32| {
+        let start = u32::try_from(start).ok()?;
+        let span = u32::try_from(span).ok()?;
+        if span == 0 || start.checked_add(span)? > size {
+            return None;
+        }
+        Some((origin.checked_add(start + span / 2)?, span))
+    };
+    let (cx, w) = axis(left, columns, x, width)?;
+    let (cy, h) = axis(top, rows, y, height)?;
+    Some((fitting_zoom(viewport, w, h), (cx, cy)))
 }
 
 /// The view of a picture in the current source and decode policy.
@@ -659,6 +693,23 @@ impl Preview {
             self.apply_zoom_with_anchor(next, Some(sample), frac);
         } else {
             self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
+        }
+    }
+
+    pub(super) fn zoom_region(&mut self, region: [i32; 4]) {
+        let Some(shown) = &self.shown else { return };
+        let header = &shown.picture.header;
+        if self.document_id().is_some()
+            && let Some((factor, center)) = region_zoom(
+                header.view,
+                (header.frame_width, header.frame_height),
+                (header.width, header.height),
+                region,
+                self.viewport,
+            )
+        {
+            self.playing = false;
+            self.apply_zoom_with_anchor(factor, Some(center), (0.5, 0.5));
         }
     }
 

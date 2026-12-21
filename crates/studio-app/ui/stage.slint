@@ -178,6 +178,77 @@ export component Badge inherits Rectangle {
     }
 }
 
+// The box lives entirely in the UI until release. Count touched source samples,
+// including partial samples at each edge of a downscaled Fit preview.
+export component ZoomBox inherits Rectangle {
+    in property <length> paint-x;
+    in property <length> paint-y;
+    in property <length> paint-width;
+    in property <length> paint-height;
+    in property <int> columns;
+    in property <int> rows;
+    out property <bool> armed;
+    out property <bool> active;
+    property <length> start-x;
+    property <length> start-y;
+    property <length> end-x;
+    property <length> end-y;
+    property <length> x0: min(root.start-x, root.end-x);
+    property <length> y0: min(root.start-y, root.end-y);
+    property <length> x1: max(root.start-x, root.end-x);
+    property <length> y1: max(root.start-y, root.end-y);
+    property <int> first-x: floor((root.x0 - root.paint-x) * root.columns / max(1phx, root.paint-width));
+    property <int> first-y: floor((root.y0 - root.paint-y) * root.rows / max(1phx, root.paint-height));
+    property <int> samples-x: ceil((root.x1 - root.paint-x) * root.columns / max(1phx, root.paint-width)) - root.first-x;
+    property <int> samples-y: ceil((root.y1 - root.paint-y) * root.rows / max(1phx, root.paint-height)) - root.first-y;
+    callback zoom(int, int, int, int);
+    clip: true;
+
+    public function begin(px: length, py: length) {
+        root.armed = root.columns > 0 && root.rows > 0
+            && px >= root.paint-x && px < root.paint-x + root.paint-width
+            && py >= root.paint-y && py < root.paint-y + root.paint-height;
+        root.start-x = px;
+        root.start-y = py;
+        root.active = false;
+    }
+
+    public function track(px: length, py: length) {
+        if root.armed {
+            root.end-x = clamp(px, max(0px, root.paint-x), min(root.width, root.paint-x + root.paint-width));
+            root.end-y = clamp(py, max(0px, root.paint-y), min(root.height, root.paint-y + root.paint-height));
+            if root.x1 - root.x0 >= 4px || root.y1 - root.y0 >= 4px {
+                root.active = true;
+            }
+        }
+    }
+
+    public function finish(commit: bool) {
+        if commit && root.active && root.x1 > root.x0 && root.y1 > root.y0 {
+            root.zoom(root.first-x, root.first-y, root.samples-x, root.samples-y);
+        }
+        root.armed = false;
+        root.active = false;
+    }
+
+    if root.active: Rectangle {
+        x: root.x0;
+        y: root.y0;
+        width: root.x1 - root.x0;
+        height: root.y1 - root.y0;
+        border-width: 1px;
+        border-color: Tokens.accent;
+        background: Tokens.accent.with-alpha(0.16);
+    }
+
+    if root.active: Badge {
+        x: min(root.x0, root.width - self.width);
+        y: root.y0 >= self.height + Tokens.space-1 ? root.y0 - self.height - Tokens.space-1 : root.y0 + Tokens.space-1;
+        limit: root.width;
+        text: "\{root.samples-x} × \{root.samples-y}";
+    }
+}
+
 // The picture area: 16:9, the picture letterboxed (never stretched) or at
 // actual pixels, a label that says which side is visible, and the keys that
 // drive it. Press and hold (or hold O) shows the original; Space plays or
@@ -230,6 +301,7 @@ export component Stage inherits PressFocus {
     callback pan(length, length);
 
     changed tool => {
+        selection.finish(false);
         root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
@@ -240,6 +312,7 @@ export component Stage inherits PressFocus {
     accessible-description: (root.can-compare ? "Press and hold, or hold O, to see the original. " : "")
         + (root.navigable ? "Space plays or pauses. Left and Right step one frame. Home goes to the first." : "")
         + (root.navigable && root.can-end ? " End goes to the last." : "")
+        + (root.precise && root.use-block-overlay && root.tool == 0 ? " Drag to zoom into an area. Escape cancels. Double-click toggles Fit and actual pixels." : "")
         + (root.precise && root.tool == 0 && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
             : root.precise && root.tool == 0 && root.can-sample ? " Click a sample or enter its coordinates in the inspector."
             : root.precise && root.tool == 1 && root.can-sample ? " Enter sample coordinates in the inspector."
@@ -254,6 +327,11 @@ export component Stage inherits PressFocus {
         }
     }
     key-pressed(event) => {
+        if event.text == Key.Escape && selection.armed {
+            selection.finish(false);
+            root.dragged = true;
+            return accept;
+        }
         if (event.text == "o" || event.text == "O") && (root.can-compare || root.key-held) {
             root.keyboard-used();
             if !root.key-held {
@@ -323,6 +401,7 @@ export component Stage inherits PressFocus {
         reject
     }
     focus-ended => {
+        selection.finish(false);
         root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
@@ -416,6 +495,20 @@ export component Stage inherits PressFocus {
         }
     }
 
+    selection := ZoomBox {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        paint-x: root.paint-x;
+        paint-y: root.paint-y;
+        paint-width: root.paint-width;
+        paint-height: root.paint-height;
+        columns: Playback.grid-width;
+        rows: Playback.grid-height;
+        zoom(x, y, w, h) => { Playback.zoom-region(x, y, w, h); }
+    }
+
     touch := TouchArea {
         mouse-cursor: root.middle-down || root.left-pan ? grabbing
             : root.pan-tool ? grab
@@ -433,11 +526,16 @@ export component Stage inherits PressFocus {
                     root.middle-down = true;
                 } else if event.button == PointerEventButton.left {
                     root.left-pan = root.pan-tool || (root.can-pan-view && root.precise && event.modifiers.control);
+                    if root.precise && root.use-block-overlay && root.state == StageState.picture
+                        && root.tool == 0 && !root.left-pan && !event.modifiers.control {
+                        selection.begin(self.mouse-x, self.mouse-y);
+                    }
                     if root.can-compare || root.comparing {
                         root.compare(true);
                     }
                 }
             } else if event.kind == PointerEventKind.move {
+                selection.track(self.mouse-x - selection.x, self.mouse-y);
                 let pan-active = root.can-pan-view && (root.middle-down || root.left-pan);
                 if pan-active {
                     let dx = root.drag-x - self.mouse-x;
@@ -455,6 +553,7 @@ export component Stage inherits PressFocus {
                     root.middle-down = false;
                 }
                 if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
+                    selection.finish(event.kind == PointerEventKind.up);
                     root.left-pan = false;
                     if root.can-compare || root.comparing {
                         root.compare(false);
@@ -463,7 +562,7 @@ export component Stage inherits PressFocus {
             }
         }
         clicked => {
-            if root.precise && root.tool == 0 && !root.left-pan && !root.dragged {
+            if root.precise && root.tool == 0 && !root.left-pan && !root.dragged && !selection.active {
                 let x = floor((self.mouse-x - root.paint-x) / 1phx);
                 let y = floor((self.mouse-y - root.paint-y) / 1phx);
                 let width = round(root.paint-width / 1phx);
@@ -474,9 +573,14 @@ export component Stage inherits PressFocus {
                     root.pick-sample(x, y, width, height);
                 }
             }
-            root.dragged = false;
+        }
+        double-clicked => {
+            if selection.armed && !selection.active {
+                Playback.choose-zoom(Playback.magnification == 0 ? 1 : 0);
+            }
         }
         scroll-event(event) => {
+            if selection.armed { return accept; }
             if root.precise && (event.modifiers.control || event.modifiers.meta) && event.delta-y != 0 {
                 let x = floor((self.mouse-x - root.paint-x) / 1phx);
                 let y = floor((self.mouse-y - root.paint-y) / 1phx);
@@ -527,6 +631,10 @@ export global Playback {
     in-out property <int> tool;
     in-out property <int> zoom;
     in property <int> magnification;
+    in property <int> grid-width;
+    in property <int> grid-height;
+    callback zoom-region(int, int, int, int);
+    callback zoom-sample();
     in property <bool> can-zoom-out;
     in property <bool> can-zoom-in;
     in property <bool> grain;

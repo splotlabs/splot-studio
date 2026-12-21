@@ -52,6 +52,9 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_has_second(second.pixels.is_some());
     global.set_first_label(first.label.as_str().into());
     global.set_second_label(second.label.as_str().into());
+    let (columns, rows) = pictures.sample_grid();
+    global.set_grid_width(int(u64::from(columns)));
+    global.set_grid_height(int(u64::from(rows)));
     global.set_magnification(view.magnification);
     global.set_mode_labels(labels(&view.modes));
     global.set_mode_index(int(view.mode as u64));

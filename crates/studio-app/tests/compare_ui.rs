@@ -1140,12 +1140,9 @@ fn check_ds2_compare_toolbar_ergonomics(platform: &MinimalSoftwareWindow, window
     window.window().set_size(PhysicalSize::new(1320, 840));
     render_once(platform, window);
 
-    // No redundant "Fit" button beside the "Zoom" selector.
+    // Fit and actual pixels each have a direct action beside the scale selector.
     let labels = collect_visible_accessible_labels(window);
-    assert!(
-        !labels.iter().any(|l| l == "Fit"),
-        "Compare toolbar must not render a duplicate Fit button beside the Zoom selector"
-    );
+    assert_eq!(labels.iter().filter(|l| *l == "Fit").count(), 1);
     for expected in [
         "Viewer tool",
         "Select",
@@ -1185,11 +1182,32 @@ fn check_ds2_compare_toolbar_ergonomics(platform: &MinimalSoftwareWindow, window
     click_logical(window, position);
     assert_eq!(*tool_choices.borrow(), vec![1]);
 
-    // Compact 460x540 keeps Zoom, 1:1, Focus Viewer, and Show side A/B within bounds.
+    let zooms = Rc::new(RefCell::new(Vec::new()));
+    pictures.on_choose_zoom({
+        let zooms = zooms.clone();
+        move |index| zooms.borrow_mut().push(index)
+    });
+    for label in ["Actual pixels (1:1)", "Fit"] {
+        let item = find_visible_accessible_item(window, label)
+            .unwrap_or_else(|| unreachable!("missing {label}"));
+        let bounds = item.geometry();
+        let pos = item.map_to_window(bounds.origin);
+        click_logical(
+            window,
+            LogicalPosition::new(
+                pos.x + bounds.size.width / 2.,
+                pos.y + bounds.size.height / 2.,
+            ),
+        );
+    }
+    assert_eq!(*zooms.borrow(), [1, 0]);
+
+    // Compact 460x540 keeps both direct zoom actions within bounds.
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     for label in [
         "Zoom",
+        "Fit",
         "Actual pixels (1:1)",
         "Focus Viewer",
         "Show side A",

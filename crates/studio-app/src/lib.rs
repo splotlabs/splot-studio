@@ -725,6 +725,14 @@ pub fn bind_compare_pictures(
             });
         }
     });
+    global.on_zoom_region({
+        let send = send.clone();
+        move |x, y, w, h| send(Input::ZoomRegion([x, y, w, h]))
+    });
+    global.on_zoom_sample({
+        let send = send.clone();
+        move || send(Input::ZoomToSample)
+    });
     global.on_choose_tool({
         let send = send.clone();
         move |tool| send(Input::Tool(crate::preview::ViewerTool::from_index(tool)))

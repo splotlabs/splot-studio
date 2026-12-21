@@ -816,6 +816,16 @@ impl Controller {
             });
         });
         let ctl = Rc::downgrade(self);
+        playback.on_zoom_region(move |x, y, w, h| {
+            with(&ctl, |ctl| {
+                ctl.preview_input(Input::ZoomRegion([x, y, w, h]))
+            });
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_zoom_sample(move || {
+            with(&ctl, |ctl| ctl.preview_input(Input::ZoomToSample));
+        });
+        let ctl = Rc::downgrade(self);
         playback.on_zoom_selection(move || {
             with(&ctl, |ctl| {
                 ctl.check_visible();

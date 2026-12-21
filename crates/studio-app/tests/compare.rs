@@ -856,6 +856,10 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         "{}",
         clipboard.borrow()
     );
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::ZoomToSample]
+    );
     assert!(matches!(
         rig.back_to_pictures(Key::Return).as_slice(),
         [PictureInput::Sample(Some(_), Some(_))]
@@ -914,11 +918,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::Return),
         [PictureInput::Show(Side::A)]
     );
-    // Focus Viewer toggle chip, 1:1 chip, zoom-in (+), Zoom combo (− is
+    // Focus Viewer toggle chip, 1:1 and Fit chips, zoom-in (+), Zoom combo (− is
     // disabled at Fit), Viewer tool Segmented (single Tab stop: Right selects
     // Pan, Left returns to Select), Surface combo, Mode combo.
     assert_eq!(rig.back_to_pictures(Key::UpArrow), []);
     assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::Zoom(1)]);
+    assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::Zoom(0)]);
     assert_eq!(
         rig.back_to_pictures(Key::Return),
         [PictureInput::ZoomStep(1)]
@@ -1014,6 +1019,10 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     // it below the window. The page did not move: a click at the same place
     // picks the same sample (#219). The keys of the picture work.
     rig.animate();
+    // Separate the two probes so Slint cannot interpret them as a double-click.
+    rig.pointer(right + 32., top, Some(true));
+    rig.pointer(right + 32., top, Some(false));
+    assert!(matches!(rig.sent().as_slice(), [PictureInput::Pick { .. }]));
     rig.pointer(right, top, Some(true));
     rig.pointer(right, top, Some(false));
     assert_eq!(rig.sent(), [pick]);
@@ -1043,6 +1052,18 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             .any(|input| matches!(input, PictureInput::Wipe(at) if (495..=505).contains(at))),
         "{dragged:?}"
     );
+    // Select on the shared wipe zooms both pictures without reading a sample.
+    rig.pointer(right, inside, Some(true));
+    rig.pointer(right + 96., inside + 64., None);
+    assert!(rig.sent().is_empty());
+    rig.pointer(right + 96., inside + 64., Some(false));
+    let region = rig.sent();
+    assert!(
+        matches!(region.as_slice(), [PictureInput::ZoomRegion(_)]),
+        "{region:?}"
+    );
+    assert_eq!(rig.pictured("zoomed selection", &region).magnification, 16);
+
     // At 16:1 the picture is larger than its area: left drag in Pan mode,
     // middle drag in Select mode, and scroll pan it.
     let zoomed = rig.pictured(
@@ -1096,8 +1117,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         .window()
         .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
     assert_eq!(rig.sent(), [PictureInput::Pan(20, -10)]);
-    rig.pointer(right, inside, Some(true));
-    rig.pointer(right, inside, Some(false));
+    rig.pointer(right + 32., inside, Some(true));
+    rig.pointer(right + 32., inside, Some(false));
     let click = rig.sent();
     assert!(
         matches!(click.as_slice(), [PictureInput::Pick { width, .. }] if width % 16 == 0),
@@ -1108,6 +1129,14 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(rig.area().get_marker());
     let back = rig.pictured("fit again", &[PictureInput::Zoom(0), mode("A or B")]);
     assert_eq!(back.magnification, 0);
+    rig.area().invoke_zoom_sample();
+    let sample_zoom = rig.sent();
+    assert_eq!(sample_zoom, [PictureInput::ZoomToSample]);
+    assert_eq!(
+        rig.pictured("centered sample", &sample_zoom).magnification,
+        8
+    );
+    rig.pictured("restore Fit", &[PictureInput::Zoom(0)]);
     rig.sent();
 
     // Two results, chosen one by one. Both keep the settings of their jobs.

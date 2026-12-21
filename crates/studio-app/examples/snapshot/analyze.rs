@@ -20,6 +20,7 @@
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-region` shows the sample count while dragging a zoom rectangle.
 //! `analyze-pan` shows Ctrl held after a burst of pointer moves.
 //! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
@@ -326,6 +327,19 @@ impl Scenario {
             stage: stage_size(window),
             thumb: PictureBox::clamped(64, 36),
         });
+        if name == "analyze-region" {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            self.wait_until(|session| !session.preview().waiting())?;
+            self.paint_preview(window);
+            window.window().dispatch_event(WindowEvent::PointerPressed {
+                position: slint::LogicalPosition::new(108., 256.),
+                button: PointerEventButton::Left,
+            });
+            window.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(298., 342.),
+            });
+            return Ok(());
+        }
         self.session.preview_input(preview::Input::Zoom(8));
         if name == "analyze-zoom-pending" {
             self.paint_preview(window);
@@ -778,6 +792,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-zoom"
         | "analyze-zoom-pending"
         | "analyze-pan"
+        | "analyze-region"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -912,7 +927,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
 pub(super) fn zoom_scenario(name: &str) -> bool {
     matches!(
         name,
-        "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan"
+        "analyze-zoom" | "analyze-zoom-pending" | "analyze-pan" | "analyze-region"
     )
 }
 
@@ -932,6 +947,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-zoom"
                 | "analyze-zoom-pending"
                 | "analyze-pan"
+                | "analyze-region"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

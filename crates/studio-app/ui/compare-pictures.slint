@@ -9,7 +9,7 @@
 
 import { ActionButton, Caption, CheckField, ControlGroup, Icons, NumericText, SectionTitle, Segmented, SelectField, TextField } from "controls.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
-import { Badge, IconButton, Scrubber, StageState, ToggleChip, ViewerKeys } from "stage.slint";
+import { Badge, IconButton, Scrubber, StageState, ToggleChip, ViewerKeys, ZoomBox } from "stage.slint";
 import { Semantic } from "semantic.slint";
 import { Tokens } from "tokens.slint";
 
@@ -31,6 +31,10 @@ export global ComparePictures {
     in property <string> second-label;
     // Physical pixels per sample. Zero is Fit.
     in property <int> magnification;
+    in property <int> grid-width;
+    in property <int> grid-height;
+    callback zoom-region(int, int, int, int);
+    callback zoom-sample();
 
     in property <[string]> mode-labels;
     in-out property <int> mode-index;
@@ -246,6 +250,7 @@ component PictureArea inherits PressFocus {
     accessible-description: "Left and Right step one row. Page Up and Page Down step ten rows. Home and End go to the first and the last row."
         + (ComparePictures.can-play || ComparePictures.playing ? (ComparePictures.single ? " Press P to play or pause." : " Press Space or P to play or pause.") : "")
         + (ComparePictures.single ? " Space shows the other side. Hold O to see the other side for a moment." : "")
+        + (root.can-sample && ComparePictures.tool == 0 ? " Drag to zoom into an area. Escape cancels. Double-click toggles Fit and actual pixels." : "")
         + (root.wiping ? " The square bracket keys move the wipe line." : "")
         + (root.zoomed ? (ComparePictures.tool == 1 ? " Drag or press W, A, S or D to pan." : " Hold Ctrl and drag, or press W, A, S or D to pan.") : "")
         + (root.can-sample ? (ComparePictures.tool == 0 ? " Click a sample, or press I, J, K or L to move the sample." : " Press I, J, K or L to move the sample.") : "");
@@ -257,6 +262,11 @@ component PictureArea inherits PressFocus {
     }
 
     key-pressed(event) => {
+        if event.text == Key.Escape && selection.armed {
+            selection.finish(false);
+            root.dragged = true;
+            return accept;
+        }
         if event.text == Key.Escape && ComparePictures.focus-viewer && !root.modal-open {
             ComparePictures.focus-viewer = false;
             return accept;
@@ -337,6 +347,7 @@ component PictureArea inherits PressFocus {
     }
 
     focus-ended => {
+        selection.finish(false);
         root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
@@ -456,6 +467,21 @@ component PictureArea inherits PressFocus {
         }
     }
 
+    property <bool> right-drag: root.two && root.drag-x >= root.pane-width + root.gap;
+    selection := ZoomBox {
+        x: root.right-drag ? right.x : 0px;
+        y: 0px;
+        width: root.pane-width;
+        height: 100%;
+        paint-x: root.right-drag ? right.paint-x : left.paint-x;
+        paint-y: root.right-drag ? right.paint-y : left.paint-y;
+        paint-width: root.right-drag ? right.paint-width : left.paint-width;
+        paint-height: root.right-drag ? right.paint-height : left.paint-height;
+        columns: ComparePictures.grid-width;
+        rows: ComparePictures.grid-height;
+        zoom(x, y, w, h) => { ComparePictures.zoom-region(x, y, w, h); }
+    }
+
     touch := TouchArea {
         mouse-cursor: root.middle-down || root.left-pan ? grabbing
             : root.pan-tool ? grab
@@ -473,8 +499,14 @@ component PictureArea inherits PressFocus {
                     root.middle-down = true;
                 } else if event.button == PointerEventButton.left {
                     root.left-pan = root.pan-tool || (root.zoomed && event.modifiers.control);
+                    if root.can-sample && ComparePictures.tool == 0 && !root.left-pan && !event.modifiers.control
+                        && (root.right-drag ? ComparePictures.has-second : ComparePictures.has-first)
+                        && self.mouse-x < selection.x + root.pane-width {
+                        selection.begin(self.mouse-x - selection.x, self.mouse-y);
+                    }
                 }
             } else if event.kind == PointerEventKind.move {
+                selection.track(self.mouse-x - selection.x, self.mouse-y);
                 let pan-active = root.zoomed && (root.middle-down || root.left-pan);
                 if pan-active {
                     let dx = root.drag-x - self.mouse-x;
@@ -492,12 +524,13 @@ component PictureArea inherits PressFocus {
                     root.middle-down = false;
                 }
                 if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
+                    selection.finish(event.kind == PointerEventKind.up);
                     root.left-pan = false;
                 }
             }
         }
         clicked => {
-            if root.can-sample && ComparePictures.tool == 0 && !root.left-pan && !root.dragged {
+            if root.can-sample && ComparePictures.tool == 0 && !root.left-pan && !root.dragged && !selection.active {
                 let in-gap = root.two && self.mouse-x >= root.pane-width && self.mouse-x < root.pane-width + root.gap;
                 if !in-gap {
                     let in-right = root.two && self.mouse-x >= root.pane-width + root.gap;
@@ -517,9 +550,14 @@ component PictureArea inherits PressFocus {
                     }
                 }
             }
-            root.dragged = false;
+        }
+        double-clicked => {
+            if selection.armed && !selection.active {
+                ComparePictures.choose-zoom(ComparePictures.magnification == 0 ? 1 : 0);
+            }
         }
         scroll-event(event) => {
+            if selection.armed { return accept; }
             if ComparePictures.shared && (event.modifiers.control || event.modifiers.meta) && event.delta-y != 0 {
                 let in-gap = root.two && self.mouse-x >= root.pane-width && self.mouse-x < root.pane-width + root.gap;
                 let in-right = root.two && self.mouse-x >= root.pane-width + root.gap;
@@ -819,13 +857,22 @@ export component ComparePicturesPanel inherits FocusScope {
             }
 
             ToggleChip {
+                text: "Fit";
+                label: "Fit";
+                description: "Fit the entire picture in the viewer";
+                checked: ComparePictures.zoom-index == 0;
+                enabled: ComparePictures.shared;
+                toggled => { ComparePictures.choose-zoom(0); }
+            }
+
+            ToggleChip {
                 text: "1:1";
                 label: "Actual pixels (1:1)";
                 description: "Show one sample per physical pixel";
                 checked: ComparePictures.zoom-index == 1;
                 enabled: ComparePictures.shared;
                 toggled => {
-                    ComparePictures.choose-zoom(ComparePictures.zoom-index == 1 ? 0 : 1);
+                    ComparePictures.choose-zoom(1);
                 }
             }
 
@@ -1112,9 +1159,11 @@ export component ComparePicturesPanel inherits FocusScope {
             text: "Sample";
         }
 
-        HorizontalLayout {
+        FlexboxLayout {
             alignment: start;
-            spacing: Tokens.space-2;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
 
             x-field := Coordinate {
                 placeholder: "X";
@@ -1141,6 +1190,13 @@ export component ComparePicturesPanel inherits FocusScope {
                 clicked => {
                     ComparePictures.read-sample(x-field.text, y-field.text);
                 }
+            }
+
+            if ComparePictures.sample-x != "" && ComparePictures.sample-y != "": ActionButton {
+                compact: true;
+                text: "Zoom to Sample";
+                description: "Center both pictures on the selected sample at 8× or higher.";
+                clicked => { ComparePictures.zoom-sample(); }
             }
 
             if ComparePictures.sample-copy != "": ActionButton {

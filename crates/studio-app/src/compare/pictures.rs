@@ -149,6 +149,10 @@ pub enum Input {
         /// The painted height.
         height: i32,
     },
+    /// Left, top, width and height in samples relative to the displayed image.
+    ZoomRegion([i32; 4]),
+    /// Center the selected sample in both pictures.
+    ZoomToSample,
     /// Set the pointer interaction tool (`Select` or `Pan`).
     Tool(ViewerTool),
     /// Move the view by this many physical pixels.
@@ -1353,6 +1357,12 @@ impl Pictures {
         self.dirty = true;
     }
 
+    pub(crate) fn sample_grid(&self) -> (u32, u32) {
+        self.shown_plane_geometry().map_or((0, 0), |g| {
+            crate::preview::sample_grid(g.view, g.frame, g.shown_size)
+        })
+    }
+
     fn shown_plane_geometry(&self) -> Option<PlaneGeometry> {
         self.shown
             .as_ref()
@@ -1523,6 +1533,23 @@ impl Pictures {
                             self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
                         }
                     }
+                }
+            }
+            Input::ZoomRegion(region) => {
+                if let (Some(g), Some(pane)) = (self.shown_plane_geometry(), self.pane_pixels())
+                    && self.shared_size() == Some(g.frame)
+                    && let Some((factor, center)) =
+                        crate::preview::region_zoom(g.view, g.frame, g.shown_size, region, pane)
+                {
+                    self.apply_zoom_with_anchor(factor, Some(center), (0.5, 0.5));
+                }
+            }
+            Input::ZoomToSample => {
+                if let Some(sample) = &self.sample
+                    && self.point_is_valid(sample.point)
+                {
+                    let center = (sample.point.x, sample.point.y);
+                    self.apply_zoom_with_anchor(self.zoom.max(8), Some(center), (0.5, 0.5));
                 }
             }
             Input::Tool(tool) => {

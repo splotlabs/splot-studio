@@ -525,6 +525,16 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
         let view = preview.view();
         let playback = window.global::<Playback>();
         if dirty.picture {
+            let (columns, rows) = view.picture.as_ref().map_or((0, 0), |picture| {
+                let h = &picture.header;
+                crate::preview::sample_grid(
+                    h.view,
+                    (h.frame_width, h.frame_height),
+                    (h.width, h.height),
+                )
+            });
+            playback.set_grid_width(i32::try_from(columns).unwrap_or_default());
+            playback.set_grid_height(i32::try_from(rows).unwrap_or_default());
             playback.set_image(image(view.picture.as_ref()));
         }
         playback.set_state(match view.state {

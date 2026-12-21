@@ -64,8 +64,8 @@ use transport::{Purpose, Sent, Want};
 use viewer::Viewer;
 pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
 pub(crate) use viewer::{
-    HistoryView, anchored_origin, position_in_view, step_zoom, viewport_center_sample,
-    zoom_anchor_fraction,
+    HistoryView, anchored_origin, position_in_view, region_zoom, sample_grid, step_zoom,
+    viewport_center_sample, zoom_anchor_fraction,
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
@@ -127,6 +127,8 @@ pub enum Input {
         /// Painted picture height in physical pixels.
         height: i32,
     },
+    /// Left, top, width and height in samples relative to the displayed image.
+    ZoomRegion([i32; 4]),
     /// Frame a coded-luma rectangle inside the Analyze viewer.
     ZoomToRect(studio_domain::preview::SampleRect),
     /// Center and zoom onto the active sample coordinate.
@@ -550,6 +552,7 @@ impl Preview {
                 width,
                 height,
             } => self.zoom_at(step, x, y, width, height),
+            Input::ZoomRegion(region) => self.zoom_region(region),
             Input::ZoomToRect(rect) => self.zoom_to_rect(rect),
             Input::ZoomToSample => self.zoom_to_sample(),
             Input::Grain(grain) => {

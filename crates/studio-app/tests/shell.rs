@@ -556,6 +556,57 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
     assert_eq!(playback.get_tool(), 0);
     click_at(window, 600., 400.);
     assert_eq!(picked.get(), (2728, 1176));
+    let logical = |pixel: usize| f32::from(u16::try_from(pixel).unwrap_or_default()) / 2.;
+    check_zoom_gestures(window, &picked, logical(left), logical(top));
+}
+
+fn check_zoom_gestures(window: &AppWindow, picked: &Cell<(i32, i32)>, left: f32, top: f32) {
+    let playback = window.global::<studio_app::Playback>();
+    playback.set_grid_width(341);
+    playback.set_grid_height(147);
+    picked.set((0, 0));
+    let region = Rc::new(Cell::new(None));
+    let result = region.clone();
+    playback.on_zoom_region(move |x, y, w, h| result.set(Some([x, y, w, h])));
+    let drag = |start, position, cancel| {
+        let button = PointerEventButton::Left;
+        window.window().dispatch_event(WindowEvent::PointerPressed {
+            position: start,
+            button,
+        });
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        assert_eq!(region.get(), None, "dragging should only draw the overlay");
+        if cancel {
+            press(window, Key::Escape);
+        }
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert_eq!(picked.get(), (0, 0), "drag must not select a sample");
+        region.take()
+    };
+    // Two physical pixels per logical pixel at 8× means four logical pixels per sample.
+    let a = LogicalPosition::new(left + 200., top + 120.);
+    let b = LogicalPosition::new(left + 520., top + 280.);
+    assert_eq!(drag(a, b, true), None);
+    assert_eq!(drag(a, b, false), Some([50, 30, 80, 40]));
+    assert_eq!(drag(b, a, false), Some([50, 30, 80, 40]));
+    assert_eq!(
+        drag(a, LogicalPosition::new(-8., -8.), false),
+        Some([0, 0, 50, 30])
+    );
+
+    let zoom = Rc::new(Cell::new(-1));
+    let result = zoom.clone();
+    playback.on_choose_zoom(move |index| result.set(index));
+    for (magnification, x, target) in [(0, 720., 1), (1, 770., 0)] {
+        playback.set_magnification(magnification);
+        click_at(window, x, 480.);
+        click_at(window, x, 480.);
+        assert_eq!(zoom.get(), target);
+    }
 }
 
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {

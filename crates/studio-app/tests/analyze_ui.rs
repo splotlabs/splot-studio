@@ -1103,6 +1103,18 @@ fn check_large_viewport_zoom(
             factor: 8
         })
     );
+    // A nested drag is relative to that displayed crop. At 16× the 2728×1176
+    // viewport covers 171×74 samples, centered on (86 + 130, 55 + 50).
+    let _ = session.preview_input(PreviewInput::ZoomRegion([80, 30, 100, 40]));
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    assert_eq!(
+        session.preview().view().picture.map(|p| p.header.view),
+        Some(PictureView::Zoom {
+            x: 131,
+            y: 68,
+            factor: 16
+        })
+    );
     // A direct jump from Fit centers the whole viewport instead.
     let _ = session.preview_input(PreviewInput::Zoom(0));
     settle_session(session, rx, deadline, |s| !s.preview().waiting());
