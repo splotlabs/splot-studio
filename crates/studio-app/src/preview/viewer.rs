@@ -14,6 +14,7 @@ use studio_domain::protocol::Command;
 use super::{Effect, Preview, Sent, StageView};
 
 pub(crate) mod blocks;
+mod scopes;
 
 /// The magnifications in the Analyze viewer. Zero represents Fit.
 pub const ZOOMS: [u8; 6] = [0, 1, 2, 4, 8, 16];
@@ -429,6 +430,7 @@ pub(super) struct Viewer {
     pub(super) origin: Option<(u32, u32)>,
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
+    scope: Option<scopes::Scope>,
     sample: Option<Sample>,
     sample_error: String,
 }
@@ -549,6 +551,11 @@ impl Viewer {
             });
         }
         self.info = header.document_info.as_deref().copied();
+        if self.scope.as_ref().is_some_and(|s| {
+            Some(s.query.output) != header.output || Some(s.query.info) != self.info
+        }) {
+            self.scope = None;
+        }
         self.origin = match header.view {
             PictureView::Fit => None,
             PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => Some((x, y)),
@@ -561,6 +568,15 @@ impl Viewer {
         surface: PictureSurface,
         grain: GrainPolicy,
     ) {
+        if let Some(scope) = &self.scope {
+            let query = &scope.query;
+            if query.output.ordinal == ordinal
+                && query.plane == plane(surface)
+                && query.grain == grain
+            {
+                return;
+            }
+        }
         let keep = if let Some(pick) = self.pick {
             // History can restore a pick before the first matching picture arrives.
             grain == GrainPolicy::Skip
@@ -583,12 +599,16 @@ impl Viewer {
     }
 
     pub(super) fn clear_sample(&mut self) {
+        self.scope = None;
         self.pick = None;
         self.sample = None;
         self.sample_error.clear();
     }
 
     pub(super) fn pending_sample(&self) -> Option<u64> {
+        if let Some(scope) = &self.scope {
+            return scope.pending();
+        }
         let sample = self.sample.as_ref()?;
         sample.value.is_none().then_some(sample.generation)
     }
@@ -930,6 +950,27 @@ impl Preview {
         coordinate.map_or_else(Vec::new, |(x, y)| self.read_sample(Some(x), Some(y)))
     }
 
+    fn begin_inspection(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if let Some(Sent::Picture {
+            generation: film_gen,
+            purpose: super::Purpose::Filmstrip,
+            ..
+        }) = self.inflight
+        {
+            self.inflight = None;
+            self.dirty.thumbs = true;
+            out.push(Effect {
+                request_id: film_gen,
+                command: Command::StopPlayback,
+            });
+        }
+        self.viewer.clear_sample();
+        self.document_progress.clear();
+        self.dirty.view = true;
+        out
+    }
+
     pub(super) fn read_sample(&mut self, x: Option<u32>, y: Option<u32>) -> Vec<Effect> {
         if !self.can_sample() {
             return Vec::new();
@@ -964,24 +1005,8 @@ impl Preview {
             x,
             y,
         };
-        let mut out = Vec::new();
-        if let Some(Sent::Picture {
-            generation: film_gen,
-            purpose: super::Purpose::Filmstrip,
-            ..
-        }) = self.inflight
-        {
-            self.inflight = None;
-            self.dirty.thumbs = true;
-            out.push(Effect {
-                request_id: film_gen,
-                command: Command::StopPlayback,
-            });
-        }
+        let mut out = self.begin_inspection();
         let generation = self.take_generation();
-        self.viewer.sample_error.clear();
-        self.document_progress.clear();
-        self.viewer.pick = None;
         self.viewer.sample = Some(Sample {
             generation,
             ordinal,
@@ -1150,8 +1175,15 @@ impl Preview {
         if self.viewer.pending_sample() != Some(generation) {
             return false;
         }
-        self.viewer.clear_sample();
         self.document_progress.clear();
+        if let Some(scope) = &mut self.viewer.scope
+            && code != PictureFailure::SourceChanged
+        {
+            scope.fail(message);
+            self.dirty.view = true;
+            return true;
+        }
+        self.viewer.clear_sample();
         if code == PictureFailure::SourceChanged {
             self.fail_document(super::text::DOCUMENT_CHANGED.into());
         } else {

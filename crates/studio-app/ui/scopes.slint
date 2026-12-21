@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+import { Tokens } from "tokens.slint";
+import { ActionButton, Caption, Label, MicroText, NumberStepper, NumericText, ScrollContainer, TextField } from "controls.slint";
+
+export struct ScopeBar { low: float, high: float }
+export struct ScopeColumn { low: int, high: int }
+
+export global Scopes {
+    in property <bool> available;
+    in property <bool> running;
+    in property <string> identity;
+    in property <int> columns;
+    in property <int> rows;
+    in property <string> result-id;
+    in property <string> error;
+    in property <string> summary;
+    in property <string> range-note;
+    in property <string> histogram-note;
+    in property <string> waveform-note;
+    in property <int> first;
+    in property <int> start-row;
+    in property <[int]> bins;
+    in property <[ScopeColumn]> extrema;
+    in property <[ScopeBar]> histogram;
+    in property <[ScopeBar]> waveform;
+    callback measure(string, string, string, string);
+    callback cancel();
+}
+
+component SignalPlot inherits Rectangle {
+    in property <[ScopeBar]> bars;
+    height: 72px;
+    background: Tokens.control-bg;
+    clip: true;
+    accessible-role: none;
+
+    for bar[i] in root.bars: Rectangle {
+        property <length> pitch: root.width / max(1, root.bars.length);
+        x: i * self.pitch;
+        width: self.pitch;
+        y: min(root.height - self.height, (1 - bar.high) * root.height);
+        height: max(2px, (bar.high - bar.low) * root.height);
+        visible: bar.high >= bar.low;
+        background: Tokens.accent;
+    }
+}
+
+component Readout inherits HorizontalLayout {
+    in property <bool> histogram;
+    property <int> start: root.histogram ? 0 : Scopes.first;
+    property <int> count: root.histogram ? Scopes.bins.length : Scopes.extrema.length;
+    property <int> offset: clamp(step.value - root.start, 0, max(0, root.count - 1));
+    spacing: Tokens.space-1;
+    vertical-stretch: 0;
+    Caption { text: root.histogram ? "Code" : "Column"; vertical-alignment: center; }
+    step := NumberStepper {
+        compact: true;
+        label: root.histogram ? "Exact code" : "Visible column";
+        minimum: root.start;
+        maximum: root.start + max(0, root.count - 1);
+        value: root.start;
+        edited(v) => { self.value = v; }
+        property <string> measurement: Scopes.result-id;
+        changed measurement => { self.value = root.start; }
+    }
+    NumericText {
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+        text: root.count == 0 ? "" : root.histogram ? "\{Scopes.bins[root.offset]} samples"
+            : "\{Scopes.extrema[root.offset].low}–\{Scopes.extrema[root.offset].high}";
+    }
+}
+
+component RegionField inherits VerticalLayout {
+    in property <string> label;
+    in property <int> initial;
+    out property <string> value: field.text;
+    spacing: Tokens.space-1;
+    MicroText { text: root.label; }
+    field := TextField {
+        compact: true;
+        label: "Region " + root.label;
+        text: "\{root.initial}";
+        enabled: !Scopes.running;
+        property <string> source: Scopes.identity;
+        changed source => { self.text = "\{root.initial}"; }
+    }
+}
+
+export component ScopePane inherits ScrollContainer {
+    callback back();
+    property <bool> editing;
+    property <bool> show-result: !root.editing && Scopes.summary != "";
+    vertical-stretch: 1;
+    min-height: 96px;
+    preferred-height: 96px;
+    horizontal-scrollbar-policy: always-off;
+    pad-top: 4px;
+    pad-left: 4px;
+    pad-right: Tokens.space-4;
+    pad-bottom: Tokens.space-4;
+
+    VerticalLayout {
+        height: self.preferred-height;
+        spacing: Tokens.space-2;
+        alignment: start;
+        HorizontalLayout {
+            spacing: Tokens.space-1;
+            Label { text: "Scopes"; vertical-alignment: center; horizontal-stretch: 1; }
+            if root.show-result && Scopes.available: ActionButton {
+                text: "Edit Region";
+                compact: true;
+                clicked => { root.editing = true; }
+            }
+            ActionButton {
+                text: "Summary";
+                description: "Return to the sample and bitstream links.";
+                compact: true;
+                clicked => { root.back(); }
+            }
+        }
+        Caption { text: Scopes.available ? Scopes.identity : "Pause on a decoded output. Select Y, U or V for native diagnostics."; }
+        if Scopes.available: VerticalLayout {
+            spacing: Tokens.space-2;
+            if !root.show-result: VerticalLayout {
+                spacing: Tokens.space-2;
+                HorizontalLayout {
+                    spacing: Tokens.space-1;
+                    left := RegionField { label: "X"; initial: Scopes.first; }
+                    top := RegionField { label: "Y"; initial: Scopes.start-row; }
+                    span := RegionField { label: "Width"; initial: Scopes.columns; }
+                    lines := RegionField { label: "Height"; initial: Scopes.rows; }
+                }
+                ActionButton {
+                    compact: true;
+                    text: Scopes.running ? "Cancel" : "Measure";
+                    description: Scopes.running ? "Stop measuring this region." : "Count every native sample. X and Y start at zero.";
+                    clicked => {
+                        if Scopes.running { Scopes.cancel(); }
+                        else {
+                            Scopes.measure(left.value, top.value, span.value, lines.value);
+                            root.editing = false;
+                        }
+                    }
+                }
+            }
+            if Scopes.error != "": Caption { text: Scopes.error; }
+            if Scopes.running: Caption { text: "Measuring native samples…"; }
+            if root.show-result: VerticalLayout {
+                spacing: Tokens.space-2;
+                NumericText { text: Scopes.summary; wrap: word-wrap; }
+                Caption { text: Scopes.range-note; }
+                Label { text: "Histogram"; }
+                SignalPlot { bars: Scopes.histogram; }
+                MicroText { text: Scopes.histogram-note; }
+                Readout { histogram: true; }
+                Label { text: "Waveform"; }
+                SignalPlot { bars: Scopes.waveform; }
+                MicroText { text: Scopes.waveform-note; }
+                Readout {}
+            }
+            Caption { text: "Native code values only. No luminance conversion or tone mapping."; }
+        }
+    }
+}

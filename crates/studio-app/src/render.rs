@@ -21,6 +21,7 @@ mod investigation;
 pub(crate) mod layers;
 mod metrics;
 mod references;
+mod scopes;
 pub(crate) mod semantic;
 pub(crate) mod stages;
 pub(crate) mod statistics;
@@ -534,6 +535,7 @@ pub(crate) fn render_stage(
     show: impl FnOnce(Option<&Picture>),
 ) {
     if dirty.picture || dirty.view {
+        scopes::render(window, preview);
         let view = preview.view();
         let playback = window.global::<Playback>();
         if dirty.picture {
@@ -725,6 +727,7 @@ fn job_key(job: &Job<'_>) -> SharedString {
 
     match job.work {
         Work::Convert(item) => format!("convert:{}", item.id()).into(),
+        Work::Scope(id) => format!("scope:{id}").into(),
         Work::Inspect(_, doc) => format!("inspect:{}", doc.id()).into(),
         Work::Validate(file) => format!("validate:{}", file.id).into(),
         Work::Export(file) => format!("export:{}", file.id).into(),

@@ -362,7 +362,9 @@ impl Preview {
         );
         if self.document_decoding() {
             view.decode_work = if self.document_progress.is_empty() {
-                if self.viewer.pending_sample().is_some() {
+                if self.scope_running() {
+                    "Measuring native samples…".into()
+                } else if self.viewer.pending_sample().is_some() {
                     "Reading sample…".into()
                 } else {
                     format!("Decoding to output {}…", view.position.saturating_add(1))

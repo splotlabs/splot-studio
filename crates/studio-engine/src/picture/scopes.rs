@@ -3,7 +3,7 @@
 
 //! Exact code values from a visible plane, before display conversion or scaling.
 
-use std::ops::RangeInclusive;
+use studio_domain::preview::scopes::{MAX_COLUMNS, SignalScope};
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::preview::{SamplePlane, SampleRect};
@@ -14,50 +14,19 @@ use crate::stream::MAX_DECODE_LUMA_SAMPLES;
 #[cfg(test)]
 mod tests;
 
-/// A complete measurement of one rectangle. Each sample has weight one.
-#[derive(Debug, PartialEq, Eq)]
-pub struct SignalScope {
-    /// Counts indexed by the original 8-bit or 10-bit code.
-    pub histogram: Vec<u32>,
-    /// Minimum and maximum code for each column, from the left edge.
-    pub columns: Vec<[u16; 2]>,
-}
-
-impl SignalScope {
-    /// Counts below and above an inclusive nominal range. An invalid range
-    /// has no counts. No color interpretation is inferred from the samples.
-    #[must_use]
-    pub fn outside(&self, nominal: RangeInclusive<u16>) -> Option<[u64; 2]> {
-        let low = usize::from(*nominal.start());
-        let high = usize::from(*nominal.end());
-        if low > high || high >= self.histogram.len() {
-            return None;
-        }
-        Some([
-            self.histogram[..low].iter().copied().map(u64::from).sum(),
-            self.histogram[high + 1..]
-                .iter()
-                .copied()
-                .map(u64::from)
-                .sum(),
-        ])
+fn add_row<T: Copy + Into<u16>>(scope: &mut SignalScope, row: &[T]) -> Result<(), AnalysisFailure> {
+    for (&sample, [min, max]) in row.iter().zip(&mut scope.columns) {
+        let code = sample.into();
+        let count = scope
+            .histogram
+            .get_mut(usize::from(code))
+            .ok_or(AnalysisFailure::Unsupported)?;
+        *count += 1;
+        *min = (*min).min(code);
+        *max = (*max).max(code);
     }
-
-    fn add_row<T: Copy + Into<u16>>(&mut self, row: &[T]) -> Result<(), AnalysisFailure> {
-        for (&sample, [min, max]) in row.iter().zip(&mut self.columns) {
-            let code = sample.into();
-            let count = self
-                .histogram
-                .get_mut(usize::from(code))
-                .ok_or(AnalysisFailure::Unsupported)?;
-            *count += 1;
-            *min = (*min).min(code);
-            *max = (*max).max(code);
-        }
-        Ok(())
-    }
+    Ok(())
 }
-
 /// Measure every sample in a rectangle relative to the selected visible plane.
 ///
 /// # Errors
@@ -80,7 +49,7 @@ pub fn measure(
     }
     // At most 256 KiB of column extrema. The decoder's sample limit also
     // bounds the total in any bin, even for one flat field.
-    if region.width > 65_536
+    if region.width > MAX_COLUMNS
         || u64::from(region.width) * u64::from(region.height) > MAX_DECODE_LUMA_SAMPLES
     {
         return Err(LimitReached);
@@ -98,8 +67,8 @@ pub fn measure(
         }
         let span = region.x as usize..right;
         match plane.row(y).ok_or(InvalidRequest)? {
-            Samples::Narrow(row) => scope.add_row(&row[span])?,
-            Samples::Wide(row) => scope.add_row(&row[span])?,
+            Samples::Narrow(row) => add_row(&mut scope, &row[span])?,
+            Samples::Wide(row) => add_row(&mut scope, &row[span])?,
         }
     }
     Ok(scope)

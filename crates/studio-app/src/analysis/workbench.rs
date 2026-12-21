@@ -72,6 +72,8 @@ pub enum InspectDetail {
     Stages = 6,
     /// Arithmetic/entropy symbol capture.
     Entropy = 7,
+    /// Native code histograms and waveform for the displayed output.
+    Scopes = 8,
 }
 
 impl InspectDetail {
@@ -84,6 +86,7 @@ impl InspectDetail {
             5 => Self::Blocks,
             6 => Self::Stages,
             7 => Self::Entropy,
+            8 => Self::Scopes,
             _ => Self::Summary,
         }
     }
@@ -429,7 +432,7 @@ impl Analysis {
             return;
         };
         match detail {
-            InspectDetail::Summary => {
+            InspectDetail::Summary | InspectDetail::Scopes => {
                 self.documents[at].layers.shown = false;
                 self.cancel_inspect_evidence(at, out);
             }

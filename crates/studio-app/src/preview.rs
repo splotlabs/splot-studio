@@ -145,6 +145,10 @@ pub enum Input {
         /// The painted image height in physical pixels.
         height: i32,
     },
+    /// Measure a region in the selected visible plane.
+    MeasureScope(studio_domain::preview::SampleRect),
+    /// Cancel the current measurement.
+    CancelScope,
     /// Read a sample at typed coordinates in the selected visible plane.
     ReadSample {
         /// The column, when the text is a valid integer.
@@ -576,6 +580,15 @@ impl Preview {
                 if self.inflight.is_none() && self.viewer.pending_sample().is_none() {
                     out.extend(self.pump());
                 }
+                return out;
+            }
+            Input::MeasureScope(region) => return self.measure_scope(region),
+            Input::CancelScope => {
+                if !self.scope_running() {
+                    return Vec::new();
+                }
+                let mut out = self.cancel_sample();
+                out.extend(self.pump());
                 return out;
             }
             Input::ReadSample { x, y } => {

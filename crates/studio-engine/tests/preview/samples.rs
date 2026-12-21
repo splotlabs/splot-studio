@@ -450,6 +450,101 @@ fn pq_color_refuses_rgb_and_preserves_native_diagnostics() -> TestResult {
 }
 
 #[test]
+fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
+    use studio_domain::preview::scopes::ScopeQuery;
+    let dir = tempfile::tempdir()?;
+    let pq = include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf");
+    let mut hlg = [
+        &pq[..70],
+        &[0x64, 8, 0x20, 0x21, 1, 0, 0, 0, 0, 0x80],
+        &pq[71..],
+    ]
+    .concat();
+    let size = u32::try_from(hlg.len() - 44)?;
+    hlg[32..36].copy_from_slice(&size.to_le_bytes());
+    let mut viewer = Viewer::open()?;
+    for (name, bytes, transfer) in [
+        ("pq.ivf", pq.as_slice(), 16),
+        ("hlg.ivf", hlg.as_slice(), 18),
+    ] {
+        let target = fixture(dir.path(), u64::from(transfer), name, bytes)?;
+        let (header, _) = viewer
+            .picture(
+                &target,
+                0,
+                PictureSurface::Y,
+                GrainPolicy::Skip,
+                PictureView::Fit,
+                PictureBox {
+                    width: 8,
+                    height: 8,
+                },
+            )?
+            .map_err(|code| format!("{code:?}"))?;
+        let info = *header.document_info.ok_or("missing geometry")?;
+        assert_eq!(info.color.ok_or("missing color")?.transfer, transfer);
+        let query = ScopeQuery {
+            output: header.output.ok_or("missing output")?,
+            info,
+            grain: GrainPolicy::Skip,
+            plane: SamplePlane::Y,
+            region: rect(3, 5, 1, 1),
+        };
+        let mut ask = |query: ScopeQuery| -> Fallible<Event> {
+            let (event, pixels) = viewer.ask(|generation| Command::PictureScope {
+                generation,
+                target: target.clone(),
+                query: Box::new(query),
+            })?;
+            assert!(pixels.is_none());
+            Ok(event)
+        };
+        let Event::PictureScope {
+            page,
+            query: actual,
+            first,
+            ..
+        } = ask(query)?
+        else {
+            return Err("missing scope".into());
+        };
+        assert_eq!((*actual, first), (query, 0));
+        assert_eq!(page.histogram.len(), 1024);
+        assert_eq!(page.histogram[433], 1);
+        assert_eq!(page.histogram.iter().sum::<u32>(), 1);
+        assert_eq!(page.columns, [[433, 433]]);
+        let mut wrong = query;
+        wrong.info.color.as_mut().ok_or("missing color")?.full_range = true;
+        for invalid in [
+            wrong,
+            ScopeQuery {
+                region: rect(0, 0, 0, 1),
+                ..query
+            },
+        ] {
+            assert!(matches!(
+                ask(invalid)?,
+                Event::PictureUnavailable {
+                    code: PictureFailure::InvalidRequest,
+                    ..
+                }
+            ));
+        }
+        let mut changed = bytes.to_vec();
+        changed[70] ^= 1;
+        fs::write(dir.path().join(name), changed)?;
+        assert!(matches!(
+            ask(query)?,
+            Event::PictureUnavailable {
+                code: PictureFailure::SourceChanged,
+                ..
+            }
+        ));
+    }
+    viewer.worker.finish()
+}
+
+#[test]
 fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
     for (bytes, layout, layer, depth) in [
         (

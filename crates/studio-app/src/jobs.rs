@@ -67,6 +67,8 @@ pub enum Work<'a> {
     Convert(&'a Item),
     /// A read of the Analyze document at this index.
     Inspect(usize, &'a Document),
+    /// The current native plane measurement.
+    Scope(u64),
     /// A local file in the validation queue.
     Validate(&'a ValidationFile),
     /// An export from Analyze.
@@ -136,6 +138,7 @@ impl Job<'_> {
             Work::Validate(file) => file.can_open_report(),
             Work::Export(file) => file.reveal_path().is_some(),
             Work::Convert(_)
+            | Work::Scope(_)
             | Work::Inspect(..)
             | Work::Compare(_)
             | Work::Measure(_)
@@ -161,7 +164,11 @@ impl Job<'_> {
         match self.work {
             // Cancel stops the converting file; a queued one is removed in
             // Encode instead.
-            Work::Convert(_) | Work::Compare(_) | Work::Measure(_) | Work::Difference(_) => {
+            Work::Scope(_)
+            | Work::Convert(_)
+            | Work::Compare(_)
+            | Work::Measure(_)
+            | Work::Difference(_) => {
                 matches!(self.state, State::Running)
             }
             Work::Export(file) => matches!(

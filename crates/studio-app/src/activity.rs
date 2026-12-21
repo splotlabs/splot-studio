@@ -290,6 +290,7 @@ impl Activity {
             | Event::Picture { .. }
             | Event::PictureUnavailable { .. }
             | Event::PictureProgress { .. }
+            | Event::PictureScope { .. }
             | Event::PictureSample { .. }
             | Event::CanvasSample { .. }
             | Event::ComparedCanvases { .. }

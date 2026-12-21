@@ -39,9 +39,9 @@ fn ramps_keep_every_code_and_both_range_endpoints() -> Result<(), AnalysisFailur
         )?;
         assert_eq!(scope.histogram, vec![2; width]);
         assert_eq!(scope.columns.len(), width);
-        assert_eq!(scope.columns[0], [0, last]);
-        assert_eq!(scope.columns[width / 2], [last / 2, last / 2 + 1]);
-        assert_eq!(scope.columns[width - 1], [0, last]);
+        for (x, column) in (0..=last).zip(&scope.columns) {
+            assert_eq!(*column, [x.min(last - x), x.max(last - x)]);
+        }
         assert_eq!(scope.outside(nominal), Some(outside.map(|n| n * 2)));
         assert_eq!(scope.outside(0..=last), Some([0, 0]));
         assert_eq!(scope.outside(0..=last + 1), None);

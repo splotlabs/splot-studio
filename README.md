@@ -98,6 +98,25 @@ The inspector also offers **Zoom to Sample** or **Zoom to Block** for a selectio
 These values come from the bitstream. Studio does not measure screen brightness,
 render calibrated HDR or accept HDR input for Encode.
 
+### Measure native codes
+
+1. Pause on an output in **Analyze → Inspect**. Select **Y**, **U** or **V**.
+   Use these planes for PQ and HLG. The RGB view measures Y when available.
+2. Open **Summary → Scopes**. Keep the full plane or enter X, Y, width and
+   height in visible plane samples. The top left sample is (0, 0).
+3. Select **Measure**. Check the output, grain setting and measured rectangle.
+   To stop, select **Cancel** here or in **Jobs**.
+4. Enter a code below the histogram for its exact count. Enter a column below
+   the waveform for its minimum and maximum. The graphs group adjacent codes
+   or columns. Zoom and screen size have no effect on the counts.
+
+Each measurement covers every sample in one region of one decoded output.
+It does not establish coverage of the stream. Studio uses one bin per native
+code. It counts values strictly below and above the inclusive nominal range.
+For example, limited-range 10-bit Y uses 64–940. An unknown range has no
+range counts. Values outside the range alone do not prove clipping.
+Transfer codes identify declarations only. Scopes do not calculate luminance.
+
 ### Measure decoder time
 
 1. Open a stream in **Analyze → Inspect → Summary**. Select **Benchmark…**.
