@@ -57,7 +57,7 @@ pub struct Controller {
     session: RefCell<Session>,
     video_gpu: RefCell<Option<playback::VideoGpu>>,
     video_image: RefCell<Option<playback::FrameImage>>,
-    playback_slot: RefCell<Option<(Route, crate::engine::PictureSlot)>>,
+    playback_slot: RefCell<Option<(Route, Delivery)>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
     /// Fires once [`activity::CANCEL_TIMEOUT`] after Cancel.
@@ -137,17 +137,18 @@ fn deliver(route: Route, delivery: Delivery) {
                 return;
             }
             ctl.finish_video();
+        }
+        if matches!(route, Route::Preview(_) | Route::ComparePictures(_)) {
             // The final picture precedes PlaybackEnded even when both arrive
             // between redraws. Never let a control message overtake the slot.
             ctl.flush_playback();
-            if let Delivery::Pictures(slot) = &delivery
-                && ctl.session.borrow().preview().playing_document()
+            if ctl.playback_frame(route, &delivery)
                 && let Some(window) = ctl.window.upgrade()
                 && window.window().has_winit_window()
             {
                 // Leave the reader's latest-only slot occupied until paint.
                 // New frames replace it without posting more UI work.
-                ctl.playback_slot.replace(Some((route, slot.clone())));
+                ctl.playback_slot.replace(Some((route, delivery)));
                 window.window().request_redraw();
                 return;
             }
@@ -190,38 +191,66 @@ fn physical(logical: f32, scale: f32) -> i64 {
 }
 
 impl Controller {
+    fn playback_frame(&self, route: Route, delivery: &Delivery) -> bool {
+        let session = self.session.borrow();
+        match (route, delivery) {
+            (Route::Preview(_), Delivery::Pictures(_)) => session.preview().is_playing(),
+            (Route::ComparePictures(_), Delivery::Pairs(_)) => {
+                session.compare_pictures().is_playing()
+            }
+            _ => false,
+        }
+    }
+
     fn consume(self: &Rc<Self>, route: Route, delivery: Delivery) {
-        let picture =
-            matches!(delivery, Delivery::Pictures(_)) && matches!(route, Route::Preview(_));
+        let playing = self.playback_frame(route, &delivery);
         let outcome = self
             .session
             .borrow_mut()
             .deliver(route, delivery, Instant::now());
-        // A playing document has no paused sample, overlay or reference.
-        // Leave jobs, Compare and export controls out of its frame loop.
-        if picture
-            && outcome
-                == (Outcome {
-                    preview: outcome.preview,
-                    ..Outcome::nothing()
-                })
-            && self.session.borrow().preview().playing_document()
-            && let Some(window) = self.window.upgrade()
-        {
-            if outcome.preview.any() {
-                self.draw_stage(&window, &self.session.borrow(), outcome.preview);
+        // Keep queue, job and export controls out of the frame loop. Any
+        // change outside the active viewer still needs the full handler.
+        if playing && let Some(window) = self.window.upgrade() {
+            let session = self.session.borrow();
+            match route {
+                Route::Preview(_)
+                    if session.preview().is_playing()
+                        && outcome
+                            == (Outcome {
+                                preview: outcome.preview,
+                                ..Outcome::nothing()
+                            }) =>
+                {
+                    if outcome.preview.any() {
+                        self.draw_stage(&window, &session, outcome.preview);
+                    }
+                    return;
+                }
+                Route::ComparePictures(_)
+                    if session.compare_pictures().is_playing()
+                        && outcome
+                            == (Outcome {
+                                pictures: outcome.pictures,
+                                ..Outcome::nothing()
+                            }) =>
+                {
+                    if outcome.pictures {
+                        render_compare_pictures(&window, session.compare_pictures());
+                    }
+                    return;
+                }
+                _ => {}
             }
-            return;
         }
         self.handle(outcome);
     }
 
     fn flush_playback(self: &Rc<Self>) {
-        if let Some((route, slot)) = self.playback_slot.take() {
+        if let Some((route, delivery)) = self.playback_slot.take() {
             if self.updates.frozen() {
-                drop(slot.take());
+                delivery.discard();
             } else {
-                self.consume(route, Delivery::Pictures(slot));
+                self.consume(route, delivery);
             }
         }
     }

@@ -749,7 +749,11 @@ impl Preview {
         }
         self.replay = self.playing;
         self.dirty.view = true;
-        self.dirty.thumbs = true;
+        self.dirty.thumbs |= self.document_id().is_some();
+    }
+
+    pub(crate) const fn is_playing(&self) -> bool {
+        self.playing
     }
 
     pub(crate) fn playing_document(&self) -> bool {
@@ -765,13 +769,15 @@ impl Preview {
             self.viewer.accept_picture(&shown.picture.header);
             self.accept_layer_decode(&shown);
         }
-        self.dirty.thumbs |= self.shown.as_ref().is_none_or(|old| {
-            old.target != shown.target
-                || old.picture.header.frame != shown.picture.header.frame
-                || old.picture.header.origin != shown.picture.header.origin
-                || old.picture.header.frame_count != shown.picture.header.frame_count
-                || old.picture.header.options != shown.picture.header.options
-        });
+        // Encode row posters are independent of the frame on stage.
+        self.dirty.thumbs |= self.document_id().is_some()
+            && self.shown.as_ref().is_none_or(|old| {
+                old.target != shown.target
+                    || old.picture.header.frame != shown.picture.header.frame
+                    || old.picture.header.origin != shown.picture.header.origin
+                    || old.picture.header.frame_count != shown.picture.header.frame_count
+                    || old.picture.header.options != shown.picture.header.options
+            });
         self.shown = Some(shown);
         self.follow_filmstrip();
         self.stage_failure = None;

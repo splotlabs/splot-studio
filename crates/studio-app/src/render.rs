@@ -605,13 +605,17 @@ pub(crate) fn render_stage(
         );
     }
     if dirty.thumbs {
-        let rows = state
-            .items()
-            .iter()
-            .map(|i| image(preview.thumbnail(i.id())))
-            .collect();
-        if let Some(model) = refill(&window.get_row_thumbs(), rows) {
-            window.set_row_thumbs(model);
+        if state.workspace() == Workspace::Encode {
+            let rows = state
+                .items()
+                .iter()
+                .map(|i| image(preview.thumbnail(i.id())))
+                .collect();
+            if let Some(model) = refill(&window.get_row_thumbs(), rows) {
+                window.set_row_thumbs(model);
+            }
+        } else if window.get_row_thumbs().row_count() != 0 {
+            window.set_row_thumbs(ModelRc::default());
         }
         render_filmstrip(window, preview);
     }

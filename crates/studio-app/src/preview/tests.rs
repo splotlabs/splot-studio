@@ -585,7 +585,10 @@ fn playback_is_replaced_at_once_and_its_late_pictures_are_dropped() {
     };
     let frame = |f| picture(header(generation, PictureOrigin::Source, f, 832, 468));
     preview.picture(frame(43));
+    let _ = preview.take_dirty();
     preview.picture(frame(44));
+    let dirty = preview.take_dirty();
+    assert!(dirty.picture && dirty.view && !dirty.thumbs);
     assert_eq!(preview.view().position, 44);
     // The scrubber moved while playing: playback goes on from there at
     // once, and the old run's late pictures and end are dropped.
