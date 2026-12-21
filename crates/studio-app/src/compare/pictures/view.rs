@@ -56,6 +56,8 @@ pub struct PicturesView {
     pub available: bool,
     /// What the area is doing.
     pub stage: Stage,
+    /// The displayed pair matches the requested row, content and scale.
+    pub current: bool,
     /// Why there is no picture, or what the engine is doing.
     pub message: String,
     /// How the pictures are arranged.
@@ -594,9 +596,9 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     let blocked = pictures.blocked(plan, want.as_ref());
     // The pictures of the row before stay while the engine decodes the
     // selected row, so stepping does not flicker. They keep their own labels.
-    let (current, usable) = match (&want, &pictures.shown) {
+    let (same_frame, usable) = match (&want, &pictures.shown) {
         (Some(key), Some(shown)) => (
-            shown.key == *key || shown.key.same_pan(key),
+            shown.key.same_frame(key),
             shown.key.epoch == key.epoch
                 && shown.key.surface == key.surface
                 && std::mem::discriminant(&shown.key.content)
@@ -619,7 +621,13 @@ pub fn view(pictures: &Pictures) -> PicturesView {
             .shown
             .as_ref()
             .map(|shown| (shown.pictures.generation, shown.key.position));
-        if !current {
+        view.current = want
+            .as_ref()
+            .zip(pictures.shown.as_ref())
+            .is_some_and(|(key, shown)| shown.key == *key || shown.key.same_pan(key));
+        // A change of scale still displays the selected pair. Only indicate
+        // decoding when the user is waiting for different picture content.
+        if !same_frame {
             view.message = waiting();
         }
         (view.arrangement, view.panes) = pictures.panes();

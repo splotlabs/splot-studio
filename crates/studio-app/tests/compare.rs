@@ -275,7 +275,7 @@ impl Rig {
         self.picture_inputs.borrow_mut().extend_from_slice(inputs);
         self.settle(what, ANSWER_TIMEOUT, |s| {
             let view = pictures::view(s.compare_pictures());
-            view.stage == pictures::Stage::Picture && view.message.is_empty()
+            view.current && view.message.is_empty()
         });
         pictures::view(self.session.compare_pictures())
     }

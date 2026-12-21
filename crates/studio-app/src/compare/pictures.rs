@@ -230,11 +230,15 @@ struct Key {
 }
 
 impl Key {
-    fn same_pan(&self, other: &Self) -> bool {
+    fn same_frame(&self, other: &Self) -> bool {
         self.epoch == other.epoch
             && self.position == other.position
             && self.surface == other.surface
             && self.content == other.content
+    }
+
+    fn same_pan(&self, other: &Self) -> bool {
+        self.same_frame(other)
             && self.size == other.size
             && crate::preview::same_grid(self.view, other.view)
     }

@@ -479,6 +479,10 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
     let zoom = ZOOMS.iter().position(|zoom| *zoom == 2);
     let effects = pictures.input(Input::Zoom(zoom.unwrap_or(0)));
     let request = asked(&effects);
+    let pending = view(&pictures);
+    assert_eq!(pending.stage, Stage::Picture);
+    assert!(!pending.current);
+    assert_eq!(pending.message, "");
     // 716 x 403 pixels cover 358 x 202 samples, from the centre.
     assert_eq!(
         request.view,

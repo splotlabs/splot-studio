@@ -770,6 +770,14 @@ fn selectors(window: &AppWindow, session: &Session) -> [slint::ModelRc<SharedStr
     ]
 }
 
+fn check_pending_zoom(window: &AppWindow, session: &mut Session) {
+    let _ = session.compare_pictures_input(PictureInput::Zoom(3));
+    studio_app::render_compare_pictures(window, session.compare_pictures());
+    let pending = window.global::<ComparePictures>();
+    assert!(pending.get_has_first());
+    assert_eq!(pending.get_message(), "");
+}
+
 fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let scratch = ScratchDir::new("compare-ui-real");
     let a_path = scratch.write_new("baseline-8bit.ivf", IVF_8BIT_A);
@@ -828,7 +836,10 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     }
     let _ = session.compare_pictures_input(PictureInput::Signed(true));
     let _ = session.compare_pictures_input(PictureInput::Gain(2));
-    let _ = session.compare_pictures_input(PictureInput::Zoom(3));
+    settle_session(&mut session, &rx, deadline, |s| {
+        pictures::view(s.compare_pictures()).current
+    });
+    check_pending_zoom(window, &mut session);
     let _ = session.compare_pictures_input(PictureInput::Sample(Some(17), Some(9)));
     settle_session(&mut session, &rx, deadline, |s| {
         let v = pictures::view(s.compare_pictures());
