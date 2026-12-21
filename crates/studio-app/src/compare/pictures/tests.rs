@@ -495,11 +495,11 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
             factor: 2
         }
     );
-    assert!(pictures.input(Input::Pan(1, 0)).is_empty());
+    assert_eq!(pictures.input(Input::Pan(1, 0)), []);
     let effects = pictures.pictures(answer(&moved, frame));
     let presented = view(&pictures);
     assert_eq!(presented.presented.map(|p| p.0), Some(moved.generation));
-    assert!(presented.message.is_empty());
+    assert_eq!(presented.message, "");
     let request = asked(&effects);
     assert!(matches!(request.view, PictureView::Zoom { x: 798, .. }));
     // A duplicate from the previous position still cannot replace the next pair.
