@@ -26,13 +26,6 @@ export struct OverlayRow {
     selected: bool,
 }
 
-export struct UncoveredBox {
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-}
-
 export global BlockOverlay {
     in-out property <int> mode;
     in-out property <int> plane;
@@ -43,14 +36,19 @@ export global BlockOverlay {
     in property <bool> can-select-parent;
     in property <int> sample-width: 1;
     in property <int> sample-height: 1;
+    // All outlines in painter's order. Do not repeat over them: a frame can
+    // have more than a hundred thousand.
     in property <[BlockOutline]> outlines;
-    in property <[UncoveredBox]> uncovered;
     in property <[OverlayRow]> rows;
     in property <int> first-row;
     in property <int> row-count;
     in property <string> status;
     in property <string> legend;
     in property <string> picked;
+    // The outlines drawn at the painted size and scale factor.
+    pure callback paint([BlockOutline], length, length, float) -> image;
+    // The outlines with a label or the selection ring at the painted size.
+    pure callback labels([BlockOutline], length, length) -> [BlockOutline];
     callback choose(int);
     callback choose-plane(int);
     callback choose-tool(int);
@@ -281,49 +279,20 @@ export component BlockDrawing inherits Rectangle {
     clip: true;
     accessible-role: none;
 
-    // Distinct visual indicator for regions still unrefined beyond the capture budget,
-    // drawn beneath block outlines so selected blocks and labels stay unobstructed.
-    for gap in BlockOverlay.uncovered: Rectangle {
-        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
-        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
-        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
-        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
-        background: #10101578;
-        border-width: 1phx;
-        border-color: #f5b94a88;
-        clip: true;
+    Image {
+        width: root.width;
+        height: root.height;
+        source: BlockOverlay.paint(BlockOverlay.outlines, root.width, root.height, 1px / 1phx);
+        image-fit: fill;
+        image-rendering: pixelated;
         accessible-role: none;
-
-        if parent.width >= 72px && parent.height >= 24px: Rectangle {
-            x: 4px;
-            y: 4px;
-            width: min(parent.width - 8px, gap-tag.preferred-width + 8px);
-            height: gap-tag.preferred-height + 2px;
-            border-radius: 3px;
-            background: #101015cc;
-            accessible-role: none;
-
-            gap-tag := Text {
-                x: 4px;
-                y: 1px;
-                text: "Uncaptured";
-                color: #f5b94a;
-                font-size: Tokens.type-micro * 1rem;
-                font-weight: Tokens.weight-semibold;
-                accessible-role: none;
-            }
-        }
     }
 
-    // Rust supplies only records in the bounded query that meet this crop.
-    for outline in BlockOverlay.outlines: Rectangle {
+    for outline in BlockOverlay.labels(BlockOverlay.outlines, root.width, root.height): Rectangle {
         x: root.width * outline.x / max(1, BlockOverlay.sample-width);
         y: root.height * outline.y / max(1, BlockOverlay.sample-height);
         width: root.width * outline.width / max(1, BlockOverlay.sample-width);
         height: root.height * outline.height / max(1, BlockOverlay.sample-height);
-        background: outline.tint;
-        border-width: outline.strong ? 2phx : 1phx;
-        border-color: outline.line;
         accessible-role: none;
 
         if outline.selected: Rectangle {
@@ -346,7 +315,7 @@ export component BlockDrawing inherits Rectangle {
             }
         }
 
-        if outline.label != "" && parent.width >= 30px && parent.height >= 18px: Rectangle {
+        if outline.label != "": Rectangle {
             x: 2phx;
             y: 2phx;
             width: label.preferred-width + 6px;

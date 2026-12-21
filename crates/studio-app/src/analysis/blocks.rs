@@ -5,19 +5,25 @@
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
-    BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockData, BlockEvidence, BlockEvidenceKind, BlockQuery, BlockRecord, MAX_BLOCK_BYTES,
+    MAX_BLOCK_RECORDS,
 };
 use studio_domain::protocol::Command;
 
 use super::{Analysis, Asked, Document, Effect};
 
 pub(crate) const TAB: i32 = 5;
+/// Records in one page of the table. Each row has a height of its own, so the
+/// table lays out one page and not the frame.
+const PAGE_ROWS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Blocks {
     pending: Option<u64>,
     stopping: bool,
     evidence: Option<Box<BlockEvidence>>,
+    /// The first record of the page.
+    first: usize,
     notice: Option<String>,
 }
 
@@ -39,10 +45,28 @@ impl Blocks {
         self.notice.as_deref()
     }
 
-    pub(super) fn accept(&mut self, request: u64, evidence: Box<BlockEvidence>) {
+    /// The records of the page and the index of the first one.
+    pub(crate) fn rows<'a>(&self, evidence: &'a BlockEvidence) -> (usize, &'a [BlockRecord]) {
+        let rows = evidence.records.get(self.first..).unwrap_or_default();
+        (self.first, &rows[..rows.len().min(PAGE_ROWS)])
+    }
+
+    pub(super) fn page(&mut self, pages: i32) {
+        let count = self.evidence.as_ref().map_or(0, |e| e.records.len());
+        self.first = (self.first / PAGE_ROWS)
+            .saturating_add_signed(pages as isize)
+            .min(count.saturating_sub(1) / PAGE_ROWS)
+            * PAGE_ROWS;
+    }
+
+    pub(super) fn accept(&mut self, request: u64, mut evidence: Box<BlockEvidence>) {
         if self.pending == Some(request) {
             self.pending = None;
             self.stopping = false;
+            // The table shows the blocks before the partition nodes.
+            evidence
+                .records
+                .sort_by_key(|record| matches!(record.data, BlockData::Partition { .. }));
             self.evidence = Some(evidence);
         }
     }

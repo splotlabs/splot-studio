@@ -925,6 +925,9 @@ impl Session {
         };
         let picture = block_picture
             .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
+        if self.preview.is_playing() {
+            effects.extend(self.analysis.play_overlay());
+        }
         effects.extend(self.analysis.sync_overlay(picture));
         self.analysis.load_shown_detail(&mut effects);
         if !effects.is_empty() {

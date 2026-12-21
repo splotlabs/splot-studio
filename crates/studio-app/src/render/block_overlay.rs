@@ -3,10 +3,11 @@
 
 //! The current crop and its matching rows, as shown by Slint.
 
-use std::collections::HashSet;
+use std::any::Any;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use slint::Color;
+use slint::{Color, ComponentHandle as _, Model, ModelRc, ModelTracker};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockPrediction, BlockRecord, BlockTree, IntraPredictor,
 };
@@ -16,11 +17,28 @@ use super::{
     blocks::{prediction_text, rect},
     refill,
 };
-use crate::analysis::block_overlay::{Mode, Overlay, geometry, sample_rect};
-use crate::ui::{BlockOutline, BlockOverlay, OverlayRow, UncoveredBox};
+use crate::analysis::block_map::geometry;
+use crate::analysis::block_overlay::{Listing, Mode, Overlay, sample_rect};
+use crate::ui::{AppWindow, BlockOutline, BlockOverlay, OverlayRow};
+
+mod paint;
 
 const TABLE_ROWS: usize = 10;
-const MAX_OUTLINES: usize = 1024;
+
+/// Wires the drawing of the outlines. The callbacks are pure: Slint asks again
+/// only when the outlines or the painted size change.
+pub(crate) fn bind_drawing(window: &AppWindow) {
+    let view = window.global::<BlockOverlay>();
+    view.on_paint(|outlines, width, height, scale| {
+        scene(&outlines).map_or_else(slint::Image::default, |scene| {
+            let buffer = paint::draw(&scene.outlines, scene.samples(), (width, height), scale);
+            slint::Image::from_rgba8_premultiplied(buffer)
+        })
+    });
+    view.on_labels(|outlines, width, height| {
+        super::model(scene(&outlines).map_or_else(Vec::new, |scene| scene.labels((width, height))))
+    });
+}
 
 pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     view.set_mode(overlay.mode as i32);
@@ -31,7 +49,7 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
         Some(SamplePlane::V) => 3,
     });
     view.set_tool(overlay.tool);
-    view.set_can_pick(overlay.picture.is_some() && (!overlay.busy() || overlay.has_evidence()));
+    view.set_can_pick(overlay.picture.is_some());
     view.set_busy(overlay.busy());
     view.set_has_selected(overlay.selected_record().is_some());
     view.set_can_select_parent(overlay.can_select_parent());
@@ -45,77 +63,218 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
         Mode::Tools => "+ means used. − means unused. ? means the decoder could not provide this fact.",
     }.into());
 
-    let mut outlines = Vec::new();
-    let mut uncovered = Vec::new();
-    let records = overlay.records();
-    let selected = overlay.selected.map(|selection| selection.key);
-    let selected_index = records.iter().position(|(_, key)| Some(*key) == selected);
-    let first = selected_index.map_or(0, |i| i / TABLE_ROWS * TABLE_ROWS);
-    let rows: Vec<_> = records
-        .iter()
-        .skip(first)
+    if let Some(picture) = overlay.picture {
+        let (width, height) = picture.viewport.size();
+        view.set_sample_width(as_int(width));
+        view.set_sample_height(as_int(height));
+    }
+    let listing = overlay.listing();
+    let count = listing.as_ref().map_or(0, |listing| listing.len());
+    let selected = listing
+        .as_ref()
+        .and_then(|listing| overlay.selected_row(listing));
+    let first = selected.map_or(0, |row| row / TABLE_ROWS * TABLE_ROWS);
+    let rows: Vec<_> = (first..count)
         .take(TABLE_ROWS)
-        .map(|(record, key)| OverlayRow {
-            label: format!("{} · {}", row_label(overlay, record), identity(record)).into(),
-            detail: rect(geometry(record)).into(),
-            selected: Some(*key) == selected,
+        .filter_map(|row| {
+            let record = listing.as_ref()?.record(row)?;
+            Some(OverlayRow {
+                label: format!("{} · {}", row_label(overlay, record), identity(record)).into(),
+                detail: rect(geometry(record)).into(),
+                selected: Some(row) == selected,
+            })
         })
         .collect();
     view.set_first_row(as_int(first));
-    view.set_row_count(as_int(records.len()));
+    view.set_row_count(as_int(count));
     if let Some(rows) = refill(&view.get_rows(), rows) {
         view.set_rows(rows);
     }
     view.set_picked(picked(overlay).into());
 
-    if let Some(picture) = overlay.picture {
-        let (width, height) = picture.viewport.size();
-        view.set_sample_width(i32::try_from(width).unwrap_or(i32::MAX));
-        view.set_sample_height(i32::try_from(height).unwrap_or(i32::MAX));
-        for (record, key) in records {
-            if let Some(outline) = outline(overlay, picture, record, Some(key) == selected) {
-                outlines.push(outline);
+    let shown = view.get_outlines();
+    match listing {
+        Some(listing) => {
+            let key = SceneKey {
+                selected: selected.and_then(|row| listing.rows.get(row).copied()),
+                tool: overlay.tool,
+                listing,
+            };
+            if scene(&shown).is_none_or(|scene| scene.key != key) {
+                view.set_outlines(ModelRc::new(Scene::new(key, overlay)));
             }
         }
-        outlines.sort_by_key(|item| {
-            (
-                item.selected,
-                std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
-            )
-        });
-        trim_outlines(&mut outlines);
-        // The top outline also owns the label when nodes share one origin.
-        let mut labelled = HashSet::with_capacity(outlines.len());
-        for outline in outlines.iter_mut().rev() {
-            if !labelled.insert((outline.x, outline.y)) {
-                outline.label = slint::SharedString::new();
-            }
-        }
-        if overlay.has_evidence() && !overlay.busy() {
-            for rect in overlay.uncovered_in_viewport() {
-                if let Some(proj) = picture.viewport.project(sample_rect(rect))
-                    && let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
-                        i32::try_from(proj.x),
-                        i32::try_from(proj.y),
-                        i32::try_from(proj.width),
-                        i32::try_from(proj.height),
-                    )
-                {
-                    uncovered.push(UncoveredBox {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                    });
+        None if scene(&shown).is_some() => view.set_outlines(ModelRc::default()),
+        None => {}
+    }
+}
+
+fn scene(outlines: &ModelRc<BlockOutline>) -> Option<&Scene> {
+    outlines.as_any().downcast_ref()
+}
+
+/// What decides the outlines and their colors.
+struct SceneKey {
+    listing: Arc<Listing>,
+    selected: Option<usize>,
+    tool: i32,
+}
+
+impl PartialEq for SceneKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.listing, &other.listing)
+            && self.selected == other.selected
+            && self.tool == other.tool
+    }
+}
+
+/// The outlines in painter's order. A whole frame has too many for one Slint
+/// element each, so [`paint`] draws them, and Slint gets the labels.
+struct Scene {
+    key: SceneKey,
+    outlines: Vec<Outline>,
+}
+
+/// One outline in samples of the painted crop.
+#[derive(Clone, Copy)]
+struct Outline {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    line: Color,
+    tint: Color,
+    strong: bool,
+    selected: bool,
+    label: Option<Badge>,
+}
+
+/// The short text in the corner of an outline.
+#[derive(Clone, Copy)]
+enum Badge {
+    Text(&'static str),
+    Quantizer(u32),
+    Segment(u8),
+}
+
+impl Scene {
+    fn new(key: SceneKey, overlay: &Overlay) -> Self {
+        let listing = &key.listing;
+        let records = listing.map.records();
+        let mut drawn: Vec<Option<Outline>> = vec![None; records.len()];
+        // The top outline owns the label when nodes share one origin. Such
+        // nodes are neighbors in the list, and the smallest one is on top.
+        let mut owner: Option<usize> = None;
+        for &index in &listing.rows {
+            let Some(next) = outline(overlay, listing, index, key.selected) else {
+                continue;
+            };
+            let area = |item: Outline| {
+                (
+                    item.selected,
+                    -i64::from(item.width) * i64::from(item.height),
+                )
+            };
+            if let Some(top) = owner
+                && let Some(other) = drawn[top]
+                && (other.x, other.y) == (next.x, next.y)
+            {
+                let loser = if area(next) >= area(other) {
+                    top
+                } else {
+                    index
+                };
+                drawn[index] = Some(next);
+                if let Some(item) = &mut drawn[loser] {
+                    item.label = None;
                 }
+                if loser == top {
+                    owner = Some(index);
+                }
+            } else {
+                drawn[index] = Some(next);
+                owner = Some(index);
             }
         }
+        let selected = key.selected.and_then(|index| drawn[index].take());
+        let outlines = listing
+            .map
+            .paint_order()
+            .iter()
+            .filter_map(|&index| drawn[index as usize])
+            .chain(selected)
+            .collect();
+        Self { key, outlines }
     }
-    if let Some(outlines) = refill(&view.get_outlines(), outlines) {
-        view.set_outlines(outlines);
+
+    /// The outlines that need Slint elements: those that can hold a label, and
+    /// the selected one with its ring. `size` is the painted size.
+    fn labels(&self, size: (f32, f32)) -> Vec<BlockOutline> {
+        let (width, height) = self.samples();
+        self.outlines
+            .iter()
+            .filter_map(|item| {
+                let mut row = item.row();
+                // Slint measures the text and hides a label that does not
+                // fit. No caption is smaller than this.
+                let least = 8.0 + 4.0 * as_float(as_int(row.label.chars().count()));
+                let fits = item.label.is_some()
+                    && size.0 * as_float(item.width) / width >= least
+                    && size.1 * as_float(item.height) / height >= 16.0;
+                if !fits {
+                    row.label = slint::SharedString::new();
+                }
+                (fits || item.selected).then_some(row)
+            })
+            .collect()
     }
-    if let Some(uncovered) = refill(&view.get_uncovered(), uncovered) {
-        view.set_uncovered(uncovered);
+
+    fn samples(&self) -> (f32, f32) {
+        let (width, height) = self.key.listing.viewport().size();
+        let float = |value| as_float(as_int(value).max(1));
+        (float(width), float(height))
+    }
+}
+
+impl Outline {
+    fn row(self) -> BlockOutline {
+        BlockOutline {
+            x: self.x,
+            y: self.y,
+            width: self.width,
+            height: self.height,
+            line: self.line,
+            tint: self.tint,
+            strong: self.strong,
+            selected: self.selected,
+            label: match self.label {
+                None => slint::SharedString::new(),
+                Some(Badge::Text(text)) => text.into(),
+                Some(Badge::Quantizer(qindex)) => slint::format!("Q {qindex}"),
+                Some(Badge::Segment(segment)) => slint::format!("S {segment}"),
+            },
+        }
+    }
+}
+
+impl Model for Scene {
+    type Data = BlockOutline;
+
+    fn row_count(&self) -> usize {
+        self.outlines.len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<BlockOutline> {
+        self.outlines.get(row).map(|item| item.row())
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        // A scene never changes. Another scene replaces it.
+        &()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 }
 
@@ -127,44 +286,38 @@ fn status(overlay: &Overlay) -> String {
     if let Some(notice) = &overlay.notice {
         return notice.clone();
     }
-    let visible_count = overlay.records().len();
-    if overlay.busy() {
-        if visible_count > 0 {
-            return format!("Refining visible blocks… ({visible_count} regions loaded in view)");
+    let Some(map) = overlay.map() else {
+        return if overlay.busy() {
+            "Reading decoder evidence. Studio can decode earlier frames first."
+        } else {
+            "No decoder evidence for this picture."
         }
-        return "Reading decoder evidence. Studio can decode earlier frames first.".to_owned();
+        .to_owned();
+    };
+    if overlay.busy() {
+        return "Reading the coefficients of the selected transform…".to_owned();
     }
-    if let Some(terminal) = overlay.cache.last_terminal_coverage() {
-        return match terminal {
-            BlockCoverage::Cancelled => {
-                "Capture stopped. Some regions may be uncaptured.".to_owned()
-            }
-            BlockCoverage::DecodeFailed => {
-                "The decoder failed during capture. Some regions may be uncaptured.".to_owned()
-            }
-            BlockCoverage::AllocationFailed => {
-                "The decoder ran out of space for evidence. Some regions may be uncaptured."
-                    .to_owned()
-            }
-            BlockCoverage::Unavailable | BlockCoverage::FrameNotFound => {
-                "Block evidence is unavailable for this picture.".to_owned()
-            }
-            BlockCoverage::Complete | BlockCoverage::Truncated => String::new(),
-        };
-    }
-    if !overlay.has_evidence() {
-        return "No decoder evidence for this crop.".to_owned();
-    }
-    let uncovered = overlay.uncovered_in_viewport();
-    if uncovered.is_empty() {
-        let cached = overlay.cache.record_count();
-        format!(
-            "Complete viewport coverage · {visible_count} regions in view ({cached} cached for this frame)."
-        )
-    } else {
-        format!(
-            "Partial coverage ({visible_count} regions loaded). Capture limit reached; zoom in or click any point to inspect exact block."
-        )
+    match map.coverage() {
+        BlockCoverage::Complete => {
+            let shown = overlay.listing().map_or(0, |listing| listing.len());
+            format!(
+                "Complete frame · {shown} regions in view ({} decoder records).",
+                map.records().len()
+            )
+        }
+        BlockCoverage::Truncated => {
+            "The capture reached its limit. Some regions are uncaptured.".to_owned()
+        }
+        BlockCoverage::Cancelled => "Capture stopped. Some regions may be uncaptured.".to_owned(),
+        BlockCoverage::DecodeFailed => {
+            "The decoder failed during capture. Some regions may be uncaptured.".to_owned()
+        }
+        BlockCoverage::AllocationFailed => {
+            "The decoder ran out of space for evidence. Some regions may be uncaptured.".to_owned()
+        }
+        BlockCoverage::Unavailable | BlockCoverage::FrameNotFound => {
+            "Block evidence is unavailable for this picture.".to_owned()
+        }
     }
 }
 
@@ -290,37 +443,40 @@ fn append_transform_details(text: &mut String, overlay: &Overlay) {
 
 fn outline(
     overlay: &Overlay,
-    picture: crate::preview::BlockPicture,
-    record: &BlockRecord,
-    selected: bool,
-) -> Option<BlockOutline> {
-    let region = picture.viewport.project(sample_rect(geometry(record)))?;
+    listing: &Listing,
+    index: usize,
+    selected: Option<usize>,
+) -> Option<Outline> {
+    let record = listing.map.records().get(index)?;
+    let region = listing.viewport().project(sample_rect(geometry(record)))?;
     let transparent = Color::from_argb_u8(0, 0, 0, 0);
     let cyan = Color::from_argb_u8(230, 129, 243, 241);
     let lavender = Color::from_argb_u8(240, 184, 158, 255);
     let amber = Color::from_argb_u8(240, 255, 213, 119);
     let (line, tint, strong, label) = match (&record.data, overlay.mode) {
         (BlockData::Partition { .. }, Mode::Partitions) if record.parent.is_none() => {
-            (amber, transparent, true, "SB".into())
+            (amber, transparent, true, Badge::Text("SB"))
         }
         (BlockData::Partition { .. }, Mode::Partitions) => {
-            (lavender, transparent, false, "P".into())
+            (lavender, transparent, false, Badge::Text("P"))
         }
         (BlockData::Coding { .. }, Mode::Partitions) if record.parent.is_none() => {
-            (amber, transparent, true, "SB/B".into())
+            (amber, transparent, true, Badge::Text("SB/B"))
         }
-        (BlockData::Coding { .. }, Mode::Partitions) => (cyan, transparent, false, "B".into()),
+        (BlockData::Coding { .. }, Mode::Partitions) => {
+            (cyan, transparent, false, Badge::Text("B"))
+        }
         (BlockData::Transform { transform }, Mode::Transforms) => (
             cyan,
             transparent,
             false,
-            plane_label(transform.id.plane).into(),
+            Badge::Text(plane_label(transform.id.plane)),
         ),
         (BlockData::Coding { qindex, .. }, Mode::Quantizer) => (
             cyan,
             Color::from_argb_u8(38, 18, 190, 221),
             false,
-            format!("Q {qindex}"),
+            Badge::Quantizer(*qindex),
         ),
         (BlockData::Coding { segment, .. }, Mode::Segment) => {
             let colors = [
@@ -338,7 +494,7 @@ fn outline(
                 Color::from_argb_encoded(0xe000_0000 | color),
                 Color::from_argb_encoded(0x3800_0000 | color),
                 false,
-                format!("S {segment}"),
+                Badge::Segment(*segment),
             )
         }
         (BlockData::Coding { prediction, .. }, Mode::Tools) => {
@@ -347,25 +503,25 @@ fn outline(
                     amber,
                     Color::from_argb_u8(66, 246, 185, 54),
                     true,
-                    "+".into(),
+                    Badge::Text("+"),
                 ),
                 Some(false) => (
                     cyan,
                     Color::from_argb_u8(29, 18, 190, 221),
                     false,
-                    "−".into(),
+                    Badge::Text("−"),
                 ),
                 None => (
                     lavender,
                     Color::from_argb_u8(46, 154, 112, 223),
                     false,
-                    "?".into(),
+                    Badge::Text("?"),
                 ),
             }
         }
         _ => return None,
     };
-    Some(BlockOutline {
+    Some(Outline {
         x: i32::try_from(region.x).ok()?,
         y: i32::try_from(region.y).ok()?,
         width: i32::try_from(region.width).ok()?,
@@ -373,8 +529,8 @@ fn outline(
         line,
         tint,
         strong,
-        label: label.into(),
-        selected,
+        label: Some(label),
+        selected: Some(index) == selected,
     })
 }
 
@@ -412,59 +568,12 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
     }
 }
 
-fn trim_outlines(outlines: &mut Vec<BlockOutline>) {
-    if outlines.len() > MAX_OUTLINES {
-        // Preserve painter's order [largest..smallest, selected] while dropping
-        // the smallest unselected outlines before the selected tail.
-        let selected_tail = outlines
-            .iter()
-            .rev()
-            .take_while(|item| item.selected)
-            .count()
-            .min(MAX_OUTLINES);
-        let keep_head = MAX_OUTLINES - selected_tail;
-        let keep_tail_start = outlines.len() - selected_tail;
-        outlines.drain(keep_head..keep_tail_start);
-    }
+fn as_int(value: impl TryInto<i32>) -> i32 {
+    value.try_into().unwrap_or(i32::MAX)
 }
 
-fn as_int(value: usize) -> i32 {
-    i32::try_from(value).unwrap_or(i32::MAX)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trim_outlines_keeps_largest_unselected_and_selected_in_painters_order() {
-        let mut outlines = Vec::new();
-        for idx in 0..=(MAX_OUTLINES + 20) {
-            let side = i32::try_from(idx + 4).unwrap_or(4);
-            outlines.push(BlockOutline {
-                x: 0,
-                y: 0,
-                width: side,
-                height: side,
-                line: Color::default(),
-                tint: Color::default(),
-                strong: false,
-                label: slint::SharedString::new(),
-                selected: idx == 0,
-            });
-        }
-        outlines.sort_by_key(|item| {
-            (
-                item.selected,
-                std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
-            )
-        });
-        trim_outlines(&mut outlines);
-        assert_eq!(outlines.len(), MAX_OUTLINES);
-        // Selected outline stays at the top of painter's order.
-        assert!(outlines[MAX_OUTLINES - 1].selected);
-        // Largest unselected outline is kept at index 0 rather than dropped.
-        let max_side = i32::try_from(MAX_OUTLINES + 20 + 4).unwrap_or(0);
-        assert_eq!(outlines[0].width, max_side);
-    }
+/// Sample coordinates are far below the exact integers of `f32`.
+#[allow(clippy::cast_precision_loss)]
+const fn as_float(value: i32) -> f32 {
+    value as f32
 }

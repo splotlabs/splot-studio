@@ -824,6 +824,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     timeline::controls(&mut rig, &scratch);
     statistics::inspect(&mut rig, &scratch);
     blocks::inspect(&mut rig, &scratch);
+    blocks::page(&mut rig, &scratch);
     overlays::inspect(&mut rig, &scratch, &clipboard);
     entropy::inspect(&mut rig, &scratch, &clipboard);
     motion::inspect(&mut rig, &scratch);

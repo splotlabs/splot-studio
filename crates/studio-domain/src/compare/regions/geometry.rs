@@ -8,8 +8,6 @@ use crate::blocks::{
 };
 use crate::preview::SamplePlane;
 
-const _: () = assert!(crate::blocks::MAX_BLOCK_RECORDS <= u64::BITS);
-
 /// The observations differ only if both contain the requested fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
@@ -322,7 +320,7 @@ pub(super) fn map(
             _ => request.region,
         };
         let members: Vec<_> = hits.iter().filter(|h| h.group == group).collect();
-        // Each side has at most 64 records. Sweep their edges, never individual pixels.
+        // Sweep the edges of the records, never individual pixels.
         let mut ys = vec![bounds.y, bounds.y + bounds.height];
         for hit in &members {
             ys.extend([hit.rect.y, hit.rect.y + hit.rect.height]);
@@ -334,30 +332,32 @@ pub(super) fn map(
                 return Err(RegionError::Cancelled);
             }
             let y = row[0];
-            let mut edges = vec![(bounds.x, 0, 0), (bounds.x + bounds.width, 0, 0)];
+            let mut edges = vec![(bounds.x, 0, 0, 0), (bounds.x + bounds.width, 0, 0, 0)];
             for hit in &members {
                 let r = hit.rect;
                 if r.y <= y && y < r.y + r.height {
-                    let bit = 1_u64 << hit.index;
-                    edges.extend([(r.x, hit.side, bit), (r.x + r.width, hit.side, bit)]);
+                    edges.extend([
+                        (r.x, hit.side, hit.index, 1),
+                        (r.x + r.width, hit.side, hit.index, -1),
+                    ]);
                 }
             }
             edges.sort_unstable();
-            let mut active = [0_u64; 2];
+            // The records that cover the strip on each side. With one record,
+            // the other indices cancelled out.
+            let mut active = [(0_i32, 0_usize); 2];
             for edge in edges.windows(2) {
-                let (x, side, bit) = edge[0];
-                active[side] ^= bit;
+                let (x, side, index, step) = edge[0];
+                active[side].0 += step;
+                active[side].1 ^= if step == 0 { 0 } else { index };
                 let width = edge[1].0 - x;
-                if width == 0 || (active == [0, 0] && group != primary) {
+                if width == 0 || (active.iter().all(|(count, _)| *count == 0) && group != primary) {
                     continue;
                 }
-                let [a, b] = active.map(|bits| {
-                    bits.is_power_of_two()
-                        .then_some(bits.trailing_zeros() as usize)
-                });
+                let [a, b] = active.map(|(count, index)| (count == 1).then_some(index));
                 let correspondence = if !complete {
                     Correspondence::Unknown
-                } else if active.iter().any(|bits| bits.count_ones() > 1)
+                } else if active.iter().any(|(count, _)| *count > 1)
                     || request.frames[0].layers != request.frames[1].layers
                 {
                     Correspondence::Ambiguous

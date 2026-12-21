@@ -302,18 +302,12 @@ fn decoder_evidence(
     path: &Path,
     coded_offset: u64,
     kind: BlockEvidenceKind,
-    (x, y): (usize, usize),
 ) -> TestResult<BlockEvidence> {
     let query = BlockQuery {
         coded_offset,
         selection: LayerDecodeSelection::Default,
         kind,
-        region: Some(BlockRect {
-            x: u32::try_from(x)?,
-            y: u32::try_from(y)?,
-            width: 16,
-            height: 16,
-        }),
+        region: None,
         detail: None,
         max_events: MAX_BLOCK_RECORDS,
         max_bytes: MAX_BLOCK_BYTES,
@@ -331,7 +325,7 @@ fn decoder_evidence(
 fn coded_frames(path: &Path, range: std::ops::Range<u64>) -> TestResult<Vec<u64>> {
     let mut found = Vec::new();
     for offset in range {
-        let evidence = decoder_evidence(path, offset, BlockEvidenceKind::Partitions, (0, 0))?;
+        let evidence = decoder_evidence(path, offset, BlockEvidenceKind::Partitions)?;
         if evidence.coverage != BlockCoverage::FrameNotFound {
             found.push(offset);
         }
@@ -339,29 +333,24 @@ fn coded_frames(path: &Path, range: std::ops::Range<u64>) -> TestResult<Vec<u64>
     Ok(found)
 }
 
-/// The decoder's records of `kind` for the frame at `coded_offset`, read in
-/// regions that fit the record limit of one query.
+/// The decoder's records of `kind` for the whole frame at `coded_offset`.
 fn decoder_records(
     path: &Path,
     coded_offset: u64,
     kind: BlockEvidenceKind,
 ) -> TestResult<BTreeMap<String, String>> {
+    let evidence = decoder_evidence(path, coded_offset, kind)?;
+    assert_eq!(evidence.coverage, BlockCoverage::Complete);
     let mut records = BTreeMap::new();
-    for y in (0..SIZE).step_by(16) {
-        for x in (0..SIZE).step_by(16) {
-            let evidence = decoder_evidence(path, coded_offset, kind, (x, y))?;
-            assert_eq!(evidence.coverage, BlockCoverage::Complete, "{x},{y}");
-            for record in evidence.records {
-                let data = match record.data {
-                    BlockData::Partition { split } => split,
-                    BlockData::Coding { .. } => "block".to_owned(),
-                    // A motion record has the identity of its coding block.
-                    BlockData::Motion { .. } => continue,
-                    other @ BlockData::Transform { .. } => return Err(format!("{other:?}").into()),
-                };
-                records.insert(format!("{:?}", record.id), data);
-            }
-        }
+    for record in evidence.records {
+        let data = match record.data {
+            BlockData::Partition { split } => split,
+            BlockData::Coding { .. } => "block".to_owned(),
+            // A motion record has the identity of its coding block.
+            BlockData::Motion { .. } => continue,
+            other @ BlockData::Transform { .. } => return Err(format!("{other:?}").into()),
+        };
+        records.insert(format!("{:?}", record.id), data);
     }
     Ok(records)
 }

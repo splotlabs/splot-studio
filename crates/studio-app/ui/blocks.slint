@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, ScrollContainer } from "controls.slint";
+import { ActionButton, Caption, NumericText, ScrollContainer, SegmentedStepper } from "controls.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct BlockTableRow {
@@ -17,9 +18,15 @@ export global Blocks {
     in property <bool> busy;
     in property <bool> stopping;
     in property <bool> can-inspect;
+    // One page of the records.
     in property <[BlockTableRow]> rows;
+    in property <int> first-row;
+    in property <int> row-count;
+    // Empty when one page has all records.
+    in property <string> page;
     callback inspect();
     callback cancel();
+    callback move-page(int);
 }
 
 component Cell inherits Caption {
@@ -88,6 +95,8 @@ export component BlockPane inherits VerticalLayout {
             pad-right: 0px;
             pad-bottom: 0px;
             content-spacing: 0px;
+            property <int> first: Blocks.first-row;
+            changed first => { self.content-y = 0px; }
 
             VerticalLayout {
                 width: block-scroll.visible-width;
@@ -100,8 +109,8 @@ export component BlockPane inherits VerticalLayout {
                     accessible-role: list-item;
                     accessible-label: row.identity + ". Geometry. " + row.geometry
                         + ". Prediction. " + row.prediction + ". Quantizer. " + row.quantizer;
-                    accessible-item-index: index;
-                    accessible-item-count: Blocks.rows.length;
+                    accessible-item-index: Blocks.first-row + index;
+                    accessible-item-count: Blocks.row-count;
 
                     Rectangle {
                         y: parent.height - 1px;
@@ -118,6 +127,55 @@ export component BlockPane inherits VerticalLayout {
                         Cell { horizontal-stretch: 1; text: row.prediction; }
                         Cell { width: 66px; text: row.quantizer; }
                     }
+                }
+            }
+        }
+
+        if Blocks.page != "": pages := PressFocus {
+            height: Tokens.compact-control-height;
+            accessible-role: groupbox;
+            accessible-label: "Block record pages";
+            accessible-description: "Use Page Up or Page Down to show another page. Use Home or End to show the first or the last page.";
+            key-pressed(event) => {
+                let step = event.text == Key.PageUp ? -1 : event.text == Key.PageDown ? 1
+                    : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
+                if step == 0 {
+                    return reject;
+                }
+                pages.keyboard-used();
+                Blocks.move-page(step);
+                accept
+            }
+
+            FocusRing {
+                shown: pages.ring;
+                x: -3px;
+                y: -3px;
+                width: pages.width + 6px;
+                height: pages.height + 6px;
+                radius: Tokens.radius-small;
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                SegmentedStepper {
+                    label: "Block record pages";
+                    prev-label: "Previous";
+                    next-label: "Next";
+                    prev-description: "Show the previous block records";
+                    next-description: "Show the next block records";
+                    prev-enabled: Blocks.first-row > 0;
+                    next-enabled: Blocks.first-row + Blocks.rows.length < Blocks.row-count;
+                    tab-stop: false;
+                    prev => { Blocks.move-page(-1); }
+                    next => { Blocks.move-page(1); }
+                }
+                NumericText {
+                    horizontal-stretch: 1;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    color: Tokens.text-secondary;
+                    text: Blocks.page;
                 }
             }
         }

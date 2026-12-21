@@ -23,11 +23,23 @@ mod filtering;
 mod operands;
 mod prediction;
 mod residual;
+pub(crate) mod wire;
 
-/// Most records in one result. The result fits one control message.
-pub const MAX_BLOCK_RECORDS: u32 = 64;
+/// Luma samples of the largest frame that Studio decodes.
+pub const MAX_FRAME_LUMA_SAMPLES: u32 = 19_173_961;
+/// The most 4 × 4 luma units in that frame. The coded size rounds each side
+/// up to 8 samples, which adds the most for the longest side of 65536.
+const MAX_FRAME_UNITS: u32 =
+    (MAX_FRAME_LUMA_SAMPLES + 7 * (65536 + MAX_FRAME_LUMA_SAMPLES / 65536 + 8)) / 16;
+/// Most records in one result: those of the largest frame when each block
+/// covers one unit in separate luma and chroma trees. A block adds a coding
+/// record, a motion record and a partition record. Each splitting node adds
+/// one more, and a tree has fewer such nodes than blocks.
+pub const MAX_BLOCK_RECORDS: u32 = 2 * 4 * MAX_FRAME_UNITS;
+/// Largest native size of one record.
+pub const MAX_BLOCK_RECORD_BYTES: u32 = 400;
 /// Largest byte budget for native records.
-pub const MAX_BLOCK_BYTES: u32 = 32 * 1024;
+pub const MAX_BLOCK_BYTES: u32 = MAX_BLOCK_RECORDS * MAX_BLOCK_RECORD_BYTES;
 
 /// Evidence requested from the decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +67,17 @@ pub enum BlockEvidenceKind {
         /// First scope ordinal to record. Earlier reads use no budget.
         start: u64,
     },
+}
+
+impl BlockEvidenceKind {
+    /// Whether the records map a region or the whole frame. They follow the
+    /// envelope in binary, because they do not fit one control message.
+    pub(crate) const fn is_map(self) -> bool {
+        matches!(
+            self,
+            Self::Structure | Self::Partitions | Self::Coding | Self::Transforms
+        )
+    }
 }
 
 /// A rectangle in the coded frame's luma coordinate system.
@@ -500,8 +523,13 @@ impl BlockRecord {
     }
 }
 
+/// Longest native name in a record.
+const MAX_LABEL_BYTES: usize = 48;
+
 fn valid_label(label: &str) -> bool {
-    !label.is_empty() && label.len() <= 48 && label.bytes().all(|byte| byte.is_ascii_graphic())
+    !label.is_empty()
+        && label.len() <= MAX_LABEL_BYTES
+        && label.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 #[cfg(test)]
@@ -509,7 +537,10 @@ mod tests {
     use std::io::Read as _;
 
     use super::*;
-    use crate::protocol::{Command, Envelope, Event, ProtocolError, read_message, write_message};
+    use crate::protocol::{
+        Command, Envelope, Event, MAX_MESSAGE_BYTES, ProtocolError, read_event, read_message,
+        write_inspect_event, write_message,
+    };
 
     fn query() -> BlockQuery {
         BlockQuery {
@@ -523,53 +554,149 @@ mod tests {
         }
     }
 
-    #[test]
-    fn block_payload_fits_the_checked_frame_and_round_trips() -> Result<(), ProtocolError> {
-        let query = query();
-        let rect = BlockRect {
-            x: u32::MAX - 1,
-            y: u32::MAX - 1,
-            width: 1,
-            height: 1,
-        };
-        let id = BlockId {
+    const RECT: BlockRect = BlockRect {
+        x: u32::MAX - 1,
+        y: u32::MAX - 1,
+        width: 1,
+        height: 1,
+    };
+
+    /// One record of each shape, with the largest values.
+    fn every_record() -> Vec<BlockRecord> {
+        let id = |tree| BlockId {
             tile: u32::MAX,
-            tree: BlockTree::Chroma,
-            coded: rect,
+            tree,
+            coded: RECT,
         };
-        let reference = Some(BlockReference::Frame {
-            list_index: u8::MAX,
-            slot: u32::MAX,
-            scaled: Some(true),
-        });
-        let record = BlockRecord {
-            id,
-            parent: Some(id),
-            visible: Some(rect),
-            data: BlockData::Coding {
-                has_chroma: true,
-                prediction: Some(BlockPrediction::Inter {
-                    mode: "X".repeat(48),
-                    references: [reference; 2],
-                    precision_eighths: Some(64),
-                    differences: [Some(BlockVector {
-                        col: i32::MIN,
-                        row: i32::MIN,
-                    }); 2],
-                    interpolation: "Y".repeat(48),
-                    inter_intra: Some("Z".repeat(48)),
-                    bawp: true,
-                    skip_mode: true,
-                    adaptive_mvd: true,
-                }),
-                qindex: u32::MAX,
-                segment: u8::MAX,
+        let label = |letter: &str| letter.repeat(MAX_LABEL_BYTES);
+        let vector = BlockVector {
+            col: i32::MIN,
+            row: i32::MAX,
+        };
+        let mode = |angle_delta| IntraPredictor::Mode {
+            name: label("A"),
+            angle_delta,
+            angle_degrees: Some(u16::MAX),
+            reference_line: Some(u8::MAX),
+            above_reference_line: None,
+            secondary_reference_line: Some(false),
+            dpcm: Some(label("D")),
+        };
+        let coding = |prediction| BlockData::Coding {
+            has_chroma: true,
+            prediction,
+            qindex: u32::MAX,
+            segment: u8::MAX,
+        };
+        let intra = |luma, chroma| {
+            coding(Some(BlockPrediction::Intra {
+                luma: Some(luma),
+                chroma,
+            }))
+        };
+        let inter = |refinement, blend| BlockData::Motion {
+            motion: BlockMotion::Inter {
+                vectors: [Some(vector), None],
+                warp: [None, Some([i32::MIN, -1, 0, 1, 2, i32::MAX])],
+                refinement,
+                blend,
             },
         };
-        let evidence = BlockEvidence {
-            query,
+        [
+            BlockData::Partition {
+                split: "PARTITION_NONE".into(),
+            },
+            coding(None),
+            coding(Some(BlockPrediction::IntraBlockCopy)),
+            coding(Some(BlockPrediction::Inter {
+                mode: label("X"),
+                references: [
+                    Some(BlockReference::Frame {
+                        list_index: u8::MAX,
+                        slot: u32::MAX,
+                        scaled: Some(true),
+                    }),
+                    Some(BlockReference::Tip),
+                ],
+                precision_eighths: Some(64),
+                differences: [None, Some(vector)],
+                interpolation: label("Y"),
+                inter_intra: Some(label("Z")),
+                bawp: true,
+                skip_mode: false,
+                adaptive_mvd: true,
+            })),
+            intra(mode(None), Some(mode(Some(IntraAngleDelta::DpcmZero)))),
+            intra(
+                mode(Some(IntraAngleDelta::DecodedLuma(i8::MIN))),
+                Some(mode(Some(IntraAngleDelta::ChromaFromLuma(i8::MAX)))),
+            ),
+            intra(
+                IntraPredictor::Dip {
+                    mode: 3,
+                    transpose: true,
+                },
+                Some(mode(Some(IntraAngleDelta::ChromaDerived(-3)))),
+            ),
+            intra(
+                IntraPredictor::Palette { colors: 8 },
+                Some(IntraPredictor::ChromaFromLuma {
+                    mode: label("C"),
+                    alpha: Some([i8::MIN, i8::MAX]),
+                }),
+            ),
+            inter(None, None),
+            inter(
+                Some(BlockRefinement::None),
+                Some(BlockBlend::Average {
+                    implicit_mask: true,
+                    weight: i16::MIN,
+                }),
+            ),
+            inter(
+                Some(BlockRefinement::Tip),
+                Some(BlockBlend::DifferenceWeighted { inverse: true }),
+            ),
+            inter(
+                Some(BlockRefinement::Compound {
+                    refine_mv: true,
+                    optical_flow: false,
+                }),
+                Some(BlockBlend::Wedge {
+                    index: 15,
+                    sign: true,
+                }),
+            ),
+            BlockData::Motion {
+                motion: BlockMotion::IntraBlockCopy {
+                    vector,
+                    precision_eighths: Some(8),
+                    difference: Some(vector),
+                    morph: true,
+                    source: Some(RECT),
+                },
+            },
+        ]
+        .into_iter()
+        .zip(
+            [BlockTree::Shared, BlockTree::Luma, BlockTree::Chroma]
+                .into_iter()
+                .cycle(),
+        )
+        .map(|(data, tree)| BlockRecord {
+            id: id(tree),
+            parent: Some(id(BlockTree::Shared)),
+            visible: Some(RECT),
+            data,
+        })
+        .collect()
+    }
+
+    fn structure(records: Vec<BlockRecord>) -> BlockEvidence {
+        BlockEvidence {
+            query: query(),
             frame: Some(BlockFrame {
-                coded_offset: query.coded_offset,
+                coded_offset: query().coded_offset,
                 sequence_offset: u64::MAX - 2,
                 layers: DecodeLayers {
                     extended: 31,
@@ -577,47 +704,199 @@ mod tests {
                     temporal: 7,
                 },
             }),
-            coverage: BlockCoverage::Truncated,
+            coverage: BlockCoverage::Complete,
             replayed_through: u64::MAX,
             stages: Vec::new(),
-            records: vec![record; MAX_BLOCK_RECORDS as usize],
+            records,
             coefficients: None,
             operation: None,
             entropy: None,
+        }
+    }
+
+    fn ready(evidence: BlockEvidence) -> Envelope<Event> {
+        Envelope::new(
+            u64::MAX,
+            Event::AnalysisBlocksReady {
+                document: u64::MAX,
+                evidence: Box::new(evidence),
+            },
+        )
+    }
+
+    fn wire(event: &Envelope<Event>) -> Result<Vec<u8>, ProtocolError> {
+        let mut bytes = Vec::new();
+        write_inspect_event(&mut bytes, event)?;
+        Ok(bytes)
+    }
+
+    #[test]
+    fn a_frame_larger_than_one_message_round_trips_and_the_next_event_follows()
+    -> Result<(), ProtocolError> {
+        let every = every_record();
+        let records: Vec<_> = every.iter().cycle().take(5000).cloned().collect();
+        let map = ready(structure(records));
+        let empty = ready(structure(Vec::new()));
+        let last = Envelope::new(1, Event::Cancelled);
+        let mut bytes = wire(&map)?;
+        assert!(bytes.len() > 4 * MAX_MESSAGE_BYTES as usize);
+        bytes.extend(wire(&empty)?);
+        bytes.extend(wire(&last)?);
+        let mut reader = bytes.as_slice();
+        for expected in [map, empty, last] {
+            assert_eq!(read_event(&mut reader)?, Some((expected, None)));
+        }
+        assert_eq!(read_event(&mut reader)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn transform_records_round_trip() -> Result<(), ProtocolError> {
+        let coded = BlockRect {
+            x: 0,
+            y: 0,
+            width: 8,
+            height: 8,
         };
+        let block = BlockId {
+            tile: 0,
+            tree: BlockTree::Shared,
+            coded,
+        };
+        for plane in [SamplePlane::Y, SamplePlane::U, SamplePlane::V] {
+            let id = BlockTransformId {
+                block,
+                plane,
+                coded,
+            };
+            let details = BlockTransformDetails {
+                has_coefficients: true,
+                plane_tx_type: Some("DCT_DCT".into()),
+                lossless: false,
+            };
+            for (detail, details) in [(None, None), (Some(id), Some(details))] {
+                let mut evidence = structure(vec![BlockRecord {
+                    id: block,
+                    parent: None,
+                    visible: None,
+                    data: BlockData::Transform {
+                        transform: BlockTransform {
+                            id,
+                            luma_coded: coded,
+                            details,
+                        },
+                    },
+                }]);
+                evidence.query.kind = BlockEvidenceKind::Transforms;
+                evidence.query.detail = detail;
+                let event = ready(evidence);
+                assert_eq!(
+                    read_event(&mut wire(&event)?.as_slice())?,
+                    Some((event, None))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_must_agree_with_its_query() {
+        let evidence = structure(every_record());
+        let query = evidence.query;
         assert!(evidence.matches(query));
         let mut malformed = evidence.clone();
-        malformed.records[0].visible = Some(BlockRect { x: 0, ..rect });
+        malformed.records[0].visible = Some(BlockRect { x: 0, ..RECT });
         assert!(!malformed.matches(query));
-        malformed.records[0].visible = Some(rect);
+        malformed.records[0].visible = Some(RECT);
         malformed.query.kind = BlockEvidenceKind::Partitions;
         assert!(!malformed.matches(malformed.query));
+        assert!(matches!(
+            wire(&ready(malformed.clone())),
+            Err(ProtocolError::InvalidBlockRecords)
+        ));
         malformed.query = BlockQuery {
-            region: Some(BlockRect { x: 0, ..rect }),
+            region: Some(BlockRect { x: 0, ..RECT }),
             ..query
         };
         assert!(!malformed.matches(malformed.query));
-        let invalid = BlockQuery {
-            max_events: MAX_BLOCK_RECORDS - 1,
+        let short = BlockQuery {
+            max_events: 1,
             ..query
         };
-        assert!(!evidence.matches(invalid));
+        assert!(!evidence.matches(short));
+    }
 
-        let mut wire = Vec::new();
-        write_message(
-            &mut wire,
-            &Envelope::new(
-                u64::MAX,
-                Event::AnalysisBlocksReady {
-                    document: u64::MAX,
-                    evidence: Box::new(evidence.clone()),
-                },
-            ),
-        )?;
+    /// Fails the test when the reader asks for more bytes than one message.
+    struct Bounded<'a>(&'a [u8]);
+
+    impl std::io::Read for Bounded<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            assert!(buffer.len() <= MAX_MESSAGE_BYTES as usize);
+            self.0.read(buffer)
+        }
+    }
+
+    #[test]
+    fn corrupt_record_lengths_and_values_are_refused() -> Result<(), ProtocolError> {
+        let event = ready(structure(every_record()));
+        let bytes = wire(&event)?;
+        let header = 4 + u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        let read = |bytes: &[u8]| read_event(&mut Bounded(bytes));
+        assert_eq!(read(&bytes)?, Some((event, None)));
+
+        for len in [MAX_MESSAGE_BYTES + 1, u32::MAX] {
+            let mut oversized = bytes.clone();
+            oversized[header..header + 4].copy_from_slice(&len.to_le_bytes());
+            assert!(matches!(
+                read(&oversized),
+                Err(ProtocolError::InvalidLength { len: found }) if found == len
+            ));
+        }
+        for end in [
+            header,
+            header + 2,
+            header + 4,
+            bytes.len() - 5,
+            bytes.len() - 1,
+        ] {
+            assert!(matches!(read(&bytes[..end]), Err(ProtocolError::Truncated)));
+        }
+        // A chunk must end with a whole record.
+        let mut split = bytes.clone();
+        let len = u32::try_from(bytes.len() - header - 8 - 1).unwrap_or_default();
+        split[header..header + 4].copy_from_slice(&len.to_le_bytes());
         assert!(matches!(
-            read_message::<Event>(&mut wire.as_slice())?,
-            Some(Envelope { body: Event::AnalysisBlocksReady { document: u64::MAX, evidence: actual }, .. })
-                if *actual == evidence
+            read(&split),
+            Err(ProtocolError::InvalidBlockRecords)
+        ));
+        // The tile index comes first, then the tree, which has three values.
+        let mut tag = bytes.clone();
+        tag[header + 8] = 3;
+        assert!(matches!(
+            read(&tag),
+            Err(ProtocolError::InvalidBlockRecords)
+        ));
+        // More records than the budget of the query.
+        let text = String::from_utf8_lossy(&bytes[4..header]).replace(
+            &format!("\"max_events\":{MAX_BLOCK_RECORDS}"),
+            "\"max_events\":3",
+        );
+        let mut flood = u32::try_from(text.len())
+            .unwrap_or_default()
+            .to_le_bytes()
+            .to_vec();
+        flood.extend(text.as_bytes());
+        flood.extend(&bytes[header..]);
+        assert!(matches!(
+            read(&flood),
+            Err(ProtocolError::InvalidBlockRecords)
+        ));
+        // Records of a map never travel in the envelope.
+        let mut inline = Vec::new();
+        write_message(&mut inline, &ready(structure(every_record())))?;
+        assert!(matches!(
+            read(&inline),
+            Err(ProtocolError::InvalidBlockRecords)
         ));
         Ok(())
     }

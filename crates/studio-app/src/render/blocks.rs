@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Presents the bounded decoder records for the selected coded frame.
+//! Presents the decoder records of the selected coded frame.
 
 use slint::ComponentHandle;
 use studio_domain::blocks::{
@@ -9,7 +9,7 @@ use studio_domain::blocks::{
     BlockVector, IntraAngleDelta, IntraPredictor,
 };
 
-use super::{model, references::output_text};
+use super::{references::output_text, refill};
 use crate::analysis::{Document, Input, blocks::TAB};
 use crate::ui::{AppWindow, BlockTableRow, Blocks};
 
@@ -20,7 +20,11 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         let send = send.clone();
         move || send(Input::InspectBlocks)
     });
-    blocks.on_cancel(move || send(Input::StopBlocks));
+    blocks.on_cancel({
+        let send = send.clone();
+        move || send(Input::StopBlocks)
+    });
+    blocks.on_move_page(move |pages| send(Input::PageBlocks(pages)));
 }
 
 pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
@@ -96,17 +100,22 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
         })
     });
     view.set_context(context.unwrap_or_default().into());
-    view.set_rows(model(evidence.map_or_default(|evidence| {
-        let is_partition =
-            |record: &&BlockRecord| matches!(record.data, BlockData::Partition { .. });
-        evidence
-            .records
-            .iter()
-            .filter(|record| !is_partition(record))
-            .chain(evidence.records.iter().filter(is_partition))
-            .map(row)
-            .collect()
-    })));
+    let count = evidence.map_or(0, |evidence| evidence.records.len());
+    let (first, records) = document
+        .zip(evidence)
+        .map(|(doc, evidence)| doc.blocks.rows(evidence))
+        .unwrap_or_default();
+    let last = first + records.len();
+    view.set_first_row(i32::try_from(first).unwrap_or(i32::MAX));
+    view.set_row_count(i32::try_from(count).unwrap_or(i32::MAX));
+    view.set_page(if records.len() < count {
+        slint::format!("Records {}–{last} of {count}", first + 1)
+    } else {
+        slint::SharedString::new()
+    });
+    if let Some(rows) = refill(&view.get_rows(), records.iter().map(row).collect()) {
+        view.set_rows(rows);
+    }
 }
 
 pub(super) fn row(record: &BlockRecord) -> BlockTableRow {

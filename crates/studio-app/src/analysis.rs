@@ -58,7 +58,7 @@ use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 mod batch;
-pub(crate) mod block_cache;
+pub(crate) mod block_map;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
@@ -324,6 +324,8 @@ pub enum Input {
     InspectBlocks,
     /// Stop reading block evidence.
     StopBlocks,
+    /// Show the block records a signed number of pages away.
+    PageBlocks(i32),
     /// Interact with the decoder stage inspector.
     Stage(StageInput),
     /// Follow the direct dependency at this row.
@@ -946,6 +948,7 @@ impl Analysis {
             Input::GoTo(text) => self.go_to(at, &text, out),
             Input::InspectBlocks => self.request_blocks(at, out),
             Input::StopBlocks => self.stop_blocks(at, out),
+            Input::PageBlocks(pages) => self.documents[at].blocks.page(pages),
             Input::Stage(input) => self.stage_input(at, input, out),
             Input::InspectReferences => self.request_references(at, out),
             Input::PreviewExtraction => self.request_extraction(at, out),
@@ -2033,7 +2036,7 @@ impl Analysis {
                 if fatal {
                     fail_or_notice(doc, code, &message);
                 }
-                self.fail_overlay(request_id, code, &message, out);
+                self.fail_overlay(request_id, code, &message);
             }
             Asked::VerifySource
             | Asked::Cancel

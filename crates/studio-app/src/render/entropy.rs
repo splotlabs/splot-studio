@@ -60,7 +60,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let symbol = filtered.get(selected).copied();
     let overlay = analysis.overlay();
     let tool_stats = selection
-        .filter(|selection| overlay.cache.frame() == Some(selection.frame))
+        .filter(|selection| overlay.map().and_then(|map| map.frame()) == Some(selection.frame))
         .and_then(|_| prediction_stats(overlay))
         .unwrap_or_else(|| {
             "Choose a coding block in the Tool Use overlay to see captured prediction counts."
@@ -639,9 +639,10 @@ fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option
     let mut count = 0;
     let mut unknown = 0;
     let mut tools = [0; 7];
-    for record in overlay.cache.records() {
+    let map = overlay.map()?;
+    for record in map.records() {
         if let Some(vp) = viewport_rect
-            && crate::analysis::block_cache::intersect_rect(record.id.coded, vp).is_none()
+            && record.id.coded.intersection(vp).is_none()
         {
             continue;
         }
@@ -699,7 +700,7 @@ fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option
     if count == 0 {
         return None;
     }
-    let coverage = if overlay.uncovered_in_viewport().is_empty() {
+    let coverage = if map.coverage() == BlockCoverage::Complete {
         "Complete"
     } else {
         "Partial"
