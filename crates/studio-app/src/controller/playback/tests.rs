@@ -30,7 +30,10 @@ fn playback_shader_matches_sdr_and_reuses_textures() -> Result<(), Box<dyn std::
                 let image = gpu
                     .convert(&device, &queue, &frame)
                     .ok_or("texture import failed")?;
-                let output = image.to_wgpu_30_texture().ok_or("no GPU image")?;
+                let output = slint::Image::try_from(image)
+                    .ok()
+                    .and_then(|image| image.to_wgpu_30_texture())
+                    .ok_or("no GPU image")?;
                 let read = device.create_buffer(&wgpu::BufferDescriptor {
                     label: None,
                     size: 3 * 256,

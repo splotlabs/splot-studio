@@ -339,7 +339,7 @@ impl<T> Slot<T> {
 
     /// Stores `value`; `true` when the slot was empty, so the consumer
     /// needs telling.
-    fn put(&self, value: T) -> bool {
+    pub(crate) fn put(&self, value: T) -> bool {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

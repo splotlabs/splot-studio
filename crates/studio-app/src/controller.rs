@@ -56,6 +56,7 @@ pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
     video_gpu: RefCell<Option<playback::VideoGpu>>,
+    video_image: RefCell<Option<playback::FrameImage>>,
     playback_slot: RefCell<Option<(Route, crate::engine::PictureSlot)>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
@@ -132,6 +133,10 @@ fn deliver(route: Route, delivery: Delivery) {
         }
         ctl.check_visible();
         if matches!(route, Route::Preview(_)) {
+            if ctl.queue_video(route, &delivery) {
+                return;
+            }
+            ctl.finish_video();
             // The final picture precedes PlaybackEnded even when both arrive
             // between redraws. Never let a control message overtake the slot.
             ctl.flush_playback();
@@ -235,6 +240,7 @@ impl Controller {
             window: window.as_weak(),
             session: RefCell::new(session),
             video_gpu: RefCell::default(),
+            video_image: RefCell::default(),
             playback_slot: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),

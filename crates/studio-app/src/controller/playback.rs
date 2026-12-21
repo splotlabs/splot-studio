@@ -1,25 +1,188 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Convert only the newest frame at paint time, on the window's own device.
+//! Prepare the newest frame off the UI thread, on the window’s own device.
 //! The queue orders our writes, conversion and Slint's draw without a readback.
 
 use std::rc::Rc;
+use std::sync::{Arc, Weak, mpsc};
 
 use slint::{ComponentHandle, GraphicsAPI, Image, RenderingState, wgpu_30::wgpu};
 use studio_domain::preview::{MAX_PICTURE_BYTES, MAX_PICTURE_EDGE};
 
 use super::Controller;
-use crate::engine::{Picture, Planes};
+use crate::engine::{Delivery, Picture, PictureSlot, Planes};
+use crate::session::Route;
 use crate::ui::{AppWindow, Playback};
 
+pub(super) struct FrameImage {
+    frame: Weak<Planes>,
+    image: Image,
+}
+
 pub(super) struct VideoGpu {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    converter: Option<Converter>,
+    sender: mpsc::SyncSender<Arc<Planes>>,
+    active: Option<(Route, Picture)>,
+    next: Option<PictureSlot>,
+    end: Option<studio_domain::protocol::Envelope<studio_domain::protocol::Event>>,
+}
+
+impl VideoGpu {
+    fn start(device: wgpu::Device, queue: wgpu::Queue) -> Option<Self> {
+        let (sender, receiver) = mpsc::sync_channel::<Arc<Planes>>(1);
+        std::thread::Builder::new()
+            .name("video-upload".into())
+            .spawn(move || {
+                let mut converter = None;
+                while let Ok(frame) = receiver
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .or_else(|_| {
+                        converter = None;
+                        receiver.recv()
+                    })
+                {
+                    let gpu = converter.get_or_insert_with(|| Converter::new(&device));
+                    let texture = gpu.convert(&device, &queue, &frame);
+                    if slint::invoke_from_event_loop(move || {
+                        if let Some(ctl) = super::current() {
+                            ctl.video_ready(&frame, texture);
+                        }
+                    })
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            sender,
+            active: None,
+            next: None,
+            end: None,
+        })
+    }
+
+    fn submit(&mut self, route: Route, picture: Picture) -> Option<Picture> {
+        if let Some(frame) = picture.planes()
+            && self.sender.try_send(Arc::clone(frame)).is_ok()
+        {
+            self.active = Some((route, picture));
+            None
+        } else {
+            Some(picture)
+        }
+    }
 }
 
 impl Controller {
+    // At most one upload in flight. While it runs the IPC reader keeps
+    // replacing its own slot, so a slow display never builds a frame queue.
+    pub(super) fn queue_video(self: &Rc<Self>, route: Route, delivery: &Delivery) -> bool {
+        let mut state = self.video_gpu.borrow_mut();
+        let Some(gpu) = state.as_mut() else {
+            return false;
+        };
+        if let Some((origin, _)) = gpu.active.as_ref() {
+            if *origin != route || gpu.end.is_some() {
+                return false;
+            }
+            match delivery {
+                Delivery::Pictures(slot) => gpu.next = Some(slot.clone()),
+                Delivery::Event(event)
+                    if matches!(
+                        event.body,
+                        studio_domain::protocol::Event::PlaybackEnded { .. }
+                    ) =>
+                {
+                    gpu.end = Some(event.clone());
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let Delivery::Pictures(slot) = delivery else {
+            return false;
+        };
+        if !self.session.borrow().preview().playing_document() {
+            return false;
+        }
+        if let Some(picture) = slot.take()
+            && let Some(picture) = gpu.submit(route, picture)
+        {
+            drop(state);
+            self.consume_picture(route, picture);
+        }
+        true
+    }
+
+    fn consume_picture(self: &Rc<Self>, route: Route, picture: Picture) {
+        let slot = PictureSlot::default();
+        slot.put(picture);
+        self.consume(route, Delivery::Pictures(slot));
+    }
+
+    fn video_ready(self: &Rc<Self>, frame: &Arc<Planes>, texture: Option<wgpu::Texture>) {
+        let mut state = self.video_gpu.borrow_mut();
+        let Some(gpu) = state.as_mut() else { return };
+        if !gpu
+            .active
+            .as_ref()
+            .and_then(|(_, p)| p.planes())
+            .is_some_and(|p| Arc::ptr_eq(p, frame))
+        {
+            return;
+        }
+        let Some((route, picture)) = gpu.active.take() else {
+            return;
+        };
+        let next = gpu.next.take().and_then(|slot| slot.take());
+        if self.updates.frozen() {
+            gpu.end = None;
+            return;
+        }
+        let image = texture.and_then(|t| Image::try_from(t).ok());
+        self.video_image.replace(image.map(|image| FrameImage {
+            frame: Arc::downgrade(frame),
+            image,
+        }));
+        let next = next.and_then(|p| gpu.submit(route, p));
+        let end = if gpu.active.is_none() {
+            gpu.end.take()
+        } else {
+            None
+        };
+        drop(state);
+        self.consume_picture(route, picture);
+        if let Some(picture) = next {
+            self.consume_picture(route, picture);
+        }
+        if let Some(event) = end {
+            self.consume(route, Delivery::Event(event));
+        }
+    }
+
+    // A worker exit or another command is a barrier. Deliver only its latest
+    // prior picture and ignore the outstanding upload when it completes.
+    pub(super) fn finish_video(self: &Rc<Self>) {
+        let mut state = self.video_gpu.borrow_mut();
+        let Some(gpu) = state.as_mut() else { return };
+        let Some((route, picture)) = gpu.active.take() else {
+            return;
+        };
+        let picture = gpu
+            .next
+            .take()
+            .and_then(|slot| slot.take())
+            .unwrap_or(picture);
+        let end = gpu.end.take();
+        drop(state);
+        self.consume_picture(route, picture);
+        if let Some(event) = end {
+            self.consume(route, Delivery::Event(event));
+        }
+    }
+
     pub(crate) fn install_playback(
         self: &Rc<Self>,
         window: &AppWindow,
@@ -49,16 +212,17 @@ impl Controller {
                         && limits.max_buffer_size >= u64::from(MAX_PICTURE_BYTES)
                         && limits.max_storage_textures_per_shader_stage >= 1
                         && limits.max_compute_invocations_per_workgroup >= 64;
-                    ctl.video_gpu.replace(supported.then(|| VideoGpu {
-                        device: device.clone(),
-                        queue: queue.clone(),
-                        converter: None,
-                    }));
-                    ctl.session.borrow_mut().set_planar_playback(supported);
+                    let gpu = supported
+                        .then(|| VideoGpu::start(device.clone(), queue.clone()))
+                        .flatten();
+                    ctl.session.borrow_mut().set_planar_playback(gpu.is_some());
+                    ctl.video_gpu.replace(gpu);
                 }
                 RenderingState::RenderingTeardown => {
                     ctl.session.borrow_mut().set_planar_playback(false);
+                    ctl.finish_video();
                     ctl.video_gpu.take();
+                    ctl.video_image.take();
                     if playback.get_image().to_wgpu_30_texture().is_some() {
                         let view = ctl.session.borrow().preview().view();
                         ctl.show_picture(&window, view.picture.as_ref());
@@ -70,21 +234,15 @@ impl Controller {
     }
 
     pub(super) fn show_picture(&self, window: &AppWindow, picture: Option<&Picture>) {
-        // The redraw handler already selected the newest picture. Submit it
-        // before Slint starts drawing so changing the image needs no second paint.
         let playback = window.global::<Playback>();
-        if let Some(gpu) = self.video_gpu.borrow_mut().as_mut() {
-            if let Some(frame) = picture.and_then(Picture::planes) {
-                let converter = gpu
-                    .converter
-                    .get_or_insert_with(|| Converter::new(&gpu.device));
-                if let Some(image) = converter.convert(&gpu.device, &gpu.queue, frame) {
-                    playback.set_image(image);
-                    return;
-                }
-            }
-            gpu.converter = None;
+        if let Some(frame) = picture.and_then(Picture::planes)
+            && let Some(ready) = self.video_image.borrow().as_ref()
+            && ready.frame.as_ptr() == Arc::as_ptr(frame)
+        {
+            playback.set_image(ready.image.clone());
+            return;
         }
+        self.video_image.take();
         playback.set_image(picture.map_or_else(Image::default, |p| Image::from_rgb8(p.rgb())));
     }
 }
@@ -119,7 +277,7 @@ impl Converter {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &Planes,
-    ) -> Option<Image> {
+    ) -> Option<wgpu::Texture> {
         let key = (frame.width, frame.height, frame.depth, frame.matrix);
         if self.textures.as_ref().is_none_or(|t| t.key != key) {
             self.textures = Some(Textures::new(device, &self.pipeline, frame));
@@ -147,7 +305,7 @@ impl Converter {
         }
         queue.submit([encoder.finish()]);
         textures.staging.recall();
-        Image::try_from(output.clone()).ok()
+        Some(output.clone())
     }
 }
 
