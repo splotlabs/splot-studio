@@ -1019,8 +1019,18 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.sent(), [pick]);
     rig.press("]");
     assert_eq!(rig.sent(), [PictureInput::Wipe(260)]);
-    // Fit paints the 64 x 36 picture at a whole number of pixels per sample.
-    assert!(span >= 640.0 && span % 64.0 == 0.0, "{span}");
+    // Fit fills the 460px-high pane. At 64:36 the rounded width is 818px.
+    assert!(
+        matches!(
+            pick,
+            PictureInput::Pick {
+                width: 818,
+                height: 460,
+                ..
+            }
+        ),
+        "{pick:?}"
+    );
     // The wipe line is at a quarter of the width. A drag moves it.
     let line = left + span * 0.25;
     rig.pointer(line, inside, Some(true));
