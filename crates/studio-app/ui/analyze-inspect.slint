@@ -369,14 +369,17 @@ export component ViewerPane inherits PanelCard {
                     padding: Tokens.space-4;
 
                     Caption {
-                        text: Analysis.can-playback
+                        text: Analysis.restoring-picture
+                            ? (TimelineUi.total == "0" ? "Locating the selected frame…"
+                                : "Locating the selected frame…  ·  \{TimelineUi.total} indexed")
+                            : Analysis.can-playback
                             ? "Picture viewer is hidden. Show decoded AV2 pictures to inspect frames and blocks."
                             : "Waiting for verified stream summary before decoding pictures.";
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
 
-                    if Analysis.can-playback: HorizontalLayout {
+                    if Analysis.can-playback && !Analysis.restoring-picture: HorizontalLayout {
                         alignment: center;
 
                         ActionButton {
@@ -899,18 +902,11 @@ export component InspectInspectorPane inherits VerticalLayout {
 // Bottom Navigation Dock in Inspect: real decoded thumbnail filmstrip +
 // synchronized compact bit-distribution graph.
 export component NavigationDock inherits PanelCard {
-    in property <bool> active: true;
     in property <bool> compact-dock: false;
     in-out property <int> narrow-tab: 0;
     property <bool> split-mode: root.width >= 960px && FilmstripUi.available && TimelineUi.available;
 
     background: Tokens.raised;
-
-    Timer {
-        interval: 400ms;
-        running: root.active && TimelineUi.can-refresh;
-        triggered => { TimelineUi.refresh(); }
-    }
 
     VerticalLayout {
         width: 100%;

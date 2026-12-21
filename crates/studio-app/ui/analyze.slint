@@ -1429,6 +1429,15 @@ export component AnalyzeView inherits Rectangle {
         vertical-stretch: 1;
         spacing: Tokens.space-1;
 
+        // A restored frame needs partial index updates even with the dock hidden.
+        Timer {
+            interval: 400ms;
+            running: root.visible && root.timeline-active && TimelineUi.can-refresh
+                && (Analysis.restoring-picture || root.show-dock
+                    || (root.compact-dock-tab && root.compact-pane == 3 && !Analysis.focus-viewer));
+            triggered => { TimelineUi.refresh(); }
+        }
+
         if root.compact-inspect && !Analysis.focus-viewer: InspectorTabs {
             vertical-stretch: 0;
             options: root.compact-dock-tab
@@ -1534,7 +1543,6 @@ export component AnalyzeView inherits Rectangle {
             vertical-stretch: 1;
             compact-dock: false;
             narrow-tab <=> root.dock-narrow-tab;
-            active: root.visible && root.timeline-active;
         }
 
         if root.show-dock: HorizontalSplitter {
@@ -1552,7 +1560,6 @@ export component AnalyzeView inherits Rectangle {
             height: root.effective-dock-height * 1px;
             compact-dock: root.effective-dock-height < 148;
             narrow-tab <=> root.dock-narrow-tab;
-            active: root.visible && root.timeline-active;
         }
     }
 

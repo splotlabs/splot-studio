@@ -12,7 +12,7 @@
 //! unparsed region selected), `analyze-failed` (not an AV2 stream),
 //! `analyze-jobs` (two files read, one reading and one queued behind it,
 //! the first shown, for the Jobs list), and documents restored from a last session:
-//! `analyze-restored` (Inspect after visiting Statistics),
+//! `analyze-restoring` (locating the saved frame), `analyze-restored` (Inspect after visiting Statistics),
 //! `analyze-changed` (the file was replaced since) and `analyze-missing`
 //! (nothing is at its path any more). `analyze-playback` decodes an AV2 file
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
@@ -728,17 +728,14 @@ fn stage_size(window: &studio_app::AppWindow) -> PictureBox {
 
 /// Restore the default Inspect view after expanding the timeline. For
 /// changed and missing files, remember a selection in the previous file.
-fn restored(path: PathBuf, previous_file: bool) -> AppState {
+fn restored(path: PathBuf, read: Option<(SourceFingerprint, u64)>) -> AppState {
     let saved = Saved {
         path,
         origin: Origin::File,
-        restore: previous_file.then_some(Restore {
-            fingerprint: SourceFingerprint {
-                len: 4096,
-                modified: Some((1_795_000_000, 0)),
-            },
+        restore: read.map(|(fingerprint, selected)| Restore {
+            fingerprint,
             digest: None,
-            selected: Some(7),
+            selected: Some(selected),
             filter: RowFilter::default(),
             bytes_shown: true,
             tab: 0,
@@ -800,20 +797,31 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
     });
+    let previous = Some((
+        SourceFingerprint {
+            len: 4096,
+            modified: Some((1_795_000_000, 0)),
+        },
+        7,
+    ));
     let state = match name {
-        "analyze-restored" => {
+        "analyze-restoring" | "analyze-restored" => {
             let path = folder.path().join("wide.ivf");
             std::fs::write(&path, WIDE).map_err(|e| e.to_string())?;
-            restored(path, false)
+            let fingerprint = SourceFingerprint::of(&path.metadata().map_err(|e| e.to_string())?);
+            restored(
+                path,
+                (name == "analyze-restoring").then_some((fingerprint, 1)),
+            )
         }
         "analyze-changed" => {
             let changed_path = folder.path().join("park walk.ivf");
             std::fs::write(&changed_path, ivf()).map_err(|e| e.to_string())?;
-            restored(changed_path, true)
+            restored(changed_path, previous)
         }
         "analyze-missing" => restored(
             PathBuf::from("/home/user/Videos/drone over the jetty.ivf"),
-            true,
+            previous,
         ),
         _ => AppState::default(),
     };
@@ -957,6 +965,11 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::Show(0));
         }
         "analyze-changed" | "analyze-missing" => scenario.settle()?,
+        "analyze-restoring" => scenario.wait_until(|s| {
+            s.analysis()
+                .shown()
+                .is_some_and(|doc| doc.timeline().can_cancel())
+        })?,
         "analyze-restored" => {
             scenario.settle()?;
             if scenario.session.analysis().workbench().task

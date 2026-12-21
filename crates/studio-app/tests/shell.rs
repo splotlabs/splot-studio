@@ -475,6 +475,26 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
         .global::<studio_app::TimelineUi>()
         .set_available(true);
     let playback = window.global::<studio_app::Playback>();
+    playback.set_state(studio_app::StageState::None);
+    analysis.set_restoring_picture(true);
+    window
+        .global::<studio_app::TimelineUi>()
+        .set_total("32".into());
+    let size = window.window().size();
+    pixels_sized(platform, window, size.width, size.height);
+    assert!(
+        find_item_rect(
+            window,
+            "Locating the selected frame…  ·  32 indexed",
+            false,
+            None
+        )
+        .is_some()
+    );
+    assert!(find_item_rect(window, "Show Picture", false, None).is_none());
+    analysis.set_restoring_picture(false);
+    pixels_sized(platform, window, size.width, size.height);
+    assert!(find_item_rect(window, "Show Picture", false, None).is_some());
     let color = Rgb8Pixel::new(21, 187, 93);
     let mut image = slint::SharedPixelBuffer::new(1280, 720);
     image.make_mut_slice().fill(color);

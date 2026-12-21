@@ -257,7 +257,7 @@ pub(super) enum AutoInit {
     #[default]
     Pending,
     Done,
-    SyncSelectionAfterScan,
+    SyncSelectionWhenIndexed,
 }
 
 /// One open, opening or failed document.
@@ -395,6 +395,13 @@ impl Document {
     #[must_use]
     pub const fn playback_open(&self) -> bool {
         matches!(self.playback, ViewerVisibility::Open)
+    }
+
+    pub(crate) fn restoring_picture(&self) -> bool {
+        self.playback == ViewerVisibility::Unset
+            && self.timeline.busy()
+            && (self.auto_init == AutoInit::SyncSelectionWhenIndexed
+                || self.timeline.selection_pending())
     }
 
     pub(super) fn shown_picture_coded_offset(&self) -> Option<u64> {
