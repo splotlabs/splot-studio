@@ -21,8 +21,8 @@ pub(super) struct LiveRequest {
 impl Preview {
     /// The box live pictures are asked for at a job's start.
     #[must_use]
-    pub const fn live_box(&self) -> PictureBox {
-        self.stage_box
+    pub fn live_box(&self) -> PictureBox {
+        self.viewport.for_zoom(1)
     }
 
     /// The live pictures job `job` makes from its start, as generation 0.
@@ -61,7 +61,7 @@ impl Preview {
     /// live picture of `job`; none otherwise.
     fn live_wanted(&self, job: u64) -> Option<PictureBox> {
         let shown = matches!(self.scene.stage, Some(Subject::Live { job: j, .. }) if j == job);
-        (shown && self.visible && self.sized).then_some(self.stage_box)
+        (shown && self.visible && self.sized).then_some(self.live_box())
     }
 
     /// A live picture from job `job`. Kept only while the selected file is
@@ -86,7 +86,7 @@ impl Preview {
             self.shown = Some(Shown {
                 picture: picture.clone(),
                 target: None,
-                size: self.stage_box,
+                size: self.live_box(),
                 poster: false,
             });
             self.dirty.picture = true;

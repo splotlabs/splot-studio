@@ -135,6 +135,34 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
 }
 
 #[test]
+fn zoom_keeps_the_payload_limit_in_samples() {
+    let zoom = PictureView::Zoom {
+        x: 0,
+        y: 0,
+        factor: 8,
+    };
+    for (view, width, height, valid) in [
+        (zoom, 10240, 5760, true),
+        (zoom, 10241, 5760, false),
+        (zoom, 10240, 5761, false),
+        (zoom, 7, 720, false),
+        (PictureView::Fit, 1281, 720, false),
+        (PictureView::Native { x: 0, y: 0 }, 1280, 721, false),
+    ] {
+        let display = Display {
+            view,
+            size: PictureBox { width, height },
+            options: PictureOptions::default(),
+        };
+        assert_eq!(
+            display.check_view().is_ok(),
+            valid,
+            "{view:?} {width}x{height}"
+        );
+    }
+}
+
+#[test]
 fn superseded_samples_are_not_queued() {
     let shared = Shared::default();
     let context = Context {

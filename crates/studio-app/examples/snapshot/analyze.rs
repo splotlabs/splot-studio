@@ -18,6 +18,7 @@
 //! unset) with the real preview engine; `analyze-compact` renders that live
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
+//! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
@@ -227,11 +228,7 @@ impl Scenario {
         let stages = stage_scenario(name);
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
-            let stage = PictureBox::clamped(
-                u32::try_from(window.get_stage_px_width()).unwrap_or(1),
-                u32::try_from(window.get_stage_px_height()).unwrap_or(1),
-            );
-            self.playback(stage, name)?;
+            self.playback(stage_size(window), name)?;
             if name == "analyze-canvas-pair" {
                 return self.render_canvas_pair(window);
             }
@@ -297,18 +294,38 @@ impl Scenario {
                     })?
                     .render(window);
             }
-            studio_app::render_preview(
-                window,
-                self.session.state(),
-                self.session.preview(),
-                preview::Dirty {
-                    picture: true,
-                    view: true,
-                    thumbs: false,
-                },
-            );
+            self.paint_preview(window);
             studio_app::render_filmstrip(window, self.session.preview());
         }
+        Ok(())
+    }
+
+    fn paint_preview(&self, window: &studio_app::AppWindow) {
+        studio_app::render_preview(
+            window,
+            self.session.state(),
+            self.session.preview(),
+            preview::Dirty {
+                picture: true,
+                view: true,
+                thumbs: false,
+            },
+        );
+    }
+
+    /// Zoom after laying out the open document, when Slint knows the physical stage size.
+    pub fn zoom_viewer(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+        slint::platform::update_timers_and_animations();
+        self.session.preview_input(preview::Input::Resized {
+            stage: stage_size(window),
+            thumb: PictureBox::clamped(64, 36),
+        });
+        self.session.preview_input(preview::Input::Zoom(8));
+        self.wait_until(|session| !session.preview().waiting())?;
+        if self.session.preview().view().viewer.magnification != 8 {
+            return Err("The viewer did not reach 8:1.".into());
+        }
+        self.paint_preview(window);
         Ok(())
     }
 
@@ -518,7 +535,7 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
-        } else if name == "analyze-fit" {
+        } else if matches!(name, "analyze-fit" | "analyze-zoom") {
             self.file(
                 "wide.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"),
@@ -631,6 +648,13 @@ impl Scenario {
     }
 }
 
+fn stage_size(window: &studio_app::AppWindow) -> PictureBox {
+    PictureBox::viewport(
+        u32::try_from(window.get_stage_px_width()).unwrap_or(1),
+        u32::try_from(window.get_stage_px_height()).unwrap_or(1),
+    )
+}
+
 /// A state restored from a last session that had `path` open in Analyze,
 /// as a file of 4096 bytes with its seventh element selected.
 fn restored(path: PathBuf) -> AppState {
@@ -733,6 +757,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         "analyze-empty"
         | "analyze-playback"
         | "analyze-fit"
+        | "analyze-zoom"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -876,6 +901,7 @@ fn playback_scenario(name: &str) -> bool {
             name,
             "analyze-playback"
                 | "analyze-fit"
+                | "analyze-zoom"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

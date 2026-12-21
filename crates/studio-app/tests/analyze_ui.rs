@@ -1060,6 +1060,47 @@ fn check_real_live_session_resize(
     }
 }
 
+fn check_large_viewport_zoom(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    deadline: Instant,
+) {
+    let resize = |width, height| PreviewInput::Resized {
+        stage: PictureBox::viewport(width, height),
+        thumb: PictureBox::clamped(64, 36),
+    };
+    let _ = session.preview_input(resize(2728, 1176));
+    let _ = session.preview_input(PreviewInput::Zoom(8));
+    for left in [85, 86] {
+        settle_session(session, rx, deadline, |s| !s.preview().waiting());
+        let view = session.preview().view();
+        let header = &view
+            .picture
+            .unwrap_or_else(|| unreachable!("expected zoomed output"))
+            .header;
+        assert_eq!((header.width, header.height), (341, 147));
+        assert_eq!(
+            header.view,
+            PictureView::Zoom {
+                x: left,
+                y: 54,
+                factor: 8
+            }
+        );
+        if left == 85 {
+            let _ = session.preview_input(PreviewInput::Pan { dx: 8, dy: 0 });
+        }
+    }
+    let _ = session.preview_input(resize(512, 256));
+    let _ = session.preview_input(PreviewInput::Zoom(0));
+    settle_session(session, rx, deadline, |s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|f| f.header.view == PictureView::Fit)
+    });
+}
+
 fn check_real_distant_block_evidence_and_return(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -1086,6 +1127,7 @@ fn check_real_distant_block_evidence_and_return(
             && s.preview().view().state == PreviewStageState::Picture
             && s.preview().view().viewer.can_sample
     });
+    check_large_viewport_zoom(session, rx, deadline);
     let _ = session.block_overlay_input(BlockOverlayInput::Mode(1));
     settle_session(session, rx, deadline, |s| !s.analysis().waiting());
     let _ = session.block_overlay_input(BlockOverlayInput::Pick {

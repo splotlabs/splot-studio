@@ -514,6 +514,16 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
     let frame = pixels_sized(platform, window, 3456, 2090);
     let (left, top, right, bottom) = spot_in(&frame, 3456, color);
     assert_eq!((right - left + 1, bottom - top + 1), (1280, 720));
+
+    let mut zoom = slint::SharedPixelBuffer::new(341, 147);
+    zoom.make_mut_slice().fill(color);
+    playback.set_image(slint::Image::from_rgb8(zoom));
+    playback.set_magnification(8);
+    let frame = pixels_sized(platform, window, 3456, 2090);
+    let (left, top, right, bottom) = spot_in(&frame, 3456, color);
+    assert_eq!((right - left + 1, bottom - top + 1), (2728, 1176));
+    click_at(window, 600., 400.);
+    assert_eq!(picked.get(), (2728, 1176));
 }
 
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {

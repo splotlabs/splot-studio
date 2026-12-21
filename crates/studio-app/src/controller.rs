@@ -149,11 +149,11 @@ pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 /// The picture area and a row thumbnail, in physical pixels.
 fn geometry(window: &AppWindow) -> Input {
     let size = |w: i32, h: i32| {
-        PictureBox::clamped(u32::try_from(w).unwrap_or(1), u32::try_from(h).unwrap_or(1))
+        PictureBox::viewport(u32::try_from(w).unwrap_or(1), u32::try_from(h).unwrap_or(1))
     };
     Input::Resized {
         stage: size(window.get_stage_px_width(), window.get_stage_px_height()),
-        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()),
+        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()).for_zoom(1),
     }
 }
 

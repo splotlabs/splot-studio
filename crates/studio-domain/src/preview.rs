@@ -30,26 +30,46 @@ pub const MAX_PICTURE_ZOOM: u8 = 16;
 pub const MAX_PICTURE_BYTES: u32 =
     MAX_PICTURE_WIDTH as u32 * MAX_PICTURE_HEIGHT as u32 * PICTURE_BYTES_PER_PIXEL;
 
-/// The largest picture the app can show, in physical pixels. The engine never
-/// sends a picture larger than this or than the frame itself.
+/// A physical viewport on request, or the sample dimensions of an RGB payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PictureBox {
-    /// Width, `1..=`[`MAX_PICTURE_WIDTH`].
+    /// Width in pixels.
     pub width: u16,
-    /// Height, `1..=`[`MAX_PICTURE_HEIGHT`].
+    /// Height in pixels.
     pub height: u16,
 }
 
 impl PictureBox {
-    /// A box clamped into the supported range.
+    /// Preserve physical dimensions until the magnification is known.
+    #[must_use]
+    pub fn viewport(width: u32, height: u32) -> Self {
+        let axis = |value: u32| u16::try_from(value.max(1)).unwrap_or(u16::MAX);
+        Self {
+            width: axis(width),
+            height: axis(height),
+        }
+    }
+
+    /// The request covers whole samples, including partially visible edge pixels.
+    /// Fit and 1:1 use the unscaled payload bounds.
+    #[must_use]
+    pub fn for_zoom(self, zoom: u8) -> Self {
+        let factor = u16::from(zoom.clamp(1, MAX_PICTURE_ZOOM));
+        let factor = if factor <= self.width.min(self.height) {
+            factor
+        } else {
+            1
+        };
+        Self {
+            width: self.width.div_ceil(factor).min(MAX_PICTURE_WIDTH) * factor,
+            height: self.height.div_ceil(factor).min(MAX_PICTURE_HEIGHT) * factor,
+        }
+    }
+
+    /// A box clamped into the supported payload range.
     #[must_use]
     pub fn clamped(width: u32, height: u32) -> Self {
-        let clamp =
-            |value: u32, max: u16| u16::try_from(value.clamp(1, u32::from(max))).unwrap_or(max);
-        Self {
-            width: clamp(width, MAX_PICTURE_WIDTH),
-            height: clamp(height, MAX_PICTURE_HEIGHT),
-        }
+        Self::viewport(width, height).for_zoom(1)
     }
 
     /// Whether both sides are inside the supported range.

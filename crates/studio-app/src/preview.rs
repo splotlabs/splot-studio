@@ -237,7 +237,7 @@ impl Shown {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Preview {
     scene: Scene,
-    stage_box: PictureBox,
+    viewport: PictureBox,
     thumb_box: PictureBox,
     /// A size has been reported; nothing is requested before.
     sized: bool,
@@ -300,11 +300,6 @@ impl Default for Preview {
 }
 
 impl Preview {
-    #[cfg(test)]
-    pub(crate) const fn stage_box(&self) -> PictureBox {
-        self.stage_box
-    }
-
     pub(crate) fn update_busy(&self) -> bool {
         self.playing
             || self.inflight.is_some()
@@ -317,7 +312,7 @@ impl Preview {
     pub fn new() -> Self {
         Self {
             scene: Scene::default(),
-            stage_box: PictureBox::clamped(1, 1),
+            viewport: PictureBox::clamped(1, 1),
             thumb_box: PictureBox::clamped(1, 1),
             sized: false,
             visible: true,
@@ -474,9 +469,9 @@ impl Preview {
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         match input {
             Input::Resized { stage, thumb } => {
-                if (stage, thumb) != (self.stage_box, self.thumb_box) || !self.sized {
+                if (stage, thumb) != (self.viewport, self.thumb_box) || !self.sized {
                     self.dirty.thumbs |= thumb != self.thumb_box;
-                    self.stage_box = stage;
+                    self.viewport = stage;
                     self.thumb_box = thumb;
                     self.sized = true;
                     if let Some(origin) = self.native {
@@ -662,7 +657,7 @@ impl Preview {
                     self.shown = Some(Shown {
                         picture: live,
                         target: None,
-                        size: self.stage_box,
+                        size: self.live_box(),
                         poster: false,
                     });
                 } else {
@@ -805,8 +800,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            width.saturating_sub(u32::from(self.stage_box.width)) / 2,
-            height.saturating_sub(u32::from(self.stage_box.height)) / 2,
+            width.saturating_sub(u32::from(self.live_box().width)) / 2,
+            height.saturating_sub(u32::from(self.live_box().height)) / 2,
         )
     }
 
@@ -817,8 +812,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            x.min(width.saturating_sub(u32::from(self.stage_box.width))),
-            y.min(height.saturating_sub(u32::from(self.stage_box.height))),
+            x.min(width.saturating_sub(u32::from(self.live_box().width))),
+            y.min(height.saturating_sub(u32::from(self.live_box().height))),
         )
     }
 

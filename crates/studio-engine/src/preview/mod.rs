@@ -56,10 +56,9 @@ use studio_domain::compare::{
     SideFiles,
 };
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
-    MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
-    PictureOrigin, PictureStage, PictureSurface, PictureTarget, PictureView, SamplePlane,
-    SamplePoint,
+    ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_ZOOM, MediaTime, PictureBox, PictureFailure,
+    PictureFrame, PictureHeader, PictureOptions, PictureOrigin, PictureStage, PictureSurface,
+    PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{
     Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_compare_pictures,
@@ -383,14 +382,26 @@ impl Display {
 
     /// Whether the box and the zoom are in range.
     fn check_view(self) -> Outcome<()> {
-        valid(self.size)?;
-        if let PictureView::Zoom { factor, .. } = self.view
-            && (!(2..=MAX_PICTURE_ZOOM).contains(&factor)
-                || u16::from(factor) > self.size.width.min(self.size.height))
-        {
+        let mut samples = self.size;
+        if let PictureView::Zoom { factor, .. } = self.view {
+            if !(2..=MAX_PICTURE_ZOOM).contains(&factor)
+                || u16::from(factor) > self.size.width.min(self.size.height)
+            {
+                return Err(Stopped::unavailable(
+                    PictureFailure::InvalidRequest,
+                    "The zoom factor is outside the allowed range for this picture box.",
+                ));
+            }
+            samples.width = samples.width.div_ceil(u16::from(factor));
+            samples.height = samples.height.div_ceil(u16::from(factor));
+        }
+        if !samples.is_valid() {
             return Err(Stopped::unavailable(
                 PictureFailure::InvalidRequest,
-                "The zoom factor is outside the allowed range for this picture box.",
+                format!(
+                    "The picture box requires an unsupported {}x{} sample grid.",
+                    samples.width, samples.height
+                ),
             ));
         }
         Ok(())
@@ -1967,20 +1978,6 @@ fn render(
         basis,
     };
     Ok((header, rendered.pixels))
-}
-
-fn valid(size: PictureBox) -> Outcome<()> {
-    if size.is_valid() {
-        Ok(())
-    } else {
-        Err(Stopped::unavailable(
-            PictureFailure::InvalidRequest,
-            format!(
-                "the picture box {}x{} is outside 1x1 to {MAX_PICTURE_WIDTH}x{MAX_PICTURE_HEIGHT}",
-                size.width, size.height
-            ),
-        ))
-    }
 }
 
 fn out_of_range(index: u64, count: Option<u64>) -> Stopped {

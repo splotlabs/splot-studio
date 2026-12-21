@@ -435,6 +435,34 @@ fn toggle_hold_and_wipe_use_the_one_answer_on_screen() {
 }
 
 #[test]
+fn wide_compare_zoom_uses_the_physical_pane_and_covers_partial_samples() {
+    let big = domain(1920, 1080, 10);
+    let session = session(0, big, big);
+    let (mut pictures, effects) = shown(&session);
+    let frame = (1920, 1080);
+    pictures.pictures(answer(&asked(&effects), frame));
+    let resized = pictures.input(Input::Resized {
+        width: 2727,
+        height: 1175,
+        gap: 4,
+    });
+    let fit = asked(&resized);
+    assert_eq!((fit.size.width, fit.size.height), (1280, 720));
+    pictures.pictures(answer(&fit, frame));
+    let zoom = ZOOMS.iter().position(|zoom| *zoom == 8).unwrap_or_default();
+    let request = asked(&pictures.input(Input::Zoom(zoom)));
+    assert_eq!((request.size.width, request.size.height), (2728, 1176));
+    assert_eq!(
+        request.view,
+        PictureView::Zoom {
+            x: 789,
+            y: 466,
+            factor: 8
+        }
+    );
+}
+
+#[test]
 fn zoom_and_pan_move_both_sides_in_one_request() {
     let big = domain(1920, 1080, 10);
     let session = session(0, big, big);
@@ -444,12 +472,12 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
     let zoom = ZOOMS.iter().position(|zoom| *zoom == 2);
     let effects = pictures.input(Input::Zoom(zoom.unwrap_or(0)));
     let request = asked(&effects);
-    // 716 x 403 pixels show 358 x 201 samples, from the centre.
+    // 716 x 403 pixels cover 358 x 202 samples, from the centre.
     assert_eq!(
         request.view,
         PictureView::Zoom {
             x: (1920 - 358) / 2,
-            y: (1080 - 201) / 2,
+            y: (1080 - 202) / 2,
             factor: 2
         }
     );

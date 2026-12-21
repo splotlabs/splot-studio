@@ -398,7 +398,7 @@ impl Preview {
 
     fn view_for(&self, subject: &Subject) -> PictureView {
         match (subject, self.native) {
-            (Subject::Document { .. }, _) => self.viewer.view(self.stage_box),
+            (Subject::Document { .. }, _) => self.viewer.view(self.stage_box()),
             (Subject::Source { .. } | Subject::Result { .. }, Some((x, y))) => {
                 PictureView::Native { x, y }
             }
@@ -446,7 +446,7 @@ impl Preview {
             frame,
             view,
             options,
-            size: self.stage_box,
+            size: self.stage_box(),
         }))
     }
 
@@ -478,7 +478,7 @@ impl Preview {
                 }) if *t == target
                     && *v == view
                     && *current_options == options
-                    && *size == self.stage_box
+                    && *size == self.stage_box()
                     && !self.replay => {}
                 None | Some(Sent::Play { .. }) => {
                     self.replay = false;
@@ -664,7 +664,7 @@ impl Preview {
                 from,
                 view,
                 options,
-                size: self.stage_box,
+                size: self.stage_box(),
             },
         });
         self.inflight = Some(Sent::Play {
@@ -672,7 +672,7 @@ impl Preview {
             target,
             view,
             options,
-            size: self.stage_box,
+            size: self.stage_box(),
             stopping: false,
         });
     }

@@ -801,15 +801,23 @@ impl Pictures {
         }
     }
 
-    /// The largest picture of one pane.
-    fn pane(&self) -> Option<PictureBox> {
+    fn pane_pixels(&self) -> Option<PictureBox> {
         let (width, height, gap) = self.area?;
         let width = if self.mode == Mode::SideBySide {
             width.saturating_sub(gap) / 2
         } else {
             width
         };
-        (width > 0 && height > 0).then(|| PictureBox::clamped(width, height))
+        (width > 0 && height > 0).then(|| PictureBox::viewport(width, height))
+    }
+
+    fn pane(&self) -> Option<PictureBox> {
+        let zoom = if self.shared_size().is_some() {
+            self.zoom
+        } else {
+            0
+        };
+        Some(self.pane_pixels()?.for_zoom(zoom))
     }
 
     /// The size of the shared surface, when the sides share one.
@@ -1499,7 +1507,7 @@ impl Pictures {
                             position_in_view(geom.view, geom.frame, x, y, width, height)
                                 .map(|sample| (sample, geom.frame))
                         });
-                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane()) {
+                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane_pixels()) {
                             let frac = zoom_anchor_fraction(pane, next, frame, x, y, width, height);
                             self.apply_zoom_with_anchor(next, Some(sample), frac);
                         } else {
