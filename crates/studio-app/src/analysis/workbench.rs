@@ -224,6 +224,11 @@ impl Analysis {
                 );
             }
             Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
+            Input::EvidenceRows(rows) => {
+                self.fitting_evidence = usize::try_from(rows)
+                    .unwrap_or(1)
+                    .clamp(1, super::MAX_VISIBLE_ROWS as usize);
+            }
             Input::ResizeInspector(delta) => {
                 self.workbench.inspector_width = resize_pane(
                     self.workbench.inspector_width,
@@ -534,9 +539,15 @@ impl Analysis {
             return;
         };
         match self.workbench.task {
-            AnalyzeTask::Statistics => self.load_statistics(at, out),
+            AnalyzeTask::Statistics => {
+                self.load_statistics(at, out);
+                self.load_buffer(at, out);
+            }
+            AnalyzeTask::Findings => self.load_findings(at, out),
             AnalyzeTask::Inspect
-                if self.workbench.inspector_open && !self.workbench.focus_viewer =>
+                if self.workbench.inspector_open
+                    && !self.workbench.focus_viewer
+                    && !self.documents[at].timeline.resolving() =>
             {
                 match self.workbench.inspect_detail {
                     InspectDetail::References if self.documents[at].references.wanted() => {

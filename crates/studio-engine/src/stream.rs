@@ -74,9 +74,9 @@ impl Enclosing {
     const LEN: u64 = Self::SHARED - 1;
 
     /// `None` when the submission does not start inside a record of a
-    /// supported length.
+    /// supported length. An IVF record can be empty.
     pub(crate) fn to_duration(self) -> Option<i64> {
-        if self.before >= self.len || self.len > MAX_UNIT_BYTES as u64 {
+        if self.before >= self.len.max(1) || self.len > MAX_UNIT_BYTES as u64 {
             return None;
         }
         let shared = if self.shared { Self::SHARED } else { 0 };

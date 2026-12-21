@@ -21,6 +21,16 @@ pub(crate) struct BlockPicture {
 }
 
 impl Preview {
+    /// The header of the picture on screen, when it is from this document.
+    pub(crate) fn document_header(&self, id: u64) -> Option<&PictureHeader> {
+        let shown = self.shown.as_ref()?;
+        matches!(
+            shown.target.as_ref()?,
+            PictureTarget::Document { document, .. } if *document == id
+        )
+        .then_some(&shown.picture.header)
+    }
+
     /// Returns the accepted picture only when it can be inspected.
     pub(crate) fn block_picture(&self) -> Option<BlockPicture> {
         let (header, document, selection) = self.block_picture_header()?;

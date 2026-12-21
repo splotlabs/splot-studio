@@ -31,12 +31,9 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     };
     pick(rig, 42);
     rig.session.analysis_input(Input::EvidenceView(7));
-    rig.idle("the entropy scope");
-    assert!(view(rig).get_can_read());
-    assert_eq!(view(rig).get_rows().row_count(), 0, "capture is opt-in");
-
-    view(rig).invoke_read();
     rig.idle("the entropy symbols of the upper block");
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
+    assert!(!view(rig).get_can_read());
     assert!(view(rig).get_scope().contains("Coding block (0, 0)"));
     assert!(view(rig).get_accounting().contains("estimated bits"));
     assert!(view(rig).get_accounting().contains("Tile payload"));
@@ -73,8 +70,12 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     pick(rig, 118);
     rig.idle("the new coding block");
     assert!(view(rig).get_scope().contains("Coding block (0, 32)"));
-    assert_eq!(view(rig).get_rows().row_count(), 0);
-    assert!(view(rig).get_copied_capture().is_empty());
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
+    assert!(
+        view(rig)
+            .get_copied_capture()
+            .starts_with("Entropy capture TSV 3\n")
+    );
 
     partial_capture(rig, scratch);
     read_next_part(rig);
@@ -329,10 +330,11 @@ fn page_with_keys(rig: &mut Rig, clipboard: &RefCell<String>) {
         rig.idle("the moved symbol selection");
         assert_selected(rig, expected);
     }
-    // A click on the first row, with the rows after it below the window,
-    // focuses the table and does not scroll the page (#222). Its keys work.
+    // A click on the first row, with the rows after it below the pane,
+    // focuses the table and does not scroll the pane (#222). Its keys work.
+    super::click_cut_in_pane(rig, false, -14, (60, 12), Key::UpArrow);
     assert_eq!(
-        rig.click_cut_control(false, 60, Key::UpArrow),
+        rig.inputs.take(),
         [
             Input::Entropy(EntropyInput::Pick(0)),
             Input::Entropy(EntropyInput::Move(-1))

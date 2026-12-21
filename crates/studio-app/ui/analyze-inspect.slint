@@ -9,6 +9,8 @@ import {
     ActionButton,
     Caption,
     ControlGroup,
+    Disclosure,
+    FactGroup,
     IconButton,
     Icons,
     InspectorTabs,
@@ -16,6 +18,7 @@ import {
     MicroText,
     NumericText,
     PanelCard,
+    PanelHeadline,
     ScrollContainer,
     SectionTitle,
     Segmented,
@@ -24,7 +27,7 @@ import {
     TextField,
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip, ViewerKeys } from "stage.slint";
-import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
+import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel } from "block-overlay.slint";
 import { LayerPanel } from "layers.slint";
 import { ReferencePane } from "references.slint";
 import { BlockPane } from "blocks.slint";
@@ -34,7 +37,7 @@ import { DecodeExport, ExportPurpose } from "export-setup.slint";
 import { EncoderDecisions } from "decisions.slint";
 import { FilmstripBar, FilmstripUi } from "filmstrip.slint";
 import { TimelineGraph, TimelineUi } from "timeline.slint";
-import { Analysis, ByteWindowCard } from "analyze-state.slint";
+import { Analysis, ByteWindowCard, PictureFacts } from "analyze-state.slint";
 
 component ExportAction inherits ActionButton {
     in property <int> kind;
@@ -415,7 +418,6 @@ export component InspectInspectorPane inherits VerticalLayout {
         inspect-bytes.focus-bytes();
     }
 
-    property <bool> narrow-sample: root.width < 300px;
     property <int> tab-index: Analysis.inspect-detail == 3 ? 1
         : Analysis.inspect-detail == 4 ? 2
         : Analysis.inspect-detail == 5 ? 3
@@ -471,22 +473,68 @@ export component InspectInspectorPane inherits VerticalLayout {
                 summary-col := VerticalLayout {
                     height: self.preferred-height;
                     padding: 0px;
-                    spacing: Tokens.space-2;
+                    spacing: Tokens.space-3;
                     alignment: start;
 
-                    // Sample inspection & coordinate readout (wraps cleanly when narrow).
                     VerticalLayout {
-                        vertical-stretch: 0;
-                        spacing: Tokens.space-1;
+                        spacing: Tokens.space-2;
+
+                        PanelHeadline {
+                            title: PictureFacts.title;
+                            detail: PictureFacts.detail;
+                        }
+
+                        if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
+                            text: Playback.decode-work;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        if Playback.seek-error != "": Caption {
+                            text: Playback.seek-error;
+                            color: Tokens.warning;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-1;
+
+                            TextField {
+                                compact: true;
+                                horizontal-stretch: 1;
+                                min-width: 88px;
+                                placeholder: "Go to picture number";
+                                label: "Go to output number";
+                                description: "Enter a positive output number.";
+                                enabled: Playback.navigable;
+                                accepted(text) => {
+                                    Playback.seek-output(text);
+                                }
+                            }
+
+                            if Playback.decode-work != "": ActionButton {
+                                compact: true;
+                                text: "Cancel";
+                                description: "Stop reading or decoding this picture.";
+                                clicked => {
+                                    Playback.cancel-decode();
+                                }
+                            }
+                        }
+                    }
+
+                    // A click on the picture reads a sample, so its value stays in view.
+                    VerticalLayout {
+                        spacing: Tokens.space-1 + 2px;
+
+                        SectionTitle {
+                            text: Playback.sample-plane == "" ? "Exact pixel value" : "Exact pixel value · " + Playback.sample-plane;
+                        }
 
                         HorizontalLayout {
                             vertical-stretch: 0;
                             spacing: Tokens.space-1;
-
-                            Caption {
-                                text: Playback.sample-plane;
-                                vertical-alignment: center;
-                            }
 
                             MicroText {
                                 text: "X";
@@ -494,22 +542,19 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 accessible-role: none;
                             }
 
-                            VerticalLayout {
-                                alignment: center;
-
-                                sample-x := TextField {
-                                    compact: true;
-                                    width: 56px;
-                                    property <string> selected-coordinate: Playback.sample-x;
-                                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                    changed selected-coordinate => {
-                                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                    }
-                                    enabled: Playback.can-sample;
-                                    label: Playback.sample-plane + " column X";
-                                    description: "Column in the visible plane. The first column is zero.";
-                                    accepted(text) => { Playback.read-sample(text, sample-y.text); }
+                            sample-x := TextField {
+                                compact: true;
+                                horizontal-stretch: 1;
+                                min-width: 48px;
+                                property <string> selected-coordinate: Playback.sample-x;
+                                text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                changed selected-coordinate => {
+                                    self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                 }
+                                enabled: Playback.can-sample;
+                                label: Playback.sample-plane + " column X";
+                                description: "Column in the visible plane. The first column is zero.";
+                                accepted(text) => { Playback.read-sample(text, sample-y.text); }
                             }
 
                             MicroText {
@@ -518,43 +563,20 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 accessible-role: none;
                             }
 
-                            VerticalLayout {
-                                alignment: center;
-
-                                sample-y := TextField {
-                                    compact: true;
-                                    width: 56px;
-                                    property <string> selected-coordinate: Playback.sample-y;
-                                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                    changed selected-coordinate => {
-                                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                    }
-                                    enabled: Playback.can-sample;
-                                    label: Playback.sample-plane + " row Y";
-                                    description: "Row in the visible plane. The first row is zero.";
-                                    accepted(text) => { Playback.read-sample(sample-x.text, text); }
+                            sample-y := TextField {
+                                compact: true;
+                                horizontal-stretch: 1;
+                                min-width: 48px;
+                                property <string> selected-coordinate: Playback.sample-y;
+                                text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                changed selected-coordinate => {
+                                    self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                 }
-                            }
-
-                            if !root.narrow-sample: ActionButton {
-                                compact: true;
-                                text: Playback.canvas ? "Source" : "Sample";
-                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
                                 enabled: Playback.can-sample;
-                                clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
+                                label: Playback.sample-plane + " row Y";
+                                description: "Row in the visible plane. The first row is zero.";
+                                accepted(text) => { Playback.read-sample(sample-x.text, text); }
                             }
-
-                            if !root.narrow-sample && Playback.sample-copy != "": ActionButton {
-                                compact: true;
-                                text: "Copy";
-                                description: "Copy the decoded sample value.";
-                                clicked => { root.copy(Playback.sample-copy); }
-                            }
-                        }
-
-                        if root.narrow-sample: HorizontalLayout {
-                            alignment: start;
-                            spacing: Tokens.space-1;
 
                             ActionButton {
                                 compact: true;
@@ -563,71 +585,93 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 enabled: Playback.can-sample;
                                 clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
                             }
+                        }
 
+                        if Playback.sample-text != "" || Playback.can-sample: Caption {
+                            text: Playback.sample-text != "" ? Playback.sample-text
+                                : "Click the picture, or enter a column and a row.";
+                            color: Playback.sample-text != "" ? Tokens.text : Tokens.text-secondary;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        if Playback.has-sample-selection || Playback.sample-copy != "" || Playback.can-choose-input: FlexboxLayout {
+                            alignment: start;
+                            cross-axis-alignment: center;
+                            spacing-horizontal: Tokens.space-1;
+                            spacing-vertical: Tokens.space-1;
+
+                            if Playback.has-sample-selection: ActionButton {
+                                compact: true;
+                                text: "Zoom to Sample";
+                                description: "Center the selected sample at 8× or higher.";
+                                clicked => { Playback.zoom-sample(); }
+                            }
+                            if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
+                                compact: true;
+                                text: "Explain This Sample";
+                                description: "Inspect the coded frame at this native coordinate.";
+                                clicked => { StageInspector.explain-sample(); }
+                            }
                             if Playback.sample-copy != "": ActionButton {
                                 compact: true;
                                 text: "Copy";
                                 description: "Copy the decoded sample value.";
                                 clicked => { root.copy(Playback.sample-copy); }
                             }
-                        }
-                    }
-
-                    if Playback.has-sample-selection: ActionButton {
-                        compact: true;
-                        text: "Zoom to Sample";
-                        description: "Center the selected sample at 8× or higher.";
-                        clicked => { Playback.zoom-sample(); }
-                    }
-
-                    // Linked bitstream jumps for the active output picture (quiet links, distinct from exports).
-                    if Playback.output-unit != "": VerticalLayout {
-                        spacing: Tokens.space-1;
-
-                        SectionTitle {
-                            text: "BITSTREAM LINKS";
-                        }
-
-                        if Playback.output-layers != "": MicroText {
-                            text: Playback.output-layers;
-                            wrap: word-wrap;
-                        }
-
-                        FlexboxLayout {
-                            alignment: start;
-                            cross-axis-alignment: center;
-                            spacing-horizontal: Tokens.space-2;
-                            spacing-vertical: Tokens.space-1;
-
-                            // Byte offsets change every frame. Keep the buttons and
-                            // their focus stable while their descriptions update.
-                            for label[index] in ["Temporal Unit", "Coded Frame", "Showing Frame", "Sequence Header"]: LinkButton {
-                                property <string> location: index == 0 ? Playback.output-unit
-                                    : index == 1 ? Playback.output-coded
-                                    : index == 2 ? Playback.output-showing : Playback.output-sequence;
+                            if Playback.can-choose-input: ActionButton {
                                 compact: true;
-                                visible: self.location != "";
-                                enabled: self.visible;
-                                text: label;
-                                description: "Show " + label + " at " + self.location;
-                                clicked => {
-                                    Playback.show-bytes(index);
-                                    if Analysis.bytes-shown {
-                                        root.focus-bytes();
-                                    }
-                                }
+                                text: "Show Texture";
+                                description: "Go to the texture sample. Use Back to return to the canvas.";
+                                clicked => { Playback.follow-canvas-input(false); }
+                            }
+                            if Playback.can-choose-input: ActionButton {
+                                compact: true;
+                                text: "Show Mask";
+                                description: "Go to the Y sample that controls the texture weight.";
+                                clicked => { Playback.follow-canvas-input(true); }
                             }
                         }
                     }
 
+                    // The block that the user selected answers before the picture's own facts.
+                    if BlockOverlay.mode != 0: BlockOverlayPanel {
+                        current-scope: Playback.output-unit + "|" + Playback.output-coded;
+                        restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
+                        restore-index: root.restore-follow-index;
+                        restore-scope: root.restore-follow-scope;
+                        restore-ring: root.restore-follow-ring;
+                        copy(text) => { root.copy(text); }
+                        zoom => { Playback.zoom-selection(); }
+                        followed(idx, scope, from-key) => { root.focus-history-back(2, idx, scope, from-key); }
+                        consume-restore => { root.consume-follow-restore(); }
+                    }
+
+                    if PictureFacts.facts.length > 0: VerticalLayout {
+                        spacing: Tokens.space-1 + 2px;
+
+                        SectionTitle {
+                            text: "This picture";
+                        }
+
+                        FactGroup {
+                            label: "Picture facts";
+                            facts: PictureFacts.facts;
+                        }
+                    }
+
                     if Playback.canvas && Playback.canvas-anchor != "": VerticalLayout {
-                        spacing: Tokens.space-1;
+                        spacing: Tokens.space-1 + 2px;
+                        SectionTitle {
+                            text: "Compare canvases";
+                        }
                         Caption {
                             text: Playback.canvas-anchor;
                             wrap: word-wrap;
                             accessible-live-region: polite;
                         }
                         HorizontalLayout {
+                            alignment: start;
                             spacing: Tokens.space-1;
                             ActionButton {
                                 compact: true;
@@ -646,138 +690,73 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
-                    if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
-                        spacing: 2px;
-
-                        if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
-                            compact: true;
-                            text: "Explain This Sample";
-                            description: "Inspect the coded frame at this native coordinate.";
-                            clicked => { StageInspector.explain-sample(); }
-                        }
-                        if Playback.sample-text != "": Caption {
-                            text: Playback.sample-text;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-                        if Playback.can-choose-input: HorizontalLayout {
-                            spacing: 4px;
-                            ActionButton {
-                                compact: true;
-                                text: "Show Texture";
-                                description: "Go to the texture sample. Use Back to return to the canvas.";
-                                clicked => { Playback.follow-canvas-input(false); }
-                            }
-                            ActionButton {
-                                compact: true;
-                                text: "Show Mask";
-                                description: "Go to the Y sample that controls the texture weight.";
-                                clicked => { Playback.follow-canvas-input(true); }
-                            }
-                        }
-
-                        if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
-                            text: Playback.decode-work;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-
-                        if Playback.seek-error != "": Caption {
-                            text: Playback.seek-error;
-                            color: Tokens.warning;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-                    }
-
-                    // Output seek + cancel decode.
-                    HorizontalLayout {
-                        spacing: Tokens.space-1;
-
-                        TextField {
-                            compact: true;
-                            horizontal-stretch: 1;
-                            min-width: 88px;
-                            placeholder: "Go to output…";
-                            label: "Go to output number";
-                            description: "Enter a positive output number.";
-                            enabled: Playback.navigable;
-                            accepted(text) => {
-                                Playback.seek-output(text);
-                            }
-                        }
-
-                        if Playback.decode-work != "": ActionButton {
-                            compact: true;
-                            text: "Cancel";
-                            description: "Stop reading or decoding this picture.";
-                            clicked => {
-                                Playback.cancel-decode();
-                            }
-                        }
-                    }
-
-                    // Active block overlay toolbar, zoom-to-selection / parent-partition actions & evidence panel.
-                    if BlockOverlay.mode != 0: VerticalLayout {
-                        spacing: Tokens.space-2;
-
-                        BlockOverlayToolbar { }
-
-                        if BlockOverlay.has-selected || BlockOverlay.can-select-parent: HorizontalLayout {
-                            spacing: Tokens.space-1;
-
-                            if BlockOverlay.has-selected: ActionButton {
-                                compact: true;
-                                text: "Zoom to Block";
-                                description: "Center and zoom the selected block in the viewer.";
-                                clicked => { Playback.zoom-selection(); }
-                            }
-
-                            if BlockOverlay.can-select-parent: ActionButton {
-                                compact: true;
-                                text: "Parent Partition";
-                                description: "Select the enclosing coding partition for this sub-block.";
-                                clicked => { BlockOverlay.select-parent(); }
-                            }
-                        }
-
-                        BlockOverlayPanel {
-                            current-scope: Playback.output-unit + "|" + Playback.output-coded;
-                            restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
-                            restore-index: root.restore-follow-index;
-                            restore-scope: root.restore-follow-scope;
-                            restore-ring: root.restore-follow-ring;
-                            copy(text) => { root.copy(text); }
-                            followed(idx, scope, from-key) => { root.focus-history-back(2, idx, scope, from-key); }
-                            consume-restore => { root.consume-follow-restore(); }
-                        }
-                    }
-
-                    if Playback.viewer-geometry != "" || Playback.viewer-policy != "": VerticalLayout {
-                        spacing: 2px;
-
-                        if Playback.viewer-geometry != "": MicroText {
-                            text: Playback.viewer-geometry;
-                            wrap: word-wrap;
-                        }
-
-                        if Playback.viewer-policy != "": MicroText {
-                            text: Playback.viewer-policy;
-                            wrap: word-wrap;
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Tokens.border-subtle;
-                        accessible-role: none;
-                    }
-
                     VerticalLayout {
                         spacing: Tokens.space-1;
 
+                        if Playback.output-unit != "": Disclosure {
+                            text: "In the file";
+                            open <=> PictureFacts.file-open;
+                        }
+
+                        // Byte offsets change every frame. Keep the buttons and
+                        // their focus stable while their locations update.
+                        if Playback.output-unit != "" && PictureFacts.file-open: VerticalLayout {
+                            padding-left: Tokens.space-3;
+                            spacing: 2px;
+
+                            for label[index] in ["Temporal Unit", "Coded Frame", "Showing Frame", "Sequence Header"]: HorizontalLayout {
+                                property <string> location: index == 0 ? Playback.output-unit
+                                    : index == 1 ? Playback.output-coded
+                                    : index == 2 ? Playback.output-showing : Playback.output-sequence;
+                                spacing: Tokens.space-2;
+
+                                link := LinkButton {
+                                    compact: true;
+                                    enabled: location != "";
+                                    text: label;
+                                    description: "Show " + label + " at " + location;
+                                    clicked => {
+                                        Playback.show-bytes(index);
+                                        if Analysis.bytes-shown {
+                                            root.focus-bytes();
+                                        }
+                                    }
+                                }
+                                NumericText {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    horizontal-alignment: right;
+                                    color: Tokens.text-secondary;
+                                    text: location == "" ? "None" : location;
+                                    overflow: elide;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+
+                        if Playback.viewer-geometry != "" || Playback.viewer-policy != "": Disclosure {
+                            text: "Technical details";
+                            open <=> PictureFacts.details-open;
+                        }
+
+                        if PictureFacts.details-open: VerticalLayout {
+                            padding-left: Tokens.space-3 + Tokens.space-1;
+                            spacing: Tokens.space-1;
+
+                            for line in [Playback.viewer-geometry, Playback.output-layers, Playback.viewer-policy]: MicroText {
+                                visible: line != "";
+                                height: self.visible ? self.preferred-height : 0px;
+                                text: line;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: Tokens.space-1 + 2px;
+
                         SectionTitle {
-                            text: "EXPORT";
+                            text: "Export";
                         }
 
                         FlexboxLayout {

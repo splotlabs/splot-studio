@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Icons, NumericText, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Icons, NumericText, PanelHeadline, ScrollContainer, SectionTitle, SegmentedStepper, SelectField, Share, ShareGroup, TextField } from "controls.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -21,6 +21,13 @@ export struct EntropyStateRow {
 }
 
 export global EntropyView {
+    // The answer in plain words, above the exact symbols.
+    in property <string> title;
+    in property <string> summary;
+    in property <[Share]> shares;
+    in-out property <bool> symbol-open: true;
+    in-out property <bool> trace-open;
+    in-out property <bool> details-open;
     in property <[EntropyStateRow]> transition;
     in property <string> provenance;
     in property <string> status;
@@ -190,18 +197,19 @@ export component EntropyPane inherits ScrollContainer {
         padding-right: Tokens.space-3;
         padding-bottom: Tokens.space-4;
 
-        VerticalLayout {
-            spacing: 2px;
+        PanelHeadline {
+            title: EntropyView.title;
+            detail: EntropyView.summary;
+        }
 
-            if EntropyView.scope != "": Caption {
-                text: EntropyView.scope;
-                wrap: word-wrap;
-            }
-
-            Caption {
-                text: EntropyView.status;
-                wrap: word-wrap;
-                accessible-live-region: polite;
+        if EntropyView.shares.length > 0: VerticalLayout {
+            padding-top: Tokens.space-1;
+            padding-bottom: Tokens.space-1;
+            spacing: Tokens.space-2;
+            SectionTitle { text: "Where the bits go"; }
+            ShareGroup {
+                label: "Estimated bits by syntax element";
+                shares: EntropyView.shares;
             }
         }
 
@@ -254,38 +262,6 @@ export component EntropyPane inherits ScrollContainer {
                 current-index <=> EntropyView.kind;
                 label: "Symbol coding kind";
                 selected => { EntropyView.filter(self.current-index); }
-            }
-        }
-
-        if EntropyView.copied-capture != "": FlexboxLayout {
-            alignment: start;
-            spacing-horizontal: Tokens.space-2;
-            spacing-vertical: Tokens.space-1;
-            ActionButton {
-                enabled: EntropyView.can-trace;
-                compact: true;
-                text: "Save Trace";
-                description: "Save this capture page as a new JSON file without media paths.";
-                clicked => { EntropyView.save-trace(); }
-            }
-            ActionButton {
-                enabled: EntropyView.can-trace;
-                compact: true;
-                text: "Compare Trace";
-                description: "Check a saved trace against this page and select the first observed difference.";
-                clicked => { EntropyView.compare-trace(); }
-            }
-            if EntropyView.trace-busy: ActionButton {
-                compact: true;
-                text: "Stop Check";
-                description: "Stop verification of the trace source.";
-                clicked => { EntropyView.cancel-trace(); }
-            }
-            if EntropyView.has-difference: ActionButton {
-                compact: true;
-                text: "Show Difference";
-                description: "Clear the filters and select the first differing operation on this page.";
-                clicked => { EntropyView.show-difference(); }
             }
         }
 
@@ -343,7 +319,12 @@ export component EntropyPane inherits ScrollContainer {
             }
         }
 
-        if EntropyView.detail != "": details := KeyboardFocus {
+        if EntropyView.detail != "": Disclosure {
+            text: "Selected symbol";
+            open <=> EntropyView.symbol-open;
+        }
+
+        if EntropyView.detail != "" && EntropyView.symbol-open: details := KeyboardFocus {
             height: readout.preferred-height;
             accessible-role: groupbox;
             accessible-label: "Entropy operation state";
@@ -432,14 +413,57 @@ export component EntropyPane inherits ScrollContainer {
             }
         }
 
-        if EntropyView.accounting != "": Caption {
-            text: EntropyView.accounting;
-            wrap: word-wrap;
+        if EntropyView.copied-capture != "": Disclosure {
+            text: "Trace files";
+            summary: "Save or compare";
+            open <=> EntropyView.trace-open;
+        }
+        if EntropyView.copied-capture != "" && EntropyView.trace-open: FlexboxLayout {
+            alignment: start;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+            ActionButton {
+                enabled: EntropyView.can-trace;
+                compact: true;
+                text: "Save Trace";
+                description: "Save this capture page as a new JSON file without media paths.";
+                clicked => { EntropyView.save-trace(); }
+            }
+            ActionButton {
+                enabled: EntropyView.can-trace;
+                compact: true;
+                text: "Compare Trace";
+                description: "Check a saved trace against this page and select the first observed difference.";
+                clicked => { EntropyView.compare-trace(); }
+            }
+            if EntropyView.trace-busy: ActionButton {
+                compact: true;
+                text: "Stop Check";
+                description: "Stop verification of the trace source.";
+                clicked => { EntropyView.cancel-trace(); }
+            }
+            if EntropyView.has-difference: ActionButton {
+                compact: true;
+                text: "Show Difference";
+                description: "Clear the filters and select the first differing operation on this page.";
+                clicked => { EntropyView.show-difference(); }
+            }
         }
 
-        if EntropyView.statistics != "": Caption {
-            text: EntropyView.statistics;
-            wrap: word-wrap;
+        if EntropyView.scope != "": Disclosure {
+            text: "Technical details";
+            open <=> EntropyView.details-open;
+        }
+
+        if EntropyView.scope != "" && EntropyView.details-open: VerticalLayout {
+            padding-left: Tokens.space-3 + Tokens.space-1;
+            spacing: Tokens.space-1;
+            for line in [EntropyView.status, EntropyView.scope, EntropyView.accounting, EntropyView.statistics]: Caption {
+                visible: line != "";
+                height: self.visible ? self.preferred-height : 0px;
+                text: line;
+                wrap: word-wrap;
+            }
         }
     }
 }

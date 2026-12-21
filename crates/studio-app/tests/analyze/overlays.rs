@@ -108,6 +108,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     settle(rig, "history returns to the lower coding block");
     assert!(view(rig).get_picked().contains("Coded luma (0, 32) 64×32"));
 
+    view(rig).set_list_open(true);
     for _ in 0..35 {
         rig.press(Key::Tab);
         rig.press(Key::DownArrow);

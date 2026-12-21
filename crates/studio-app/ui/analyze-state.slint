@@ -6,7 +6,7 @@
 
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
-import { ActionButton, Caption, MicroText, PanelCard, ScrollContainer } from "controls.slint";
+import { ActionButton, Caption, Fact, MicroText, PanelCard, ScrollContainer } from "controls.slint";
 
 // What the shown document is doing; `empty` when none is open.
 // `attention`: a restored document whose file changed or is missing.
@@ -52,6 +52,15 @@ export struct Property {
     label: string,
     value: string,
     note: string,
+}
+
+// What the Summary panel says about the shown picture.
+export global PictureFacts {
+    in property <string> title;
+    in property <string> detail;
+    in property <[Fact]> facts;
+    in-out property <bool> file-open: true;
+    in-out property <bool> details-open;
 }
 
 // One byte of the window.
@@ -120,6 +129,7 @@ export global Analysis {
     in property <int> visible-rows: 12;
     // The number of rows that fit in the navigator.
     callback fit-rows(int);
+    callback fit-evidence-rows(int);
     in property <int> total-rows;
     in property <int> top-row;
     in property <bool> can-back;

@@ -203,6 +203,7 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
     let long_unspaced = format!("Coded 32 · token_{}", "0123456789abcdef".repeat(6));
     ui.set_busy(false);
     ui.set_can_cancel(false);
+    ui.set_can_run(true);
     ui.set_retained(3);
     ui.set_selected(1);
     ui.set_picture(true);
@@ -231,7 +232,7 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
     for label in [
         "Match coding tool",
         "Entropy replay limit",
-        "Run",
+        "Run Again",
         "Previous Range",
         "Next Range",
         "Save JSON…",
@@ -294,7 +295,7 @@ fn check_compact_keyboard_reachability(
 
     let mut reached = [false; 10];
     let names = [
-        "Run",
+        "Run Again",
         "Previous Range",
         "Next Range",
         "Save JSON…",

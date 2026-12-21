@@ -33,6 +33,8 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
             target.set_shown(false);
             target.set_has_hdr(false);
             target.set_rows(model(Vec::new()));
+            target.set_title(SharedString::default());
+            target.set_summary(SharedString::default());
             target.set_status(SharedString::default());
             target.set_request(SharedString::default());
             target.set_decode(SharedString::default());
@@ -45,6 +47,9 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
     };
     let state = &doc.layers;
     target.set_shown(true);
+    let (title, summary) = headline(state);
+    target.set_title(title.into());
+    target.set_summary(summary.into());
     target.set_status(status(state).into());
     target.set_request(
         format!(
@@ -109,6 +114,31 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
         !state.loading()
             && page.is_some_and(|page| page.count > 0 && page.first + page.count < page.total),
     );
+}
+
+/// The answer in plain words. Problems replace it with their own text.
+fn headline(state: &LayerInspector) -> (String, String) {
+    let playback = match (&state.decode, state.selection) {
+        (Some(LayerDecodeStatus::Rejected(reason)), _) => {
+            format!("The decoder cannot play this choice. {reason}")
+        }
+        (_, LayerDecodeSelection::Default) => "Playback uses the stream's default layers.".into(),
+        (_, selection) => format!("Playback uses {}.", selection_name(selection)),
+    };
+    let title = if state.error.is_some() {
+        return ("The layers are unavailable".into(), status(state));
+    } else if let Some(page) = &state.current {
+        match page.present {
+            Some(1) => "One picture layer".into(),
+            Some(count) if count > 1 => format!("{count} picture layers"),
+            _ => "Layers and metadata".into(),
+        }
+    } else if state.loading() {
+        "Reading layers…".into()
+    } else {
+        return ("No picture selected".into(), status(state));
+    };
+    (title, playback)
 }
 
 fn status(state: &LayerInspector) -> String {

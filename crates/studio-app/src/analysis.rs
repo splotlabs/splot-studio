@@ -95,7 +95,7 @@ pub use document::{
 };
 use document::{in_window, line_of};
 pub use entropy::{EntropyFile, EntropyInput, EntropyReply};
-use evidence::{Pick, Request as EvidenceRequest, VIEW_ROWS};
+use evidence::{DEFAULT_VIEW_ROWS, Pick, Request as EvidenceRequest};
 pub use layers::LayerInput;
 
 use crate::recovery::RestoredView;
@@ -203,6 +203,8 @@ pub enum Input {
     Scroll(i32),
     /// The navigator has room for this many rows.
     NavigatorRows(i32),
+    /// The Syntax and Findings lists have room for this many rows.
+    EvidenceRows(i32),
     /// Scroll the navigator to this share of its rows.
     ScrollTo(f32),
     /// A byte of the byte window, by its slot.
@@ -403,6 +405,9 @@ pub struct Analysis {
     layout: Layout,
     /// Rows that fit in the navigator; zero until the view reports it.
     fitting_rows: u64,
+    /// Rows that fit in the Syntax and Findings lists; zero until the view
+    /// reports it.
+    fitting_evidence: usize,
     workbench: WorkbenchLayout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
@@ -689,6 +694,14 @@ impl Analysis {
     pub const fn visible_rows(&self) -> u64 {
         match self.fitting_rows {
             0 => DEFAULT_ROWS,
+            rows => rows,
+        }
+    }
+
+    /// The rows in one page of the Syntax and Findings lists.
+    pub(crate) const fn evidence_rows(&self) -> usize {
+        match self.fitting_evidence {
+            0 => DEFAULT_VIEW_ROWS,
             rows => rows,
         }
     }
@@ -1004,6 +1017,7 @@ impl Analysis {
             | Input::TogglePlayback
             | Input::PlaybackByte { .. }
             | Input::NavigatorRows(_)
+            | Input::EvidenceRows(_)
             | Input::ClearCache => {}
         }
     }
@@ -1108,20 +1122,22 @@ impl Analysis {
             }
             Input::EvidencePick(slot) => {
                 let evidence = &self.documents[at].evidence;
+                let start = evidence.page_start(self.evidence_rows());
                 if let Ok(slot) = usize::try_from(slot)
-                    && let Some(&index) =
-                        evidence.matching().get(evidence.first.saturating_add(slot))
+                    && let Some(&index) = evidence.matching().get(start.saturating_add(slot))
                 {
                     self.pick_evidence(at, index, out);
                 }
             }
             Input::EvidenceMove(step) => self.move_evidence(at, step, out),
             Input::EvidencePage(direction) => {
+                let rows = self.evidence_rows();
                 let evidence = &mut self.documents[at].evidence;
+                let start = evidence.page_start(rows);
                 if direction < 0 {
-                    evidence.first = evidence.first.saturating_sub(VIEW_ROWS);
-                } else if evidence.first + VIEW_ROWS < evidence.matching().len() {
-                    evidence.first += VIEW_ROWS;
+                    evidence.first = start.saturating_sub(rows);
+                } else if start + rows < evidence.matching().len() {
+                    evidence.first = start + rows;
                 }
             }
             Input::FindingStep(direction) => {

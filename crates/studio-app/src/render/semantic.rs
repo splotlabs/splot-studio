@@ -67,11 +67,12 @@ fn block_text(map: &RegionReport, side: Side, row: usize) -> String {
         return "No unique observation".into();
     };
     let view = blocks::row(record);
-    let mut text = format!(
-        "Tile {} · {} · {} · {}",
-        view.identity, view.geometry, view.prediction, view.quantizer
-    )
-    .replace('\n', " · ");
+    let mut text = [view.title, view.prediction, view.quantizer, view.identity]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| part.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
     if let BlockData::Coding {
         prediction: Some(BlockPrediction::Inter { references, .. }),
         ..

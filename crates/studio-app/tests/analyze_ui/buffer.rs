@@ -54,7 +54,7 @@ pub(super) fn inspect(
     render_once(platform, window);
     activate_button(platform, window, "Peak");
     viewer.settle();
-    focus_control(platform, window, GRAPH, AccessibleRole::Image);
+    focus_control(platform, window, GRAPH);
     press(window, Key::RightArrow);
     viewer.settle();
     assert_eq!(ui.get_selected(), 6);
@@ -109,9 +109,10 @@ pub(super) fn inspect(
     ui.invoke_change_policy(1);
     viewer.settle();
     assert!(ui.get_status().contains("External timing") && ui.get_bars().row_count() == 0);
+    // The stream has its own timing, so the check runs again without a click.
     ui.invoke_change_policy(0);
     viewer.settle();
-    assert_eq!(ui.get_total(), 0);
+    assert_eq!(ui.get_total(), 12);
 
     open(viewer, scratch, "10bit");
     assert!(ui.get_status().contains("Peak 2488 bits"));
@@ -195,7 +196,7 @@ fn paging(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
     assert_eq!(ui.get_bars().row_count(), 64);
     assert_eq!(ui.get_total(), 96);
     render_once(platform, window);
-    focus_control(platform, window, GRAPH, AccessibleRole::Image);
+    focus_control(platform, window, GRAPH);
     press(window, Key::PageDown);
     let (route, next) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
     viewer.flush();

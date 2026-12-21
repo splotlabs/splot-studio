@@ -304,12 +304,17 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
         assert!(ui.get_shown());
         assert_eq!((ui.get_tool(), ui.get_budget()), settings);
     }
+    // The result is for the settings that the controls show.
     assert!(
         rig.window
             .global::<StatisticsUi>()
             .get_status()
-            .contains("All blocks")
+            .contains("Intra")
     );
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_read("0".into(), 0, 0);
+    rig.idle("the query of all blocks");
 
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Timeline));
@@ -353,6 +358,17 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
 }
 
+/// The Entropy tab reads the symbols of the block when it is shown.
+fn symbols_without_a_click(rig: &mut Rig) {
+    rig.idle("symbols of the matched block");
+    let entropy = rig.window.global::<EntropyView>();
+    assert!(
+        entropy.get_rows().row_count() > 0 && !entropy.get_can_read(),
+        "{}",
+        entropy.get_status()
+    );
+}
+
 fn check_viewport(rig: &mut Rig) {
     use studio_app::preview::Input as PreviewInput;
     use studio_domain::preview::PictureView;
@@ -384,7 +400,7 @@ fn check_viewport(rig: &mut Rig) {
         "the adaptive MVD block outside the original viewport",
         |session| session.analysis().selected_block().is_some() && !session.analysis().waiting(),
     );
-    assert!(rig.window.global::<EntropyView>().get_can_read());
+    symbols_without_a_click(rig);
     assert_eq!(
         rig.session.preview().view().picture.map(|p| p.header.view),
         Some(PictureView::Fit)
@@ -400,7 +416,7 @@ fn check_viewport(rig: &mut Rig) {
     rig.settle("the visible block on Forward", |session| {
         session.analysis().selected_block().is_some() && !session.analysis().waiting()
     });
-    assert!(rig.window.global::<EntropyView>().get_can_read());
+    symbols_without_a_click(rig);
 }
 
 fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
@@ -453,11 +469,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
         selected.is_some_and(|(byte, id)| byte == 207 && id.coded.height == 16 && id.coded.y == 0),
         "{selected:?}"
     );
-    let entropy = rig.window.global::<EntropyView>();
-    assert!(entropy.get_can_read());
-    entropy.invoke_read();
-    rig.idle("symbols of the matched block");
-    assert!(rig.window.global::<EntropyView>().get_rows().row_count() > 0);
+    symbols_without_a_click(rig);
     rig.session.analysis_input(Input::Back);
     rig.idle("Back from the symbol inspector");
     assert!(
@@ -475,7 +487,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
             .is_some_and(|o| o.coded_offset == Some(207))
             && !session.analysis().waiting()
     });
-    assert!(rig.window.global::<EntropyView>().get_can_read());
+    symbols_without_a_click(rig);
     assert_eq!(rig.session.analysis().selected_block(), selected);
     assert_eq!(
         rig.session.analysis().workbench().task,

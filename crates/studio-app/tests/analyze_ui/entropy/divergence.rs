@@ -59,6 +59,7 @@ fn keyboard_request(
 ) {
     let window = viewer.window;
     let label = if save { "Save Trace" } else { "Compare Trace" };
+    window.global::<EntropyView>().set_trace_open(true);
     assert!(
         (0..96).any(|_| {
             press(window, Key::Tab);

@@ -427,6 +427,34 @@ fn the_list_shows_as_many_rows_as_fit() {
     }
 }
 
+/// A page of the Syntax and Findings lists has as many rows as fit, and a
+/// new height keeps the row of the page in view.
+#[test]
+fn evidence_pages_have_as_many_rows_as_fit() {
+    use studio_domain::syntax::SyntaxEvent;
+
+    let (mut analysis, _engine) = opened(5);
+    let at = analysis.shown;
+    analysis.documents[at].evidence.tab = 1;
+    analysis.documents[at].evidence.events = vec![(0, SyntaxEvent::UnknownScope); 100];
+    let start = |analysis: &Analysis| doc(analysis).evidence.page_start(analysis.evidence_rows());
+    analysis.input(Input::EvidenceRows(30));
+    analysis.input(Input::EvidencePage(1));
+    assert_eq!(start(&analysis), 30);
+    for _ in 0..9 {
+        analysis.input(Input::EvidencePage(1));
+    }
+    assert_eq!(start(&analysis), 90);
+    analysis.input(Input::EvidenceRows(12));
+    assert_eq!(start(&analysis), 84, "row 90 stays on the page");
+    analysis.input(Input::EvidencePage(-1));
+    assert_eq!(start(&analysis), 72);
+    for rows in [i32::MIN, 0] {
+        analysis.input(Input::EvidenceRows(rows));
+        assert_eq!(analysis.evidence_rows(), 1);
+    }
+}
+
 /// Back and Forward restore the selection with the byte window and cursor
 /// it was made in.
 #[test]

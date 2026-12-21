@@ -16,7 +16,7 @@ use studio_domain::stages::{DecodeStage, StageSamples, StageStatus};
 use super::model;
 use crate::analysis::stages::{Stages, TAB};
 use crate::analysis::{Analysis, Document, Input, StageInput};
-use crate::ui::{AppWindow, StageInspector, StageValue};
+use crate::ui::{AppWindow, Fact, StageInspector};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<StageInspector>();
@@ -114,7 +114,11 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_can_export_a(doc.stage_export(false).is_some());
     view.set_can_export_b(doc.stage_export(true).is_some());
     view.set_stopping(stages.stopping);
-    view.set_status(status(doc).into());
+    let status = status(doc);
+    let (title, summary) = headline(doc, &status);
+    view.set_title(title.into());
+    view.set_summary(summary.into());
+    view.set_status(status.into());
     view.set_origin_x(stages.origin.0.to_string().into());
     view.set_origin_y(stages.origin.1.to_string().into());
     view.set_plane(stages.plane);
@@ -226,6 +230,13 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
     view.set_visual_b(b_image.is_some());
     view.set_image_a(a_image.unwrap_or_default());
     view.set_image_b(b_image.unwrap_or_default());
+    let name = |right: bool| label(DecodeStage::ALL[stages.selections[usize::from(right)]]);
+    view.set_name_a(format!("A · {}", name(false)).into());
+    view.set_name_b(match stages.mode {
+        0 => format!("B · {}", name(true)).into(),
+        1 => "B − A · Zero is mid-gray".into(),
+        _ => "|B − A| · Zero is black".into(),
+    });
     view.set_label_a(label_a.into());
     view.set_label_b(label_b.into());
 
@@ -243,6 +254,59 @@ fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockE
     } else {
         render_readout(view, stages.sample, a, b, plane);
     }
+}
+
+/// The answer in plain words. Problems replace it with their own text.
+fn headline(doc: &Document, status: &str) -> (String, String) {
+    let stages = &doc.stages;
+    let problem = stages.input_error.is_some() || stages.failure.is_some() || stages.stopping;
+    if stages.browser.is_some() {
+        return ("How this plane was decoded".to_owned(), String::new());
+    }
+    let evidence = stages
+        .evidence
+        .as_ref()
+        .filter(|evidence| evidence.frame.is_some());
+    let Some((evidence, BlockEvidenceKind::Stages(scope))) =
+        evidence.map(|evidence| (evidence, evidence.query.kind))
+    else {
+        let title = if stages.busy() || doc.timeline().resolving() {
+            "Decoding this area…"
+        } else if doc.block_query_ready() {
+            "See each decoding step"
+        } else {
+            "No picture selected"
+        };
+        return (title.to_owned(), status.to_owned());
+    };
+    let title = "How this area was decoded".to_owned();
+    if problem || evidence.coverage != BlockCoverage::Complete {
+        return (title, status.to_owned());
+    }
+    let plane = super::block_overlay::plane_name(scope.plane);
+    let region = scope.region;
+    let named = |wanted: StageStatus| {
+        evidence
+            .stages
+            .iter()
+            .filter(|stage| stage.status == wanted)
+            .map(|stage| label(stage.stage))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut summary = format!(
+        "{} × {} {plane} samples at ({}, {}).",
+        region.width, region.height, region.x, region.y
+    );
+    for (name, stages) in [
+        ("Applied", named(StageStatus::Applied)),
+        ("Skipped", named(StageStatus::Skipped)),
+    ] {
+        if !stages.is_empty() {
+            let _ = write!(summary, "\n{name}: {stages}.");
+        }
+    }
+    (title, summary)
 }
 
 fn status(doc: &Document) -> String {
@@ -433,7 +497,7 @@ fn render_readout(
     };
     let left = a.and_then(|a| a.sample(x, y));
     let right = b.and_then(|b| b.sample(x, y));
-    let row = |label: &str, value: Option<i64>| StageValue {
+    let row = |label: &str, value: Option<i64>| Fact {
         label: label.into(),
         value: value.map_or_else(|| "Unavailable".into(), |number| number.to_string().into()),
     };

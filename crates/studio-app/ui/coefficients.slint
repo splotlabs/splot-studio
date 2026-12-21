@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Icons, NumericText, SegmentedStepper } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Icons, NumericText, SectionTitle, SegmentedStepper } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -25,6 +25,7 @@ export global CoefficientView {
     in property <string> geometry;
     in property <string> quantizer;
     in property <string> report;
+    in-out property <bool> details-open;
     in-out property <bool> exporting;
     in-out property <string> export-status;
     callback read();
@@ -56,17 +57,18 @@ export component CoefficientsPane inherits VerticalLayout {
     callback copy(string);
     spacing: Tokens.space-2;
 
+    SectionTitle { text: "Coefficients"; }
+
     FlexboxLayout {
         spacing-horizontal: Tokens.space-2;
         spacing-vertical: Tokens.space-1;
         alignment: start;
         cross-axis-alignment: center;
 
-        ActionButton {
+        if !CoefficientView.active && CoefficientView.can-read: ActionButton {
             compact: true;
-            text: CoefficientView.active ? "Read Again" : "Read Coefficients";
+            text: "Read Again";
             description: "Decode the coefficient grid for the selected transform.";
-            enabled: CoefficientView.can-read;
             clicked => { CoefficientView.read(); }
         }
 
@@ -99,27 +101,6 @@ export component CoefficientsPane inherits VerticalLayout {
 
     if CoefficientView.active: VerticalLayout {
         spacing: Tokens.space-1;
-
-        Caption {
-            text: CoefficientView.geometry;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-
-        Caption {
-            text: CoefficientView.quantizer;
-            wrap: word-wrap;
-        }
-
-        Caption {
-            text: "X/Y start at the top left. Scan is zero-based. Values are signed integers at scale 1.";
-            wrap: word-wrap;
-        }
-
-        Caption {
-            text: "Quantized values are decoded levels. Dequantized values precede inverse transforms. Matrix weights and primary transform signaling provenance are unavailable.";
-            wrap: word-wrap;
-        }
 
         CoefficientColumns {
             height: 24px;
@@ -207,6 +188,26 @@ export component CoefficientsPane inherits VerticalLayout {
                 text: CoefficientView.position;
                 color: Tokens.text-secondary;
                 accessible-live-region: polite;
+            }
+        }
+
+        Disclosure {
+            text: "About these values";
+            open <=> CoefficientView.details-open;
+        }
+
+        if CoefficientView.details-open: VerticalLayout {
+            padding-left: Tokens.space-3 + Tokens.space-1;
+            spacing: Tokens.space-1;
+
+            for line in [
+                CoefficientView.geometry,
+                CoefficientView.quantizer,
+                "X/Y start at the top left. Scan is zero-based. Values are signed integers at scale 1.",
+                "Quantized values are decoded levels. Dequantized values precede inverse transforms. Matrix weights and primary transform signaling provenance are unavailable.",
+            ]: Caption {
+                text: line;
+                wrap: word-wrap;
             }
         }
     }

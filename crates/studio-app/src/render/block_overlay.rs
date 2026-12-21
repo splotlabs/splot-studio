@@ -8,16 +8,17 @@ use std::fmt::Write as _;
 
 use slint::Color;
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockPrediction, BlockRecord, BlockTree, IntraPredictor,
+    BlockCoverage, BlockData, BlockPrediction, BlockRecord, BlockRect, BlockTree, IntraPredictor,
 };
 use studio_domain::preview::SamplePlane;
 
 use super::{
     blocks::{prediction_text, rect},
+    picture::fact,
     refill,
 };
 use crate::analysis::block_overlay::{Mode, Overlay, geometry, sample_rect};
-use crate::ui::{BlockOutline, BlockOverlay, OverlayRow, UncoveredBox};
+use crate::ui::{BlockOutline, BlockOverlay, Fact, OverlayRow, UncoveredBox};
 
 const TABLE_ROWS: usize = 10;
 const MAX_OUTLINES: usize = 1024;
@@ -67,6 +68,12 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
         view.set_rows(rows);
     }
     view.set_picked(picked(overlay).into());
+    let (title, summary, facts) = describe(overlay);
+    view.set_title(title.into());
+    view.set_summary(summary.into());
+    if let Some(facts) = refill(&view.get_facts(), facts) {
+        view.set_facts(facts);
+    }
 
     if let Some(picture) = overlay.picture {
         let (width, height) = picture.viewport.size();
@@ -203,6 +210,125 @@ fn identity(record: &BlockRecord) -> String {
         BlockTree::Chroma => "chroma tree",
     };
     format!("Tile {} · {tree}", record.id.tile)
+}
+
+pub(super) const fn plane_name(plane: SamplePlane) -> &'static str {
+    match plane {
+        SamplePlane::Y => "luma",
+        SamplePlane::U => "U",
+        SamplePlane::V => "V",
+    }
+}
+
+/// The selected block in plain words, and its facts.
+fn describe(overlay: &Overlay) -> (String, String, Vec<Fact>) {
+    let Some(record) = overlay.selected_record() else {
+        let title = match overlay.mode {
+            Mode::Off => "",
+            Mode::Partitions => "How the picture splits into blocks",
+            Mode::Transforms => "How the residual is transformed",
+            Mode::Quantizer => "How finely each block is coded",
+            Mode::Segment => "Which segment each block uses",
+            Mode::Tools => "Which blocks use this tool",
+        };
+        let hint = if overlay.picture.is_some() {
+            "Click a block in the picture to see its details."
+        } else {
+            ""
+        };
+        return (title.to_owned(), hint.to_owned(), Vec::new());
+    };
+    let area = geometry(record);
+    let place = |rect: BlockRect| format!("({}, {})", rect.x, rect.y);
+    let size = |rect: BlockRect| format!("{} × {}", rect.width, rect.height);
+    let mut facts = vec![fact("Position", place(area))];
+    let (title, summary) = match &record.data {
+        BlockData::Coding {
+            prediction,
+            segment,
+            qindex,
+            ..
+        } => {
+            if overlay.mode == Mode::Tools {
+                let state = tool_use(overlay, prediction.as_ref())
+                    .map_or("Unavailable", |used| if used { "Used" } else { "Not used" });
+                facts.push(fact("Selected tool", state));
+            }
+            facts.push(fact("Quantizer", qindex.to_string()));
+            facts.push(fact("Segment", segment.to_string()));
+            let summary = match prediction {
+                Some(BlockPrediction::Intra { .. }) => {
+                    "Predicted from its neighbors in this picture."
+                }
+                Some(BlockPrediction::Inter { .. }) => "Predicted from other pictures.",
+                Some(BlockPrediction::IntraBlockCopy) => {
+                    "Copied from an earlier part of this picture."
+                }
+                None => "Its prediction is unavailable.",
+            };
+            (format!("{} coding block", size(area)), summary.to_owned())
+        }
+        BlockData::Partition { split } => {
+            facts.push(fact("Partition type", split.as_str()));
+            let name = if record.parent.is_none() {
+                "superblock"
+            } else {
+                "partition"
+            };
+            (
+                format!("{} {name}", size(area)),
+                "Contains smaller blocks. Click inside it to select one.".to_owned(),
+            )
+        }
+        BlockData::Transform { transform } => {
+            let plane = plane_name(transform.id.plane);
+            let summary = match overlay.selected_transform_details() {
+                Some(detail) if detail.has_coefficients => {
+                    facts.push(fact(
+                        "Type",
+                        detail.plane_tx_type.as_deref().unwrap_or("Unavailable"),
+                    ));
+                    facts.push(fact("Lossless", if detail.lossless { "Yes" } else { "No" }));
+                    "Adds decoded detail to the prediction."
+                }
+                Some(detail) => {
+                    facts.push(fact("Lossless", if detail.lossless { "Yes" } else { "No" }));
+                    "All coefficients are zero. The prediction stays as it is."
+                }
+                None if overlay.busy() => "Reading transform details…",
+                None => "Transform details are unavailable.",
+            };
+            (
+                format!("{} {plane} transform", size(transform.id.coded)),
+                summary.to_owned(),
+            )
+        }
+        BlockData::Motion { .. } => (label(record), String::new()),
+    };
+    facts.push(fact(
+        "Covers",
+        match record.id.tree {
+            BlockTree::Shared => "Luma and chroma",
+            BlockTree::Luma => "Luma only",
+            BlockTree::Chroma => "Chroma only",
+        },
+    ));
+    match record.visible {
+        Some(visible) if visible == area => {}
+        Some(visible) => facts.push(fact(
+            "Visible part",
+            format!("{} at {}", size(visible), place(visible)),
+        )),
+        None => facts.push(fact("Visible part", "None")),
+    }
+    if let Some(parent) = record.parent {
+        facts.push(fact(
+            "Inside",
+            format!("{} at {}", size(parent.coded), place(parent.coded)),
+        ));
+    }
+    facts.push(fact("Tile", record.id.tile.to_string()));
+    (title, summary, facts)
 }
 
 fn picked(overlay: &Overlay) -> String {

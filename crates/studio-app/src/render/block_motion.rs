@@ -9,12 +9,10 @@ use studio_domain::blocks::{
     BlockVector, IntraAngleDelta, IntraPredictor,
 };
 
-use super::model;
+use super::{model, picture::fact};
 use crate::analysis::{Analysis, BlockMotionInput, Input, SelectedMotion};
 use crate::preview::{BlockViewport, Preview};
-use crate::ui::{
-    AppWindow, BlockMotionView, MotionGlyph, MotionRegion, PredictionFact, PredictorRow,
-};
+use crate::ui::{AppWindow, BlockMotionView, Fact, MotionGlyph, MotionRegion, PredictorRow};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let motion = window.global::<BlockMotionView>();
@@ -287,7 +285,7 @@ fn predictors(selected: &SelectedMotion<'_>) -> Vec<PredictorRow> {
 pub(super) fn facts(
     prediction: Option<&BlockPrediction>,
     motion: Option<BlockMotion>,
-) -> Vec<PredictionFact> {
+) -> Vec<Fact> {
     let mut rows = Vec::new();
     match prediction {
         Some(BlockPrediction::Intra { luma, chroma }) => {
@@ -371,13 +369,6 @@ pub(super) fn facts(
         None => rows.push(fact("Prediction", "Unavailable")),
     }
     rows
-}
-
-fn fact(label: &str, value: impl Into<slint::SharedString>) -> PredictionFact {
-    PredictionFact {
-        label: label.into(),
-        value: value.into(),
-    }
 }
 
 fn intra(predictor: &IntraPredictor) -> String {

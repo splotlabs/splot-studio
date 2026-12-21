@@ -32,12 +32,8 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         rig.global().invoke_evidence_view(5);
         rig.idle("the selected coded frame");
 
-        assert!(rig.window.global::<Blocks>().get_can_inspect());
-        assert_eq!(rig.window.global::<Blocks>().get_rows().row_count(), 0);
-        activate_analyze_key(rig, &Input::InspectBlocks);
-        rig.inputs.borrow_mut().clear();
-        rig.session.analysis_input(Input::InspectBlocks);
-        rig.idle("decoder block records");
+        // The tab reads the blocks when it is shown.
+        assert!(!rig.window.global::<Blocks>().get_can_inspect());
         let view = rig.window.global::<Blocks>();
         assert!(
             view.get_context()
@@ -50,6 +46,17 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         );
     }
 
+    // This small decode can finish before the stop reaches it. The unit test
+    // of a stopped block read has the exact order.
+    if read_and_stop(rig) {
+        activate_analyze_key(rig, &Input::InspectBlocks);
+        rig.idle("the blocks read again");
+    }
+    assert!(rig.window.global::<Blocks>().get_rows().row_count() > 0);
+}
+
+/// Sends Read and Stop in one turn and returns whether the decode stopped.
+fn read_and_stop(rig: &mut Rig) -> bool {
     rig.session.analysis_input(Input::InspectBlocks);
     studio_app::render_analysis(&rig.window, rig.session.analysis());
     assert!(rig.window.global::<Blocks>().get_busy());
@@ -65,4 +72,5 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     assert!(rig.window.global::<Blocks>().get_stopping());
     rig.idle("the stopped decode");
     assert!(!rig.window.global::<Blocks>().get_busy());
+    rig.window.global::<Blocks>().get_can_inspect()
 }

@@ -128,12 +128,7 @@ fn follow_and_return(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, 
     let parent = ui.get_explanation();
     render_once(platform, viewer.window);
     if stage == 1 {
-        focus_control(
-            platform,
-            viewer.window,
-            "Sample destination",
-            AccessibleRole::Combobox,
-        );
+        focus_control(platform, viewer.window, "Sample destination");
         press(viewer.window, Key::DownArrow);
     }
     activate_button(platform, viewer.window, "Follow");

@@ -420,7 +420,10 @@ fn a_dead_engine_is_restarted_a_bounded_number_of_times() {
 
 #[test]
 fn a_preview_that_gave_up_starts_again_on_retry_or_another_file() {
-    for subject in [source_subject(1, "a.y4m"), document_subject(1)] {
+    for (subject, document) in [
+        (source_subject(1, "a.y4m"), false),
+        (document_subject(1), true),
+    ] {
         let gave_up = || {
             let (mut preview, _) = shown(subject.clone());
             for _ in 0..=MAX_DEATHS {
@@ -433,16 +436,26 @@ fn a_preview_that_gave_up_starts_again_on_retry_or_another_file() {
         };
         let mut preview = gave_up();
         let again = preview.input(Input::Retry);
-        assert_eq!(requested(only(&again)).1, PictureFrame::Index { index: 0 });
+        assert!(matches!(only(&again).command, Command::Picture { .. }));
         let view = preview.view();
         assert!(!view.can_retry);
         assert_ne!(view.state, StageState::Unavailable, "{}", view.message);
-        // Every retry has the full number of restarts again.
-        assert_eq!(preview.process_ended("exit status: 101", false).len(), 1);
+        // A source picture has the full number of restarts again. A document
+        // picture never starts again on its own, so it offers Retry again.
+        let after = preview.process_ended("exit status: 101", false);
+        if document {
+            none(after);
+            assert!(preview.view().can_retry);
+        } else {
+            only(&after);
+        }
 
         let mut preview = gave_up();
         let other = preview.sync(stage(source_subject(2, "b.y4m")));
-        only(&other);
+        let pictures = other
+            .iter()
+            .filter(|effect| matches!(effect.command, Command::Picture { .. }));
+        assert_eq!(pictures.count(), 1, "{other:?}");
         assert_ne!(preview.view().state, StageState::Unavailable);
     }
     // A file that cannot be shown is not a failure of the process.

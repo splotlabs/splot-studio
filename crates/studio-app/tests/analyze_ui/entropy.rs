@@ -85,12 +85,7 @@ pub(super) fn inspect(
     assert!(ui.get_provenance().contains("Schema 2."));
     assert!(ui.get_provenance().contains("Coded OBU at byte 83."));
     render_session_window(platform, window, &viewer.session);
-    focus_control(
-        platform,
-        window,
-        "Captured entropy symbols",
-        AccessibleRole::List,
-    );
+    focus_control(platform, window, "Captured entropy symbols");
     press(window, Key::PageDown);
     viewer.settle();
     press(window, Key::DownArrow);
@@ -164,11 +159,8 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     ui.invoke_read();
     let (route, late) = viewer.hold_tile();
     pick(viewer, 52);
+    // The late answer is dropped. The new block is read without a click.
     viewer.session.deliver(route, late, Instant::now());
-    viewer.settle();
-    assert_eq!(ui.get_transition().row_count(), 0);
-    assert!(ui.get_copied_capture().is_empty());
-    ui.invoke_read();
     viewer.settle();
     assert!(ui.get_scope().contains("Tile 1."));
     state(

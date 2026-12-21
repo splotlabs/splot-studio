@@ -628,6 +628,7 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let panel = window.global::<studio_app::References>();
     analysis.set_inspect_detail(4);
     panel.set_can_preview(true);
+    panel.set_extract_open(true);
     let action = Rc::new(Cell::new(None));
     panel.on_preview_extraction({
         let action = action.clone();

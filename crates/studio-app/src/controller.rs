@@ -1081,6 +1081,7 @@ impl Controller {
                 session.analysis(),
                 session.preview(),
             );
+            crate::render::render_picture(&window, session.analysis(), session.preview());
         }
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());

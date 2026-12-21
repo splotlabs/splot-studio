@@ -40,6 +40,9 @@
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
+//! `analyze-tab-summary`, `-block`, `-transform`, `-layers`, `-refs`, `-blocks`,
+//! `-stages` and `-entropy` show one Inspect tab on the second picture of a
+//! small stream, or of the file in `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-entropy` reads the selected coding block with the same fixture.
@@ -108,10 +111,27 @@ const TRUNCATED: [u8; 11] = [
     0x01, 0x08, 0x04, 0x04, 0xAA, 0xBB, 0xCC, 0x83, 0x01, 0x64, 0x5A,
 ];
 
+/// The Inspect tab of the `analyze-tab-*` scenarios.
+fn inspect_tab(name: &str) -> Option<i32> {
+    match name.strip_prefix("analyze-tab-")? {
+        "summary" | "block" | "transform" => Some(0),
+        "layers" => Some(3),
+        "refs" => Some(4),
+        "blocks" => Some(5),
+        "stages" => Some(6),
+        "entropy" => Some(7),
+        _ => None,
+    }
+}
+
 fn overlay_mode(name: &str) -> Option<i32> {
     match name {
-        "analyze-overlay" | "analyze-entropy" | "analyze-entropy-state" => Some(1),
-        "analyze-transforms" => Some(2),
+        "analyze-overlay"
+        | "analyze-entropy"
+        | "analyze-entropy-state"
+        | "analyze-tab-block"
+        | "analyze-tab-entropy" => Some(1),
+        "analyze-transforms" | "analyze-tab-transform" => Some(2),
         "analyze-quantizer" => Some(3),
         _ => None,
     }
@@ -240,6 +260,18 @@ impl Scenario {
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
             self.playback(stage_size(window), name)?;
+            if inspect_tab(name).is_some() {
+                self.session.preview_input(preview::Input::Step(1));
+                self.settle()?;
+                self.wait_until(|session| {
+                    session
+                        .preview()
+                        .view()
+                        .picture
+                        .is_some_and(|picture| picture.header.frame == 1)
+                        && !session.analysis().waiting()
+                })?;
+            }
             if name == "analyze-canvas-pair" {
                 return self.render_canvas_pair(window);
             }
@@ -298,6 +330,10 @@ impl Scenario {
                     );
                 }
             }
+            if let Some(tab) = inspect_tab(name) {
+                self.input(Input::ChooseInspectDetail(tab));
+                self.settle()?;
+            }
             if matches!(name, "analyze-entropy" | "analyze-entropy-state") {
                 self.entropy(window, name == "analyze-entropy-state", long)?;
             }
@@ -330,6 +366,7 @@ impl Scenario {
     }
 
     fn paint_preview(&self, window: &studio_app::AppWindow) {
+        studio_app::render_picture(window, self.session.analysis(), self.session.preview());
         studio_app::render_preview(
             window,
             self.session.state(),
@@ -638,6 +675,11 @@ impl Scenario {
             ))?
         } else if let Some(path) = std::env::var_os("STUDIO_PLAYBACK_FIXTURE") {
             PathBuf::from(path)
+        } else if inspect_tab(name).is_some() {
+            self.file(
+                "four pictures.ivf",
+                include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-4frame-dct-adst-tools-off-200x104.ivf"),
+            )?
         } else {
             self.file(
                 "playback-fixture.ivf",
@@ -879,7 +921,9 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-benchmark"
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
-        name if overlay_mode(name).is_some() || stage_scenario(name) => {}
+        name if overlay_mode(name).is_some()
+            || stage_scenario(name)
+            || inspect_tab(name).is_some() => {}
         name if canvas_scenario(name) || name.starts_with("analyze-results") => {
             scenario.session.start_hello(
                 studio_domain::protocol::BuildIdentity {
@@ -1049,6 +1093,7 @@ fn thumbnails_ready(preview: &preview::Preview) -> bool {
 
 fn playback_scenario(name: &str) -> bool {
     canvas_scenario(name)
+        || inspect_tab(name).is_some()
         || matches!(
             name,
             "analyze-playback"

@@ -26,7 +26,7 @@ pub(super) struct History {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct References {
-    pending: Option<(u64, ReferenceQuery)>,
+    pub(super) pending: Option<(u64, ReferenceQuery)>,
     evidence: Option<Box<ReferenceEvidence>>,
     extracting: bool,
     plan: Option<Box<ExtractionPlan>>,

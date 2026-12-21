@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-use super::{Details, StageValue};
+use super::{Details, Fact};
 use studio_domain::blocks::{CcsoBranch, ResidualInput};
 
 fn addition(input: u16, delta: i32, depth: u8, result: i32) -> String {
@@ -54,7 +54,7 @@ pub(super) fn ccso(
             let rows = ["Center", "Tap 1", "Tap 2"]
                 .into_iter()
                 .zip(t.luma)
-                .map(|(name, sample)| StageValue {
+                .map(|(name, sample)| Fact {
                     label: format!("{name} · Y ({}, {})", sample.x, sample.y).into(),
                     value: sample.value.to_string().into(),
                 })

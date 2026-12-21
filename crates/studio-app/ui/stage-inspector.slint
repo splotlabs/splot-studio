@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, NumericText, ScrollContainer, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Fact, FactGroup, NumericText, PanelHeadline, ScrollContainer, SelectField, TextField } from "controls.slint";
 import { DecodeExport } from "export-setup.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
-export struct StageValue {
-    label: string,
-    value: string,
-}
-
 export global StageInspector {
+    // The answer in plain words, above the exact evidence.
+    in property <string> title;
+    in property <string> summary;
+    in-out property <bool> setup-open;
+    in-out property <bool> details-open;
     in property <string> status;
     in property <bool> can-capture;
     in property <bool> can-use-block;
@@ -36,6 +36,9 @@ export global StageInspector {
     in property <[string]> choices;
     in property <image> image-a;
     in property <image> image-b;
+    // The stage of each picture. The labels add its state, units and place.
+    in property <string> name-a;
+    in property <string> name-b;
     in property <string> label-a;
     in property <string> label-b;
     in property <bool> visual-a;
@@ -44,7 +47,7 @@ export global StageInspector {
     in property <string> sample-y;
     in property <string> sample-text;
     in property <string> sample-heading;
-    in property <[StageValue]> sample-values;
+    in property <[Fact]> sample-values;
     in property <bool> can-copy;
     in property <bool> can-explain;
     in property <string> operation-label;
@@ -54,7 +57,7 @@ export global StageInspector {
     in-out property <int> selected-row;
     callback dct-row(int);
     in property <string> explanation;
-    in property <[StageValue]> operands;
+    in property <[Fact]> operands;
     in property <string> provenance;
     callback explain();
     callback explain-sample();
@@ -116,12 +119,14 @@ component StagePictures inherits VerticalLayout {
         spacing: Tokens.space-2;
         Caption {
             horizontal-stretch: 1;
-            text: StageInspector.label-a;
+            preferred-width: 0px;
+            text: StageInspector.visual-a && !StageInspector.browsing ? StageInspector.name-a : StageInspector.label-a;
             wrap: word-wrap;
         }
         Caption {
             horizontal-stretch: 1;
-            text: StageInspector.label-b;
+            preferred-width: 0px;
+            text: StageInspector.visual-b && !StageInspector.browsing ? StageInspector.name-b : StageInspector.label-b;
             wrap: word-wrap;
         }
     }
@@ -306,7 +311,12 @@ export component StageControls inherits ScrollContainer {
         padding-bottom: Tokens.space-4;
         spacing: Tokens.space-1 + 2px;
 
-        if !root.explaining: Caption {
+        if !root.explaining: PanelHeadline {
+            title: StageInspector.title;
+            detail: StageInspector.summary;
+        }
+
+        if !root.explaining && StageInspector.browsing: Caption {
             text: StageInspector.status;
             wrap: word-wrap;
             accessible-live-region: polite;
@@ -413,13 +423,19 @@ export component StageControls inherits ScrollContainer {
                 radius: Tokens.radius-small;
             }
         }
+        if StageInspector.has-evidence && !StageInspector.browsing: Disclosure {
+            text: "Choose another area";
+            summary: "Plane, position, full plane";
+            open <=> StageInspector.setup-open;
+        }
         StageSetup {
-            visible: !StageInspector.browsing || root.editing;
+            visible: StageInspector.browsing ? root.editing
+                : !StageInspector.has-evidence || StageInspector.setup-open || StageInspector.busy;
             height: self.visible ? self.preferred-height : 0px;
         }
         if StageInspector.has-evidence && !root.explaining: VerticalLayout {
-            spacing: Tokens.space-1 + 2px;
-            if StageInspector.browsing: StagePictures { }
+            spacing: Tokens.space-2;
+            StagePictures { }
             HorizontalLayout {
                 spacing: Tokens.space-1;
                 SelectField {
@@ -496,7 +512,6 @@ export component StageControls inherits ScrollContainer {
                     selected => { StageInspector.choose-gain(self.current-index); }
                 }
             }
-            if !StageInspector.browsing: StagePictures { }
             HorizontalLayout {
                 spacing: Tokens.space-2;
                 Caption { text: "X"; vertical-alignment: center; }
@@ -525,29 +540,27 @@ export component StageControls inherits ScrollContainer {
                 wrap: word-wrap;
                 accessible-live-region: polite;
             }
-            if StageInspector.sample-values.length > 0: VerticalLayout {
-                accessible-role: list;
-                accessible-label: "Exact sample values";
-                for row[index] in StageInspector.sample-values: Rectangle {
-                    background: Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.label + " " + row.value;
-                    accessible-item-index: index;
-                    accessible-item-count: StageInspector.sample-values.length;
-                    HorizontalLayout {
-                        padding-left: Tokens.space-1;
-                        padding-right: Tokens.space-1;
-                        spacing: Tokens.space-2;
-                        Caption { width: 68px; text: row.label; accessible-role: none; }
-                        Caption { text: row.value; color: Tokens.text; accessible-role: none; }
-                    }
-                }
+            if StageInspector.sample-values.length > 0: FactGroup {
+                label: "Exact sample values";
+                facts: StageInspector.sample-values;
             }
             if StageInspector.can-copy: ActionButton {
                 compact: true;
                 text: "Copy Samples";
                 description: "Copy the coordinates, exact values and difference.";
                 clicked => { root.copy(StageInspector.sample-text); }
+            }
+            if !StageInspector.browsing: Disclosure {
+                text: "Technical details";
+                open <=> StageInspector.details-open;
+            }
+            if !StageInspector.browsing && StageInspector.details-open: VerticalLayout {
+                padding-left: Tokens.space-3 + Tokens.space-1;
+                spacing: Tokens.space-1;
+                for line in [StageInspector.status, StageInspector.label-a, StageInspector.label-b]: Caption {
+                    text: line;
+                    wrap: word-wrap;
+                }
             }
         }
     }

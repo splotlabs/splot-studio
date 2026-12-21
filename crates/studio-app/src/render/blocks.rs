@@ -3,15 +3,18 @@
 
 //! Presents the bounded decoder records for the selected coded frame.
 
+use std::fmt::Write as _;
+
 use slint::ComponentHandle;
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockMotion, BlockPrediction, BlockRecord, BlockRect, BlockTree,
-    BlockVector, IntraAngleDelta, IntraPredictor,
+    BlockCoverage, BlockData, BlockEvidence, BlockMotion, BlockPrediction, BlockRecord, BlockRect,
+    BlockTree, BlockVector, IntraAngleDelta, IntraPredictor,
 };
 
 use super::{model, references::output_text};
 use crate::analysis::{Document, Input, blocks::TAB};
-use crate::ui::{AppWindow, BlockTableRow, Blocks};
+use crate::present;
+use crate::ui::{AppWindow, BlockTableRow, Blocks, Share};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     super::stages::bind(window, send.clone());
@@ -80,6 +83,11 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     } else {
         "Select an indexed coded frame in the timeline or OBU list.".to_owned()
     };
+    let waiting = busy || document.is_some_and(|doc| doc.timeline().resolving());
+    let (title, summary) = headline(evidence, waiting, ready, &status);
+    view.set_title(title.into());
+    view.set_summary(summary.into());
+    view.set_shares(model(evidence.map_or_default(shares)));
     view.set_status(status.into());
     let context = document.zip(evidence).and_then(|(doc, evidence)| {
         evidence.frame.map(|frame| {
@@ -109,57 +117,145 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     })));
 }
 
+/// The coding blocks of the luma or shared tree: each covers its picture area
+/// once.
+fn blocks(
+    evidence: &BlockEvidence,
+) -> impl Iterator<Item = (&BlockRecord, Option<&BlockPrediction>, u32)> {
+    evidence
+        .records
+        .iter()
+        .filter_map(|record| match &record.data {
+            BlockData::Coding {
+                prediction, qindex, ..
+            } if record.id.tree != BlockTree::Chroma => {
+                Some((record, prediction.as_ref(), *qindex))
+            }
+            _ => None,
+        })
+}
+
+/// The answer in plain words. Problems replace it with their own text.
+fn headline(
+    evidence: Option<&BlockEvidence>,
+    busy: bool,
+    ready: bool,
+    status: &str,
+) -> (String, String) {
+    let Some(evidence) = evidence else {
+        let title = if busy {
+            "Reading blocks…"
+        } else if ready {
+            "The blocks are not read"
+        } else {
+            "No picture selected"
+        };
+        return (title.to_owned(), status.to_owned());
+    };
+    let count = blocks(evidence).count();
+    let noun = if count == 1 { "block" } else { "blocks" };
+    let title = format!("{} coding {noun}", present::count(count as u64));
+    if evidence.coverage != BlockCoverage::Complete {
+        return (title, status.to_owned());
+    }
+    let mut parts = Vec::new();
+    let side = |rect: BlockRect| (u64::from(rect.width) * u64::from(rect.height), rect);
+    let sizes = || blocks(evidence).map(|(record, ..)| side(record.id.coded));
+    if let Some(((small, least), (large, most))) = sizes()
+        .min_by_key(|(area, _)| *area)
+        .zip(sizes().max_by_key(|(area, _)| *area))
+    {
+        parts.push(if small == large {
+            format!("Each is {} × {}", most.width, most.height)
+        } else {
+            format!(
+                "From {} × {} to {} × {}",
+                least.width, least.height, most.width, most.height
+            )
+        });
+    }
+    let quantizers = || blocks(evidence).map(|(.., q)| q);
+    if let Some((low, high)) = quantizers().min().zip(quantizers().max()) {
+        parts.push(if low == high {
+            format!("Quantizer {low}")
+        } else {
+            format!("Quantizer {low} to {high}")
+        });
+    }
+    (title, parts.join(" · "))
+}
+
+/// How much of the visible picture area each kind of prediction covers.
+fn shares(evidence: &BlockEvidence) -> Vec<Share> {
+    let mut areas = [
+        ("From this picture (intra)", 0_u64),
+        ("From other pictures (inter)", 0),
+        ("Copied within this picture", 0),
+        ("Prediction unavailable", 0),
+    ];
+    for (record, prediction, _) in blocks(evidence) {
+        let kind = match prediction {
+            Some(BlockPrediction::Intra { .. }) => 0,
+            Some(BlockPrediction::Inter { .. }) => 1,
+            Some(BlockPrediction::IntraBlockCopy) => 2,
+            None => 3,
+        };
+        areas[kind].1 += record
+            .visible
+            .map_or(0, |rect| u64::from(rect.width) * u64::from(rect.height));
+    }
+    super::shares(&areas, |_, percent| percent)
+}
+
 pub(super) fn row(record: &BlockRecord) -> BlockTableRow {
     let tree = match record.id.tree {
         BlockTree::Shared => "Shared",
         BlockTree::Luma => "Luma",
         BlockTree::Chroma => "Chroma",
     };
-    let identity = format!("{} / {tree}", record.id.tile);
-    let mut geometry = rect(record.id.coded);
-    if record.visible != Some(record.id.coded) {
-        match record.visible {
-            Some(visible) => {
-                geometry.push_str("\nVisible ");
-                geometry.push_str(&rect(visible));
-            }
-            None => geometry.push_str("\nOutside view"),
-        }
-    }
-    if let Some(parent) = record.parent {
-        geometry.push_str("\nParent ");
-        geometry.push_str(&rect(parent.coded));
-    }
-    let (prediction, quantizer) = match &record.data {
-        BlockData::Partition { split } => (format!("Partition\n{split}"), "—".to_owned()),
+    let mut identity = format!("Tile {} · {tree} tree", record.id.tile);
+    let (kind, prediction, quantizer) = match &record.data {
+        BlockData::Partition { split } => ("Partition", split.clone(), String::new()),
         BlockData::Coding {
             has_chroma,
             prediction,
             qindex,
             segment,
         } => {
-            let mut prediction = prediction_text(prediction.as_ref());
+            let _ = write!(identity, " · Segment {segment}");
+            let mut prediction = one_line(&prediction_text(prediction.as_ref()));
             if *has_chroma && record.id.tree == BlockTree::Shared {
-                prediction.push_str("\nChroma");
+                prediction.push_str(" · Chroma");
             }
-            (prediction, format!("Q {qindex}\nSeg {segment}"))
+            ("Coding block", prediction, format!("Q {qindex}"))
         }
-        BlockData::Motion { motion } => (motion_text(*motion), "—".to_owned()),
+        BlockData::Motion { motion } => ("Motion", one_line(&motion_text(*motion)), String::new()),
         BlockData::Transform { transform } => (
-            format!(
-                "Transform\n{:?} {}",
-                transform.id.plane,
-                rect(transform.id.coded)
-            ),
-            "—".to_owned(),
+            "Transform",
+            format!("{:?} {}", transform.id.plane, rect(transform.id.coded)),
+            String::new(),
         ),
     };
+    if let Some(parent) = record.parent {
+        let _ = write!(identity, " · In {}", rect(parent.coded));
+    }
+    match record.visible {
+        Some(visible) if visible == record.id.coded => {}
+        Some(visible) => {
+            let _ = write!(identity, " · Visible {}", rect(visible));
+        }
+        None => identity.push_str(" · Outside view"),
+    }
     BlockTableRow {
-        identity: identity.into(),
-        geometry: geometry.into(),
+        title: format!("{kind} {}", rect(record.id.coded)).into(),
         prediction: prediction.into(),
         quantizer: quantizer.into(),
+        identity: identity.into(),
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace('\n', " · ")
 }
 
 pub(super) fn rect(rect: BlockRect) -> String {

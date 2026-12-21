@@ -9,12 +9,12 @@ use studio_domain::stages::{DecodeStage, StageRegion};
 
 mod filtering;
 
-use super::{Document, SharedString, StageInspector, StageValue, label, model};
+use super::{Document, Fact, SharedString, StageInspector, label, model};
 use std::fmt::Write as _;
 
 #[derive(Default)]
 struct Details {
-    operands: Vec<StageValue>,
+    operands: Vec<Fact>,
     dct_rows: Vec<SharedString>,
     arithmetic: String,
     provenance: String,
@@ -228,7 +228,7 @@ fn prediction(
         .operands
         .iter()
         .enumerate()
-        .map(|(i, o)| StageValue {
+        .map(|(i, o)| Fact {
             label: format!("{} · ({}, {})", i + 1, o.x, o.y).into(),
             value: weights
                 .map_or_else(
@@ -275,7 +275,7 @@ fn transform(view: &mut Details, dct: &DctEvidence, row: usize) -> String {
         .enumerate()
         .map(|(x, weight)| {
             let [level, dq] = dct.coefficients[row * width + x];
-            StageValue {
+            Fact {
                 label: format!("{} · ({x}, {row})", scans[x]).into(),
                 value: format!("{level} → {dq} · {weight}").into(),
             }
@@ -285,7 +285,7 @@ fn transform(view: &mut Details, dct: &DctEvidence, row: usize) -> String {
         dct.vertical
             .iter()
             .enumerate()
-            .map(|(y, [value, weight])| StageValue {
+            .map(|(y, [value, weight])| Fact {
                 label: format!("Row {y}").into(),
                 value: format!("{value} × {weight}").into(),
             }),

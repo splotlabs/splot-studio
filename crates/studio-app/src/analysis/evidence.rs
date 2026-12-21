@@ -12,7 +12,8 @@ use studio_domain::validation::{
 use super::document::{in_window, line_of};
 use super::{Analysis, Asked, Command, Effect, Event, Position, Purpose, Step};
 
-pub(crate) const VIEW_ROWS: usize = 8;
+/// Rows in one page until the view reports how many fit.
+pub(super) const DEFAULT_VIEW_ROWS: usize = 8;
 const WIRE_ROWS: u32 = 128;
 const MAX_SYNTAX_EVENTS: u64 = 32_768;
 const MAX_FINDINGS: u64 = 4_096;
@@ -40,6 +41,7 @@ pub(crate) struct Evidence {
     pub(crate) rule_query: String,
     pub(crate) severity: i32,
     pub(crate) layer: i32,
+    /// A row of the shown page.
     pub(crate) first: usize,
     pub(crate) syntax: Option<(u64, SyntaxSummary)>,
     pub(crate) events: Vec<(i32, SyntaxEvent)>,
@@ -197,11 +199,16 @@ impl Evidence {
         }
     }
 
+    /// The first row of the shown page when `rows` fit.
+    pub(crate) const fn page_start(&self, rows: usize) -> usize {
+        self.first / rows * rows
+    }
+
     pub(super) fn reveal_selection(&mut self) {
         if let Some(index) = self.selected_index()
             && let Ok(position) = self.matching().binary_search(&index)
         {
-            self.first = position / VIEW_ROWS * VIEW_ROWS;
+            self.first = position;
         }
     }
 
@@ -504,6 +511,20 @@ impl Analysis {
         );
     }
 
+    /// Validates the stream once. A stopped or failed check waits for the user.
+    pub(super) fn load_findings(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let evidence = &doc.evidence;
+        if evidence.tab == 2
+            && evidence.running.is_none()
+            && evidence.validation.is_none()
+            && evidence.findings_error.is_none()
+            && doc.digest().is_some()
+        {
+            self.start_validation(at, ValidationSettings::default(), out);
+        }
+    }
+
     pub(super) fn start_validation(
         &mut self,
         at: usize,
@@ -551,6 +572,7 @@ impl Analysis {
     }
 
     pub(super) fn move_evidence(&mut self, at: usize, step: Step, out: &mut Vec<Effect>) {
+        let rows = self.evidence_rows();
         let doc = &self.documents[at];
         let evidence = &doc.evidence;
         if evidence.tab == 2 && doc.selection_pending() {
@@ -585,10 +607,10 @@ impl Analysis {
             (_, None) => evidence.first.min(last),
             (Step::Up, Some(i)) => i.saturating_sub(1),
             (Step::Down, Some(i)) => (i + 1).min(last),
-            (Step::PageUp, Some(i)) => i.saturating_sub(VIEW_ROWS),
-            (Step::PageDown, Some(i)) => (i + VIEW_ROWS).min(last),
+            (Step::PageUp, Some(i)) => i.saturating_sub(rows),
+            (Step::PageDown, Some(i)) => (i + rows).min(last),
         };
-        self.documents[at].evidence.first = index / VIEW_ROWS * VIEW_ROWS;
+        self.documents[at].evidence.first = index;
         self.pick_evidence(at, matches[index], out);
     }
 

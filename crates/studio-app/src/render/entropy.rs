@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 
 use slint::ComponentHandle;
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, EntropyCoding, EntropyEvidence,
-    EntropyScope, EntropySymbol, IntraPredictor, MICROBITS_PER_BIT,
+    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRect, EntropyCoding,
+    EntropyEvidence, EntropyScope, EntropySymbol, IntraPredictor, MICROBITS_PER_BIT,
 };
 
 use super::{blocks::rect, model};
@@ -17,7 +17,8 @@ use crate::analysis::entropy::{
     Entropy, EntropyInput, PAGE_ROWS, coding_name as coding, operation,
 };
 use crate::analysis::{Analysis, Input};
-use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView};
+use crate::present;
+use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView, Share};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<EntropyView>();
@@ -79,6 +80,10 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else {
         "Select a coding block or transform in the picture overlay.".to_owned()
     };
+    let (title, summary) = headline(report, scope, busy, &status);
+    view.set_title(title.into());
+    view.set_summary(summary.into());
+    view.set_shares(model(entropy.map_or_else(Vec::new, bit_shares)));
     view.set_status(status.into());
     view.set_scope(scope.map_or_else(String::new, scope_text).into());
     view.set_accounting(
@@ -159,6 +164,83 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
             .map(|(index, symbol)| symbol_row(symbol, index == selected))
             .collect(),
     ));
+}
+
+/// The answer in plain words. Problems replace it with their own text.
+fn headline(
+    report: Option<&BlockEvidence>,
+    scope: Option<EntropyScope>,
+    busy: bool,
+    status: &str,
+) -> (String, String) {
+    let at = |rect: BlockRect| {
+        format!(
+            "{} × {} at ({}, {})",
+            rect.width, rect.height, rect.x, rect.y
+        )
+    };
+    let place = scope.map_or_else(String::new, |scope| match scope {
+        EntropyScope::Block(id) => format!("In the coding block {}", at(id.coded)),
+        EntropyScope::Transform(id) => {
+            let plane = super::block_overlay::plane_name(id.plane);
+            format!("In the {plane} transform {}", at(id.coded))
+        }
+    });
+    let Some(entropy) = report.and_then(|report| report.entropy.as_ref()) else {
+        return if busy {
+            ("Reading symbols…".to_owned(), place)
+        } else if scope.is_none() {
+            (
+                "Choose a block".to_owned(),
+                "Click a block in the picture to see the symbols that code it.".to_owned(),
+            )
+        } else {
+            ("The symbols are not read".to_owned(), status.to_owned())
+        };
+    };
+    let count = entropy.symbols.len();
+    let noun = if count == 1 { "symbol" } else { "symbols" };
+    let bits: u64 = entropy
+        .symbols
+        .iter()
+        .filter_map(|symbol| symbol.estimated_microbits)
+        .map(u64::from)
+        .sum();
+    let mut title = format!("{} {noun}", present::count(count as u64));
+    if bits > 0 {
+        let _ = write!(title, ", about {}", whole_bits(bits));
+    }
+    if report.is_some_and(|report| report.coverage != BlockCoverage::Complete) || entropy.start > 0
+    {
+        return (title, format!("{place}. {status}"));
+    }
+    (title, place)
+}
+
+fn whole_bits(microbits: u64) -> String {
+    match (microbits + u64::from(MICROBITS_PER_BIT) / 2) / u64::from(MICROBITS_PER_BIT) {
+        0 => "under 1 bit".to_owned(),
+        1 => "1 bit".to_owned(),
+        bits => format!("{} bits", present::count(bits)),
+    }
+}
+
+/// The syntax elements that take the most estimated bits, and the rest as one.
+fn bit_shares(entropy: &EntropyEvidence) -> Vec<Share> {
+    const NAMED: usize = 5;
+    let mut costs = BTreeMap::<&str, u64>::new();
+    for symbol in &entropy.symbols {
+        *costs
+            .entry(crate::analysis::entropy::operation(symbol))
+            .or_default() += u64::from(symbol.estimated_microbits.unwrap_or(0));
+    }
+    let mut costs: Vec<_> = costs.into_iter().collect();
+    costs.sort_by_key(|(_, cost)| std::cmp::Reverse(*cost));
+    if costs.len() > NAMED + 1 {
+        let rest = costs.drain(NAMED..).map(|(_, cost)| cost).sum();
+        costs.push(("Everything else", rest));
+    }
+    super::shares(&costs, |cost, _| whole_bits(cost))
 }
 
 fn trace_controls(view: &EntropyView<'_>, analysis: &Analysis, state: Option<&Entropy>) -> bool {

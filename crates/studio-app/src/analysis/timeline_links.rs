@@ -137,6 +137,12 @@ impl Timeline {
             || self.pending_sync_output.is_some()
     }
 
+    /// Whether the selected frame can still change without the user: the index
+    /// is not read, or it has not placed the selection.
+    pub(crate) const fn resolving(&self) -> bool {
+        self.collecting || self.selection_pending()
+    }
+
     /// Whether the identity scan still accepts cancellation.
     #[must_use]
     pub const fn can_cancel(&self) -> bool {

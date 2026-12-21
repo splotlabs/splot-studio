@@ -123,6 +123,12 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     global.set_can_back(doc.can_go_back());
     global.set_can_forward(doc.can_go_forward());
 
+    super::evidence::render(
+        &global,
+        &doc.evidence,
+        doc.selection_pending(),
+        analysis.evidence_rows(),
+    );
     render_inspector(&global, doc, summary, layout);
 }
 
@@ -161,7 +167,6 @@ fn render_inspector(
             .map_or_else(String::new, |s| extent(&s.row.element).0.to_string())
             .into(),
     );
-    super::evidence::render(global, &doc.evidence, doc.selection_pending());
     let bytes_shown = match wb.task {
         crate::analysis::AnalyzeTask::Inspect => wb.inspect_bytes_open,
         crate::analysis::AnalyzeTask::Bitstream | crate::analysis::AnalyzeTask::Findings => {

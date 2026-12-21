@@ -20,6 +20,7 @@ mod experiment;
 mod investigation;
 pub(crate) mod layers;
 mod metrics;
+pub(crate) mod picture;
 mod references;
 pub(crate) mod semantic;
 pub(crate) mod stages;
@@ -44,8 +45,8 @@ use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::ui::{
     AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, Playback, QueueRow, RowState, SourceView, StageState, Tone, ViewMode,
-    WorkspaceView,
+    JobRow, JobView, Notice, Playback, QueueRow, RowState, Share, SourceView, StageState, Tone,
+    ViewMode, WorkspaceView,
 };
 use crate::workspace::Workspace;
 
@@ -59,6 +60,7 @@ pub use experiment::render_experiment;
 pub(crate) use experiment::{quality_name, quality_text};
 pub use investigation::render_investigation;
 pub use metrics::render_metrics;
+pub use picture::render_picture;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
@@ -827,6 +829,31 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
         window.set_focused_job_action(SharedString::default());
         window.set_jobs_rescue_focus_seq(window.get_jobs_rescue_focus_seq().wrapping_add(1));
     }
+}
+
+/// The nonzero parts of a whole, the largest first. `text` gets the amount and
+/// the percentage of a part.
+fn shares(parts: &[(&str, u64)], text: impl Fn(u64, String) -> String) -> Vec<Share> {
+    let total: u64 = parts.iter().map(|(_, amount)| amount).sum();
+    let mut parts: Vec<_> = parts.iter().filter(|(_, amount)| *amount > 0).collect();
+    parts.sort_by_key(|(_, amount)| std::cmp::Reverse(*amount));
+    parts
+        .into_iter()
+        .map(|(label, amount)| {
+            // A bar and a whole percent need no more than this precision.
+            #[allow(clippy::cast_precision_loss)]
+            let fraction = (*amount as f64 / total as f64) as f32;
+            let percent = match u128::from(*amount) * 100 / u128::from(total) {
+                0 => "under 1%".to_owned(),
+                whole => format!("{whole}%"),
+            };
+            Share {
+                label: (*label).into(),
+                value: text(*amount, percent).into(),
+                fraction,
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Label, ScrollContainer, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Label, PanelHeadline, ScrollContainer } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct ReferenceLinkRow {
@@ -21,6 +21,12 @@ export global References {
     in property <string> status;
     in property <bool> busy;
     in property <bool> can-inspect;
+    // The answer in plain words, above the exact evidence.
+    in property <string> title;
+    in property <string> summary;
+    in-out property <bool> extract-open;
+    in-out property <bool> buffer-open;
+    in-out property <bool> details-open;
     in property <string> frame;
     in property <string> context;
     in property <string> output;
@@ -95,30 +101,7 @@ export component ReferencePane inherits VerticalLayout {
     callback consume-restore();
     spacing: Tokens.space-2;
 
-    if References.status != "" || References.busy: HorizontalLayout {
-        spacing: Tokens.space-2;
-        Caption {
-            horizontal-stretch: 1;
-            text: References.status;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
-        if References.can-inspect: ActionButton {
-            compact: true;
-            primary: true;
-            text: "Read Again";
-            description: "Read the selected coded frame's reference state.";
-            clicked => { References.inspect(); }
-        }
-        if References.busy: ActionButton {
-            compact: true;
-            text: "Stop";
-            description: "Stop reference inspection or extraction preview.";
-            clicked => { References.cancel(); }
-        }
-    }
-
-    if References.frame != "" || References.can-preview: ref-scroll := ScrollContainer {
+    ref-scroll := ScrollContainer {
         vertical-stretch: 1;
         pad-top: 0px;
         pad-left: 0px;
@@ -130,151 +113,217 @@ export component ReferencePane inherits VerticalLayout {
             width: ref-scroll.visible-width;
             padding-top: 4px;
             padding-left: 4px;
-            padding-right: Tokens.space-2;
+            padding-right: Tokens.space-3;
             padding-bottom: Tokens.space-4;
-            spacing: Tokens.space-2;
+            spacing: Tokens.space-3;
 
-            if References.can-preview: HorizontalLayout {
-                spacing: Tokens.space-2;
-                alignment: start;
-                ActionButton {
-                    text: "Preview extraction";
-                    busy: References.busy;
-                    description: "Check the complete range for this output. Studio writes no file.";
-                    compact: true;
-                    clicked => { References.preview-extraction(); }
-                }
-                if References.range != "": ActionButton {
-                    property <int> restore-seq: References.restore-seq;
-                    changed restore-seq => { if !References.restore-case && self.enabled { self.focus-visible(); } }
-                    text: "Export clip…";
-                    compact: true;
-                    description: "Review media and metadata before saving this range.";
-                    enabled: !References.busy && !References.export-blocked && !References.choosing-file;
-                    clicked => { References.restore-case = false; References.export-media(); }
-                }
+            PanelHeadline {
+                title: References.title;
+                detail: References.summary;
             }
-            if References.can-reduce: ReductionActions {}
-            if References.range != "": VerticalLayout {
-                spacing: Tokens.space-2;
-                Label { text: References.range; wrap: word-wrap; accessible-live-region: polite; }
-                HorizontalLayout {
-                    spacing: Tokens.space-2;
-                    alignment: start;
-                    ActionButton {
-                        compact: true;
-                        text: "Previous";
-                        description: "Show the previous retained unit.";
-                        enabled: References.previous;
-                        clicked => { References.step(-1); }
-                    }
-                    ActionButton {
-                        compact: true;
-                        text: "Next";
-                        description: "Show the next retained unit.";
-                        enabled: References.next;
-                        clicked => { References.step(1); }
-                    }
-                }
-                Label { text: References.unit; wrap: word-wrap; accessible-live-region: polite; }
-                Caption { text: References.detail; }
-                Caption { text: References.policy; }
-            }
-            if References.frame != "": VerticalLayout {
-                spacing: Tokens.space-2;
-                Label { text: References.frame; wrap: word-wrap; }
-                Caption { text: References.context; wrap: word-wrap; }
-                if References.output != "": Caption { text: References.output; wrap: word-wrap; }
 
-                SectionTitle { text: "Frame references"; }
+            if References.status != "" || References.busy: HorizontalLayout {
+                spacing: Tokens.space-2;
                 Caption {
-                    text: References.links.length == 0
-                        ? "The decoder reported no frame references."
-                        : "These are frame-level references. Individual blocks can use fewer references.";
+                    horizontal-stretch: 1;
+                    text: References.status;
                     wrap: word-wrap;
+                    accessible-live-region: polite;
                 }
+                if References.can-inspect: ActionButton {
+                    compact: true;
+                    primary: true;
+                    text: "Read Again";
+                    description: "Read the selected coded frame's reference state.";
+                    clicked => { References.inspect(); }
+                }
+                if References.busy: ActionButton {
+                    compact: true;
+                    text: "Stop";
+                    description: "Stop reference inspection or extraction preview.";
+                    clicked => { References.cancel(); }
+                }
+            }
+
+            if References.links.length > 0: Rectangle {
+                border-radius: Tokens.radius-medium;
+                background: Tokens.raised;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
+                clip: true;
 
                 VerticalLayout {
-                    spacing: Tokens.space-1;
                     for link[index] in References.links: Rectangle {
-                        border-radius: Tokens.radius-small;
-                        background: Tokens.raised;
-                        border-width: 1px;
-                        border-color: Tokens.border-subtle;
+                        if index > 0: Rectangle {
+                            y: 0px;
+                            height: 1px;
+                            background: Tokens.border-subtle;
+                            accessible-role: none;
+                        }
 
                         HorizontalLayout {
                             padding: Tokens.space-2;
                             spacing: Tokens.space-2;
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                spacing: 2px;
                                 Label { text: link.label; wrap: word-wrap; }
                                 Caption { text: link.detail; wrap: word-wrap; }
                             }
-                            if link.available: ActionButton {
-                                property <bool> pending: root.restore-pending;
-                                property <string> scope-now: References.frame;
-                                function try-restore() {
-                                    if root.restore-pending
-                                        && root.restore-index == index
-                                        && (root.restore-scope == "" || References.frame == root.restore-scope)
-                                    {
-                                        let show-ring = root.restore-ring;
-                                        root.consume-restore();
-                                        if show-ring {
-                                            self.focus-visible();
-                                        } else {
-                                            self.focus();
+                            if link.available: VerticalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    property <bool> pending: root.restore-pending;
+                                    property <string> scope-now: References.frame;
+                                    function try-restore() {
+                                        if root.restore-pending
+                                            && root.restore-index == index
+                                            && (root.restore-scope == "" || References.frame == root.restore-scope)
+                                        {
+                                            let show-ring = root.restore-ring;
+                                            root.consume-restore();
+                                            if show-ring {
+                                                self.focus-visible();
+                                            } else {
+                                                self.focus();
+                                            }
                                         }
                                     }
-                                }
-                                init => { self.try-restore(); }
-                                changed pending => { self.try-restore(); }
-                                changed scope-now => { self.try-restore(); }
-                                compact: true;
-                                text: "Follow";
-                                description: "Follow reference. " + link.label + ". " + link.detail;
-                                clicked => {
-                                    let from-key = self.ring;
-                                    let scope = References.frame;
-                                    References.follow(index);
-                                    root.followed(index, scope, from-key);
+                                    init => { self.try-restore(); }
+                                    changed pending => { self.try-restore(); }
+                                    changed scope-now => { self.try-restore(); }
+                                    compact: true;
+                                    text: "Follow";
+                                    description: "Follow reference. " + link.label + ". " + link.detail;
+                                    clicked => {
+                                        let from-key = self.ring;
+                                        let scope = References.frame;
+                                        References.follow(index);
+                                        root.followed(index, scope, from-key);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                SectionTitle { text: "Reference buffer"; }
-                HorizontalLayout {
-                    padding-left: Tokens.space-2;
-                    padding-right: Tokens.space-2;
-                    spacing: Tokens.space-2;
-                    Caption { text: "Slot"; width: 42px; font-weight: Tokens.weight-semibold; }
-                    Caption { text: "Before"; horizontal-stretch: 1; font-weight: Tokens.weight-semibold; }
-                    Caption { text: "After"; horizontal-stretch: 1; font-weight: Tokens.weight-semibold; }
+            VerticalLayout {
+                spacing: Tokens.space-1;
+
+                if References.can-preview: Disclosure {
+                    text: "Save as a small clip";
+                    open <=> References.extract-open;
                 }
-
-                VerticalLayout {
-                    spacing: Tokens.space-1;
-                    accessible-role: list;
-                    accessible-label: "Reference buffer slots before and after the coded frame.";
-                    for row[index] in References.slots: Rectangle {
-                        border-radius: Tokens.radius-small;
-                        border-width: 1px;
-                        border-color: row.changed ? Tokens.accent.transparentize(0.45) : Tokens.border-subtle;
-                        accessible-role: list-item;
-                        accessible-label: "Slot " + row.slot + ". Before. " + row.before + ". After. " + row.after;
-                        accessible-item-index: index;
-                        accessible-item-count: References.slots.length;
-                        background: row.changed ? Tokens.row-selected : Math.mod(index, 2) == 1 ? Tokens.zebra : Tokens.surface;
-                        HorizontalLayout {
-                            padding: Tokens.space-2;
-                            spacing: Tokens.space-2;
-                            CellText { width: 42px; text: row.slot; }
-                            CellText { text: row.before; horizontal-stretch: 1; }
-                            CellText { text: row.after; horizontal-stretch: 1; }
+                if References.can-preview && References.extract-open: VerticalLayout {
+                    padding-left: Tokens.space-3 + Tokens.space-1;
+                    padding-bottom: Tokens.space-2;
+                    spacing: Tokens.space-2;
+                    Caption {
+                        text: "Cut this picture and the pictures that it needs into a new file.";
+                        wrap: word-wrap;
+                    }
+                    FlexboxLayout {
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        spacing-horizontal: Tokens.space-2;
+                        spacing-vertical: Tokens.space-1;
+                        ActionButton {
+                            text: "Preview extraction";
+                            busy: References.busy;
+                            description: "Check the complete range for this output. Studio writes no file.";
+                            compact: true;
+                            clicked => { References.preview-extraction(); }
+                        }
+                        if References.range != "": ActionButton {
+                            property <int> restore-seq: References.restore-seq;
+                            changed restore-seq => { if !References.restore-case && self.enabled { self.focus-visible(); } }
+                            text: "Export clip…";
+                            compact: true;
+                            description: "Review media and metadata before saving this range.";
+                            enabled: !References.busy && !References.export-blocked && !References.choosing-file;
+                            clicked => { References.restore-case = false; References.export-media(); }
                         }
                     }
+                    if References.range != "": VerticalLayout {
+                        spacing: Tokens.space-2;
+                        Label { text: References.range; wrap: word-wrap; accessible-live-region: polite; }
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+                            ActionButton {
+                                compact: true;
+                                text: "Previous";
+                                description: "Show the previous retained unit.";
+                                enabled: References.previous;
+                                clicked => { References.step(-1); }
+                            }
+                            ActionButton {
+                                compact: true;
+                                text: "Next";
+                                description: "Show the next retained unit.";
+                                enabled: References.next;
+                                clicked => { References.step(1); }
+                            }
+                        }
+                        Label { text: References.unit; wrap: word-wrap; accessible-live-region: polite; }
+                        Caption { text: References.detail; }
+                        Caption { text: References.policy; }
+                    }
+                }
+                if References.can-reduce: ReductionActions {}
+
+                if References.slots.length > 0: Disclosure {
+                    text: "Reference buffer";
+                    summary: "Before and after";
+                    open <=> References.buffer-open;
+                }
+                if References.slots.length > 0 && References.buffer-open: VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        padding: Tokens.space-1;
+                        padding-left: Tokens.space-2;
+                        padding-right: Tokens.space-2;
+                        spacing: Tokens.space-2;
+                        Caption { text: "Slot"; width: 32px; font-weight: Tokens.weight-semibold; }
+                        Caption { text: "Before"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
+                        Caption { text: "After"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
+                    }
+
+                    VerticalLayout {
+                        accessible-role: list;
+                        accessible-label: "Reference buffer slots before and after the coded frame.";
+                        for row[index] in References.slots: Rectangle {
+                            border-radius: Tokens.radius-small;
+                            accessible-role: list-item;
+                            accessible-label: "Slot " + row.slot + ". Before. " + row.before + ". After. " + row.after;
+                            accessible-item-index: index;
+                            accessible-item-count: References.slots.length;
+                            background: row.changed ? Tokens.row-selected : Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
+                            HorizontalLayout {
+                                padding-left: Tokens.space-2;
+                                padding-right: Tokens.space-2;
+                                padding-top: Tokens.space-1;
+                                padding-bottom: Tokens.space-1;
+                                spacing: Tokens.space-2;
+                                CellText { width: 32px; text: row.slot; }
+                                CellText { text: row.before; horizontal-stretch: 1; preferred-width: 0px; }
+                                CellText { text: row.after; horizontal-stretch: 1; preferred-width: 0px; }
+                            }
+                        }
+                    }
+                }
+
+                if References.frame != "": Disclosure {
+                    text: "Technical details";
+                    open <=> References.details-open;
+                }
+                if References.frame != "" && References.details-open: VerticalLayout {
+                    padding-left: Tokens.space-3 + Tokens.space-1;
+                    spacing: Tokens.space-1;
+                    Caption { text: References.frame; color: Tokens.text; wrap: word-wrap; }
+                    Caption { text: References.context; wrap: word-wrap; }
+                    if References.output != "": Caption { text: References.output; wrap: word-wrap; }
                 }
             }
         }

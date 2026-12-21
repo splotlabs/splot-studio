@@ -28,6 +28,7 @@ export global BufferUi {
     in property <bool> busy;
     in property <bool> paging;
     in property <bool> can-read;
+    in property <bool> can-run;
     in property <bool> can-show-picture;
     in-out property <int> policy;
     in property <string> status;
@@ -83,11 +84,10 @@ export component BufferPane inherits PanelCard {
                 current-index <=> BufferUi.policy;
                 selected => { BufferUi.change-policy(BufferUi.policy); }
             }
-            if !BufferUi.busy: ActionButton {
-                text: "Run";
+            if BufferUi.can-run: ActionButton {
+                text: "Run Again";
                 compact: true;
                 primary: true;
-                enabled: BufferUi.can-read;
                 description: "Read the schedule from this stream.";
                 clicked => { BufferUi.read(); }
             }

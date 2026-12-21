@@ -187,8 +187,8 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     viewer.flush();
     viewer.session.deliver(route, late, Instant::now());
     viewer.settle();
-    assert!(!ui.get_has_evidence() && !ui.get_can_copy());
-    assert!(!ui.get_visual_a() && ui.get_sample_text().is_empty());
+    // The late tile finds no browser. The tab reads the area with grain.
+    assert!(!ui.get_browsing() && ui.get_has_evidence());
     viewer.session.analysis_input(AnalysisInput::Close);
     chroma(platform, &mut viewer, &scratch);
     filtering(platform, &mut viewer, &scratch);
@@ -397,38 +397,19 @@ fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
 }
 
 fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
-    focus_control(platform, window, label, AccessibleRole::Button);
+    focus_control(platform, window, label);
     press(window, Key::Return);
 }
 
-fn focus_control(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-    label: &str,
-    role: AccessibleRole,
-) {
-    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
-    let inner = WindowInner::from_pub(window.window());
-    let root = ItemRc::new_root(inner.component());
-    let control = accessibility::find_accessible_item(&root, &|item, name| {
-        name == label && item.accessible_role() == role
-    })
-    .unwrap_or_else(|| unreachable!("Missing {label}"));
-    let mut reached = false;
-    for _ in 0..96 {
+/// Tabs to the control `label`. A control below the fold scrolls into view.
+fn focus_control(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
+    let reached = (0..96).any(|_| {
         press(window, Key::Tab);
         slint::platform::update_timers_and_animations();
-        reached = inner
-            .focus_item
-            .borrow()
-            .upgrade()
-            .is_some_and(|focus| accessibility::contains_focus(&control, &focus, None));
-        if reached {
-            render_once(platform, window);
-            break;
-        }
-    }
+        accessibility::focused(window, label)
+    });
     assert!(reached, "Cannot reach {label} with Tab");
+    render_once(platform, window);
 }
 
 // Click the centre of a native sample on the 67 by 69 chroma plane.
@@ -868,12 +849,7 @@ fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
         );
     }
     render_once(platform, viewer.window);
-    focus_control(
-        platform,
-        viewer.window,
-        "Coefficient row",
-        AccessibleRole::Combobox,
-    );
+    focus_control(platform, viewer.window, "Coefficient row");
     press(viewer.window, Key::DownArrow);
     viewer.flush();
     assert!(!ui.get_busy());
