@@ -63,6 +63,16 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 | **Decode Benchmark** | Time repeated decoding in memory and save a local JSON report without media or file paths |
 
+### Browse frames without seeking
+
+In **Analyze → Inspect**, drag the filmstrip slider or scroll over the thumbnails
+to browse other frames. Click a thumbnail to show that frame, or choose **Current**
+to return the strip to the frame on screen.
+
+Studio reuses thumbnails from indexing and playback during the current session.
+It stores them in a temporary directory and removes it on normal shutdown.
+After a crash, temporary files may remain. The next launch starts with a fresh cache.
+
 ### Zoom into a picture
 
 In **Analyze → Inspect** or a **Compare** view with a shared sample grid, choose **Select**.
