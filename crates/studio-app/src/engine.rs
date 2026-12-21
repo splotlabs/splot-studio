@@ -84,7 +84,7 @@ pub(crate) struct Planes {
     pub height: u32,
     pub depth: u8,
     pub matrix: studio_domain::preview::ColorMatrix,
-    data: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 impl Planes {
@@ -106,7 +106,7 @@ impl Planes {
         }
     }
 
-    pub fn slices(&self) -> [&[u8]; 3] {
+    fn slices(&self) -> [&[u8]; 3] {
         let n = (self.width * self.height) as usize * if self.depth == 8 { 1 } else { 2 };
         let (y, chroma) = self.data.split_at(n);
         let (u, v) = chroma.split_at(chroma.len() / 2);

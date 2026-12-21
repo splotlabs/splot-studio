@@ -55,7 +55,7 @@ use crate::{APP_NAME, present, reveal};
 pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
-    pending_planes: RefCell<Option<Arc<crate::engine::Planes>>>,
+    video_gpu: RefCell<Option<playback::VideoGpu>>,
     playback_slot: RefCell<Option<(Route, crate::engine::PictureSlot)>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
@@ -234,7 +234,7 @@ impl Controller {
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
-            pending_planes: RefCell::default(),
+            video_gpu: RefCell::default(),
             playback_slot: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
