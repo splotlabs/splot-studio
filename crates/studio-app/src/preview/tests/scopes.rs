@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Native measurements share the foreground picture worker.
+
+use super::*;
+
+#[test]
+fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
+    use studio_domain::preview::scopes::{PAGE_COLUMNS, SignalScope};
+    use studio_domain::protocol::{Envelope, write_message};
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let request = Input::MeasureScope(SampleRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    let commands = preview.input(request);
+    let Command::PictureScope {
+        generation, query, ..
+    } = &only(&commands).command
+    else {
+        unreachable!("scope request")
+    };
+    let mut query = **query;
+    assert_eq!(query.nominal(), None);
+    let page = SignalScope {
+        histogram: vec![u32::MAX; 1024],
+        columns: vec![[1023, 1023]; PAGE_COLUMNS],
+    };
+    let envelope = Envelope::new(
+        u64::MAX,
+        Event::PictureScope {
+            generation: u64::MAX,
+            query: Box::new(query),
+            first: u32::MAX,
+            page,
+        },
+    );
+    assert!(write_message(&mut Vec::new(), &envelope).is_ok());
+    let mut valid = SignalScope {
+        histogram: vec![0; 1024],
+        columns: vec![[940, 940]],
+    };
+    valid.histogram[940] = 1;
+    preview.input(Input::CancelScope);
+    preview.scope_answer(*generation, &query, 0, valid.clone());
+    assert!(preview.scope_result().is_none());
+    for first in [1, 0] {
+        let commands = preview.input(request);
+        let id = only(&commands).request_id;
+        let mut bad = valid.clone();
+        if first == 0 {
+            bad.histogram[940] = 2;
+        }
+        preview.scope_answer(id, &query, first, bad);
+        assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
+    }
+    let commands = preview.input(request);
+    preview.scope_answer(only(&commands).request_id, &query, 0, valid);
+    assert!(matches!(preview.scope_result(), Some((_, _, Ok(_)))));
+    preview.input(request);
+    preview.process_ended("worker stopped", false);
+    assert!(!preview.scope_running());
+    assert!(preview.scope_result().is_none());
+    query.info.color = Some(studio_domain::preview::PictureColor {
+        matrix: 9,
+        primaries: 9,
+        transfer: 2,
+        full_range: false,
+    });
+    assert_eq!(query.nominal(), Some(64..=940));
+    query.plane = SamplePlane::V;
+    assert_eq!(query.nominal(), Some(64..=960));
+    if let Some(color) = &mut query.info.color {
+        color.full_range = true;
+    }
+    assert_eq!(query.nominal(), Some(0..=1023));
+}
+
+#[test]
+fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
+    use studio_domain::preview::scopes::{PAGE_COLUMNS, SignalScope};
+    let (mut preview, opening) = shown(document_subject(7));
+    let mut image = output_picture(only(&opening).request_id, 0, None);
+    image.header.frame_width = 3840;
+    let Some(info) = image.header.document_info.as_mut() else {
+        unreachable!()
+    };
+    info.y.width = 3840;
+    info.coded_width = 3844;
+    for rect in [&mut info.u, &mut info.v].into_iter().flatten() {
+        rect.width = 1920;
+    }
+    preview.picture(image);
+    let region = SampleRect {
+        x: 0,
+        y: 0,
+        width: 3840,
+        height: 1,
+    };
+    let effects = preview.input(Input::MeasureScope(region));
+    let Command::PictureScope {
+        generation, query, ..
+    } = &only(&effects).command
+    else {
+        unreachable!()
+    };
+    let mut histogram = vec![0; 1024];
+    histogram[64] = 3840;
+    preview.scope_answer(
+        *generation,
+        query,
+        0,
+        SignalScope {
+            histogram,
+            columns: vec![[64, 64]; PAGE_COLUMNS],
+        },
+    );
+    assert!(preview.waiting() && preview.scope_result().is_none());
+    preview.scope_answer(
+        *generation,
+        query,
+        u32::try_from(PAGE_COLUMNS).unwrap_or_default(),
+        SignalScope {
+            histogram: vec![],
+            columns: vec![[64, 64]; 3840 - PAGE_COLUMNS],
+        },
+    );
+    assert!(!preview.waiting());
+    preview.input(Input::Zoom(2));
+    assert!(
+        matches!(preview.scope_result(),Some((_,_,Ok(data))) if data.columns.len()==3840 && data.histogram[64]==3840)
+    );
+    preview.input(Input::Grain(GrainPolicy::Skip));
+    assert!(preview.scope_result().is_none());
+}
+
+#[test]
+fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() {
+    use studio_domain::preview::scopes::SignalScope;
+    let full = document_subject(7);
+    let mut prefix = full.clone();
+    let Subject::Document { digest, .. } = &mut prefix else {
+        unreachable!()
+    };
+    digest.bytes = 100;
+    let (mut preview, opening) = shown(prefix);
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let measure = Input::MeasureScope(SampleRect {
+        x: 0,
+        y: 0,
+        width: 1,
+        height: 1,
+    });
+    let pending = preview.input(measure);
+    assert_eq!(preview.scope_job(), Some(only(&pending).request_id));
+    let resize = preview.input(Input::Resized {
+        stage: PictureBox::clamped(320, 180),
+        thumb: THUMB,
+    });
+    let replacement = only(&resize).request_id;
+    assert!(!preview.scope_running());
+    none(preview.input(Input::CancelScope));
+    assert_eq!(preview.document_request_generation(), Some(replacement));
+    preview.picture(output_picture(replacement, 0, None));
+    assert!(!preview.waiting());
+
+    let request = preview.input(measure);
+    let Command::PictureScope {
+        generation, query, ..
+    } = &only(&request).command
+    else {
+        unreachable!()
+    };
+    let mut histogram = vec![0; 1024];
+    histogram[64] = 1;
+    preview.scope_answer(
+        *generation,
+        query,
+        0,
+        SignalScope {
+            histogram,
+            columns: vec![[64, 64]],
+        },
+    );
+    assert!(preview.scope_partial());
+    assert!(matches!(preview.scope_result(), Some((_, _, Ok(_)))));
+    let verified = preview.sync(stage(full));
+    preview.picture(output_picture(only(&verified).request_id, 0, None));
+    assert!(!preview.scope_partial());
+    assert!(preview.scope_result().is_none());
+}
+
+#[test]
+fn thumbnails_wait_for_measurement_and_invalid_input_stops_the_old_request() {
+    let subject = document_subject(7);
+    let (mut preview, opening) = shown(subject.clone());
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let region = SampleRect {
+        x: 0,
+        y: 0,
+        width: 16,
+        height: 16,
+    };
+    let effects = preview.input(Input::MeasureScope(region));
+    let id = only(&effects).request_id;
+    none(preview.sync(Scene {
+        stage: Some(subject),
+        thumbs: vec![(1, source("next.y4m"))],
+    }));
+    assert_eq!(preview.scope_job(), Some(id));
+    let effects = preview.input(Input::MeasureScope(SampleRect {
+        height: 0,
+        ..region
+    }));
+    let [stop, poster] = effects.as_slice() else {
+        unreachable!("Expected a stop before the queued thumbnail.")
+    };
+    assert_eq!(stop.request_id, id);
+    assert!(matches!(stop.command, Command::StopPlayback));
+    assert_eq!(requested(poster).3, THUMB);
+    assert!(!preview.scope_running());
+    assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
+    preview.picture(answer(poster));
+    assert!(preview.thumbnail(1).is_some());
+}

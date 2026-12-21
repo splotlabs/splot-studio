@@ -122,7 +122,12 @@ impl Preview {
         let target = target.clone();
         let bounds = query.region;
         query.region = region;
-        let mut out = self.begin_inspection();
+        // An invalid region sends no replacement command to the worker.
+        let mut out = if self.viewer.pending_sample().is_some() {
+            self.cancel_sample()
+        } else {
+            self.begin_inspection()
+        };
         let generation = self.take_generation();
         let mut scope = Scope {
             generation,
