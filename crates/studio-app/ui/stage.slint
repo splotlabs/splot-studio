@@ -210,8 +210,8 @@ export component ZoomBox inherits Rectangle {
     property <length> y1: max(root.start-y, root.end-y);
     property <int> first-x: floor((root.x0 - root.paint-x) * root.columns / max(1phx, root.paint-width));
     property <int> first-y: floor((root.y0 - root.paint-y) * root.rows / max(1phx, root.paint-height));
-    property <int> samples-x: ceil((root.x1 - root.paint-x) * root.columns / max(1phx, root.paint-width)) - root.first-x;
-    property <int> samples-y: ceil((root.y1 - root.paint-y) * root.rows / max(1phx, root.paint-height)) - root.first-y;
+    property <int> samples-x: min(root.columns, ceil((root.x1 - root.paint-x) * root.columns / max(1phx, root.paint-width))) - root.first-x;
+    property <int> samples-y: min(root.rows, ceil((root.y1 - root.paint-y) * root.rows / max(1phx, root.paint-height))) - root.first-y;
     callback zoom(int, int, int, int);
     clip: true;
 

@@ -171,6 +171,11 @@ fn check_zoom_gestures(window: &AppWindow, picked: &Cell<(i32, i32)>, left: f32,
         Some([0, 0, 50, 30])
     );
 
+    assert_eq!(
+        drag(a, LogicalPosition::new(2000., 1200.), false),
+        Some([50, 30, 291, 117])
+    );
+
     let zoom = Rc::new(Cell::new(-1));
     let result = zoom.clone();
     playback.on_choose_zoom(move |index| result.set(index));
