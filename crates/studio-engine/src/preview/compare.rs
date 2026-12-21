@@ -166,6 +166,7 @@ pub(super) fn request(command: Command) -> Option<Request> {
             sides: Box::new([a, b]),
             content,
             display: Display {
+                planar: false,
                 view,
                 size,
                 options: PictureOptions { surface, grain },
@@ -668,6 +669,7 @@ impl Previews {
         summary: &mut PlaySummary,
     ) -> Outcome<PairPlaybackEndReason> {
         let display = Display {
+            planar: false,
             view: request.view,
             size: request.size,
             options: PictureOptions {

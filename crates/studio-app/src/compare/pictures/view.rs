@@ -423,7 +423,7 @@ impl Pictures {
                 None => side_label(side, ordinal),
             };
             Pane {
-                pixels: picture.as_ref().map(|picture| picture.pixels.clone()),
+                pixels: picture.as_ref().map(crate::engine::Picture::rgb),
                 label,
             }
         };

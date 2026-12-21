@@ -1065,6 +1065,7 @@ fn targets_open_and_close_repeatedly() -> TestResult {
 
 fn play(generation: u64, target: &PictureTarget, from: u64) -> Command {
     Command::Play {
+        planar: false,
         generation,
         target: target.clone(),
         from,

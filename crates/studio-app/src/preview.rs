@@ -260,6 +260,7 @@ impl Shown {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Preview {
+    pub(crate) planar: bool,
     scene: Scene,
     viewport: PictureBox,
     thumb_box: PictureBox,
@@ -335,6 +336,7 @@ impl Preview {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            planar: false,
             scene: Scene::default(),
             viewport: PictureBox::clamped(1, 1),
             thumb_box: PictureBox::clamped(1, 1),

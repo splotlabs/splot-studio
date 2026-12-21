@@ -72,6 +72,7 @@ pub(super) fn show(
     open.check()?;
     context.picture(
         PictureHeader {
+            planar: false,
             generation: context.generation,
             origin: PictureOrigin::Canvas(key),
             frame: 0,

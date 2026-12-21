@@ -638,7 +638,7 @@ fn approve_crop(
         .unwrap_or_else(|| unreachable!());
     assert_eq!((picture.header.width, picture.header.height), (64, 48));
     let bytes: Vec<_> = picture
-        .pixels
+        .rgb()
         .as_bytes()
         .as_chunks::<192>()
         .0

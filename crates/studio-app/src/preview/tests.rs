@@ -91,6 +91,7 @@ fn shown(subject: Subject) -> (Preview, Vec<Effect>) {
 
 fn header(generation: u64, origin: PictureOrigin, frame: u64, w: u16, h: u16) -> PictureHeader {
     PictureHeader {
+        planar: false,
         generation,
         origin,
         frame,

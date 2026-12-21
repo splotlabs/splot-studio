@@ -40,6 +40,7 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
         },
         frame,
         display: Display {
+            planar: false,
             view: PictureView::Fit,
             size: PictureBox::clamped(144, 64),
             options: PictureOptions {
@@ -111,6 +112,7 @@ fn late_document_playback_keeps_feeding_a_ready_writer() -> Result<(), Box<dyn s
         &target,
         0,
         Display {
+            planar: false,
             view: PictureView::Fit,
             size: PictureBox::clamped(64, 64),
             options: PictureOptions::default(),
@@ -144,6 +146,7 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
     let mut previews = Previews::default();
     let mut show = |frame, view| {
         let display = Display {
+            planar: false,
             view,
             size: PictureBox::clamped(64, 64),
             options: PictureOptions::default(),
@@ -193,6 +196,7 @@ fn zoom_keeps_the_payload_limit_in_samples() {
         (PictureView::Native { x: 0, y: 0 }, 1280, 4097, false),
     ] {
         let display = Display {
+            planar: false,
             view,
             size: PictureBox { width, height },
             options: PictureOptions::default(),
@@ -269,6 +273,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
         },
         from: 0,
         display: Display {
+            planar: false,
             view: PictureView::Fit,
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
@@ -399,6 +404,7 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(2, 2),
         options: PictureOptions {
@@ -481,6 +487,7 @@ fn a_reference_picture_reports_its_imported_grain_variant() -> Result<(), Box<dy
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(2, 2),
         options: PictureOptions::default(),
@@ -511,6 +518,7 @@ fn a_superseded_reference_resume_keeps_the_verified_index() -> Result<(), Box<dy
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(2, 2),
         options: PictureOptions {
@@ -614,6 +622,7 @@ fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -670,6 +679,7 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
     };
     let sides = [Some(output(&a_path)), Some(output(&b_path))];
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -759,6 +769,7 @@ fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::E
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(16, 16),
         options: PictureOptions {
@@ -876,6 +887,7 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -977,6 +989,7 @@ fn an_unchecked_output_or_document_ends_the_row() -> Result<(), Box<dyn std::err
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -1053,6 +1066,7 @@ fn a_resumed_result_that_another_file_replaced_ends_the_row()
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -1114,6 +1128,7 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(2, 2),
         options: PictureOptions {
@@ -1193,6 +1208,7 @@ fn a_reference_with_a_source_on_side_b_is_refused_before_any_open()
         last_progress: Cell::default(),
     };
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(2, 2),
         options: PictureOptions {
@@ -1310,6 +1326,7 @@ fn a_reference_without_a_declared_range_keeps_side_b_in_rgb()
         .join("../../tests/fixtures/c01-reference-layout");
     let directory = tempfile::tempdir()?;
     let display = Display {
+        planar: false,
         view: PictureView::Fit,
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
@@ -1406,6 +1423,7 @@ fn playback_releases_the_retained_reference_handle_at_end() -> Result<(), Box<dy
         &target,
         0,
         Display {
+            planar: false,
             view: PictureView::Fit,
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
@@ -1487,6 +1505,7 @@ fn playback_reports_clockless_reference_timing_guidance() -> Result<(), Box<dyn 
             &target,
             0,
             Display {
+                planar: false,
                 view: PictureView::Fit,
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
@@ -1529,6 +1548,7 @@ fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
             target,
             from,
             Display {
+                planar: false,
                 view: PictureView::Fit,
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
@@ -1573,6 +1593,7 @@ fn playback_reports_a_reference_change_after_the_first_picture()
         &target,
         0,
         Display {
+            planar: false,
             view: PictureView::Fit,
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),

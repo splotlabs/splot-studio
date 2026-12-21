@@ -521,6 +521,18 @@ pub fn render_counters(window: &AppWindow, state: &AppState, now: Instant) {
 ///
 /// Public so renderer snapshots can show pictures without an engine.
 pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, dirty: Dirty) {
+    render_stage(window, state, preview, dirty, |picture| {
+        window.global::<Playback>().set_image(image(picture))
+    });
+}
+
+pub(crate) fn render_stage(
+    window: &AppWindow,
+    state: &AppState,
+    preview: &Preview,
+    dirty: Dirty,
+    show: impl FnOnce(Option<&Picture>),
+) {
     if dirty.picture || dirty.view {
         let view = preview.view();
         let playback = window.global::<Playback>();
@@ -535,7 +547,7 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
             });
             playback.set_grid_width(i32::try_from(columns).unwrap_or_default());
             playback.set_grid_height(i32::try_from(rows).unwrap_or_default());
-            playback.set_image(image(view.picture.as_ref()));
+            show(view.picture.as_ref());
         }
         playback.set_state(match view.state {
             Stage::None => StageState::None,
@@ -683,7 +695,7 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
 }
 
 fn image(picture: Option<&Picture>) -> Image {
-    picture.map_or_else(Image::default, |p| Image::from_rgb8(p.pixels.clone()))
+    picture.map_or_else(Image::default, |p| Image::from_rgb8(p.rgb()))
 }
 
 /// The labels of the output kinds, in [`OutputKind::ALL`] order.

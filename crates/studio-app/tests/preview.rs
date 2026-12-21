@@ -286,7 +286,7 @@ fn a_killed_preview_cannot_show_old_pixels_in_a_new_document() {
         Some(second_id)
     );
     let new = h.view().picture.unwrap_or_else(|| unreachable!());
-    assert_ne!(new.pixels.as_bytes(), old.pixels.as_bytes());
+    assert_ne!(new.rgb().as_bytes(), old.rgb().as_bytes());
     assert!(
         !h.session
             .deliver(route, delayed, Instant::now())
@@ -297,9 +297,9 @@ fn a_killed_preview_cannot_show_old_pixels_in_a_new_document() {
         h.view()
             .picture
             .unwrap_or_else(|| unreachable!())
-            .pixels
+            .rgb()
             .as_bytes(),
-        new.pixels.as_bytes()
+        new.rgb().as_bytes()
     );
 }
 
@@ -329,7 +329,7 @@ fn source_pictures_stepping_and_playback_come_from_the_real_engine() {
         assert!(header.time.is_some(), "a Y4M has frame timing");
         assert!(view.badge.starts_with("Original"), "{}", view.badge);
         assert!(view.navigable && view.can_play && !view.can_compare);
-        assert!(picture.pixels.as_bytes().iter().any(|&b| b != 0));
+        assert!(picture.rgb().as_bytes().iter().any(|&b| b != 0));
 
         let asked = Instant::now();
         h.input(Input::Seek(10));

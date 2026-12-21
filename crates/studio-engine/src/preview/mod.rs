@@ -159,12 +159,14 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 target,
                 frame,
                 display: Display {
+                    planar: false,
                     view,
                     size,
                     options,
                 },
             },
             Command::Play {
+                planar,
                 generation,
                 target,
                 from,
@@ -176,6 +178,7 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 target,
                 from,
                 display: Display {
+                    planar,
                     view,
                     size,
                     options,
@@ -350,6 +353,7 @@ impl Request {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Display {
+    planar: bool,
     view: PictureView,
     size: PictureBox,
     options: PictureOptions,
@@ -1961,8 +1965,6 @@ fn render(
     if let Target::Reference(reference) = open {
         options.grain = reference.grain;
     }
-    let (rendered, (w, h), basis) =
-        render_surface(&frame, display, previous, || open.basis(&frame, decoded))?;
     let (time, output, document_info) = match decoded {
         Decoded::Document(picture) => {
             let info = picture.info().ok_or_else(|| {
@@ -1975,7 +1977,36 @@ fn render(
         }
         _ => (open.time(index), None, None),
     };
+    let planes = document_info.as_deref().and_then(|info| {
+        if !display.planar || options.surface != PictureSurface::Rgb {
+            return None;
+        }
+        let (w, h) = frame.size();
+        let (ow, oh, view) = picture::layout(w, h, display.view, display.size);
+        if (w, h) != (ow, oh)
+            || !matches!(view, PictureView::Fit | PictureView::Native { x: 0, y: 0 })
+        {
+            return None;
+        }
+        let width = u16::try_from(w).ok()?;
+        let height = u16::try_from(h).ok()?;
+        let len = info.planar_len(u32::from(width), u32::from(height))?;
+        let pixels = frame.packed_planes(len as usize)?;
+        Some(picture::Rendered {
+            pixels,
+            width,
+            height,
+            view,
+        })
+    });
+    let planar = planes.is_some();
+    let (rendered, (w, h), basis) = if let Some(rendered) = planes {
+        (rendered, frame.size(), open.basis(&frame, decoded)?)
+    } else {
+        render_surface(&frame, display, previous, || open.basis(&frame, decoded))?
+    };
     let header = PictureHeader {
+        planar,
         generation,
         origin: open.origin(),
         frame: index,

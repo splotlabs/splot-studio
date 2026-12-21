@@ -175,6 +175,7 @@ fn rendered(asked: &Asked, frame: (u32, u32)) -> (u16, u16, PictureView) {
 fn side(asked: &Asked, ordinal: u64, frame: (u32, u32)) -> Box<PictureHeader> {
     let (width, height, view) = rendered(asked, frame);
     Box::new(PictureHeader {
+        planar: false,
         generation: asked.generation,
         origin: PictureOrigin::Document,
         output: None,

@@ -691,6 +691,7 @@ impl Preview {
         out.push(Effect {
             request_id: generation,
             command: Command::Play {
+                planar: self.planar && matches!(target, PictureTarget::Document { .. }),
                 generation,
                 target: target.clone(),
                 from,

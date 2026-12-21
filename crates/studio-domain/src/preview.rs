@@ -3,9 +3,8 @@
 
 //! Preview pictures: what the app may ask to see and what the engine sends.
 //!
-//! A picture is a small presentation copy, never the samples that are encoded:
-//! the engine converts a frame to 8-bit RGB with one display transform shared
-//! by source, result and live pictures, and sends at most
+//! Pictures carry packed RGB or, for negotiated document playback, visible
+//! YUV planes for conversion on the display device. The engine sends at most
 //! [`MAX_PICTURE_BYTES`] of it. The header travels as JSON; the pixels follow
 //! as raw bytes (see [`crate::protocol::write_picture`]), never inside JSON.
 //!
@@ -240,6 +239,31 @@ pub struct DocumentPictureInfo {
     pub film_grain: bool,
 }
 
+impl DocumentPictureInfo {
+    /// Byte count for a complete packed 4:2:0 display frame with matching geometry.
+    #[must_use]
+    pub fn planar_len(&self, width: u32, height: u32) -> Option<u32> {
+        let bytes = match self.bit_depth {
+            8 => 1,
+            10 => 2,
+            _ => return None,
+        };
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let edge = 1..=u32::from(MAX_PICTURE_EDGE);
+        if !edge.contains(&width)
+            || !edge.contains(&height)
+            || self.chroma != ChromaLayout::Yuv420
+            || (self.y.width, self.y.height) != (width, height)
+            || [self.u?, self.v?]
+                .iter()
+                .any(|c| (c.width, c.height) != (cw, ch))
+        {
+            return None;
+        }
+        Some((width * height + 2 * cw * ch) * bytes)
+    }
+}
+
 /// The source a picture is read from: the same identity a job carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRef {
@@ -412,6 +436,59 @@ pub enum ColorMatrix {
     Monochrome,
 }
 
+impl ColorMatrix {
+    /// Luma weights for red and blue in the SDR display transform.
+    #[must_use]
+    pub const fn weights(self) -> (f32, f32) {
+        match self {
+            ColorMatrix::Bt601 => (0.299, 0.114),
+            ColorMatrix::Bt709 => (0.2126, 0.0722),
+            ColorMatrix::Bt2020 => (0.2627, 0.0593),
+            ColorMatrix::Monochrome => (0.0, 0.0),
+        }
+    }
+}
+
+/// Limited-range SDR display conversion shared by engine and CPU image consumers.
+pub fn rgb_transform(
+    bit_depth: u8,
+    matrix: ColorMatrix,
+) -> impl Fn(f32, Option<(f32, f32)>) -> [u8; 3] {
+    let scale = f32::from(1_u16 << bit_depth.saturating_sub(8).min(8));
+    let black = 16.0 * scale;
+    let luma_range = 219.0 * scale;
+    let mid = 128.0 * scale;
+    let chroma_range = 224.0 * scale;
+    let (kr, kb) = matrix.weights();
+    let kg = 1.0 - kr - kb;
+    move |y, chroma| {
+        let y = (y - black) / luma_range;
+        let rgb = match chroma {
+            Some((cb, cr)) if matrix != ColorMatrix::Monochrome => {
+                let cb = (cb - mid) / chroma_range;
+                let cr = (cr - mid) / chroma_range;
+                // G from Cb and Cr directly, so neutral chroma gives
+                // exactly R = G = B = Y.
+                let r = y + 2.0 * (1.0 - kr) * cr;
+                let b = y + 2.0 * (1.0 - kb) * cb;
+                let g = y - (2.0 * kb * (1.0 - kb) / kg) * cb - (2.0 * kr * (1.0 - kr) / kg) * cr;
+                [r, g, b]
+            }
+            _ => [y, y, y],
+        };
+        [to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]
+    }
+}
+
+/// Clamp a normalized display channel and round to the nearest byte.
+#[must_use]
+pub fn to_byte(value: f32) -> u8 {
+    // In 0..=255 after the clamp, so the cast cannot truncate.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    byte
+}
+
 /// How a picture's colours were produced. Limited range is always assumed:
 /// full-range sources are refused before any picture exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -469,10 +546,12 @@ pub enum PictureStage {
     Replay,
 }
 
-/// Describes one picture. On the wire its pixels follow immediately:
-/// `width * height * 3` bytes, rows top to bottom, R, G, B, no padding.
+/// Describes one picture. Packed rows follow immediately, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PictureHeader {
+    /// Y, U, V in plane order (8-bit or little-endian 10-bit in u16), otherwise RGB8.
+    #[serde(default)]
+    pub planar: bool,
     /// The generation of the request this answers; `0` for live pictures.
     /// The app drops any picture whose generation is not its newest.
     pub generation: u64,
@@ -514,8 +593,25 @@ impl PictureHeader {
             width: self.width,
             height: self.height,
         };
-        size.is_valid()
-            .then(|| u32::from(self.width) * u32::from(self.height) * PICTURE_BYTES_PER_PIXEL)
+        if !size.is_valid() {
+            return None;
+        }
+        let (w, h) = (u32::from(self.width), u32::from(self.height));
+        if !self.planar {
+            return Some(w * h * PICTURE_BYTES_PER_PIXEL);
+        }
+        if self.origin != PictureOrigin::Document
+            || self.options.surface != PictureSurface::Rgb
+            || !matches!(
+                self.view,
+                PictureView::Fit | PictureView::Native { x: 0, y: 0 }
+            )
+            || (self.frame_width, self.frame_height) != (w, h)
+            || self.basis.matrix == ColorMatrix::Monochrome
+        {
+            return None;
+        }
+        self.document_info.as_ref()?.planar_len(w, h)
     }
 }
 
@@ -547,6 +643,7 @@ mod tests {
 
     fn header(width: u16, height: u16) -> PictureHeader {
         PictureHeader {
+            planar: false,
             generation: 1,
             origin: PictureOrigin::Source,
             output: None,
@@ -577,6 +674,50 @@ mod tests {
         assert_eq!(header(0, 2).payload_len(), None);
         assert_eq!(header(MAX_PICTURE_EDGE + 1, 2).payload_len(), None);
         assert_eq!(header(2, MAX_PICTURE_EDGE + 1).payload_len(), None);
+    }
+
+    #[test]
+    fn planar_payload_requires_complete_matching_planes_before_allocation() {
+        let mut h = header(5, 3);
+        h.planar = true;
+        h.origin = PictureOrigin::Document;
+        h.frame_width = 5;
+        h.frame_height = 3;
+        assert_eq!(h.payload_len(), None);
+        let rect = |width, height| SampleRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        };
+        let mut info = DocumentPictureInfo {
+            bit_depth: 8,
+            chroma: ChromaLayout::Yuv420,
+            coded_width: 5,
+            coded_height: 3,
+            y: rect(5, 3),
+            u: Some(rect(3, 2)),
+            v: Some(rect(3, 2)),
+            color: None,
+            chroma_position: None,
+            film_grain: false,
+        };
+        for (depth, expected) in [(8, Some(27)), (10, Some(54)), (12, None)] {
+            info.bit_depth = depth;
+            h.document_info = Some(Box::new(info));
+            assert_eq!(h.payload_len(), expected);
+        }
+        info.bit_depth = 8;
+        for v in [None, Some(rect(2, 2)), Some(rect(u32::MAX, 3))] {
+            h.document_info = Some(Box::new(DocumentPictureInfo { v, ..info }));
+            assert_eq!(h.payload_len(), None);
+        }
+        h.document_info = Some(Box::new(info));
+        h.frame_width = 6;
+        assert_eq!(h.payload_len(), None);
+        h.frame_width = 5;
+        h.options.surface = PictureSurface::Y;
+        assert_eq!(h.payload_len(), None);
     }
 
     #[test]

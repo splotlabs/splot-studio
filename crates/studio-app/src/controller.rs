@@ -16,6 +16,7 @@ mod experiment;
 mod export;
 mod investigation;
 mod metrics;
+mod playback;
 mod presets;
 mod timeline;
 mod trace;
@@ -42,7 +43,7 @@ use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
     render, render_analysis, render_compare, render_compare_pictures, render_counters, render_jobs,
-    render_metrics, render_preview, render_trace,
+    render_metrics, render_trace,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -54,6 +55,7 @@ use crate::{APP_NAME, present, reveal};
 pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
+    pending_planes: RefCell<Option<Arc<crate::engine::Planes>>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
     /// Fires once [`activity::CANCEL_TIMEOUT`] after Cancel.
@@ -183,6 +185,7 @@ impl Controller {
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
+            pending_planes: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
@@ -303,7 +306,9 @@ impl Controller {
             view: true,
             thumbs: true,
         };
-        render_preview(window, session.state(), session.preview(), all);
+        crate::render::render_stage(window, session.state(), session.preview(), all, |picture| {
+            self.show_picture(window, picture)
+        });
     }
 
     /// Applies an intent and handles what it leads to.
@@ -982,7 +987,13 @@ impl Controller {
             self.render_advanced(window, session);
         }
         if outcome.preview.any() {
-            render_preview(window, session.state(), session.preview(), outcome.preview);
+            crate::render::render_stage(
+                window,
+                session.state(),
+                session.preview(),
+                outcome.preview,
+                |picture| self.show_picture(window, picture),
+            );
         }
         if outcome.analysis {
             investigation::render_documents(window, session);

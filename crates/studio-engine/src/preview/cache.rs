@@ -143,6 +143,7 @@ mod tests {
 
     fn display(size: PictureBox) -> Display {
         Display {
+            planar: false,
             view: PictureView::Fit,
             size,
             options: PictureOptions::default(),
@@ -152,6 +153,7 @@ mod tests {
     fn header(frame: u64) -> PictureHeader {
         use studio_domain::preview::{ColorBasis, ColorMatrix, PictureOrigin};
         PictureHeader {
+            planar: false,
             generation: 0,
             origin: PictureOrigin::Result,
             output: None,

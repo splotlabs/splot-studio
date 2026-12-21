@@ -256,6 +256,50 @@ fn a_document_reopens_for_each_operating_point() -> TestResult {
 }
 
 #[test]
+fn planar_playback_matches_decoder_bytes_and_falls_back_when_scaled() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut preview = Preview::spawn()?;
+    for (generation, fixture, scaled) in
+        [(1, &IVF_8, false), (2, &IVF_10, false), (3, &IVF_8, true)]
+    {
+        let target = fixture.write(dir.path(), generation)?;
+        let mut command = play(generation, &target, 0);
+        if let Command::Play { planar, size, .. } = &mut command {
+            *planar = true;
+            if scaled {
+                *size = PictureBox::clamped(32, 32);
+            }
+        }
+        preview.send(generation, command)?;
+        let mut last = None;
+        loop {
+            let (envelope, pixels) = preview.picture_answer(generation)?;
+            match envelope.body {
+                Event::Picture { picture } => {
+                    let bytes = pixels.ok_or("missing playback pixels")?;
+                    assert_eq!(picture.planar, !scaled);
+                    if scaled {
+                        assert_eq!(bytes.len(), 32 * 32 * 3);
+                    } else {
+                        let len = FRAME_SAMPLES * if fixture.depth == 8 { 1 } else { 2 };
+                        let offset = usize::try_from(picture.frame)? * len;
+                        assert_eq!(bytes, &fixture.reference_raw()?[offset..offset + len]);
+                    }
+                    last = Some(picture.frame);
+                }
+                Event::PlaybackEnded { frame, .. } => {
+                    assert_eq!(frame, Some(fixture.outputs - 1));
+                    assert_eq!(last, frame);
+                    break;
+                }
+                other => return Err(format!("unexpected {other:?}").into()),
+            }
+        }
+    }
+    preview.finish()
+}
+
+#[test]
 fn document_playback_shows_reference_outputs_through_eof() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;

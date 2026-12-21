@@ -18,7 +18,8 @@
 
 use studio_domain::compare::DifferenceDisplay;
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SamplePlane,
+    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SamplePlane, rgb_transform,
+    to_byte,
 };
 
 /// One plane's samples, row by row.
@@ -192,6 +193,27 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// Copy only visible samples. Decoder row padding never crosses the pipe.
+    pub(crate) fn packed_planes(&self, len: usize) -> Option<Vec<u8>> {
+        let [u, v] = self.chroma?;
+        let mut bytes = Vec::with_capacity(len);
+        for plane in [self.luma, u, v] {
+            for y in 0..plane.size().1 {
+                match (self.bit_depth, plane.row(y)?) {
+                    (8, Samples::Narrow(row)) => bytes.extend_from_slice(row),
+                    (8, Samples::Wide(row)) => {
+                        bytes.extend(row.iter().map(|&s| s.to_le_bytes()[0]))
+                    }
+                    (10, Samples::Wide(row)) => {
+                        bytes.extend(row.iter().flat_map(|s| s.to_le_bytes()))
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        (bytes.len() == len).then_some(bytes)
+    }
+
     /// The planes the source reader returns: packed `u16`, the chroma
     /// planes empty for monochrome. `None` when a plane's length does not
     /// match its size.
@@ -345,41 +367,6 @@ pub fn render(
     size: PictureBox,
 ) -> Rendered {
     render_rgb(frame, basis, view, size, None)
-}
-
-fn rgb_transform(
-    bit_depth: u8,
-    matrix: ColorMatrix,
-) -> impl Fn(f32, Option<(f32, f32)>) -> [u8; 3] {
-    let scale = f32::from(1_u16 << bit_depth.saturating_sub(8).min(8));
-    let black = 16.0 * scale;
-    let luma_range = 219.0 * scale;
-    let mid = 128.0 * scale;
-    let chroma_range = 224.0 * scale;
-    let (kr, kb) = match matrix {
-        ColorMatrix::Bt601 => (0.299, 0.114),
-        ColorMatrix::Bt709 => (0.2126, 0.0722),
-        ColorMatrix::Bt2020 => (0.2627, 0.0593),
-        ColorMatrix::Monochrome => (0.0, 0.0),
-    };
-    let kg = 1.0 - kr - kb;
-    move |y, chroma| {
-        let y = (y - black) / luma_range;
-        let rgb = match chroma {
-            Some((cb, cr)) if matrix != ColorMatrix::Monochrome => {
-                let cb = (cb - mid) / chroma_range;
-                let cr = (cr - mid) / chroma_range;
-                // G from Cb and Cr directly, so neutral chroma gives
-                // exactly R = G = B = Y.
-                let r = y + 2.0 * (1.0 - kr) * cr;
-                let b = y + 2.0 * (1.0 - kb) * cb;
-                let g = y - (2.0 * kb * (1.0 - kb) / kg) * cb - (2.0 * kr * (1.0 - kr) / kg) * cr;
-                [r, g, b]
-            }
-            _ => [y, y, y],
-        };
-        [to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]
-    }
 }
 
 /// During a drag, only the newly exposed rows and columns need conversion.
@@ -593,13 +580,6 @@ fn rendered(pixels: Vec<u8>, width: usize, height: usize, view: PictureView) -> 
         height: u16::try_from(height).unwrap_or(u16::MAX),
         view,
     }
-}
-
-fn to_byte(value: f32) -> u8 {
-    // In 0..=255 after the clamp, so the cast cannot truncate.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    byte
 }
 
 /// For each output position, the plane samples it covers and their weights.

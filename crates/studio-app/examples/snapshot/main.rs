@@ -1762,6 +1762,7 @@ fn paint(
         }
     }
     let header = PictureHeader {
+        planar: false,
         generation,
         origin,
         frame,

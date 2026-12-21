@@ -530,6 +530,10 @@ impl Session {
         &self.state
     }
 
+    pub(crate) fn set_planar_playback(&mut self, enabled: bool) {
+        self.preview.planar = enabled;
+    }
+
     /// The picture area.
     #[must_use]
     pub const fn preview(&self) -> &Preview {
