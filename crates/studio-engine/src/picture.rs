@@ -393,10 +393,10 @@ pub(crate) fn render_rgb(
         };
         pixels.extend_from_slice(&[to_byte(rgb[0]), to_byte(rgb[1]), to_byte(rgb[2])]);
     };
-    if let Some((left, top)) = crop_origin(used) {
+    if let Some((left, top)) = sample_origin(used, (ow, oh) == (width, height)) {
         let full = (width, height);
         let overlap = previous.and_then(|(header, rgb)| {
-            let (x, y) = crop_origin(header.view)?;
+            let (x, y) = stored_origin(header)?;
             let stride = usize::from(header.width);
             let start = x.max(left);
             let end = (x + stride).min(left + ow);
@@ -469,7 +469,7 @@ pub fn render_plane(
     let max = f32::from((1_u16 << bit_depth.clamp(1, 15)) - 1);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
     let mut write = |value| pixels.extend_from_slice(&[to_byte(value / max); 3]);
-    if let Some((left, top)) = crop_origin(used) {
+    if let Some((left, top)) = sample_origin(used, (ow, oh) == (width, height)) {
         for y in top..top + oh {
             for x in left..left + ow {
                 write(plane.native(x, y, (width, height)));
@@ -516,8 +516,8 @@ pub fn render_difference(
     }
     let (ow, oh, used) = layout(width, height, view, size);
     // The part of the plane the picture shows: the crop, or all of it.
-    let (left, top, columns, rows) =
-        crop_origin(used).map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
+    let (left, top, columns, rows) = sample_origin(used, (ow, oh) == (width, height))
+        .map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
     let max = (1_u16 << bit_depth.clamp(1, 15)) - 1;
     let bias = if display.signed { i32::from(max) } else { 0 };
     let mut values = Vec::with_capacity(columns * rows);
@@ -554,12 +554,21 @@ pub fn render_difference(
     Some(rendered(pixels, ow, oh, used))
 }
 
-fn crop_origin(view: PictureView) -> Option<(usize, usize)> {
+/// Only a downscaled Fit has lost the original sample grid.
+pub(crate) fn stored_origin(header: &PictureHeader) -> Option<(usize, usize)> {
+    sample_origin(
+        header.view,
+        u32::from(header.width) == header.frame_width
+            && u32::from(header.height) == header.frame_height,
+    )
+}
+
+fn sample_origin(view: PictureView, full_size: bool) -> Option<(usize, usize)> {
     match view {
         PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
             Some((x as usize, y as usize))
         }
-        PictureView::Fit => None,
+        PictureView::Fit => full_size.then_some((0, 0)),
     }
 }
 

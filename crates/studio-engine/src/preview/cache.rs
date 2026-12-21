@@ -64,14 +64,14 @@ impl<K: PartialEq> Cache<K> {
         index: u64,
         display: Display,
     ) -> Option<(&PictureHeader, &[u8])> {
-        if display.view == PictureView::Fit || display.plane().is_some() {
+        if display.plane().is_some() {
             return None;
         }
         let entry = self.entries.iter().rev().find(|e| {
             e.key == *key
                 && e.header.frame == index
                 && e.display.options == display.options
-                && e.header.view != PictureView::Fit
+                && crate::picture::stored_origin(&e.header).is_some()
         })?;
         Some((&entry.header, &entry.pixels))
     }
@@ -206,6 +206,20 @@ mod tests {
             h.frame_width = 16;
             h.frame_height = 12;
             let mut d = display(PictureBox::clamped(16, 12));
+            // A full-size Fit supplies the same samples as 1:1, even after
+            // a smaller thumbnail of the same output arrives.
+            for (w, height) in [(16, 12), (8, 6)] {
+                d.size = PictureBox::clamped(w, height);
+                let fit = render(&frame, h.basis, d.view, d.size);
+                h.width = fit.width;
+                h.height = fit.height;
+                cache.put(1, d, &h, &fit.pixels);
+            }
+            d.size = PictureBox::clamped(16, 12);
+            d.view = PictureView::Native { x: 0, y: 0 };
+            let (full, rgb) = cache.previous(&1, h.frame, d).ok_or("missing native Fit")?;
+            assert_eq!((full.width, full.height), (16, 12));
+            assert_eq!(rgb, render(&frame, h.basis, d.view, d.size).pixels);
             for (x, y, factor) in [
                 (0, 0, 2),
                 (1, 3, 2),
