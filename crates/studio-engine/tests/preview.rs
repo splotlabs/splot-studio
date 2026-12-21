@@ -74,7 +74,7 @@ impl Preview {
     fn spawn_in(system_ffmpeg: bool, cache: Option<&Path>) -> Fallible<Self> {
         let mut command = Process::new(BIN);
         if let Some(dir) = cache {
-            command.env(studio_domain::analysis::INSPECT_DATA_DIR_VAR, dir);
+            command.env(studio_domain::analysis::FILMSTRIP_DIR_VAR, dir);
         }
         command
             .arg("preview")

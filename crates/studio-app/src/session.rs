@@ -337,6 +337,7 @@ pub struct Session {
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
     inspect_data_dir: Option<PathBuf>,
+    filmstrip_dir: Option<PathBuf>,
     /// The Analyze Open dialog is showing.
     analyze_dialog: bool,
     /// The Locate dialog is showing for the missing document of this path.
@@ -375,7 +376,7 @@ impl Session {
     }
 
     /// As in [`Session::new`], with an optional private application data directory
-    /// for the analysis index and shared filmstrip cache.
+    /// for the inspection worker's on-disk index cache.
     #[must_use]
     pub fn with_inspect_data_dir(
         mut state: AppState,
@@ -466,6 +467,7 @@ impl Session {
             lab_workers_started: 0,
             inspector: None,
             inspectors_started: 0,
+            filmstrip_dir: engine::filmstrip_dir(),
             inspect_data_dir,
             analyze_dialog: false,
             locating: None,
@@ -1885,6 +1887,7 @@ impl Session {
             engine,
             role,
             self.inspect_data_dir.as_deref(),
+            self.filmstrip_dir.as_deref(),
             move |delivery| post(route, delivery),
         )
         .map_err(|e| e.to_string())
@@ -2158,6 +2161,9 @@ impl Session {
         ];
         for worker in workers.into_iter().flatten() {
             worker.shutdown(engine::EXIT_GRACE);
+        }
+        if let Some(dir) = self.filmstrip_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
         }
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);

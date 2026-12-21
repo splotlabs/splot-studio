@@ -5,11 +5,11 @@
 //! A collision in this direct-mapped cache is a miss. Sequential outputs occupy
 //! adjacent slots so a clip does not evict its own thumbnails before wraparound.
 
-use super::{Cache, ENTRY_PREFIX, INSPECT_DATA_DIR_VAR, MAGIC, SHA_BYTES, busy, invalid};
+use super::{Cache, ENTRY_PREFIX, MAGIC, SHA_BYTES, busy, invalid};
 use sha2::{Digest, Sha256};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use studio_domain::analysis::SourceDigest;
+use studio_domain::analysis::{FILMSTRIP_DIR_VAR, SourceDigest};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureHeader, PictureOrigin, PictureSurface, PictureView,
@@ -28,7 +28,7 @@ pub(crate) struct Thumbnails {
 }
 
 fn directory() -> io::Result<Option<Cache>> {
-    std::env::var_os(INSPECT_DATA_DIR_VAR)
+    std::env::var_os(FILMSTRIP_DIR_VAR)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .map(|path| Cache::in_directory(&path, DIRECTORY))

@@ -199,8 +199,8 @@ pub(crate) fn clear_cache() -> Result<(), Refusal> {
         let _permission = PublishPermission;
         if let Some(cache) = Cache::from_env()? {
             cache.clear()?;
-            super::Thumbnails::clear()?;
         }
+        super::Thumbnails::clear()?;
         Ok::<(), io::Error>(())
     };
     operation().map_err(|error| {

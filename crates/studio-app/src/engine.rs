@@ -493,20 +493,27 @@ impl Worker {
         role: Role,
         deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
-        Self::spawn_with_data_dir(engine, role, None, deliver)
+        Self::spawn_with_data_dir(engine, role, None, None, deliver)
     }
 
     pub(crate) fn spawn_with_data_dir(
         engine: &Path,
         role: Role,
         data_dir: Option<&Path>,
+        filmstrip_dir: Option<&Path>,
         deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
-        use studio_domain::analysis::INSPECT_DATA_DIR_VAR;
+        use studio_domain::analysis::{FILMSTRIP_DIR_VAR, INSPECT_DATA_DIR_VAR};
 
         let mut command = Process::new(engine);
         command.env_remove(INSPECT_DATA_DIR_VAR);
+        command.env_remove(FILMSTRIP_DIR_VAR);
         if matches!(role, Role::Inspect | Role::Preview)
+            && let Some(dir) = filmstrip_dir
+        {
+            command.env(FILMSTRIP_DIR_VAR, dir);
+        }
+        if role == Role::Inspect
             && let Some(dir) = data_dir
         {
             command.env(INSPECT_DATA_DIR_VAR, dir);
@@ -880,6 +887,26 @@ impl EngineStatus {
             Self::Failed(why) => format!("Engine failed: {why}"),
         }
     }
+}
+
+/// Prefer the per-user runtime filesystem (usually RAM on Linux). Never adopt
+/// an existing directory, even if an earlier session did not shut down cleanly.
+pub(crate) fn filmstrip_dir() -> Option<std::path::PathBuf> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut nonce = [0; 16];
+    SystemRandom::new().fill(&mut nonce).ok()?;
+    let parent = directories::BaseDirs::new()
+        .and_then(|dirs| dirs.runtime_dir().map(Path::to_owned))
+        .unwrap_or_else(std::env::temp_dir);
+    let path = parent.join(format!(
+        "splot-filmstrip-{:032x}",
+        u128::from_le_bytes(nonce)
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&path).ok()?;
+    Some(path)
 }
 
 #[cfg(test)]
