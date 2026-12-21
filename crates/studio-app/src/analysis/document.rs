@@ -410,7 +410,10 @@ impl Document {
             return false;
         };
         self.summary().is_some_and(|summary| {
-            summary.obu_types.iter().any(|kind| kind.obu_type == obu.obu_type && kind.frame_bearing)
+            summary
+                .obu_types
+                .iter()
+                .any(|kind| kind.obu_type == obu.obu_type && kind.frame_bearing)
         })
     }
 

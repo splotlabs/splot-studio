@@ -2400,7 +2400,10 @@ mod update_save_tests {
             unreachable!("the confirmed snapshot is absent")
         };
         assert_eq!(restored.view.workspace, journal::JournalWorkspace::Analyze);
-        let cache = session.filmstrip_dir.clone().ok_or("missing session cache")?;
+        let cache = session
+            .filmstrip_dir
+            .clone()
+            .ok_or("missing session cache")?;
         fs::write(cache.join("thumbnail"), b"pixels")?;
         session.finish_update();
         assert!(!cache.try_exists()?);

@@ -1473,7 +1473,10 @@ fn cancelling_a_zoom_restores_the_painted_transform_until_an_explicit_retry() {
     assert_eq!(only(&cancel).command, Command::StopPlayback);
     none(preview.input(Input::Tool(ViewerTool::Pan)));
     assert_eq!(preview.view().viewer.zoom, 0);
-    assert_eq!(preview.view().picture.map(|p| p.header.view), Some(PictureView::Fit));
+    assert_eq!(
+        preview.view().picture.map(|p| p.header.view),
+        Some(PictureView::Fit)
+    );
     let retry = preview.input(Input::Zoom(4));
     assert!(only(&retry).request_id > only(&zoom).request_id);
 }
