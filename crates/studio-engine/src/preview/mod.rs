@@ -130,10 +130,7 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 }
 
 fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
-    loop {
-        let Some(frame) = read_frame(input)? else {
-            return Ok(());
-        };
+    while let Some(frame) = read_frame(input)? {
         let Some(envelope) = command(&frame, shared) else {
             continue;
         };
@@ -231,6 +228,7 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
         };
         shared.submit(id, request);
     }
+    Ok(())
 }
 
 fn command(frame: &[u8], shared: &Shared) -> Option<Envelope<Command>> {
@@ -1992,6 +1990,7 @@ fn render(
     render_frame(source, open.frame_count(), display, generation, previous)
 }
 
+#[derive(Clone, Copy)]
 enum FrameSource<'a> {
     Document(&'a DocumentPicture),
     Other(&'a Target, &'a Decoded, u64),

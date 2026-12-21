@@ -202,10 +202,10 @@ impl<'a> Frame<'a> {
                 match (self.bit_depth, plane.row(y)?) {
                     (8, Samples::Narrow(row)) => bytes.extend_from_slice(row),
                     (8, Samples::Wide(row)) => {
-                        bytes.extend(row.iter().map(|&s| s.to_le_bytes()[0]))
+                        bytes.extend(row.iter().map(|&s| s.to_le_bytes()[0]));
                     }
                     (10, Samples::Wide(row)) => {
-                        bytes.extend(row.iter().flat_map(|s| s.to_le_bytes()))
+                        bytes.extend(row.iter().flat_map(|s| s.to_le_bytes()));
                     }
                     _ => return None,
                 }
