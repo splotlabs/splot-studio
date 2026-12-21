@@ -577,18 +577,22 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
                     }
 
-                    if Scopes.available: ActionButton {
-                        compact: true;
-                        text: "Scopes";
-                        description: "Measure native codes and column ranges in the selected plane.";
-                        clicked => { Analysis.choose-inspect-detail(8); }
-                    }
+                    if Scopes.available || Playback.has-sample-selection: HorizontalLayout {
+                        spacing: Tokens.space-1;
 
-                    if Playback.has-sample-selection: ActionButton {
-                        compact: true;
-                        text: "Zoom to Sample";
-                        description: "Center the selected sample at 8× or higher.";
-                        clicked => { Playback.zoom-sample(); }
+                        if Scopes.available: ActionButton {
+                            compact: true;
+                            text: "Scopes";
+                            description: "Measure native codes and column ranges in the selected plane.";
+                            clicked => { Analysis.choose-inspect-detail(8); }
+                        }
+
+                        if Playback.has-sample-selection: ActionButton {
+                            compact: true;
+                            text: "Zoom to Sample";
+                            description: "Center the selected sample at 8× or higher.";
+                            clicked => { Playback.zoom-sample(); }
+                        }
                     }
 
                     // Linked bitstream jumps for the active output picture (quiet links, distinct from exports).
