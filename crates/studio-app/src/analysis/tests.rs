@@ -1751,24 +1751,9 @@ fn timeline_drops_a_superseded_time_before_linking_evidence() {
     assert_eq!(analysis.take_timeline_picture(), None);
 }
 
-#[test]
-fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
-    use studio_domain::timeline::{
-        TimelineClock, TimelineFileBytes, TimelinePage, TimelineTarget, TimelineView,
-    };
-
-    let (mut analysis, _) = opened(40);
-    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
-    assert!(doc(&analysis).timeline().can_refresh());
-    let first = analysis.input(Input::TimelineRefresh);
-    assert!(matches!(
-        commands(&first)[..],
-        [Command::AnalysisTimeline { .. }]
-    ));
-    assert!(!doc(&analysis).timeline().can_refresh());
-    assert_eq!(analysis.input(Input::TimelineRefresh), []);
-
-    let live_page = || Event::AnalysisTimeline {
+fn live_page(scan: u64) -> Event {
+    use studio_domain::timeline::{TimelineClock, TimelineFileBytes, TimelinePage, TimelineView};
+    Event::AnalysisTimeline {
         document: 1,
         scan,
         page: Box::new(TimelinePage {
@@ -1792,8 +1777,122 @@ fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
             rate: None,
             buckets: Vec::new(),
         }),
+    }
+}
+
+#[test]
+fn a_non_frame_selection_keeps_manual_playback_available_while_indexing() {
+    for (row, restoring) in [(0, false), (1, true)] {
+        let (mut analysis, engine) = opened(40);
+        let clicked = analysis.input(Input::RowClicked(row));
+        engine.settle(&mut analysis, clicked);
+        analysis.input(Input::TimelineBuild);
+        let document = &mut analysis.documents[0];
+        document.auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
+        assert!(document.timeline.busy());
+        assert_eq!(document.restoring_picture(), restoring);
+    }
+}
+
+#[test]
+fn restored_selection_opens_on_the_first_matching_displayable_page() {
+    use studio_domain::timeline::{
+        TimelineBucket, TimelineEntry, TimelineQuantizer, TimelineTarget,
     };
-    assert_eq!(analysis.event(first[0].request_id, live_page()), []);
+    let (mut analysis, engine) = opened(40);
+    let clicked = analysis.input(Input::RowClicked(1));
+    engine.settle(&mut analysis, clicked);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
+    for (offset, output) in [(1, Some(0)), (10, None), (10, Some(0))] {
+        let request = analysis.input(Input::TimelineRefresh)[0].request_id;
+        let mut reply = live_page(scan);
+        let Event::AnalysisTimeline { page, .. } = &mut reply else {
+            unreachable!()
+        };
+        page.buckets.push(TimelineBucket {
+            first: 0,
+            count: 1,
+            bytes: None,
+            entry: Some(TimelineEntry {
+                ordinal: 0,
+                coded_offset: offset,
+                showing_offset: output.map(|_| offset),
+                sequence_offset: 0,
+                coded_ordinal: 0,
+                output_ordinal: output,
+                bytes: 9,
+                time: None,
+                interval: None,
+                random_access: true,
+                quantizer: TimelineQuantizer::Unavailable,
+            }),
+        });
+        let effects = analysis.event(request, reply);
+        if offset == 10 && output.is_some() {
+            assert!(matches!(
+                commands(&effects)[..],
+                [Command::AnalysisTimelineLocate {
+                    target: TimelineTarget::CodedOffset { offset: 10 },
+                    ..
+                }]
+            ));
+        } else {
+            assert_eq!(effects, []);
+        }
+    }
+    assert!(doc(&analysis).timeline().can_cancel());
+    let last = analysis.event(scan, timeline_finished());
+    assert!(matches!(
+        commands(&last)[..],
+        [Command::AnalysisTimeline { .. }]
+    ));
+}
+
+#[test]
+fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
+    use studio_domain::timeline::TimelineTarget;
+    let (mut analysis, _) = opened(40);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    assert_eq!(analysis.input(Input::SyncTimelineOutput(1)), []);
+    for outputs in [1, 2] {
+        let request = analysis.input(Input::TimelineRefresh)[0].request_id;
+        let mut reply = live_page(scan);
+        let Event::AnalysisTimeline { page, .. } = &mut reply else {
+            unreachable!()
+        };
+        page.total = 3;
+        page.outputs = outputs;
+        let effects = analysis.event(request, reply);
+        if outputs == 1 {
+            assert_eq!(effects, []);
+        } else {
+            assert!(matches!(
+                commands(&effects)[..],
+                [Command::AnalysisTimelineLocate {
+                    target: TimelineTarget::Output { index: 1 },
+                    ..
+                }]
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
+    use studio_domain::timeline::TimelineTarget;
+    let (mut analysis, _) = opened(40);
+    let scan = analysis.input(Input::TimelineBuild)[0].request_id;
+    assert!(doc(&analysis).timeline().can_refresh());
+    let first = analysis.input(Input::TimelineRefresh);
+    assert!(matches!(
+        commands(&first)[..],
+        [Command::AnalysisTimeline { .. }]
+    ));
+    assert!(!doc(&analysis).timeline().can_refresh());
+    assert_eq!(analysis.input(Input::TimelineRefresh), []);
+
+    assert_eq!(analysis.event(first[0].request_id, live_page(scan)), []);
     assert!(doc(&analysis).timeline().can_refresh());
     let linked = analysis.input(Input::TimelineSelect(TimelineTarget::Coded { index: 0 }));
     assert!(matches!(
@@ -1809,7 +1908,7 @@ fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
     assert!(!doc(&analysis).timeline().can_refresh());
     assert_eq!(analysis.input(Input::TimelineRefresh), []);
     assert_eq!(analysis.event(scan, timeline_finished()), []);
-    let final_range = analysis.event(in_flight[0].request_id, live_page());
+    let final_range = analysis.event(in_flight[0].request_id, live_page(scan));
     assert!(matches!(
         commands(&final_range)[..],
         [Command::AnalysisTimeline { .. }]
@@ -2057,7 +2156,7 @@ fn leaving_stages_resumes_timeline_sync_at_the_preserved_selection() {
     engine.settle(&mut analysis, clicked);
     let original = doc(&analysis).selected_coded_offset();
     let scan = analysis.input(Input::TimelineBuild)[0].request_id;
-    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
     analysis.input(Input::EvidenceView(stages::TAB));
     let mut effects = Vec::new();
     analysis.locate(
@@ -2097,7 +2196,7 @@ fn back_during_operation_syncs_the_restored_frame() {
         engine.settle(&mut analysis, clicked);
     }
     let scan = analysis.input(Input::TimelineBuild)[0].request_id;
-    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
     analysis.input(Input::EvidenceView(stages::TAB));
     let mut effects = Vec::new();
     analysis.locate(
@@ -2154,7 +2253,7 @@ fn initial_timeline_confirmation_keeps_the_sample_capture() {
     let clicked = analysis.input(Input::RowClicked(0));
     engine.settle(&mut analysis, clicked);
     let scan = analysis.input(Input::TimelineBuild)[0].request_id;
-    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
     analysis.input(Input::EvidenceView(stages::TAB));
     analysis.documents[0].stages.explanation = Some(stages::Explanation::Loading);
     let effects = analysis.event(scan, timeline_finished());
@@ -2191,7 +2290,7 @@ fn pending_goto_defers_auto_init_selection_sync_until_located() {
 
     let build = analysis.input(Input::TimelineBuild);
     let scan = build[0].request_id;
-    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
 
     // Issue GoTo for row 2 (byte offset 20 in test engine) while scan is collecting.
     let goto = analysis.input(Input::GoTo("20".into()));

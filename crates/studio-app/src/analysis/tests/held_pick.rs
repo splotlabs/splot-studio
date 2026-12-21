@@ -98,6 +98,7 @@ pub(super) fn picture(analysis: &Analysis, ordinal: u64, width: u16) -> BlockPic
         height,
     };
     let header = PictureHeader {
+        planar: false,
         generation: 1,
         origin: PictureOrigin::Document,
         output: None,

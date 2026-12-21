@@ -11,13 +11,22 @@
 //! selection is hidden), `analyze-damaged` (a truncated Annex B stream, its
 //! unparsed region selected), `analyze-failed` (not an AV2 stream),
 //! `analyze-jobs` (two files read, one reading and one queued behind it,
-//! the first shown, for the Jobs list), and two documents restored from a last session:
+//! the first shown, for the Jobs list), and documents restored from a last session:
+//! `analyze-restoring` (locating the saved frame), `analyze-restored` (Inspect after visiting Statistics),
 //! `analyze-changed` (the file was replaced since) and `analyze-missing`
 //! (nothing is at its path any more). `analyze-playback` decodes an AV2 file
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
-//! unset) with the real preview engine; `analyze-compact` renders that live
+//! unset) with the real preview engine. `analyze-playing` shows it immediately
+//! after Play, before the next output arrives. `analyze-compact` renders that live
 //! picture workflow at `460×540` (and with `long` exercises a long invalid
-//! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
+//! byte-offset notice and scrolls a longer filmstrip). `analyze-fit` fits a wide 512×256 frame to the viewer.
+//! `analyze-zoom` shows the same frame at eight physical pixels per sample.
+//! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-surface-menu` and `analyze-overlay-menu` hover the final viewer menu option.
+//! `analyze-native` shows the decoded frame at one sample per physical pixel.
+//! `analyze-region` shows the sample count while dragging a zoom rectangle.
+//! `analyze-pan` shows Ctrl held after a burst of pointer moves.
+//! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
 //! `analyze-benchmark` shows the hash sink and optional decoder stage timing controls.
@@ -88,6 +97,10 @@ fn ivf() -> Vec<u8> {
     }
     bytes
 }
+
+const WIDE: &[u8] = include_bytes!(
+    "../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"
+);
 
 /// TD, sequence header, then a padding OBU that declares 131 bytes and has
 /// two. 11 bytes.
@@ -226,11 +239,7 @@ impl Scenario {
         let stages = stage_scenario(name);
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
-            let stage = PictureBox::clamped(
-                u32::try_from(window.get_stage_px_width()).unwrap_or(1),
-                u32::try_from(window.get_stage_px_height()).unwrap_or(1),
-            );
-            self.playback(stage, name)?;
+            self.playback(stage_size(window), name)?;
             if name == "analyze-canvas-pair" {
                 return self.render_canvas_pair(window);
             }
@@ -250,7 +259,19 @@ impl Scenario {
             if stages {
                 stage_region(self, window, name)?;
             }
+            if name == "analyze-playback" {
+                // Exercise the same existing model that receives playback updates.
+                studio_app::render_filmstrip(window, self.session.preview());
+            }
             if long && matches!(name, "analyze-playback" | "analyze-compact") {
+                let strip = self.session.preview().filmstrip();
+                if strip.total > 8 {
+                    self.session
+                        .filmstrip_input(preview::FilmstripInput::ScrollBy(
+                            i64::try_from((strip.total - 8) / 2).unwrap_or_default(),
+                        ));
+                    self.wait_until(|session| thumbnails_ready(session.preview()))?;
+                }
                 self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
             }
             if let Some(mode) = mode {
@@ -296,18 +317,102 @@ impl Scenario {
                     })?
                     .render(window);
             }
-            studio_app::render_preview(
-                window,
-                self.session.state(),
-                self.session.preview(),
-                preview::Dirty {
-                    picture: true,
-                    view: true,
-                    thumbs: false,
-                },
-            );
+            if name == "analyze-playing" {
+                self.session.preview_input(preview::Input::PlayPause);
+                if !self.session.preview().view().playing {
+                    return Err("The playback fixture could not start.".into());
+                }
+            }
+            self.paint_preview(window);
             studio_app::render_filmstrip(window, self.session.preview());
         }
+        Ok(())
+    }
+
+    fn paint_preview(&self, window: &studio_app::AppWindow) {
+        studio_app::render_preview(
+            window,
+            self.session.state(),
+            self.session.preview(),
+            preview::Dirty {
+                picture: true,
+                view: true,
+                thumbs: false,
+            },
+        );
+    }
+
+    /// Zoom after laying out the open document, when Slint knows the physical stage size.
+    pub fn zoom_viewer(
+        &mut self,
+        window: &studio_app::AppWindow,
+        name: &str,
+    ) -> Result<(), String> {
+        slint::platform::update_timers_and_animations();
+        self.session.preview_input(preview::Input::Resized {
+            stage: stage_size(window),
+            thumb: PictureBox::clamped(64, 36),
+        });
+        if matches!(name, "analyze-surface-menu" | "analyze-overlay-menu") {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            let (x, offset) = if name == "analyze-surface-menu" {
+                (64., 124.)
+            } else {
+                (164., 184.)
+            };
+            let y = match window.window().size().width {
+                460 => 252.,
+                760 => 156.,
+                _ => 186.,
+            };
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            window.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, y + offset),
+            });
+            return Ok(());
+        }
+        if name == "analyze-region" {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            self.wait_until(|session| !session.preview().waiting())?;
+            self.paint_preview(window);
+            window.window().dispatch_event(WindowEvent::PointerPressed {
+                position: slint::LogicalPosition::new(108., 256.),
+                button: PointerEventButton::Left,
+            });
+            window.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(298., 342.),
+            });
+            return Ok(());
+        }
+        let zoom = if name == "analyze-native" { 1 } else { 8 };
+        self.session.preview_input(preview::Input::Zoom(zoom));
+        if name == "analyze-zoom-pending" {
+            self.paint_preview(window);
+            return Ok(());
+        }
+        self.wait_until(|session| !session.preview().waiting())?;
+        if name == "analyze-pan" {
+            window.global::<studio_app::ViewerKeys>().set_pan_held(true);
+            for _ in 0..32 {
+                self.session
+                    .preview_input(preview::Input::Pan { dx: 8, dy: -8 });
+            }
+            self.wait_until(|session| !session.preview().waiting())?;
+        }
+        if self.session.preview().view().viewer.magnification != i32::from(zoom) {
+            return Err(format!("The viewer did not reach {zoom}:1."));
+        }
+        self.paint_preview(window);
         Ok(())
     }
 
@@ -500,10 +605,7 @@ impl Scenario {
         Ok(())
     }
 
-    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
-        if canvas_scenario(name) {
-            return self.show_canvas(stage, name);
-        }
+    fn playback_file(&self, name: &str) -> Result<PathBuf, String> {
         let path = if matches!(
             name,
             "analyze-extraction"
@@ -517,6 +619,13 @@ impl Scenario {
                 "three outputs.ivf",
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
+        } else if name == "analyze-playing" {
+            self.file(
+                "playback.ivf",
+                include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"),
+            )?
+        } else if name == "analyze-fit" || zoom_scenario(name) {
+            self.file("wide.ivf", WIDE)?
         } else if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
@@ -537,7 +646,13 @@ impl Scenario {
                 ),
             )?
         };
-        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        path.canonicalize().map_err(|e| e.to_string())
+    }
+
+    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        if canvas_scenario(name) {
+            return self.show_canvas(stage, name);
+        }
         self.session.preview_input(preview::Input::Resized {
             stage,
             thumb: PictureBox::clamped(64, 36),
@@ -547,7 +662,10 @@ impl Scenario {
                 first: 0,
                 visible: 8,
             });
-        self.input(Input::Open(vec![path]));
+        if name != "analyze-restored" {
+            let path = self.playback_file(name)?;
+            self.input(Input::Open(vec![path]));
+        }
         self.wait_until(|session| {
             let preview_done = matches!(
                 session.preview().view().state,
@@ -557,17 +675,10 @@ impl Scenario {
                 .analysis()
                 .shown()
                 .is_some_and(|doc| doc.timeline().page().is_some_and(|page| page.complete));
-            let strip = session.preview().filmstrip();
-            let strip_done = !strip.available
-                || (!strip.items.is_empty()
-                    && strip.items.iter().all(|cell| {
-                        !matches!(
-                            cell.state,
-                            preview::FilmstripCellState::Queued
-                                | preview::FilmstripCellState::Decoding
-                        )
-                    }));
-            preview_done && timeline_done && strip_done && !session.analysis().waiting()
+            preview_done
+                && timeline_done
+                && thumbnails_ready(session.preview())
+                && !session.analysis().waiting()
         })?;
         if self
             .session
@@ -625,19 +736,23 @@ impl Scenario {
     }
 }
 
-/// A state restored from a last session that had `path` open in Analyze,
-/// as a file of 4096 bytes with its seventh element selected.
-fn restored(path: PathBuf) -> AppState {
+fn stage_size(window: &studio_app::AppWindow) -> PictureBox {
+    PictureBox::viewport(
+        u32::try_from(window.get_stage_px_width()).unwrap_or(1),
+        u32::try_from(window.get_stage_px_height()).unwrap_or(1),
+    )
+}
+
+/// Restore the default Inspect view after expanding the timeline. For
+/// changed and missing files, remember a selection in the previous file.
+fn restored(path: PathBuf, read: Option<(SourceFingerprint, u64)>) -> AppState {
     let saved = Saved {
         path,
         origin: Origin::File,
-        restore: Some(Restore {
-            fingerprint: SourceFingerprint {
-                len: 4096,
-                modified: Some((1_795_000_000, 0)),
-            },
+        restore: read.map(|(fingerprint, selected)| Restore {
+            fingerprint,
             digest: None,
-            selected: Some(7),
+            selected: Some(selected),
             filter: RowFilter::default(),
             bytes_shown: true,
             tab: 0,
@@ -671,7 +786,10 @@ fn restored(path: PathBuf) -> AppState {
                 investigation: studio_app::investigation::Record::default(),
                 metrics: None,
                 earlier_metrics: Vec::new(),
-                layout: studio_app::analysis::Layout::default(),
+                layout: studio_app::analysis::Layout {
+                    timeline: true,
+                    timeline_table: true,
+                },
             },
         }),
         problem: None,
@@ -696,14 +814,32 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
     });
-    // The file at each path was replaced or moved away since.
+    let previous = Some((
+        SourceFingerprint {
+            len: 4096,
+            modified: Some((1_795_000_000, 0)),
+        },
+        7,
+    ));
     let state = match name {
+        "analyze-restoring" | "analyze-restored" => {
+            let path = folder.path().join("wide.ivf");
+            std::fs::write(&path, WIDE).map_err(|e| e.to_string())?;
+            let fingerprint = SourceFingerprint::of(&path.metadata().map_err(|e| e.to_string())?);
+            restored(
+                path,
+                (name == "analyze-restoring").then_some((fingerprint, 1)),
+            )
+        }
         "analyze-changed" => {
             let changed_path = folder.path().join("park walk.ivf");
             std::fs::write(&changed_path, ivf()).map_err(|e| e.to_string())?;
-            restored(changed_path)
+            restored(changed_path, previous)
         }
-        "analyze-missing" => restored(PathBuf::from("/home/user/Videos/drone over the jetty.ivf")),
+        "analyze-missing" => restored(
+            PathBuf::from("/home/user/Videos/drone over the jetty.ivf"),
+            previous,
+        ),
         _ => AppState::default(),
     };
     let journal = if name.starts_with("analyze-results") {
@@ -726,6 +862,15 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     match name {
         "analyze-empty"
         | "analyze-playback"
+        | "analyze-playing"
+        | "analyze-fit"
+        | "analyze-zoom"
+        | "analyze-zoom-pending"
+        | "analyze-pan"
+        | "analyze-region"
+        | "analyze-native"
+        | "analyze-surface-menu"
+        | "analyze-overlay-menu"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -838,6 +983,19 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::Show(0));
         }
         "analyze-changed" | "analyze-missing" => scenario.settle()?,
+        "analyze-restoring" => scenario.wait_until(|s| {
+            s.analysis()
+                .shown()
+                .is_some_and(|doc| doc.timeline().can_cancel())
+        })?,
+        "analyze-restored" => {
+            scenario.settle()?;
+            if scenario.session.analysis().workbench().task
+                != studio_app::analysis::AnalyzeTask::Inspect
+            {
+                return Err("The restored timeline displaced Inspect.".into());
+            }
+        }
         "analyze-failed" => {
             let path = scenario.file("notes.txt", b"not a stream")?;
             scenario.input(Input::Open(vec![path]));
@@ -856,6 +1014,20 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     Ok(Some(scenario))
 }
 
+/// Scenarios that zoom only once the stage has its physical dimensions.
+pub(super) fn zoom_scenario(name: &str) -> bool {
+    matches!(
+        name,
+        "analyze-zoom"
+            | "analyze-zoom-pending"
+            | "analyze-pan"
+            | "analyze-region"
+            | "analyze-native"
+            | "analyze-surface-menu"
+            | "analyze-overlay-menu"
+    )
+}
+
 fn canvas_scenario(name: &str) -> bool {
     matches!(
         name,
@@ -863,11 +1035,33 @@ fn canvas_scenario(name: &str) -> bool {
     )
 }
 
+fn thumbnails_ready(preview: &preview::Preview) -> bool {
+    let strip = preview.filmstrip();
+    !strip.available
+        || (!strip.items.is_empty()
+            && strip.items.iter().all(|cell| {
+                !matches!(
+                    cell.state,
+                    preview::FilmstripCellState::Queued | preview::FilmstripCellState::Decoding
+                )
+            }))
+}
+
 fn playback_scenario(name: &str) -> bool {
     canvas_scenario(name)
         || matches!(
             name,
             "analyze-playback"
+                | "analyze-playing"
+                | "analyze-restored"
+                | "analyze-fit"
+                | "analyze-zoom"
+                | "analyze-zoom-pending"
+                | "analyze-pan"
+                | "analyze-region"
+                | "analyze-native"
+                | "analyze-surface-menu"
+                | "analyze-overlay-menu"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

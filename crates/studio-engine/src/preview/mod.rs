@@ -4,7 +4,7 @@
 //! The preview process: pictures of sources and finished outputs, and
 //! video-only playback, over the same framed protocol as the worker.
 //!
-//! Three threads. The caller's thread reads commands and never decodes: a
+//! Three transport threads and a lazy, bounded filmstrip worker. The caller's thread reads commands and never decodes: a
 //! `Picture`, `Play` or `StopPlayback` replaces the one request slot (an
 //! older request not yet started is dropped unanswered, as the protocol
 //! allows) and bumps a serial number that every running piece of work
@@ -18,8 +18,9 @@
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
-//! `ffmpeg` child, or a Splot decoder of [`crate::stream::PREVIEW_DECODE_THREADS`]
-//! threads holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
+//! `ffmpeg` child, or a Splot decoder with up to sixteen workers for a document
+//! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
+//! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
 //! [`cache::CACHE_BYTES`]. A request's own memory is one decoded frame and
 //! one picture of at most [`studio_domain::preview::MAX_PICTURE_BYTES`].
@@ -39,13 +40,13 @@ mod cache;
 mod canvas;
 mod compare;
 mod document;
+pub(crate) mod filmstrip;
 mod result;
 mod source;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -56,10 +57,9 @@ use studio_domain::compare::{
     SideFiles,
 };
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
-    MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
-    PictureOrigin, PictureStage, PictureSurface, PictureTarget, PictureView, SamplePlane,
-    SamplePoint,
+    ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_ZOOM, MediaTime, PictureBox, PictureFailure,
+    PictureFrame, PictureHeader, PictureOptions, PictureOrigin, PictureStage, PictureSurface,
+    PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{
     Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_compare_pictures,
@@ -130,10 +130,7 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 }
 
 fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
-    loop {
-        let Some(frame) = read_frame(input)? else {
-            return Ok(());
-        };
+    while let Some(frame) = read_frame(input)? {
         let Some(envelope) = command(&frame, shared) else {
             continue;
         };
@@ -159,12 +156,14 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 target,
                 frame,
                 display: Display {
+                    planar: false,
                     view,
                     size,
                     options,
                 },
             },
             Command::Play {
+                planar,
                 generation,
                 target,
                 from,
@@ -176,6 +175,7 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 target,
                 from,
                 display: Display {
+                    planar,
                     view,
                     size,
                     options,
@@ -228,6 +228,7 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
         };
         shared.submit(id, request);
     }
+    Ok(())
 }
 
 fn command(frame: &[u8], shared: &Shared) -> Option<Envelope<Command>> {
@@ -350,6 +351,7 @@ impl Request {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Display {
+    planar: bool,
     view: PictureView,
     size: PictureBox,
     options: PictureOptions,
@@ -383,14 +385,26 @@ impl Display {
 
     /// Whether the box and the zoom are in range.
     fn check_view(self) -> Outcome<()> {
-        valid(self.size)?;
-        if let PictureView::Zoom { factor, .. } = self.view
-            && (!(2..=MAX_PICTURE_ZOOM).contains(&factor)
-                || u16::from(factor) > self.size.width.min(self.size.height))
-        {
+        let mut samples = self.size;
+        if let PictureView::Zoom { factor, .. } = self.view {
+            if !(2..=MAX_PICTURE_ZOOM).contains(&factor)
+                || u16::from(factor) > self.size.width.min(self.size.height)
+            {
+                return Err(Stopped::unavailable(
+                    PictureFailure::InvalidRequest,
+                    "The zoom factor is outside the allowed range for this picture box.",
+                ));
+            }
+            samples.width = samples.width.div_ceil(u16::from(factor));
+            samples.height = samples.height.div_ceil(u16::from(factor));
+        }
+        if !samples.is_valid() {
             return Err(Stopped::unavailable(
                 PictureFailure::InvalidRequest,
-                "The zoom factor is outside the allowed range for this picture box.",
+                format!(
+                    "The picture box requires an unsupported {}x{} sample grid.",
+                    samples.width, samples.height
+                ),
             ));
         }
         Ok(())
@@ -1026,7 +1040,7 @@ enum Decoded {
     },
     /// A Splot decoder picture.
     Picture(Box<splot_decode::Picture>),
-    Document(Rc<DocumentPicture>),
+    Document(Arc<DocumentPicture>),
 }
 
 impl Decoded {
@@ -1092,7 +1106,7 @@ impl Target {
                 selection,
                 ..
             } => result::ResultPictures::open(path, None, Some((*fingerprint, digest)), context)
-                .map(|r| Self::Result(Box::new(r.with_layer_selection(*selection)))),
+                .map(|r| Self::Result(Box::new(r.with_layer_selection(*selection, digest)))),
         }
     }
 
@@ -1171,12 +1185,11 @@ impl Target {
         }
     }
 
-    fn basis(&self, frame: &Frame<'_>, decoded: &Decoded) -> Outcome<ColorBasis> {
+    fn basis(&self, frame: &Frame<'_>) -> Outcome<ColorBasis> {
         let (w, h) = frame.size();
-        let matrix = match (self, decoded) {
-            (_, Decoded::Document(picture)) => picture.matrix()?,
-            (Self::Source(s), _) => s.matrix(),
-            (Self::Reference(r), _) => {
+        let matrix = match self {
+            Self::Source(s) => s.matrix(),
+            Self::Reference(r) => {
                 let domain = r.reader.domain();
                 let full_range = domain.full_range.ok_or_else(|| {
                     Stopped::unavailable(
@@ -1191,7 +1204,7 @@ impl Target {
                     frame.chroma.is_none(),
                 )?
             }
-            (Self::Result(r), _) => r.matrix(),
+            Self::Result(r) => r.matrix(),
         };
         Ok(picture::basis(
             matrix,
@@ -1327,6 +1340,7 @@ struct Previews {
     targets: Vec<Entry>,
     cache: cache::Cache<PictureTarget>,
     recent: Recent,
+    filmstrip: filmstrip::Writer,
     canvas: Option<canvas::Retained>,
     /// The decoded outputs of the comparison row last asked for.
     pair: compare::Pair,
@@ -1452,7 +1466,7 @@ impl Previews {
             } => match frame {
                 PictureFrame::Index { index } => self.sample(context, &target, index, grain, point),
                 PictureFrame::Canvas { key } => self.canvas_sample(context, &target, key, point),
-                PictureFrame::Poster => Err(Stopped::unavailable(
+                PictureFrame::Poster | PictureFrame::Filmstrip { .. } => Err(Stopped::unavailable(
                     PictureFailure::InvalidRequest,
                     "Select a document picture.",
                 )),
@@ -1566,7 +1580,10 @@ impl Previews {
         display: Display,
     ) -> Outcome<()> {
         let grain = display.options.grain;
-        self.recent.prepare(target, grain);
+        let foreground = !matches!(frame, PictureFrame::Filmstrip { .. });
+        if foreground {
+            self.recent.prepare(target, grain);
+        }
         display.check(target)?;
         let entry = open(&mut self.targets, &mut self.cache, target, context)?;
         entry.target.prepare(grain);
@@ -1574,9 +1591,8 @@ impl Previews {
             (PictureFrame::Canvas { key }, _) => {
                 return canvas::show(&mut self.canvas, context, entry, key, display);
             }
-            (PictureFrame::Index { index }, _) | (PictureFrame::Poster, Some(index)) => {
-                (index, None)
-            }
+            (PictureFrame::Index { index } | PictureFrame::Filmstrip { index }, _)
+            | (PictureFrame::Poster, Some(index)) => (index, None),
             (PictureFrame::Poster, None) => {
                 let (index, decoded) = entry.target.poster(context, grain)?;
                 entry.poster = Some(index);
@@ -1584,7 +1600,23 @@ impl Previews {
             }
         };
         let open = &mut entry.target;
-        if let Some((mut header, pixels)) = self.cache.get(target, index, display) {
+        let thumbnails = match &*open {
+            Target::Result(result)
+                if !foreground
+                    && !display.planar
+                    && display.view == PictureView::Fit
+                    && display.size == PictureBox::FILMSTRIP
+                    && display.options.surface == PictureSurface::Rgb =>
+            {
+                result.thumbnails.clone()
+            }
+            _ => None,
+        };
+        let cached = self
+            .cache
+            .get(target, index, display)
+            .or_else(|| thumbnails.as_ref()?.get(index, grain));
+        if let Some((mut header, pixels)) = cached {
             open.verify_cached_frame(index, context)?;
             header.generation = context.generation;
             header.frame_count = open.frame_count();
@@ -1603,9 +1635,16 @@ impl Previews {
         };
         context.check()?;
         open.check_document()?;
-        self.recent.keep(target, grain, &decoded);
-        let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
+        let previous = self.cache.previous(target, index, display);
+        let (header, pixels) =
+            render(open, index, &decoded, display, context.generation, previous)?;
         open.check_document()?;
+        if foreground {
+            self.recent.keep(target, grain, &decoded);
+        }
+        if let Some(cache) = thumbnails {
+            let _ = cache.put(&header, &pixels);
+        }
         self.cache.put(target.clone(), display, &header, &pixels);
         self.release_references();
         context.picture(header, pixels);
@@ -1751,8 +1790,12 @@ impl Previews {
             return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
-        let started = Instant::now();
-        let mut shown = started;
+        let thumbnails = match &*open {
+            Target::Result(result) => result.thumbnails.clone(),
+            _ => None,
+        };
+        let mut started = None;
+        let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end
         // on the stream's last frame, so it is sent if nothing follows it.
         let mut skipped = None;
@@ -1761,7 +1804,7 @@ impl Previews {
             let Some((index, decoded)) = open.next(context)? else {
                 if let Some((index, decoded)) = skipped.take() {
                     let (header, pixels) =
-                        render(open, index, &decoded, display, context.generation)?;
+                        render(open, index, &decoded, display, context.generation, None)?;
                     open.check_document()?;
                     self.recent.keep(target, grain, &decoded);
                     show(header, pixels);
@@ -1773,24 +1816,36 @@ impl Previews {
                 }
                 return Ok(());
             };
+            if let (Some(cache), Decoded::Document(picture)) = (&thumbnails, &decoded) {
+                open.check_document()?;
+                self.filmstrip.offer(cache, grain, picture);
+            }
             let (offset, next_offset) = clock.offsets(open, index, &decoded);
             let now = Instant::now();
-            let due = started.checked_add(offset).unwrap_or(now);
-            let next_due = started.checked_add(next_offset).unwrap_or(due);
-            // Late: the next frame is already due. Skipped, unless nothing
-            // was shown for a while.
-            if last.is_some() && now >= next_due && now < shown + MIN_PLAYBACK_INTERVAL {
+            // Opening the decoder and obtaining the first output are startup time.
+            let start = *started.get_or_insert(now);
+            let due = start.checked_add(offset).unwrap_or(now);
+            let next_due = start.checked_add(next_offset).unwrap_or(due);
+            // Indexed sources know the next deadline. For a document we only
+            // have a lateness estimate. Keep showing decoded frames as fast as
+            // the writer can take them instead of throttling a slow decoder.
+            if last.is_some()
+                && now >= next_due
+                && now < shown + MIN_PLAYBACK_INTERVAL
+                && (matches!(clock, PlayClock::Indexed(_))
+                    || context.shared.lock().picture.is_some())
+            {
                 skipped = Some((index, decoded));
                 continue;
             }
             skipped = None;
-            let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
-            self.recent.keep(target, grain, &decoded);
-            drop(decoded);
+            let (header, pixels) =
+                render(open, index, &decoded, display, context.generation, None)?;
             if !context.wait_until(due) {
                 return Err(Stopped::Superseded);
             }
             open.check_document()?;
+            self.recent.keep(target, grain, &decoded);
             show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
@@ -1889,6 +1944,7 @@ fn elapsed(start: MediaTime, time: Option<MediaTime>) -> Duration {
 fn render_surface(
     frame: &Frame<'_>,
     display: Display,
+    previous: Option<(&PictureHeader, &[u8])>,
     rgb: impl FnOnce() -> Outcome<ColorBasis>,
 ) -> Outcome<(picture::Rendered, (usize, usize), ColorBasis)> {
     let Display { view, size, .. } = display;
@@ -1908,7 +1964,7 @@ fn render_surface(
     } else {
         let basis = rgb()?;
         (
-            picture::render(frame, basis, view, size),
+            picture::render_rgb(frame, basis, view, size, previous),
             frame.size(),
             basis,
         )
@@ -1921,41 +1977,115 @@ fn render(
     decoded: &Decoded,
     display: Display,
     generation: u64,
+    previous: Option<(&PictureHeader, &[u8])>,
 ) -> Outcome<(PictureHeader, Vec<u8>)> {
-    let frame = decoded.frame().ok_or_else(|| {
-        Stopped::unavailable(
-            PictureFailure::Unreadable,
-            "the frame's planes are inconsistent",
-        )
-    })?;
-    let mut options = display.options;
-    // The default request reads the one imported variant. Report that variant.
+    let mut display = display;
     if let Target::Reference(reference) = open {
-        options.grain = reference.grain;
+        display.options.grain = reference.grain;
     }
-    let (rendered, (w, h), basis) =
-        render_surface(&frame, display, || open.basis(&frame, decoded))?;
-    let (time, output, document_info) = match decoded {
-        Decoded::Document(picture) => {
+    let source = match decoded {
+        Decoded::Document(picture) => FrameSource::Document(picture),
+        _ => FrameSource::Other(open, decoded, index),
+    };
+    render_frame(source, open.frame_count(), display, generation, previous)
+}
+
+#[derive(Clone, Copy)]
+enum FrameSource<'a> {
+    Document(&'a DocumentPicture),
+    Other(&'a Target, &'a Decoded, u64),
+}
+
+fn render_frame(
+    source: FrameSource<'_>,
+    frame_count: Option<u64>,
+    display: Display,
+    generation: u64,
+    previous: Option<(&PictureHeader, &[u8])>,
+) -> Outcome<(PictureHeader, Vec<u8>)> {
+    let (frame, origin, index, time, output, document_info) = match source {
+        FrameSource::Document(picture) => {
             let info = picture.info().ok_or_else(|| {
                 Stopped::unavailable(
                     PictureFailure::Unreadable,
                     "The decoder returned invalid geometry.",
                 )
             })?;
-            (picture.time, Some(picture.output), Some(Box::new(info)))
+            (
+                crate::stream::frame(&picture.picture),
+                PictureOrigin::Document,
+                picture.output.ordinal,
+                picture.time,
+                Some(picture.output),
+                Some(Box::new(info)),
+            )
         }
-        _ => (open.time(index), None, None),
+        FrameSource::Other(open, decoded, index) => (
+            decoded.frame(),
+            open.origin(),
+            index,
+            open.time(index),
+            None,
+            None,
+        ),
+    };
+    let frame = frame.ok_or_else(|| {
+        Stopped::unavailable(
+            PictureFailure::Unreadable,
+            "the frame's planes are inconsistent",
+        )
+    })?;
+    let basis = || match source {
+        FrameSource::Document(picture) => {
+            let (w, h) = frame.size();
+            Ok(picture::basis(
+                picture.matrix()?,
+                frame.chroma.is_none(),
+                u32::try_from(w).unwrap_or(u32::MAX),
+                u32::try_from(h).unwrap_or(u32::MAX),
+            ))
+        }
+        FrameSource::Other(open, ..) => open.basis(&frame),
+    };
+    let options = display.options;
+    let planes = document_info.as_deref().and_then(|info| {
+        if !display.planar || options.surface != PictureSurface::Rgb {
+            return None;
+        }
+        let (w, h) = frame.size();
+        let (ow, oh, view) = picture::layout(w, h, display.view, display.size);
+        if (w, h) != (ow, oh)
+            || !matches!(view, PictureView::Fit | PictureView::Native { x: 0, y: 0 })
+        {
+            return None;
+        }
+        let width = u16::try_from(w).ok()?;
+        let height = u16::try_from(h).ok()?;
+        let len = info.planar_len(u32::from(width), u32::from(height))?;
+        let pixels = frame.packed_planes(len as usize)?;
+        Some(picture::Rendered {
+            pixels,
+            width,
+            height,
+            view,
+        })
+    });
+    let planar = planes.is_some();
+    let (rendered, (w, h), basis) = if let Some(rendered) = planes {
+        (rendered, frame.size(), basis()?)
+    } else {
+        render_surface(&frame, display, previous, basis)?
     };
     let header = PictureHeader {
+        planar,
         generation,
-        origin: open.origin(),
+        origin,
         frame: index,
         output,
         options,
         document_info,
         time,
-        frame_count: open.frame_count(),
+        frame_count,
         width: rendered.width,
         height: rendered.height,
         frame_width: u32::try_from(w).unwrap_or(u32::MAX),
@@ -1964,20 +2094,6 @@ fn render(
         basis,
     };
     Ok((header, rendered.pixels))
-}
-
-fn valid(size: PictureBox) -> Outcome<()> {
-    if size.is_valid() {
-        Ok(())
-    } else {
-        Err(Stopped::unavailable(
-            PictureFailure::InvalidRequest,
-            format!(
-                "the picture box {}x{} is outside 1x1 to {MAX_PICTURE_WIDTH}x{MAX_PICTURE_HEIGHT}",
-                size.width, size.height
-            ),
-        ))
-    }
 }
 
 fn out_of_range(index: u64, count: Option<u64>) -> Stopped {

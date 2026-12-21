@@ -16,6 +16,7 @@ mod experiment;
 mod export;
 mod investigation;
 mod metrics;
+mod playback;
 mod presets;
 mod timeline;
 mod trace;
@@ -42,7 +43,7 @@ use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
     render, render_analysis, render_compare, render_compare_pictures, render_counters, render_jobs,
-    render_metrics, render_preview, render_trace,
+    render_metrics, render_trace,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -54,6 +55,9 @@ use crate::{APP_NAME, present, reveal};
 pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
+    video_gpu: RefCell<Option<playback::VideoGpu>>,
+    video_image: RefCell<Option<playback::FrameImage>>,
+    playback_slot: RefCell<Option<(Route, Delivery)>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
     /// Fires once [`activity::CANCEL_TIMEOUT`] after Cancel.
@@ -128,11 +132,28 @@ fn deliver(route: Route, delivery: Delivery) {
             return;
         }
         ctl.check_visible();
-        let outcome = ctl
-            .session
-            .borrow_mut()
-            .deliver(route, delivery, Instant::now());
-        ctl.handle(outcome);
+        if matches!(route, Route::Preview(_)) {
+            if ctl.queue_video(route, &delivery) {
+                return;
+            }
+            ctl.finish_video();
+        }
+        if matches!(route, Route::Preview(_) | Route::ComparePictures(_)) {
+            // The final picture precedes PlaybackEnded even when both arrive
+            // between redraws. Never let a control message overtake the slot.
+            ctl.flush_playback();
+            if ctl.playback_frame(route, &delivery)
+                && let Some(window) = ctl.window.upgrade()
+                && window.window().has_winit_window()
+            {
+                // Leave the reader's latest-only slot occupied until paint.
+                // New frames replace it without posting more UI work.
+                ctl.playback_slot.replace(Some((route, delivery)));
+                window.window().request_redraw();
+                return;
+            }
+        }
+        ctl.consume(route, delivery);
     }
 }
 
@@ -149,11 +170,11 @@ pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 /// The picture area and a row thumbnail, in physical pixels.
 fn geometry(window: &AppWindow) -> Input {
     let size = |w: i32, h: i32| {
-        PictureBox::clamped(u32::try_from(w).unwrap_or(1), u32::try_from(h).unwrap_or(1))
+        PictureBox::viewport(u32::try_from(w).unwrap_or(1), u32::try_from(h).unwrap_or(1))
     };
     Input::Resized {
         stage: size(window.get_stage_px_width(), window.get_stage_px_height()),
-        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()),
+        thumb: size(window.get_thumb_px_width(), window.get_thumb_px_height()).preview(),
     }
 }
 
@@ -170,6 +191,70 @@ fn physical(logical: f32, scale: f32) -> i64 {
 }
 
 impl Controller {
+    fn playback_frame(&self, route: Route, delivery: &Delivery) -> bool {
+        let session = self.session.borrow();
+        match (route, delivery) {
+            (Route::Preview(_), Delivery::Pictures(_)) => session.preview().is_playing(),
+            (Route::ComparePictures(_), Delivery::Pairs(_)) => {
+                session.compare_pictures().is_playing()
+            }
+            _ => false,
+        }
+    }
+
+    fn consume(self: &Rc<Self>, route: Route, delivery: Delivery) {
+        let playing = self.playback_frame(route, &delivery);
+        let outcome = self
+            .session
+            .borrow_mut()
+            .deliver(route, delivery, Instant::now());
+        // Keep queue, job and export controls out of the frame loop. Any
+        // change outside the active viewer still needs the full handler.
+        if playing && let Some(window) = self.window.upgrade() {
+            let session = self.session.borrow();
+            match route {
+                Route::Preview(_)
+                    if session.preview().is_playing()
+                        && outcome
+                            == (Outcome {
+                                preview: outcome.preview,
+                                ..Outcome::nothing()
+                            }) =>
+                {
+                    if outcome.preview.any() {
+                        self.draw_stage(&window, &session, outcome.preview);
+                    }
+                    return;
+                }
+                Route::ComparePictures(_)
+                    if session.compare_pictures().is_playing()
+                        && outcome
+                            == (Outcome {
+                                pictures: outcome.pictures,
+                                ..Outcome::nothing()
+                            }) =>
+                {
+                    if outcome.pictures {
+                        render_compare_pictures(&window, session.compare_pictures());
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.handle(outcome);
+    }
+
+    fn flush_playback(self: &Rc<Self>) {
+        if let Some((route, delivery)) = self.playback_slot.take() {
+            if self.updates.frozen() {
+                delivery.discard();
+            } else {
+                self.consume(route, delivery);
+            }
+        }
+    }
+
     /// Wires every callback of `window` to `session`, draws it and starts
     /// the engine handshake. `files` are added as if picked.
     pub fn start(
@@ -183,6 +268,9 @@ impl Controller {
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
+            video_gpu: RefCell::default(),
+            video_image: RefCell::default(),
+            playback_slot: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
@@ -209,49 +297,7 @@ impl Controller {
         ctl.apply_reduce_motion(window);
         ctl.probe_os_reduce_motion();
 
-        let on = |intent: fn(i32) -> Intent| {
-            let ctl = Rc::downgrade(&ctl);
-            move |value| with(&ctl, |ctl| ctl.dispatch(intent(value)))
-        };
-        window.on_quality_selected(on(Intent::QualitySelected));
-        window.on_priority_selected(on(Intent::PrioritySelected));
-        window.on_output_selected(on(Intent::OutputSelected));
-        window.on_track_selected(on(Intent::VideoTrackSelected));
-        window.on_preset_edited(on(Intent::PresetEdited));
-        window.on_crf_edited(on(Intent::CrfEdited));
-        window.on_row_selected(on(Intent::RowSelected));
-        window.on_row_action(on(Intent::RowAction));
-        window.on_remove_requested(on(Intent::RemoveRequested));
-        let on = |intent: fn() -> Intent| {
-            let ctl = Rc::downgrade(&ctl);
-            move || with(&ctl, |ctl| ctl.dispatch(intent()))
-        };
-        window.on_open_requested(on(|| Intent::AddRequested));
-        window.on_change_requested(on(|| Intent::ReplaceRequested));
-        window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
-        window.on_encode_requested(on(|| Intent::ConvertRequested));
-        window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));
-        window.on_omissions_declined(on(|| Intent::OmissionsDeclined));
-        window.on_reset_requested(on(|| Intent::ResetRequested));
-        window.on_cancel_requested(on(|| Intent::CancelRequested));
-        window.on_clear_finished(on(|| Intent::ClearFinished));
-        window.on_reveal_requested({
-            let ctl = Rc::downgrade(&ctl);
-            move || {
-                with(&ctl, |ctl| {
-                    let path = ctl
-                        .session
-                        .borrow()
-                        .state()
-                        .focus()
-                        .filter(|i| i.state() == crate::queue::ItemState::Completed)
-                        .map(|i| i.destination().path.clone());
-                    if let Some(path) = path {
-                        ctl.reveal(path);
-                    }
-                });
-            }
-        });
+        Self::wire_queue(&ctl, window);
         ctl.wire_updates(window, data_dir);
         ctl.wire_advanced(window);
         ctl.wire_presets(window);
@@ -282,6 +328,52 @@ impl Controller {
         ctl
     }
 
+    fn wire_queue(ctl: &Rc<Self>, window: &AppWindow) {
+        let on = |intent: fn(i32) -> Intent| {
+            let ctl = Rc::downgrade(ctl);
+            move |value| with(&ctl, |ctl| ctl.dispatch(intent(value)))
+        };
+        window.on_quality_selected(on(Intent::QualitySelected));
+        window.on_priority_selected(on(Intent::PrioritySelected));
+        window.on_output_selected(on(Intent::OutputSelected));
+        window.on_track_selected(on(Intent::VideoTrackSelected));
+        window.on_preset_edited(on(Intent::PresetEdited));
+        window.on_crf_edited(on(Intent::CrfEdited));
+        window.on_row_selected(on(Intent::RowSelected));
+        window.on_row_action(on(Intent::RowAction));
+        window.on_remove_requested(on(Intent::RemoveRequested));
+        let on = |intent: fn() -> Intent| {
+            let ctl = Rc::downgrade(ctl);
+            move || with(&ctl, |ctl| ctl.dispatch(intent()))
+        };
+        window.on_open_requested(on(|| Intent::AddRequested));
+        window.on_change_requested(on(|| Intent::ReplaceRequested));
+        window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
+        window.on_encode_requested(on(|| Intent::ConvertRequested));
+        window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));
+        window.on_omissions_declined(on(|| Intent::OmissionsDeclined));
+        window.on_reset_requested(on(|| Intent::ResetRequested));
+        window.on_cancel_requested(on(|| Intent::CancelRequested));
+        window.on_clear_finished(on(|| Intent::ClearFinished));
+        window.on_reveal_requested({
+            let ctl = Rc::downgrade(ctl);
+            move || {
+                with(&ctl, |ctl| {
+                    let path = ctl
+                        .session
+                        .borrow()
+                        .state()
+                        .focus()
+                        .filter(|i| i.state() == crate::queue::ItemState::Completed)
+                        .map(|i| i.destination().path.clone());
+                    if let Some(path) = path {
+                        ctl.reveal(path);
+                    }
+                });
+            }
+        });
+    }
+
     /// Draws every part of the window once.
     fn draw(&self, window: &AppWindow) {
         let session = self.session.borrow();
@@ -303,7 +395,17 @@ impl Controller {
             view: true,
             thumbs: true,
         };
-        render_preview(window, session.state(), session.preview(), all);
+        self.draw_stage(window, &session, all);
+    }
+
+    fn draw_stage(&self, window: &AppWindow, session: &Session, dirty: Dirty) {
+        crate::render::render_stage(
+            window,
+            session.state(),
+            session.preview(),
+            dirty,
+            |picture| self.show_picture(window, picture),
+        );
     }
 
     /// Applies an intent and handles what it leads to.
@@ -431,6 +533,25 @@ impl Controller {
                 return EventResult::Propagate;
             };
             desktop.update(&w, event);
+            if matches!(event, WinitWindowEvent::RedrawRequested)
+                && let Some(ctl) = weak_ctl.upgrade()
+            {
+                ctl.flush_playback();
+            }
+            // The pointer can be over a picture while the keyboard focus is
+            // still in the toolbar, or before any item has taken focus.
+            match event {
+                WinitWindowEvent::ModifiersChanged(modifiers) => {
+                    let keys = modifiers.state();
+                    w.global::<crate::ViewerKeys>().set_pan_held(
+                        keys.control_key() || (cfg!(target_os = "macos") && keys.super_key()),
+                    );
+                }
+                WinitWindowEvent::Focused(false) => {
+                    w.global::<crate::ViewerKeys>().set_pan_held(false);
+                }
+                _ => {}
+            }
             if let WinitWindowEvent::ThemeChanged(theme) = event {
                 w.global::<Appearance>()
                     .set_system_dark(*theme == WinitTheme::Dark);
@@ -802,6 +923,16 @@ impl Controller {
             });
         });
         let ctl = Rc::downgrade(self);
+        playback.on_zoom_region(move |x, y, w, h| {
+            with(&ctl, |ctl| {
+                ctl.preview_input(Input::ZoomRegion([x, y, w, h]));
+            });
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_zoom_sample(move || {
+            with(&ctl, |ctl| ctl.preview_input(Input::ZoomToSample));
+        });
+        let ctl = Rc::downgrade(self);
         playback.on_zoom_selection(move || {
             with(&ctl, |ctl| {
                 ctl.check_visible();
@@ -958,7 +1089,7 @@ impl Controller {
             self.render_advanced(window, session);
         }
         if outcome.preview.any() {
-            render_preview(window, session.state(), session.preview(), outcome.preview);
+            self.draw_stage(window, session, outcome.preview);
         }
         if outcome.analysis {
             investigation::render_documents(window, session);

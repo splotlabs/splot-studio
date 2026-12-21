@@ -129,7 +129,8 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
     Some((dir, smoke))
 }
 
-/// The CI gate. `fast` runs unit tests plus fast headless UI behavioral and
+/// The CI gate. `fast` runs unit tests, playback and thumbnail protocol
+/// checks, plus fast headless UI behavioral and
 /// visual regression tests (`coding_tools`, `compare_seek`, `gallery`, `sheet`,
 /// `shell`, `encode_advanced_ui`, `analyze_ui`, `compare_ui`,
 /// `visual_regression`). It skips the remaining integration, process and doc
@@ -166,6 +167,22 @@ fn ci(fast: bool) -> Result<(), String> {
         for pkg in ["studio-domain", "studio-engine", "studio-app"] {
             run::cargo(&["test", "--locked", "-p", pkg, "--lib", "--bins"])?;
         }
+        // Exercise both workers against the same filmstrip cache and check
+        // the planar payload and RGB fallback with real 8/10-bit fixtures.
+        run::cargo(&[
+            "test",
+            "--locked",
+            "-p",
+            "studio-engine",
+            "--test",
+            "preview",
+            "--test",
+            "inspect",
+            "--",
+            "filmstrip",
+            "thumbnail",
+            "planar_playback",
+        ])?;
         run::cargo(&["test", "--locked", "-p", "xtask", "--bins"])?;
         run::cargo(&[
             "test",

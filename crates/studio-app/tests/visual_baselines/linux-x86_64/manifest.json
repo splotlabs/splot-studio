@@ -149,8 +149,8 @@
         "light",
         "compare-ready"
       ],
-      "sha256": "af07dfc1f091ff5ed5f42184f8a510b82d788765e46d2c421a5404a5469bd26f",
-      "bytes": 75630
+      "sha256": "8a14d4f5bdab6cd4f9b8d466f3c116eaad4d20a5e489f0e5ba32847a78f9d616",
+      "bytes": 76241
     },
     {
       "id": "compare-ready-dark",
@@ -164,8 +164,8 @@
         "dark",
         "compare-ready"
       ],
-      "sha256": "8daad63c28a84f6b1eaafcac8c1e035ead423e2cab7a604465c3c65283b46dfb",
-      "bytes": 75743
+      "sha256": "335d3bfcd0772e17bb9ad7fc8143ba4bf44a76367f4849e44ffa72640df57514",
+      "bytes": 76385
     },
     {
       "id": "encode-empty-light",

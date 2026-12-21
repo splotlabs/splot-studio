@@ -62,7 +62,7 @@ pub(super) fn show(
     }
     let image = &cached.as_ref().ok_or_else(planes)?.image;
     let frame = image.frame().ok_or_else(planes)?;
-    let (rendered, (width, height), basis) = render_surface(&frame, display, || {
+    let (rendered, (width, height), basis) = render_surface(&frame, display, None, || {
         Ok(ColorBasis {
             matrix: ColorMatrix::Bt709,
             assumed: true,
@@ -72,6 +72,7 @@ pub(super) fn show(
     open.check()?;
     context.picture(
         PictureHeader {
+            planar: false,
             generation: context.generation,
             origin: PictureOrigin::Canvas(key),
             frame: 0,

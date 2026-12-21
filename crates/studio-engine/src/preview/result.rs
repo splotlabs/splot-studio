@@ -11,12 +11,12 @@ use std::fmt::Display;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
 use splot_core::types::ObuType;
 use splot_decode::{
-    DataProps, DecodeError, DecodeLimits, Decoder, ObuLocation, Picture, SendStatus,
+    DataProps, DecodeError, DecodeLimits, Decoder, FrameDelay, ObuLocation, Picture, SendStatus,
 };
 use splot_parser::{FramingError, Obu, Parser, RandomAccessKind, UnitReader};
 use studio_domain::analysis::SourceDigest;
@@ -27,9 +27,9 @@ use studio_domain::preview::{
 };
 
 use self::replay::DocumentInput;
-use super::document::DocumentPicture;
+use super::document::{DocumentPicture, History};
 use super::{Context, Decoded, Outcome, Stopped};
-use crate::inspect::document::HashReader;
+use crate::inspect::document::{HashReader, Thumbnails};
 use crate::output::FileId;
 use crate::source::{self, FileChangeStamp, Selection};
 use crate::stream::{
@@ -57,6 +57,7 @@ struct Session {
     next_send: usize,
     /// The display index of the next picture.
     next_out: u64,
+    history: History,
     drained: bool,
     document: Option<DocumentInput>,
 }
@@ -68,6 +69,7 @@ pub struct ResultPictures {
     id: FileId,
     /// Present for a document, whose identity must match analysis.
     document: Option<FileChangeStamp>,
+    pub(super) thumbnails: Option<Arc<Thumbnails>>,
     verified_bytes: u64,
     selection: LayerDecodeSelection,
     file: File,
@@ -93,6 +95,82 @@ fn changed() -> Stopped {
         PictureFailure::SourceChanged,
         "The document changed. Open it again in Analyze.",
     )
+}
+
+impl DocumentPicture {
+    pub(super) fn from_output(
+        verified_bytes: u64,
+        ivf_time_base: Option<(u32, u32)>,
+        index: u64,
+        picture: Picture,
+    ) -> Outcome<Self> {
+        let file_offset = |location: ObuLocation| {
+            location
+                .user_data
+                .checked_add(location.offset.get())
+                .filter(|absolute| *absolute < verified_bytes)
+                .ok_or_else(|| {
+                    unreadable("The decoder returned an OBU outside the verified bytes.")
+                })
+        };
+        let provenance = picture.provenance();
+        let props = picture.props();
+        // Preview submits a complete packet. A split index submission also
+        // records its offset inside that packet in the high word.
+        let span = props.duration.unsigned_abs();
+        let delta = span >> 32;
+        let unit_len = span & u64::from(u32::MAX);
+        let unit_offset = props
+            .user_data
+            .checked_sub(delta)
+            .ok_or_else(|| unreadable("Invalid document packet offset."))?;
+        if props.user_data != provenance.display.user_data
+            || provenance.display.offset.get() >= unit_len.saturating_sub(delta)
+            || unit_offset
+                .checked_add(unit_len)
+                .is_none_or(|end| end > verified_bytes)
+        {
+            return Err(unreadable(
+                "The decoder returned an invalid display location.",
+            ));
+        }
+        let time = ivf_time_base.and_then(|(num, den)| {
+            let pts = u64::from_ne_bytes(props.pts.to_ne_bytes());
+            Some(MediaTime {
+                num: pts.checked_mul(u64::from(num))?,
+                den: u64::from(den),
+            })
+        });
+        let interval = picture
+            .content_interpretation()
+            .and_then(|content| content.timing_info)
+            .filter(|timing| timing.equal_picture_interval && timing.time_scale != 0)
+            .and_then(|timing| {
+                let ticks = u64::from(timing.num_ticks_per_picture_minus_1?) + 1;
+                let num = u64::from(timing.num_units_in_display_tick).checked_mul(ticks)?;
+                (num != 0).then_some(MediaTime {
+                    num,
+                    den: u64::from(timing.time_scale),
+                })
+            });
+        let output = OutputEvent {
+            ordinal: index,
+            unit_offset,
+            unit_len,
+            coded_offset: Some(file_offset(provenance.coded)?),
+            showing_offset: Some(file_offset(provenance.display)?),
+            sequence_offset: Some(file_offset(provenance.sequence_header)?),
+            extended_layer: picture.extended_layer_id().get(),
+            embedded_layer: picture.embedded_layer_id().get(),
+            temporal_layer: picture.temporal_layer_id().get(),
+            interval,
+        };
+        Ok(DocumentPicture {
+            picture,
+            output,
+            time,
+        })
+    }
 }
 
 impl ResultPictures {
@@ -165,6 +243,7 @@ impl ResultPictures {
             fingerprint,
             id,
             document,
+            thumbnails: None,
             verified_bytes,
             selection: LayerDecodeSelection::Default,
             file,
@@ -179,7 +258,14 @@ impl ResultPictures {
         })
     }
 
-    pub(super) fn with_layer_selection(mut self, selection: LayerDecodeSelection) -> Self {
+    pub(super) fn with_layer_selection(
+        mut self,
+        selection: LayerDecodeSelection,
+        digest: &SourceDigest,
+    ) -> Self {
+        if self.verified_bytes == self.fingerprint.len {
+            self.thumbnails = Thumbnails::open(digest, selection).map(Arc::new);
+        }
         self.selection = selection;
         self
     }
@@ -322,6 +408,12 @@ impl ResultPictures {
         } else {
             self.encoded_seek_start(index)?
         };
+        if let Some(session) = self.session.as_mut() {
+            session.history.stop_replay();
+            if document && session.grain == grain && session.history.seek(index) {
+                return Ok(());
+            }
+        }
         let reusable = self.session.as_ref().is_some_and(|session| {
             session.grain == grain
                 && (document || !session.drained)
@@ -345,12 +437,14 @@ impl ResultPictures {
                 session.decoder
             } else {
                 let decoder = if document {
-                    stream::preview_decoder_for_selection(
-                        PREVIEW_DECODE_THREADS,
-                        DecodeLimits::DEFAULT,
-                        grain,
-                        self.selection,
-                    )
+                    // Keep the decoder fed while the previous output is converted to RGB.
+                    // Limit read-ahead separately so larger pools do not pin more pictures.
+                    let threads = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(16);
+                    let delay = FrameDelay::from_count_or_auto(threads.min(8));
+                    stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
+                        .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))
                 } else {
                     stream::decoder(PREVIEW_DECODE_THREADS)
                 };
@@ -361,6 +455,7 @@ impl ResultPictures {
                 grain,
                 next_send: start,
                 next_out: start as u64,
+                history: History::default(),
                 drained: false,
                 document: input,
             });
@@ -374,7 +469,7 @@ impl ResultPictures {
             if document {
                 context.progress(PictureStage::Replay, at, Some(index));
             }
-            if self.picture(context)?.is_none() {
+            if self.next(context)?.is_none() {
                 return Err(super::out_of_range(index, self.frame_count()));
             }
         }
@@ -399,76 +494,28 @@ impl ResultPictures {
     }
 
     pub fn next(&mut self, context: &Context<'_>) -> Outcome<Option<(u64, Decoded)>> {
+        context.check()?;
+        if let Some(picture) = self.session.as_mut().and_then(|s| s.history.next()) {
+            return Ok(Some((picture.output.ordinal, Decoded::Document(picture))));
+        }
         let Some((index, picture)) = self.picture(context)? else {
             return Ok(None);
         };
         let decoded = if self.is_document() {
-            Decoded::Document(Rc::new(self.document_picture(index, picture)?))
+            let picture = Arc::new(DocumentPicture::from_output(
+                self.verified_bytes,
+                self.ivf_time_base,
+                index,
+                picture,
+            )?);
+            if let Some(session) = &mut self.session {
+                session.history.keep(&picture);
+            }
+            Decoded::Document(picture)
         } else {
             Decoded::Picture(Box::new(picture))
         };
         Ok(Some((index, decoded)))
-    }
-
-    fn file_offset(&self, location: ObuLocation) -> Outcome<u64> {
-        location
-            .user_data
-            .checked_add(location.offset.get())
-            .filter(|absolute| *absolute < self.verified_bytes)
-            .ok_or_else(|| unreadable("The decoder returned an OBU outside the verified bytes."))
-    }
-
-    fn document_picture(&self, index: u64, picture: Picture) -> Outcome<DocumentPicture> {
-        let provenance = picture.provenance();
-        let props = picture.props();
-        let unit_len = props.duration.unsigned_abs();
-        if props.user_data != provenance.display.user_data
-            || provenance.display.offset.get() >= unit_len
-            || props
-                .user_data
-                .checked_add(unit_len)
-                .is_none_or(|end| end > self.verified_bytes)
-        {
-            return Err(unreadable(
-                "The decoder returned an invalid display location.",
-            ));
-        }
-        let time = self.ivf_time_base.and_then(|(num, den)| {
-            let pts = u64::from_ne_bytes(props.pts.to_ne_bytes());
-            Some(MediaTime {
-                num: pts.checked_mul(u64::from(num))?,
-                den: u64::from(den),
-            })
-        });
-        let interval = picture
-            .content_interpretation()
-            .and_then(|content| content.timing_info)
-            .filter(|timing| timing.equal_picture_interval && timing.time_scale != 0)
-            .and_then(|timing| {
-                let ticks = u64::from(timing.num_ticks_per_picture_minus_1?) + 1;
-                let num = u64::from(timing.num_units_in_display_tick).checked_mul(ticks)?;
-                (num != 0).then_some(MediaTime {
-                    num,
-                    den: u64::from(timing.time_scale),
-                })
-            });
-        let output = OutputEvent {
-            ordinal: index,
-            unit_offset: provenance.display.user_data,
-            unit_len,
-            coded_offset: Some(self.file_offset(provenance.coded)?),
-            showing_offset: Some(self.file_offset(provenance.display)?),
-            sequence_offset: Some(self.file_offset(provenance.sequence_header)?),
-            extended_layer: picture.extended_layer_id().get(),
-            embedded_layer: picture.embedded_layer_id().get(),
-            temporal_layer: picture.temporal_layer_id().get(),
-            interval,
-        };
-        Ok(DocumentPicture {
-            picture,
-            output,
-            time,
-        })
     }
 
     /// The session's next picture in display order; `None` at the end.

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Document output metadata and the one exact picture retained for sample queries.
+//! Document output metadata, recent native outputs and the displayed sample source.
 
-use std::rc::Rc;
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use splot_core::headers::ContentInterpretation;
 use splot_decode::{BitDepth, Picture, PictureFrame, PictureSamples, PixelFormat, PlaneId};
@@ -165,7 +166,7 @@ impl DocumentPicture {
 struct Retained {
     target: PictureTarget,
     grain: GrainPolicy,
-    picture: Rc<DocumentPicture>,
+    picture: Arc<DocumentPicture>,
 }
 
 /// The latest exact picture across all open previews.
@@ -198,7 +199,7 @@ impl Recent {
         (retained.target == *target
             && retained.grain == grain
             && retained.picture.output.ordinal == ordinal)
-            .then(|| Decoded::Document(Rc::clone(&retained.picture)))
+            .then(|| Decoded::Document(Arc::clone(&retained.picture)))
     }
 
     pub fn keep(&mut self, target: &PictureTarget, grain: GrainPolicy, decoded: &Decoded) {
@@ -209,13 +210,64 @@ impl Recent {
             && retained.target == *target
             && retained.grain == grain
         {
-            retained.picture = Rc::clone(picture);
+            retained.picture = Arc::clone(picture);
             return;
         }
         self.0 = Some(Retained {
             target: target.clone(),
             grain,
-            picture: Rc::clone(picture),
+            picture: Arc::clone(picture),
         });
+    }
+}
+
+// Keep a contiguous suffix of this decoder session. Replaying a suffix leaves
+// the decoder at its high-water mark, ready to continue with the next output.
+#[derive(Default)]
+pub(super) struct History {
+    frames: VecDeque<(Arc<DocumentPicture>, usize)>,
+    bytes: usize,
+    replay: Option<usize>,
+}
+
+impl History {
+    pub fn keep(&mut self, frame: &Arc<DocumentPicture>) {
+        const MAX_BYTES: usize = 192 << 20;
+        const MAX_FRAMES: usize = 256;
+        let bytes = [PlaneId::Y, PlaneId::U, PlaneId::V]
+            .into_iter()
+            .filter_map(|id| frame.picture.plane(id))
+            .map(|plane| match plane {
+                PictureSamples::Eight(p) => std::mem::size_of_val(p.samples()),
+                PictureSamples::Ten(p) => std::mem::size_of_val(p.samples()),
+            })
+            .sum::<usize>();
+        self.frames.push_back((Arc::clone(frame), bytes));
+        self.bytes += bytes;
+        while self.bytes > MAX_BYTES || self.frames.len() > MAX_FRAMES {
+            let Some((_, size)) = self.frames.pop_front() else {
+                break;
+            };
+            self.bytes -= size;
+        }
+    }
+
+    pub fn seek(&mut self, ordinal: u64) -> bool {
+        self.replay = self
+            .frames
+            .iter()
+            .position(|(p, _)| p.output.ordinal == ordinal);
+        self.replay.is_some()
+    }
+
+    pub fn stop_replay(&mut self) {
+        self.replay = None;
+    }
+
+    pub fn next(&mut self) -> Option<Arc<DocumentPicture>> {
+        let at = self.replay.take()?;
+        let (picture, _) = self.frames.get(at)?;
+        self.replay = Some(at + 1);
+        Some(Arc::clone(picture))
     }
 }

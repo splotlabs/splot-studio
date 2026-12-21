@@ -175,6 +175,7 @@ fn rendered(asked: &Asked, frame: (u32, u32)) -> (u16, u16, PictureView) {
 fn side(asked: &Asked, ordinal: u64, frame: (u32, u32)) -> Box<PictureHeader> {
     let (width, height, view) = rendered(asked, frame);
     Box::new(PictureHeader {
+        planar: false,
         generation: asked.generation,
         origin: PictureOrigin::Document,
         output: None,
@@ -435,6 +436,40 @@ fn toggle_hold_and_wipe_use_the_one_answer_on_screen() {
 }
 
 #[test]
+fn wide_compare_zoom_uses_the_physical_pane_and_covers_partial_samples() {
+    let big = domain(1920, 1080, 10);
+    let session = session(0, big, big);
+    let (mut pictures, effects) = shown(&session);
+    let frame = (1920, 1080);
+    pictures.pictures(answer(&asked(&effects), frame));
+    let resized = pictures.input(Input::Resized {
+        width: 2727,
+        height: 1175,
+        gap: 4,
+    });
+    let fit = asked(&resized);
+    assert_eq!((fit.size.width, fit.size.height), (2727, 1175));
+    pictures.pictures(answer(&fit, frame));
+    let native = asked(&pictures.input(Input::Zoom(1)));
+    assert_eq!(native.view, PictureView::Native { x: 0, y: 0 });
+    assert_eq!(rendered(&native, frame), (1920, 1080, native.view));
+    pictures.pictures(answer(&native, frame));
+    let fit = asked(&pictures.input(Input::Zoom(0)));
+    pictures.pictures(answer(&fit, frame));
+    let zoom = ZOOMS.iter().position(|zoom| *zoom == 8).unwrap_or_default();
+    let request = asked(&pictures.input(Input::Zoom(zoom)));
+    assert_eq!((request.size.width, request.size.height), (2728, 1176));
+    assert_eq!(
+        request.view,
+        PictureView::Zoom {
+            x: 789,
+            y: 466,
+            factor: 8
+        }
+    );
+}
+
+#[test]
 fn zoom_and_pan_move_both_sides_in_one_request() {
     let big = domain(1920, 1080, 10);
     let session = session(0, big, big);
@@ -444,12 +479,16 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
     let zoom = ZOOMS.iter().position(|zoom| *zoom == 2);
     let effects = pictures.input(Input::Zoom(zoom.unwrap_or(0)));
     let request = asked(&effects);
-    // 716 x 403 pixels show 358 x 201 samples, from the centre.
+    let pending = view(&pictures);
+    assert_eq!(pending.stage, Stage::Picture);
+    assert!(!pending.current);
+    assert_eq!(pending.message, "");
+    // 716 x 403 pixels cover 358 x 202 samples, from the centre.
     assert_eq!(
         request.view,
         PictureView::Zoom {
             x: (1920 - 358) / 2,
-            y: (1080 - 201) / 2,
+            y: (1080 - 202) / 2,
             factor: 2
         }
     );
@@ -467,12 +506,15 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
             factor: 2
         }
     );
-    let effects = pictures.input(Input::Pan(1, 0));
+    assert_eq!(pictures.input(Input::Pan(1, 0)), []);
+    let effects = pictures.pictures(answer(&moved, frame));
+    let presented = view(&pictures);
+    assert_eq!(presented.presented.map(|p| p.0), Some(moved.generation));
+    assert_eq!(presented.message, "");
     let request = asked(&effects);
     assert!(matches!(request.view, PictureView::Zoom { x: 798, .. }));
-    // The answer of the replaced pan is not shown.
+    // A duplicate from the previous position still cannot replace the next pair.
     assert_eq!(pictures.pictures(answer(&moved, frame)), []);
-    assert_ne!(view(&pictures).message, "");
     // An answer whose sides have two origins is refused.
     let mut split = PairHeader {
         generation: request.generation,
@@ -1467,6 +1509,30 @@ fn unreadable_side_a(asked: &Asked) -> PairPictures {
         message: "Side A: the read failed.".into(),
     });
     pictures
+}
+
+#[test]
+fn panning_back_to_an_unreadable_pair_redraws_retry() {
+    let (mut pictures, effects) = shown(&alike(0));
+    pictures.pictures(answer(&asked(&effects), FRAME));
+    pictures.input(Input::Resized {
+        width: 32,
+        height: 24,
+        gap: 0,
+    });
+    let zoom = asked(&pictures.input(Input::Zoom(1)));
+    pictures.pictures(unreadable_side_a(&zoom));
+    assert!(view(&pictures).can_retry);
+    pictures.input(Input::Pan(1, 0));
+    assert!(!view(&pictures).can_retry);
+    assert!(pictures.take_dirty());
+    let cancel = pictures.input(Input::Pan(-1, 0));
+    assert!(matches!(
+        cancel.as_slice(),
+        [Effect::Send(_, Command::StopPlayback)]
+    ));
+    assert!(pictures.take_dirty());
+    assert!(view(&pictures).can_retry);
 }
 
 /// Item 4 of #383: a row with one side that the engine could not read is

@@ -521,11 +521,33 @@ pub fn render_counters(window: &AppWindow, state: &AppState, now: Instant) {
 ///
 /// Public so renderer snapshots can show pictures without an engine.
 pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, dirty: Dirty) {
+    render_stage(window, state, preview, dirty, |picture| {
+        window.global::<Playback>().set_image(image(picture));
+    });
+}
+
+pub(crate) fn render_stage(
+    window: &AppWindow,
+    state: &AppState,
+    preview: &Preview,
+    dirty: Dirty,
+    show: impl FnOnce(Option<&Picture>),
+) {
     if dirty.picture || dirty.view {
         let view = preview.view();
         let playback = window.global::<Playback>();
         if dirty.picture {
-            playback.set_image(image(view.picture.as_ref()));
+            let (columns, rows) = view.picture.as_ref().map_or((0, 0), |picture| {
+                let h = &picture.header;
+                crate::preview::sample_grid(
+                    h.view,
+                    (h.frame_width, h.frame_height),
+                    (h.width, h.height),
+                )
+            });
+            playback.set_grid_width(i32::try_from(columns).unwrap_or_default());
+            playback.set_grid_height(i32::try_from(rows).unwrap_or_default());
+            show(view.picture.as_ref());
         }
         playback.set_state(match view.state {
             Stage::None => StageState::None,
@@ -583,15 +605,18 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
         );
     }
     if dirty.thumbs {
-        window.set_row_thumbs(model(
-            state
+        if state.workspace() == Workspace::Encode {
+            let rows = state
                 .items()
                 .iter()
                 .map(|i| image(preview.thumbnail(i.id())))
-                .collect(),
-        ));
-    }
-    if dirty.thumbs || dirty.view || dirty.picture {
+                .collect();
+            if let Some(model) = refill(&window.get_row_thumbs(), rows) {
+                window.set_row_thumbs(model);
+            }
+        } else if window.get_row_thumbs().row_count() != 0 {
+            window.set_row_thumbs(ModelRc::default());
+        }
         render_filmstrip(window, preview);
     }
     if dirty.view {
@@ -671,11 +696,13 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
             accessible: item.accessible.into(),
         })
         .collect();
-    ui.set_items(model(items));
+    if let Some(model) = refill(&ui.get_items(), items) {
+        ui.set_items(model);
+    }
 }
 
 fn image(picture: Option<&Picture>) -> Image {
-    picture.map_or_else(Image::default, |p| Image::from_rgb8(p.pixels.clone()))
+    picture.map_or_else(Image::default, |p| Image::from_rgb8(p.rgb()))
 }
 
 /// The labels of the output kinds, in [`OutputKind::ALL`] order.

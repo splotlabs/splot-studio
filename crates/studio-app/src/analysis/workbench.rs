@@ -485,7 +485,7 @@ impl Analysis {
             if doc.selected.is_none() && doc.locating.is_none() {
                 doc.playback = super::document::ViewerVisibility::Open;
             } else {
-                doc.auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+                doc.auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
             }
         }
         let mut out = Vec::new();

@@ -149,6 +149,10 @@ pub enum Input {
         /// The painted height.
         height: i32,
     },
+    /// Left, top, width and height in samples relative to the displayed image.
+    ZoomRegion([i32; 4]),
+    /// Center the selected sample in both pictures.
+    ZoomToSample,
     /// Set the pointer interaction tool (`Select` or `Pan`).
     Tool(ViewerTool),
     /// Move the view by this many physical pixels.
@@ -226,6 +230,19 @@ struct Key {
 }
 
 impl Key {
+    fn same_frame(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+            && self.position == other.position
+            && self.surface == other.surface
+            && self.content == other.content
+    }
+
+    fn same_pan(&self, other: &Self) -> bool {
+        self.same_frame(other)
+            && self.size == other.size
+            && crate::preview::same_grid(self.view, other.view)
+    }
+
     /// Whether a picture of `width` x `height` in `view` of a `frame` fits
     /// the view and the box of this request.
     fn fits(&self, view: PictureView, width: u16, height: u16, frame: (u32, u32)) -> bool {
@@ -801,15 +818,23 @@ impl Pictures {
         }
     }
 
-    /// The largest picture of one pane.
-    fn pane(&self) -> Option<PictureBox> {
+    fn pane_pixels(&self) -> Option<PictureBox> {
         let (width, height, gap) = self.area?;
         let width = if self.mode == Mode::SideBySide {
             width.saturating_sub(gap) / 2
         } else {
             width
         };
-        (width > 0 && height > 0).then(|| PictureBox::clamped(width, height))
+        (width > 0 && height > 0).then(|| PictureBox::viewport(width, height))
+    }
+
+    fn pane(&self) -> Option<PictureBox> {
+        let zoom = if self.shared_size().is_some() {
+            self.zoom
+        } else {
+            0
+        };
+        Some(self.pane_pixels()?.for_zoom(zoom))
     }
 
     /// The size of the shared surface, when the sides share one.
@@ -1036,13 +1061,15 @@ impl Pictures {
         if settled {
             if self.inflight.is_some() {
                 self.cancel(&mut out);
+                // Settling back on the displayed pair can restore Retry.
+                self.dirty = true;
             } else {
                 self.stop_play_inflight(&mut out);
             }
         } else if self
             .inflight
             .as_ref()
-            .is_none_or(|(_, pending)| *pending != key)
+            .is_none_or(|(_, pending)| *pending != key && !pending.same_pan(&key))
             && let Some([a, b]) = self.outputs(key.position)
         {
             let grain = self
@@ -1336,6 +1363,12 @@ impl Pictures {
         self.dirty = true;
     }
 
+    pub(crate) fn sample_grid(&self) -> (u32, u32) {
+        self.shown_plane_geometry().map_or((0, 0), |g| {
+            crate::preview::sample_grid(g.view, g.frame, g.shown_size)
+        })
+    }
+
     fn shown_plane_geometry(&self) -> Option<PlaneGeometry> {
         self.shown
             .as_ref()
@@ -1419,7 +1452,6 @@ impl Pictures {
         if moved != (x, y) {
             self.origin = Some(moved);
             self.failed = None;
-            self.dirty = true;
         }
     }
 
@@ -1499,7 +1531,7 @@ impl Pictures {
                             position_in_view(geom.view, geom.frame, x, y, width, height)
                                 .map(|sample| (sample, geom.frame))
                         });
-                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane()) {
+                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane_pixels()) {
                             let frac = zoom_anchor_fraction(pane, next, frame, x, y, width, height);
                             self.apply_zoom_with_anchor(next, Some(sample), frac);
                         } else {
@@ -1507,6 +1539,23 @@ impl Pictures {
                             self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
                         }
                     }
+                }
+            }
+            Input::ZoomRegion(region) => {
+                if let (Some(g), Some(pane)) = (self.shown_plane_geometry(), self.pane_pixels())
+                    && self.shared_size() == Some(g.frame)
+                    && let Some((factor, center)) =
+                        crate::preview::region_zoom(g.view, g.frame, g.shown_size, region, pane)
+                {
+                    self.apply_zoom_with_anchor(factor, Some(center), (0.5, 0.5));
+                }
+            }
+            Input::ZoomToSample => {
+                if let Some(sample) = &self.sample
+                    && self.point_is_valid(sample.point)
+                {
+                    let center = (sample.point.x, sample.point.y);
+                    self.apply_zoom_with_anchor(self.zoom.max(8), Some(center), (0.5, 0.5));
                 }
             }
             Input::Tool(tool) => {
@@ -1714,7 +1763,10 @@ impl Pictures {
             debug_assert_eq!(generation, pictures.generation);
             self.progress.clear();
             self.dirty = true;
-            if self.want().as_ref() != Some(&key) {
+            if self
+                .want()
+                .is_none_or(|wanted| wanted != key && !key.same_pan(&wanted))
+            {
                 return self.pump();
             }
             match self.check(&key, &pictures) {

@@ -91,6 +91,7 @@ fn shown(subject: Subject) -> (Preview, Vec<Effect>) {
 
 fn header(generation: u64, origin: PictureOrigin, frame: u64, w: u16, h: u16) -> PictureHeader {
     PictureHeader {
+        planar: false,
         generation,
         origin,
         frame,
@@ -141,7 +142,7 @@ fn answer(effect: &Effect) -> Picture {
     let index = match frame {
         PictureFrame::Poster => 42,
         PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
-        PictureFrame::Index { index } => *index,
+        PictureFrame::Index { index } | PictureFrame::Filmstrip { index } => *index,
     };
     picture(PictureHeader {
         view: *view,
@@ -297,8 +298,8 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
             generation,
             PictureOrigin::Source,
             frame,
-            studio_domain::preview::MAX_PICTURE_WIDTH,
-            studio_domain::preview::MAX_PICTURE_HEIGHT,
+            PictureBox::PREVIEW_LIMIT.width,
+            PictureBox::PREVIEW_LIMIT.height,
         ))
     };
     let key = |index| Key {
@@ -584,7 +585,10 @@ fn playback_is_replaced_at_once_and_its_late_pictures_are_dropped() {
     };
     let frame = |f| picture(header(generation, PictureOrigin::Source, f, 832, 468));
     preview.picture(frame(43));
+    let _ = preview.take_dirty();
     preview.picture(frame(44));
+    let dirty = preview.take_dirty();
+    assert!(dirty.picture && dirty.view && !dirty.thumbs);
     assert_eq!(preview.view().position, 44);
     // The scrubber moved while playing: playback goes on from there at
     // once, and the old run's late pictures and end are dropped.
@@ -1375,6 +1379,30 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
 }
 
 #[test]
+fn full_hd_inspection_uses_the_physical_stage_while_live_stays_bounded() {
+    let viewport = PictureBox::viewport(2728, 1176);
+    let resize = Input::Resized {
+        stage: viewport,
+        thumb: THUMB,
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let fit = preview.input(resize);
+    assert!(matches!(only(&fit).command, Command::Picture {
+        size, view: PictureView::Fit, ..
+    } if size == viewport));
+    preview.picture(output_picture(only(&fit).request_id, 0, None));
+    let native = preview.input(Input::Zoom(1));
+    assert!(matches!(only(&native).command, Command::Picture {
+        size, view: PictureView::Native { x: 0, y: 0 }, ..
+    } if size == viewport));
+
+    let (mut live, _) = shown(live_subject(1, 7, "a.y4m"));
+    live.input(resize);
+    assert_eq!(live.start_live(7), Some(PictureBox::PREVIEW_LIMIT));
+}
+
+#[test]
 fn zoom_and_pan_map_the_painted_crop_in_visible_sample_coordinates() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
@@ -1433,6 +1461,24 @@ fn a_picture_with_invalid_plane_metadata_cannot_be_displayed_or_sampled() {
         assert!(!view.viewer.can_sample);
         assert!(view.picture.is_none());
     }
+}
+
+#[test]
+fn cancelling_a_zoom_restores_the_painted_transform_until_an_explicit_retry() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let zoom = preview.input(Input::Zoom(4));
+    let cancel = preview.input(Input::CancelDecode);
+    assert_eq!(only(&cancel).request_id, only(&zoom).request_id);
+    assert_eq!(only(&cancel).command, Command::StopPlayback);
+    none(preview.input(Input::Tool(ViewerTool::Pan)));
+    assert_eq!(preview.view().viewer.zoom, 0);
+    assert_eq!(
+        preview.view().picture.map(|p| p.header.view),
+        Some(PictureView::Fit)
+    );
+    let retry = preview.input(Input::Zoom(4));
+    assert!(only(&retry).request_id > only(&zoom).request_id);
 }
 
 #[test]
@@ -1498,6 +1544,32 @@ fn playback_continues_when_a_new_frame_requires_a_smaller_crop_origin() {
 }
 
 #[test]
+fn playback_follows_by_page_until_the_user_scrolls() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(11), true, Vec::new());
+    let play = only(&preview.input(Input::PlayPause)).request_id;
+    for (frame, first) in [(1, 0), (3, 0), (4, 4), (6, 4), (8, 7)] {
+        preview.picture(output_picture(play, frame, None));
+        let strip = preview.filmstrip();
+        assert_eq!(strip.first_visible, first);
+        assert!(
+            strip
+                .items
+                .iter()
+                .any(|cell| cell.committed && cell.ordinal == frame)
+        );
+    }
+    preview.filmstrip_input(FilmstripInput::ScrollBy(-3));
+    preview.picture(output_picture(play, 9, None));
+    assert_eq!(preview.filmstrip().first_visible, 4);
+}
+
+#[test]
 fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
@@ -1509,7 +1581,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         first.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             view: PictureView::Fit,
             ..
         }
@@ -1525,7 +1597,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req1.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 1 },
+            frame: PictureFrame::Filmstrip { index: 1 },
             ..
         }
     ));
@@ -1539,7 +1611,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req2.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 2 },
+            frame: PictureFrame::Filmstrip { index: 2 },
             ..
         }
     ));
@@ -1548,7 +1620,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(matches!(
         req3.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 3 },
+            frame: PictureFrame::Filmstrip { index: 3 },
             ..
         }
     ));
@@ -1607,7 +1679,7 @@ fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     assert!(matches!(
         only(&retried).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -1631,7 +1703,7 @@ fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
     assert!(matches!(
         first.command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -1641,7 +1713,7 @@ fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
     assert!(matches!(
         only(&after_crash).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 1 },
+            frame: PictureFrame::Filmstrip { index: 1 },
             ..
         }
     ));
@@ -1690,7 +1762,7 @@ fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip()
     assert!(matches!(
         only(&resumed).command,
         Command::Picture {
-            frame: PictureFrame::Index { index: 0 },
+            frame: PictureFrame::Filmstrip { index: 0 },
             ..
         }
     ));
@@ -2157,7 +2229,7 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
         assert!(matches!(
             only(&thumbs).command,
             Command::Picture {
-                frame: PictureFrame::Index { index: 0 },
+                frame: PictureFrame::Filmstrip { index: 0 },
                 ..
             }
         ));

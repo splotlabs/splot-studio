@@ -6,6 +6,7 @@
 
 import { ActionButton, Caption, MicroText, SegmentedStepper } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Scrubber } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
 export enum FilmstripCellState { queued, decoding, picture, unavailable }
@@ -39,12 +40,35 @@ export global FilmstripUi {
     callback jump(int);
 }
 
+component FilmstripStatus inherits Caption {
+    horizontal-stretch: 1;
+    text: FilmstripUi.status;
+    vertical-alignment: center;
+    wrap: no-wrap;
+    overflow: elide;
+    accessible-live-region: polite;
+}
+
+component FilmstripScroll inherits Scrubber {
+    label: "Scroll thumbnails";
+    count: FilmstripUi.total - self.page-size + 1;
+    value: FilmstripUi.first-visible;
+    value-text: FilmstripUi.status;
+    seek(first) => {
+        if first != FilmstripUi.first-visible {
+            FilmstripUi.scroll-by(first - FilmstripUi.first-visible);
+        }
+    }
+}
+
 export component FilmstripBar inherits VerticalLayout {
     in property <bool> compact: false;
     alignment: start;
     spacing: root.compact ? 2px : Tokens.space-1;
 
     property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / (root.compact ? 88px : 102px))));
+
+    property <bool> scrollable: FilmstripUi.total > root.cells-fit;
 
     changed cells-fit => {
         FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
@@ -76,13 +100,21 @@ export component FilmstripBar inherits VerticalLayout {
             }
         }
 
-        Caption {
+        if !root.compact: FilmstripStatus {}
+
+        if root.compact: Rectangle {
             horizontal-stretch: 1;
-            text: FilmstripUi.status;
-            vertical-alignment: center;
-            wrap: no-wrap;
-            overflow: elide;
-            accessible-live-region: polite;
+            min-width: 48px;
+
+            if root.scrollable: FilmstripScroll {
+                width: parent.width;
+                page-size: root.cells-fit;
+            }
+
+            if !root.scrollable: FilmstripStatus {
+                width: parent.width;
+                height: parent.height;
+            }
         }
 
         if !FilmstripUi.following: ActionButton {
@@ -266,6 +298,14 @@ export component FilmstripBar inherits VerticalLayout {
                     }
                 }
             }
+        }
+    }
+
+    if !root.compact: Rectangle {
+        height: 18px;
+        if root.scrollable: FilmstripScroll {
+            width: parent.width;
+            page-size: root.cells-fit;
         }
     }
 }

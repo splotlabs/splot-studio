@@ -52,6 +52,13 @@ pub(super) enum Want {
 }
 
 impl Preview {
+    /// Zoom and pan keep the same output selected while its pixels change.
+    pub(crate) fn moving_view(&self) -> bool {
+        matches!(&self.inflight, Some(Sent::Picture { key, purpose: Purpose::Stage, .. })
+            if matches!(key.target, PictureTarget::Document { .. })
+                && self.shown.as_ref().is_some_and(|shown| shown.same_frame(key)))
+    }
+
     /// A picture from the preview process.
     pub fn picture(&mut self, picture: Picture) -> Vec<Effect> {
         let generation = picture.header.generation;
@@ -66,6 +73,9 @@ impl Preview {
             }) if sent == generation => {
                 self.deaths = 0;
                 self.inflight = None;
+                let queued_pan = purpose == Purpose::Stage
+                    && matches!(key.target, PictureTarget::Document { .. })
+                    && self.viewer.view(self.stage_box()) != key.view;
                 // Cached under the view actually produced: the engine may
                 // have moved an origin back inside the frame.
                 let key = Key {
@@ -76,7 +86,15 @@ impl Preview {
                     self.show_reference(&key, picture);
                     return self.pump();
                 }
-                if referenced(&self.scene, &key.target)
+                // Transient drag positions must not evict the filmstrip and force
+                // another decode of its thumbnails.
+                let panning = matches!(key.target, PictureTarget::Document { .. })
+                    && self.shown.as_ref().is_some_and(|shown| {
+                        shown.same_frame(&key)
+                            && super::same_grid(shown.picture.header.view, key.view)
+                    });
+                if !panning
+                    && referenced(&self.scene, &key.target)
                     && !matches!(key.frame, PictureFrame::Canvas { .. })
                 {
                     self.cache.put(key.clone(), picture.clone());
@@ -90,12 +108,16 @@ impl Preview {
                     if let (PictureView::Native { x, y }, Some(_)) = (key.view, self.native) {
                         self.native = Some((x, y));
                     }
+                    let origin = self.viewer.origin;
                     self.show(Shown {
                         poster: key.frame == PictureFrame::Poster,
                         target: Some(key.target),
                         size: key.size,
                         picture,
                     });
+                    if queued_pan {
+                        self.viewer.origin = origin;
+                    }
                 }
             }
             Some(Sent::Play {
@@ -270,6 +292,7 @@ impl Preview {
         );
         self.document_progress.clear();
         self.failed = Some(key);
+        self.dirty.thumbs = true;
         self.shown = None;
         self.playing = false;
         self.dirty.picture = true;
@@ -398,7 +421,7 @@ impl Preview {
 
     fn view_for(&self, subject: &Subject) -> PictureView {
         match (subject, self.native) {
-            (Subject::Document { .. }, _) => self.viewer.view(self.stage_box),
+            (Subject::Document { .. }, _) => self.viewer.view(self.stage_box()),
             (Subject::Source { .. } | Subject::Result { .. }, Some((x, y))) => {
                 PictureView::Native { x, y }
             }
@@ -446,7 +469,7 @@ impl Preview {
             frame,
             view,
             options,
-            size: self.stage_box,
+            size: self.stage_box(),
         }))
     }
 
@@ -478,7 +501,7 @@ impl Preview {
                 }) if *t == target
                     && *v == view
                     && *current_options == options
-                    && *size == self.stage_box
+                    && *size == self.stage_box()
                     && !self.replay => {}
                 None | Some(Sent::Play { .. }) => {
                     self.replay = false;
@@ -543,7 +566,7 @@ impl Preview {
                                 key: k,
                                 purpose: Purpose::Stage,
                                 ..
-                            }) if *k == key => {}
+                            }) if *k == key || k.same_pan(&key) => {}
                             None | Some(Sent::Play { .. }) => {
                                 self.send_picture(key, Purpose::Stage, &mut out);
                             }
@@ -617,6 +640,15 @@ impl Preview {
 
     fn send_picture(&mut self, key: Key, purpose: Purpose, out: &mut Vec<Effect>) {
         let generation = self.take_generation();
+        if matches!(
+            self.inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Filmstrip,
+                ..
+            })
+        ) {
+            self.dirty.thumbs = true;
+        }
         if purpose == Purpose::Stage {
             self.stage_generation = generation;
             if matches!(key.target, PictureTarget::Document { .. }) {
@@ -659,12 +691,13 @@ impl Preview {
         out.push(Effect {
             request_id: generation,
             command: Command::Play {
+                planar: self.planar && matches!(target, PictureTarget::Document { .. }),
                 generation,
                 target: target.clone(),
                 from,
                 view,
                 options,
-                size: self.stage_box,
+                size: self.stage_box(),
             },
         });
         self.inflight = Some(Sent::Play {
@@ -672,7 +705,7 @@ impl Preview {
             target,
             view,
             options,
-            size: self.stage_box,
+            size: self.stage_box(),
             stopping: false,
         });
     }

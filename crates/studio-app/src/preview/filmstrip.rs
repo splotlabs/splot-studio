@@ -126,8 +126,8 @@ pub(super) struct FilmstripFailures {
 impl FilmstripFailures {
     fn from_key(key: &Key) -> Option<FailureKey> {
         match key.frame {
-            PictureFrame::Index { index } => Some((index, key.options, key.size)),
-            PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
+            PictureFrame::Filmstrip { index } => Some((index, key.options, key.size)),
+            _ => None,
         }
     }
 
@@ -188,17 +188,16 @@ impl Default for FilmstripState {
 }
 
 impl Preview {
-    /// Physical pixel size for filmstrip thumbnails derived from the DPI-scaled
-    /// row thumbnail box (`64×36` -> `96×54`, exact 3:2 ratio).
+    /// Use the shared thumbnail unless a higher-density display needs more pixels.
     pub(super) fn filmstrip_box(&self) -> PictureBox {
         let width = u32::from(self.thumb_box.width)
             .saturating_mul(3)
             .saturating_div(2)
-            .clamp(96, 384);
+            .clamp(u32::from(PictureBox::FILMSTRIP.width), 384);
         let height = u32::from(self.thumb_box.height)
             .saturating_mul(3)
             .saturating_div(2)
-            .clamp(54, 216);
+            .clamp(u32::from(PictureBox::FILMSTRIP.height), 216);
         PictureBox::clamped(width, height)
     }
 
@@ -339,7 +338,13 @@ impl Preview {
         if active < self.filmstrip.first_visible {
             self.filmstrip.first_visible = active;
         } else if active >= self.filmstrip.first_visible.saturating_add(visible) {
-            self.filmstrip.first_visible = active.saturating_sub(visible.saturating_sub(1));
+            // Keep the visible page stable during playback. Sliding by one on
+            // every frame invalidates every cell, even the cached thumbnails.
+            self.filmstrip.first_visible = if self.playing {
+                active
+            } else {
+                active.saturating_sub(visible.saturating_sub(1))
+            };
         }
         self.clamp_filmstrip_viewport();
     }
@@ -398,7 +403,7 @@ impl Preview {
         let target = subject.target()?;
         Some(Key {
             target,
-            frame: PictureFrame::Index { index: ordinal },
+            frame: PictureFrame::Filmstrip { index: ordinal },
             view: PictureView::Fit,
             options: self.viewer.options,
             size: self.filmstrip_box(),
@@ -460,8 +465,8 @@ impl Preview {
                 purpose: Purpose::Filmstrip,
                 ..
             }) => match key.frame {
-                PictureFrame::Index { index } => Some(index),
-                PictureFrame::Poster | PictureFrame::Canvas { .. } => None,
+                PictureFrame::Filmstrip { index } => Some(index),
+                _ => None,
             },
             _ => None,
         };

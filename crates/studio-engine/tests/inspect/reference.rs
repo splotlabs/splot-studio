@@ -1242,6 +1242,7 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
 fn play_reference(preview: &mut Inspect, output: &PairedOutput) -> Result<u64, Box<dyn Error>> {
     let generation = preview.next_id;
     let (first, pixels) = preview_request(preview, |generation| Command::Play {
+        planar: false,
         generation,
         target: output.target.clone(),
         from: output.ordinal,
