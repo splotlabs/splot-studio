@@ -75,7 +75,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else if busy {
         "Decoding the selected frame and its prerequisites…".to_owned()
     } else if selection.is_some() {
-        "Read entropy symbols for this selection. Studio may decode earlier frames.".to_owned()
+        String::new()
     } else {
         "Select a coding block or transform in the picture overlay.".to_owned()
     };
@@ -114,7 +114,21 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let busy = busy || file_busy;
     set_clipboard(&view, report, symbol, digest, &tool_stats);
     let selected_transform = matches!(selection_scope, Some(EntropyScope::Transform(_)));
-    view.set_can_read(selection.is_some() && !busy && (!showing_transform || selected_transform));
+    // The first page of the selection is already on screen unless the user
+    // moved on, or the read stopped or failed.
+    let first_page = scope == selection_scope
+        && report.is_some_and(|report| {
+            !matches!(
+                report.coverage,
+                BlockCoverage::Cancelled
+                    | BlockCoverage::DecodeFailed
+                    | BlockCoverage::AllocationFailed
+            )
+        })
+        && entropy.is_none_or(|entropy| entropy.start == 0);
+    view.set_can_read(
+        selection.is_some() && !busy && !first_page && (!showing_transform || selected_transform),
+    );
     view.set_can_read_block((showing_transform || selected_transform) && !busy);
     view.set_can_read_next(!busy && state.and_then(Entropy::next_start).is_some());
     view.set_read_label(

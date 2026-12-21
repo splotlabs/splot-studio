@@ -1881,7 +1881,10 @@ impl PlayClock {
 
 #[derive(Default)]
 struct DocumentClock {
-    previous: Option<(u64, Option<MediaTime>, Option<MediaTime>)>,
+    /// The unit and the signalled interval of the last picture.
+    previous: Option<(u64, Option<MediaTime>)>,
+    /// The first known time and the offset at which that picture was due.
+    anchor: Option<(MediaTime, Duration)>,
     offset: Duration,
 }
 
@@ -1892,16 +1895,14 @@ impl DocumentClock {
         time: Option<MediaTime>,
         interval: Option<MediaTime>,
     ) -> Duration {
-        let mut latest_time = time;
-        if let Some((previous_unit, previous_time, previous_interval)) = self.previous {
-            let gap = if let Some((start, end)) = previous_time.zip(time) {
-                // A reversed PTS is already due. Keep the last valid clock position.
-                exact_elapsed(start, end).unwrap_or_else(|| {
-                    latest_time = previous_time;
-                    Duration::ZERO
-                })
+        if let Some((previous_unit, previous_interval)) = self.previous {
+            self.offset = if let Some(((first, due), time)) = self.anchor.zip(time) {
+                // A picture with a known time ends the drift of the pictures
+                // without one. A reversed time is already due.
+                exact_elapsed(first, time)
+                    .map_or(self.offset, |gap| due.saturating_add(gap).max(self.offset))
             } else {
-                previous_interval
+                let gap = previous_interval
                     .and_then(|step| {
                         if previous_unit == unit {
                             Some(Duration::ZERO)
@@ -1909,11 +1910,14 @@ impl DocumentClock {
                             exact_elapsed(MediaTime { num: 0, den: 1 }, step)
                         }
                     })
-                    .unwrap_or(ASSUMED_INTERVAL)
+                    .unwrap_or(ASSUMED_INTERVAL);
+                self.offset.saturating_add(gap)
             };
-            self.offset = self.offset.saturating_add(gap);
         }
-        self.previous = Some((unit, latest_time, interval));
+        if let (None, Some(time)) = (self.anchor, time) {
+            self.anchor = Some((time, self.offset));
+        }
+        self.previous = Some((unit, interval));
         self.offset
     }
 }

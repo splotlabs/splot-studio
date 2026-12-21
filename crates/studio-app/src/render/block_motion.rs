@@ -57,17 +57,15 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_can_show_overlay(!vectors.is_empty() || copy_source.width > 0.0);
     view.set_vectors(model(vectors));
     view.set_copy_source(copy_source);
-    let has_frame = matches!(selected.prediction, Some(BlockPrediction::Inter { references, .. })
-        if references.iter().any(|reference| matches!(reference, Some(BlockReference::Frame { .. }))));
     let references = &selected.document.references;
-    let need_references = has_frame && selected.references.is_none();
-    view.set_can_inspect_references(need_references && !references.busy());
+    let need_references = selected.uses_frames() && selected.references.is_none();
+    view.set_can_inspect_references(
+        need_references && !references.busy() && references.notice().is_some(),
+    );
     let message = if need_references && references.busy() {
         "Reading reference slots…"
     } else if need_references {
-        references
-            .notice()
-            .unwrap_or("Read the coded frame's input slots to locate its reference pictures.")
+        references.notice().unwrap_or("")
     } else {
         selected.document.reference_preview_notice().unwrap_or("")
     };

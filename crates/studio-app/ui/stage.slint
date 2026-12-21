@@ -4,7 +4,7 @@
 // The picture area and its transport controls. Values come from Rust; every
 // callback is an intent. Nothing here decodes or asks for pictures.
 
-import { Caption, IconButton, NumericText, ToggleChip } from "controls.slint";
+import { ActionButton, Caption, IconButton, NumericText, ToggleChip } from "controls.slint";
 import { BlockDrawing, BlockOverlay } from "block-overlay.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
@@ -631,6 +631,7 @@ export global Playback {
     in property <float> position;
     in property <string> frame-text;
     in property <string> time-text;
+    in property <bool> can-retry;
     in property <bool> can-play;
     in property <bool> playing;
     in property <string> play-note;
@@ -689,6 +690,7 @@ export global Playback {
     callback seek(int);
     callback end();
     callback play-pause();
+    callback retry();
     callback toggle-native();
     callback pan(length, length);
     callback cancel-decode();
@@ -750,6 +752,21 @@ export component PlaybackPanel inherits VerticalLayout {
         }
         pan(dx, dy) => {
             Playback.pan(dx, dy);
+        }
+    }
+
+    if Playback.can-retry: HorizontalLayout {
+        alignment: start;
+
+        ActionButton {
+            compact: true;
+            text: "Retry";
+            description: "Start the preview engine again and show this picture.";
+            clicked => {
+                // The control goes away: the focus goes to the picture first.
+                stage.focus-all();
+                Playback.retry();
+            }
         }
     }
 

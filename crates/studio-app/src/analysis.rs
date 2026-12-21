@@ -103,8 +103,11 @@ use crate::recovery::RestoredView;
 /// Documents open at once: the inspect process keeps at most four.
 pub const MAX_DOCUMENTS: usize = 4;
 
-/// Rows the navigator shows at once; only these are drawn.
-pub const VISIBLE_ROWS: u64 = 12;
+/// Rows the navigator shows until the view reports its height.
+pub const DEFAULT_ROWS: u64 = 12;
+
+/// The most rows the navigator shows at once; only shown rows are drawn.
+const MAX_VISIBLE_ROWS: u64 = 256;
 
 /// Rows asked for in one page request.
 pub const PAGE_ROWS: u32 = 64;
@@ -198,6 +201,8 @@ pub enum Input {
     Move(Step),
     /// Scroll the navigator by this many rows.
     Scroll(i32),
+    /// The navigator has room for this many rows.
+    NavigatorRows(i32),
     /// Scroll the navigator to this share of its rows.
     ScrollTo(f32),
     /// A byte of the byte window, by its slot.
@@ -396,6 +401,8 @@ pub struct Analysis {
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
     layout: Layout,
+    /// Rows that fit in the navigator; zero until the view reports it.
+    fitting_rows: u64,
     workbench: WorkbenchLayout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
@@ -677,6 +684,40 @@ impl Analysis {
         layer_choices(self.shown().and_then(Document::summary))
     }
 
+    /// Rows the navigator shows at once.
+    #[must_use]
+    pub const fn visible_rows(&self) -> u64 {
+        match self.fitting_rows {
+            0 => DEFAULT_ROWS,
+            rows => rows,
+        }
+    }
+
+    /// The navigator has room for `rows`. A selection in view stays in view.
+    fn set_fitting_rows(&mut self, rows: i32, out: &mut Vec<Effect>) {
+        let rows = u64::try_from(rows).unwrap_or(1).clamp(1, MAX_VISIBLE_ROWS);
+        let before = self.visible_rows();
+        self.fitting_rows = rows;
+        if rows == before {
+            return;
+        }
+        for at in 0..self.documents.len() {
+            let doc = &self.documents[at];
+            let shown = doc.top..doc.top.saturating_add(before);
+            let selected = doc.selected.as_ref().and_then(|s| match s.position {
+                Position::Row(position) => Some(position),
+                _ => None,
+            });
+            self.clamp_top(at);
+            if let Some(position) = selected.filter(|position| shown.contains(position)) {
+                self.reveal(at, position);
+            }
+        }
+        if let Some(at) = self.open_index() {
+            self.fill(at, out);
+        }
+    }
+
     /// The user did something.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         self.input_with_view(input, None)
@@ -789,6 +830,7 @@ impl Analysis {
             self.maybe_sync_deferred_selection(at, out);
         }
         self.ensure_layers(out);
+        self.load_shown_detail(out);
     }
 
     fn reopen(&mut self, out: &mut Vec<Effect>) {
@@ -961,6 +1003,7 @@ impl Analysis {
             | Input::Relink { .. }
             | Input::TogglePlayback
             | Input::PlaybackByte { .. }
+            | Input::NavigatorRows(_)
             | Input::ClearCache => {}
         }
     }
@@ -975,7 +1018,7 @@ impl Analysis {
         let last = self.documents[at]
             .total
             .unwrap_or(0)
-            .saturating_sub(VISIBLE_ROWS);
+            .saturating_sub(self.visible_rows());
         // The index row limit is below the largest integer represented exactly by f64.
         #[allow(
             clippy::cast_possible_truncation,
@@ -1538,6 +1581,7 @@ impl Analysis {
         if let Some(at) = self.index_of(document) {
             self.advance_output(at, &mut out);
         }
+        self.load_shown_detail(&mut out);
         out
     }
 
@@ -2233,8 +2277,8 @@ impl Analysis {
             (Step::Home, _) | (_, None) => 0,
             (Step::Up, Some(p)) => p.saturating_sub(1),
             (Step::Down, Some(p)) => p.saturating_add(1).min(last),
-            (Step::PageUp, Some(p)) => p.saturating_sub(VISIBLE_ROWS - 1),
-            (Step::PageDown, Some(p)) => p.saturating_add(VISIBLE_ROWS - 1).min(last),
+            (Step::PageUp, Some(p)) => p.saturating_sub(self.visible_rows() - 1),
+            (Step::PageDown, Some(p)) => p.saturating_add(self.visible_rows() - 1).min(last),
         };
         if let Some(row) = doc.rows.get(&target).cloned() {
             self.select(at, row, Position::Row(target), true, out);
@@ -2257,25 +2301,28 @@ impl Analysis {
 
     /// Keeps `position` among the visible rows.
     fn reveal(&mut self, at: usize, position: u64) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if position < doc.top {
             doc.top = position;
-        } else if position >= doc.top.saturating_add(VISIBLE_ROWS) {
-            doc.top = position.saturating_add(1).saturating_sub(VISIBLE_ROWS);
+        } else if position >= doc.top.saturating_add(visible) {
+            doc.top = position.saturating_add(1).saturating_sub(visible);
         }
         self.clamp_top(at);
     }
 
     fn clamp_top(&mut self, at: usize) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if let Some(total) = doc.total {
-            doc.top = doc.top.min(total.saturating_sub(VISIBLE_ROWS));
+            doc.top = doc.top.min(total.saturating_sub(visible));
         }
     }
 
     /// Asks for the first visible row that has not arrived and is not
     /// asked for, and lets go of rows far from the visible ones.
     fn fill(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if doc.summary().is_none() {
             return;
@@ -2285,7 +2332,7 @@ impl Analysis {
         doc.rows.retain(|position, _| keep.contains(position));
         let generation = doc.filter_generation;
         let end = doc.total.map_or(top.saturating_add(1), |t| {
-            t.min(top.saturating_add(VISIBLE_ROWS))
+            t.min(top.saturating_add(visible))
         });
         let asked = |p: u64| {
             doc.asked.iter().any(|&(g, f)| {

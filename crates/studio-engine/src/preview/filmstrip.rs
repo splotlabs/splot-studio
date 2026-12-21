@@ -9,6 +9,7 @@ use std::thread;
 
 use super::{Display, DocumentPicture, FrameSource, render_frame};
 use crate::inspect::document::Thumbnails;
+use crate::stream::Enclosing;
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureHeader, PictureOptions, PictureSurface, PictureView,
 };
@@ -150,8 +151,14 @@ impl Scan {
         });
         let span = offset
             .checked_sub(start)
-            .filter(|delta| *delta < len as u64 && len <= crate::stream::MAX_UNIT_BYTES)
-            .and_then(|delta| i64::try_from((delta << 32) | len as u64).ok())
+            .and_then(|before| {
+                Enclosing {
+                    before,
+                    len: len as u64,
+                    shared: len != unit.bytes.len(),
+                }
+                .to_duration()
+            })
             .ok_or("Invalid packet span for the document output.")?;
         Ok(splot_decode::DataProps::default()
             .with_user_data(offset)

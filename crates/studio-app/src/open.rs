@@ -3,6 +3,15 @@
 
 //! Opens a file that the user chose, for reading.
 
+use std::path::Path;
+
+/// Whether the name says that Analyze reads the file. Encode does not take
+/// these files.
+pub(crate) fn is_av2_stream(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ivf") || ext.eq_ignore_ascii_case("obu"))
+}
+
 /// Read-only options whose open does not wait. A replacement between the
 /// regular-file check and the open can be a FIFO: on Unix it then opens at
 /// once, and the check of the opened handle refuses it. The engine has the
@@ -40,6 +49,17 @@ fn options(no_follow: bool) -> std::fs::OpenOptions {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn analyze_reads_av2_streams_by_name() {
+        let is_stream = |name: &str| super::is_av2_stream(std::path::Path::new(name));
+        for name in ["clip.ivf", "dir.y4m/CLIP.IVF", "clip.obu", "a.y4m.Obu"] {
+            assert!(is_stream(name), "{name}");
+        }
+        for name in ["clip.y4m", "clip.mp4", "ivf", "clip.ivf.json"] {
+            assert!(!is_stream(name), "{name}");
+        }
+    }
+
     /// A FIFO opens at once, and its handle is not a regular file.
     #[cfg(unix)]
     #[test]

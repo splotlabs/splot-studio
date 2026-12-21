@@ -110,6 +110,14 @@ impl References {
             });
         }
     }
+
+    /// Nothing was asked for since the frame changed.
+    pub(super) const fn wanted(&self) -> bool {
+        self.pending.is_none()
+            && self.evidence.is_none()
+            && self.plan.is_none()
+            && self.notice.is_none()
+    }
 }
 
 impl Document {

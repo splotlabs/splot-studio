@@ -30,6 +30,11 @@ impl Blocks {
         self.stopping
     }
 
+    /// Nothing was asked for since the frame changed.
+    pub(super) const fn wanted(&self) -> bool {
+        self.pending.is_none() && self.evidence.is_none() && self.notice.is_none()
+    }
+
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }

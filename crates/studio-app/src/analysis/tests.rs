@@ -397,6 +397,36 @@ fn a_row_and_a_byte_of_it_resolve_to_one_selection() {
     assert!(doc(&analysis).can_go_back());
 }
 
+/// The list asks for as many rows as fit, and keeps the selection in view
+/// when it changes its height.
+#[test]
+fn the_list_shows_as_many_rows_as_fit() {
+    let (mut analysis, engine) = opened(100);
+    let held = |analysis: &Analysis| {
+        let doc = doc(analysis);
+        (doc.top()..100)
+            .take_while(|position| doc.row(*position).is_some())
+            .count()
+    };
+    let effects = analysis.input(Input::NavigatorRows(30));
+    engine.settle(&mut analysis, effects);
+    assert!(held(&analysis) >= 30);
+    let effects = analysis.input(Input::Move(Step::End));
+    engine.settle(&mut analysis, effects);
+    assert_eq!(doc(&analysis).top(), 70);
+
+    let effects = analysis.input(Input::NavigatorRows(8));
+    engine.settle(&mut analysis, effects);
+    assert_eq!(selected(&analysis), Some((99, Position::Row(99))));
+    let top = doc(&analysis).top();
+    assert!((92..100).contains(&top), "{top}");
+    for rows in [i32::MIN, 0, i32::MAX] {
+        let effects = analysis.input(Input::NavigatorRows(rows));
+        engine.settle(&mut analysis, effects);
+        assert!((1..=super::MAX_VISIBLE_ROWS).contains(&analysis.visible_rows()));
+    }
+}
+
 /// Back and Forward restore the selection with the byte window and cursor
 /// it was made in.
 #[test]
@@ -410,7 +440,7 @@ fn back_and_forward_restore_the_selection_and_its_view() {
     assert_eq!(selected(&analysis), Some((99, Position::Row(99))));
     let far = doc(&analysis).bytes().offset;
     assert_eq!(far, 99 * 9 - (99 * 9) % 16);
-    assert_eq!(doc(&analysis).top(), 100 - VISIBLE_ROWS);
+    assert_eq!(doc(&analysis).top(), 100 - DEFAULT_ROWS);
 
     let effects = analysis.input(Input::Back);
     engine.settle(&mut analysis, effects);
@@ -589,7 +619,7 @@ fn large_documents_are_paged_and_bounded() {
     // Scrolling to the end shows the last rows; the share is exact.
     let effects = analysis.input(Input::ScrollTo(1.0));
     engine.settle(&mut analysis, effects);
-    assert_eq!(doc(&analysis).top(), 20_000 - VISIBLE_ROWS);
+    assert_eq!(doc(&analysis).top(), 20_000 - DEFAULT_ROWS);
     assert_eq!(doc(&analysis).row(19_999).map(|r| r.index), Some(19_999));
 }
 
@@ -602,13 +632,13 @@ fn a_move_waits_for_its_row() {
     assert!(selected(&analysis).is_none());
     assert!(matches!(
         commands(&effects)[..],
-        [Command::AnalysisPage { first, .. }] if *first == 20_000 - VISIBLE_ROWS
+        [Command::AnalysisPage { first, .. }] if *first == 20_000 - DEFAULT_ROWS
     ));
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis), Some((19_999, Position::Row(19_999))));
     let effects = analysis.input(Input::Move(Step::PageUp));
     engine.settle(&mut analysis, effects);
-    let up = 19_999 - (VISIBLE_ROWS - 1);
+    let up = 19_999 - (DEFAULT_ROWS - 1);
     assert_eq!(selected(&analysis), Some((up, Position::Row(up))));
 }
 
@@ -1223,20 +1253,20 @@ fn answers_that_do_not_fit_fail_the_document() {
     let end = analysis.input(Input::Move(Step::End));
     assert!(matches!(
         commands(&end)[..],
-        [Command::AnalysisPage { first, .. }] if *first == u64::MAX - VISIBLE_ROWS
+        [Command::AnalysisPage { first, .. }] if *first == u64::MAX - DEFAULT_ROWS
     ));
-    assert_eq!(doc(&analysis).top(), u64::MAX - VISIBLE_ROWS);
+    assert_eq!(doc(&analysis).top(), u64::MAX - DEFAULT_ROWS);
     analysis.input(Input::Scroll(i32::MAX));
-    assert_eq!(doc(&analysis).top(), u64::MAX - VISIBLE_ROWS);
+    assert_eq!(doc(&analysis).top(), u64::MAX - DEFAULT_ROWS);
     analysis.input(Input::Move(Step::PageDown));
     // Rows that would end past u64::MAX do not fit.
     analysis.event(
         end[0].request_id,
         Event::AnalysisPage {
             document: 1,
-            first: u64::MAX - VISIBLE_ROWS,
+            first: u64::MAX - DEFAULT_ROWS,
             total: u64::MAX,
-            rows: stream(VISIBLE_ROWS + 1),
+            rows: stream(DEFAULT_ROWS + 1),
         },
     );
     assert!(matches!(doc(&analysis).phase(), Phase::Failed { .. }));
@@ -1982,18 +2012,13 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
             bytes: summary.fingerprint.len,
         }));
     }
-    for input in [Input::RowClicked(1), Input::EvidenceView(blocks::TAB)] {
-        let effects = analysis.input(input);
-        engine.settle(&mut analysis, effects);
-    }
+    let effects = analysis.input(Input::RowClicked(1));
+    engine.settle(&mut analysis, effects);
 
-    let inspection = analysis.input(Input::InspectBlocks);
-    let [Command::AnalysisBlocks { document, query }] = commands(&inspection)[..] else {
-        unreachable!("expected a block query");
-    };
-    let request = inspection[0].request_id;
+    // The tab reads the frame. No button starts it.
+    let (request, document, query) = block_query(&analysis.input(Input::EvidenceView(blocks::TAB)));
     let reply = |query, coverage| Event::AnalysisBlocksReady {
-        document: *document,
+        document,
         evidence: Box::new(BlockEvidence {
             stages: Vec::new(),
             query,
@@ -2012,7 +2037,8 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
         matches!(commands(&stopping)[..], [Command::AnalysisCancelBlocks { blocks, .. }] if *blocks == request)
     );
     assert!(doc(&analysis).blocks.stopping());
-    analysis.event(request, reply(*query, BlockCoverage::Cancelled));
+    let after = analysis.event(request, reply(query, BlockCoverage::Cancelled));
+    assert_eq!(after, [], "a stopped read waits for the user");
     assert_eq!(
         doc(&analysis)
             .block_evidence()
@@ -2020,25 +2046,32 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
         Some(BlockCoverage::Cancelled)
     );
 
-    let earlier = analysis.input(Input::InspectBlocks);
-    let effects = analysis.input(Input::RowClicked(3));
-    engine.settle(&mut analysis, effects);
-    let current = analysis.input(Input::InspectBlocks);
+    let (earlier, ..) = block_query(&analysis.input(Input::InspectBlocks));
+    let selected = analysis.input(Input::RowClicked(3));
+    let (current, _, next) = block_query(&selected);
+    engine.settle(&mut analysis, selected);
     assert!(doc(&analysis).blocks.busy());
-    assert_ne!(earlier[0].request_id, current[0].request_id);
-    analysis.event(
-        earlier[0].request_id,
-        reply(*query, BlockCoverage::Cancelled),
-    );
+    assert_ne!(earlier, current);
+    assert_ne!(query.coded_offset, next.coded_offset);
+    analysis.event(earlier, reply(query, BlockCoverage::Cancelled));
     assert!(doc(&analysis).block_evidence().is_none());
     assert!(doc(&analysis).blocks.busy());
 
-    analysis.event(
-        current[0].request_id,
-        reply(*query, BlockCoverage::Cancelled),
-    );
+    analysis.event(current, reply(query, BlockCoverage::Cancelled));
     assert!(doc(&analysis).block_evidence().is_none());
     assert!(!doc(&analysis).blocks.busy());
+}
+
+fn block_query(effects: &[Effect]) -> (u64, u64, studio_domain::blocks::BlockQuery) {
+    effects
+        .iter()
+        .find_map(|effect| match effect.command {
+            Command::AnalysisBlocks { document, query } => {
+                Some((effect.request_id, document, query))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("expected a block query"))
 }
 
 #[test]

@@ -938,6 +938,7 @@ fn no_alignment_means_no_picture() {
     assert_eq!((pictures.rows(), pictures.position()), (0, None));
     let none = view(&pictures);
     assert!(none.available);
+    assert!(none.can_assume, "alignment by order is offered in place");
     assert_eq!(none.stage, Stage::Unavailable);
     assert!(
         none.message.contains("no picture without an alignment"),

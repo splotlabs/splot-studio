@@ -469,6 +469,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
         "Studio saved the entropy trace.",
     ));
     closing_studio_requests_event_loop_exit(&exit_requests);
+    files_open_in_the_workspace_that_reads_them();
 }
 
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
@@ -1172,6 +1173,28 @@ fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
         .dispatch_event(WindowEvent::CloseRequested);
     assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
     assert!(studio.window().window().is_visible());
+}
+
+fn files_open_in_the_workspace_that_reads_them() {
+    use studio_app::WorkspaceView::{Analyze, Encode};
+
+    for (files, expected) in [
+        (vec!["clip.y4m"], Encode),
+        (vec!["clip.ivf"], Analyze),
+        (vec!["clip.y4m", "CLIP.OBU"], Analyze),
+    ] {
+        let studio = studio_app::build_with_engine(
+            studio_app::Prepared {
+                instance: None,
+                journal: None,
+                startup: studio_app::state::Startup::default(),
+            },
+            files.iter().map(Into::into).collect(),
+            Err("No engine for this test.".into()),
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(studio.window().get_workspace(), expected, "{files:?}");
+    }
 }
 
 fn bookmark_notes_at_the_scroll_boundary(window: &AppWindow) {

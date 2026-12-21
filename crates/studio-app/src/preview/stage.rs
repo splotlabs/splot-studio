@@ -49,6 +49,8 @@ pub struct StageView {
     pub frame_text: String,
     /// `0:00.40`, or empty when the time is not known.
     pub time_text: String,
+    /// The preview process failed, so asking again can bring the picture.
+    pub can_retry: bool,
     /// Play is offered.
     pub can_play: bool,
     /// Playing now.
@@ -92,6 +94,7 @@ impl Preview {
             position: 0,
             frame_text: String::new(),
             time_text: String::new(),
+            can_retry: false,
             can_play: false,
             playing: self.playing,
             play_note: String::new(),
@@ -158,6 +161,7 @@ impl Preview {
             self.document_view(&mut view);
             self.viewer_view(&mut view);
         }
+        view.can_retry = self.process_failed && view.state == StageState::Unavailable;
         view.can_play = view.navigable && self.can_play();
         view.play_note = if document {
             self.document_play_note()

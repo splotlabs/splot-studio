@@ -6,7 +6,9 @@ use studio_domain::identity::{IDENTITY_SCHEMA, IdentityCompletion};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, Event};
-use studio_domain::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
+use studio_domain::timeline::{
+    MAX_TIMELINE_BUCKETS, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
+};
 
 use super::{
     Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent, in_window, line_of,
@@ -30,9 +32,30 @@ impl Default for TimelineRange {
         Self {
             view: TimelineView::Coded,
             first: 0,
-            limit: u64::MAX,
-            buckets: 64,
+            limit: Self::PICTURES,
+            buckets: MAX_TIMELINE_BUCKETS,
         }
+    }
+}
+
+impl TimelineRange {
+    /// The most rows that each have a bar of their own.
+    pub(crate) const PICTURES: u64 = MAX_TIMELINE_BUCKETS as u64;
+
+    /// This range, moved by whole ranges when it does not hold `ordinal`.
+    fn holding(mut self, ordinal: u64) -> Self {
+        let limit = self.limit.max(1);
+        if ordinal < self.first || ordinal - self.first >= limit {
+            self.first = ordinal / limit * limit;
+        }
+        self
+    }
+}
+
+const fn ordinal(selection: &TimelineSelection, view: TimelineView) -> Option<u64> {
+    match view {
+        TimelineView::Coded => Some(selection.coded_ordinal),
+        TimelineView::Output => selection.output_ordinal,
     }
 }
 
@@ -375,24 +398,30 @@ impl Analysis {
                 limit,
                 buckets,
             } => {
-                let range = TimelineRange {
+                let mut range = TimelineRange {
                     view,
                     first,
                     limit,
                     buckets,
                 };
+                // The other order keeps the selected picture in view.
+                if view != doc.timeline.range.view
+                    && let Some(ordinal) = doc
+                        .timeline
+                        .selection
+                        .and_then(|selection| ordinal(&selection, view))
+                {
+                    range = range.holding(ordinal);
+                }
                 self.set_timeline_range(at, range, out);
             }
             Input::TimelineSelect(target) => self.request_timeline_target(at, target, false, out),
             Input::SyncTimelineOutput(index) => self.sync_timeline_output(at, index, out),
             Input::TimelineStep(delta) => {
                 let t = &doc.timeline;
-                let index = match t.range.view {
-                    TimelineView::Coded => t.selection.map(|selection| selection.coded_ordinal),
-                    TimelineView::Output => {
-                        t.selection.and_then(|selection| selection.output_ordinal)
-                    }
-                };
+                let index = t
+                    .selection
+                    .and_then(|selection| ordinal(&selection, t.range.view));
                 let index = index.map_or(t.range.first, |index| {
                     index.saturating_add_signed(i64::from(delta))
                 });
@@ -463,6 +492,24 @@ impl Analysis {
         timeline.range = range;
         timeline.page = None;
         self.request_timeline_range(at, out);
+    }
+
+    /// Moves the range to the selected picture. The bars of the last range
+    /// stay until the new ones arrive.
+    fn show_selected_picture(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let timeline = &mut self.documents[at].timeline;
+        let range = timeline.range;
+        let Some(ordinal) = timeline
+            .selection
+            .and_then(|selection| ordinal(&selection, range.view))
+        else {
+            return;
+        };
+        let holding = range.holding(ordinal);
+        if holding != range {
+            timeline.range = holding;
+            self.request_timeline_range(at, out);
+        }
     }
 
     fn request_timeline_range(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -819,6 +866,7 @@ impl Analysis {
         if !from_preview {
             self.timeline_picture = Some((doc.id, selection.output_ordinal));
         }
+        self.show_selected_picture(at, out);
         self.link_timeline_finding(at);
         if changed {
             let doc = &mut self.documents[at];

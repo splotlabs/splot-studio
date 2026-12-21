@@ -568,6 +568,7 @@ pub(crate) fn render_stage(
         playback.set_position(view.position as f32);
         playback.set_frame_text(view.frame_text.into());
         playback.set_time_text(view.time_text.into());
+        playback.set_can_retry(view.can_retry);
         playback.set_can_play(view.can_play);
         playback.set_playing(view.playing);
         playback.set_play_note(view.play_note.into());

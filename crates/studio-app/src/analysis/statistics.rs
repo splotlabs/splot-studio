@@ -114,6 +114,33 @@ impl View {
 }
 
 impl Analysis {
+    /// Runs the shown query once. A stopped or failed query waits for the user.
+    pub(super) fn load_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let view = &self.documents[at].timeline.statistics;
+        let Some(key) = view.key.as_ref().filter(|_| {
+            view.visible
+                && view.pending.is_none()
+                && view.report.is_none()
+                && view.notice.is_empty()
+                && view.coded > 0
+        }) else {
+            return;
+        };
+        let (tool, cost_pages) = view.draft.unwrap_or((
+            key.filter.and_then(|filter| filter.tool),
+            key.policy.cost_pages,
+        ));
+        let policy = CapturePolicy {
+            cost_pages,
+            ..key.policy
+        };
+        let filter = BlockFilter {
+            tool,
+            ..key.filter.unwrap_or_default()
+        };
+        self.statistics_input(at, StatisticsInput::Read(policy, filter), None, out);
+    }
+
     pub(super) fn statistics_input(
         &mut self,
         at: usize,
@@ -130,7 +157,12 @@ impl Analysis {
             }
             StatisticsInput::Cancel => self.stop_statistics(at, out),
             _ if view.pending.is_some() => {}
-            StatisticsInput::Configure(tool, pages) => view.draft = Some((tool, pages)),
+            StatisticsInput::Configure(tool, pages) => {
+                view.draft = Some((tool, pages));
+                view.report = None;
+                view.page = None;
+                view.notice.clear();
+            }
             StatisticsInput::Read(policy, filter) => {
                 let Some(key) = &mut view.key else { return };
                 if !policy.is_valid() || policy.first >= view.coded {

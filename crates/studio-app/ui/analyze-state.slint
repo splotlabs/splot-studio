@@ -118,6 +118,8 @@ export global Analysis {
     in property <[NavRow]> rows;
     // How many rows the navigator shows; Rust sends at most this many.
     in property <int> visible-rows: 12;
+    // The number of rows that fit in the navigator.
+    callback fit-rows(int);
     in property <int> total-rows;
     in property <int> top-row;
     in property <bool> can-back;

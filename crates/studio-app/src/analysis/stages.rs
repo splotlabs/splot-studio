@@ -415,6 +415,28 @@ impl Analysis {
         };
     }
 
+    /// Captures at the selected block, or at the chosen origin, once.
+    pub(super) fn load_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let stages = &doc.stages;
+        if stages.evidence.is_some()
+            || stages.failure.is_some()
+            || stages.input_error.is_some()
+            || stages.explanation.is_some()
+            || stages.replay.is_some()
+            || doc.locating.is_some()
+        {
+            return;
+        }
+        let (plane, grain) = (stages.plane, stages.include_grain);
+        // The block origin is in luma coordinates.
+        let (x, y) = self
+            .stage_block_origin(doc)
+            .filter(|_| plane == 0 && stages.origin == (0, 0))
+            .unwrap_or(stages.origin);
+        self.capture_stages(at, plane, &x.to_string(), &y.to_string(), grain, out);
+    }
+
     fn stop_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
         if let Some(id) = self.documents[at].locating
             && matches!(

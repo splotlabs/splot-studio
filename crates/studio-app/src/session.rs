@@ -926,7 +926,7 @@ impl Session {
         let picture = block_picture
             .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
         effects.extend(self.analysis.sync_overlay(picture));
-        self.analysis.sync_entropy(&mut effects);
+        self.analysis.load_shown_detail(&mut effects);
         if !effects.is_empty() {
             self.send_inspect(effects);
         }
@@ -957,7 +957,7 @@ impl Session {
             None
         };
         let mut effects = self.analysis.change_overlay(input, picture, point, view);
-        self.analysis.sync_entropy(&mut effects);
+        self.analysis.load_shown_detail(&mut effects);
         self.send_inspect(effects);
         self.preview_outcome()
     }

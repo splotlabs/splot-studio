@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! `splot-studio [FILE]...`: opens the Splot Studio window with its list of
-//! files from last time, adding each FILE exactly as if it had been picked
-//! in the Open dialog. Only one instance runs per user; a second one says
-//! so and quits.
+//! files from last time. An AV2 stream (`.ivf` or `.obu`) opens in Analyze.
+//! Each other FILE is added to Encode exactly as if it had been picked in
+//! the Open dialog. Only one instance runs per user; a second one says so
+//! and quits.
 //!
 //! `splot-studio --version` prints the build identity, protocol version and
 //! processor floor without opening a window.

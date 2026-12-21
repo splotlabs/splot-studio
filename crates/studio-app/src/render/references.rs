@@ -29,7 +29,7 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
     let references = &document.references;
     let busy = references.busy();
     let evidence = document.reference_evidence().filter(|_| ready);
-    view.set_can_inspect(ready && !busy && evidence.is_none());
+    view.set_can_inspect(ready && !busy && evidence.is_none() && references.notice().is_some());
     let status = references.notice().unwrap_or_else(|| {
         if references.extracting() {
             "Checking the independent start…"
@@ -37,8 +37,6 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
             "Reading reference state…"
         } else if !ready {
             "Select a coded-frame OBU to inspect its references."
-        } else if evidence.is_none() && document.extraction().is_none() {
-            "Inspect the selected frame’s reference state."
         } else {
             ""
         }

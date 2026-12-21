@@ -76,7 +76,9 @@ component Navigator inherits KeyboardFocus {
     property <length> track: root.visible-rows * root.row-height;
     property <length> thumb: Analysis.total-rows <= root.visible-rows ? root.track
         : max(24px, root.track * root.visible-rows / Analysis.total-rows);
-    height: root.track;
+    property <int> fitting-rows: max(1, floor(root.height / root.row-height));
+    init => { Analysis.fit-rows(root.fitting-rows); }
+    changed fitting-rows => { Analysis.fit-rows(root.fitting-rows); }
     accessible-role: list;
     accessible-label: "Elements";
     accessible-description: Analysis.rows-line + ". Up and Down select, Left selects the packet that holds the selection.";
@@ -853,6 +855,7 @@ component NavigatorPane inherits PanelCard {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
+                height: parent.height;
             }
         }
     }

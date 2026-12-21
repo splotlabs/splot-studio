@@ -90,6 +90,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         return;
     };
     ui.set_busy(view.pending.is_some());
+    ui.set_can_run(view.key.is_some() && view.pending.is_none() && view.report.is_none());
     ui.set_can_cancel(view.running() && !view.stopping);
 
     let Some(key) = &view.key else {

@@ -185,6 +185,16 @@ impl Analysis {
         self.entropy = Entropy::default();
     }
 
+    /// Reads the selected block or transform once.
+    pub(super) fn load_entropy(&mut self, out: &mut Vec<Effect>) {
+        if self
+            .entropy_selection()
+            .is_some_and(|selection| self.entropy_for(selection).is_none())
+        {
+            self.entropy_input(EntropyInput::Read, out);
+        }
+    }
+
     fn stop_entropy(&mut self, out: &mut Vec<Effect>) {
         if let (Some(selection), Some(blocks)) = (self.entropy.selection, self.entropy.pending)
             && !self.entropy.stopping

@@ -33,7 +33,19 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
         .and_then(Document::block_evidence);
     view.set_busy(busy);
     view.set_stopping(stopping);
-    view.set_can_inspect(ready && !busy);
+    // Complete and permanent answers have nothing more to read.
+    let unfinished = evidence.map_or_else(
+        || document.is_some_and(|doc| doc.blocks.notice().is_some()),
+        |evidence| {
+            matches!(
+                evidence.coverage,
+                BlockCoverage::Cancelled
+                    | BlockCoverage::DecodeFailed
+                    | BlockCoverage::AllocationFailed
+            )
+        },
+    );
+    view.set_can_inspect(ready && !busy && unfinished);
     let status = if let Some(evidence) = evidence {
         let count = evidence.records.len();
         match evidence.coverage {
@@ -64,7 +76,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     } else if busy {
         "Decoding the selected frame and its prerequisites…".to_owned()
     } else if ready {
-        "Inspect decoder block records for this frame. Studio may decode earlier frames.".to_owned()
+        String::new()
     } else {
         "Select an indexed coded frame in the timeline or OBU list.".to_owned()
     };

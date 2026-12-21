@@ -419,6 +419,43 @@ fn a_dead_engine_is_restarted_a_bounded_number_of_times() {
 }
 
 #[test]
+fn a_preview_that_gave_up_starts_again_on_retry_or_another_file() {
+    for subject in [source_subject(1, "a.y4m"), document_subject(1)] {
+        let gave_up = || {
+            let (mut preview, _) = shown(subject.clone());
+            for _ in 0..=MAX_DEATHS {
+                preview.process_ended("signal: 9 (SIGKILL)", false);
+            }
+            let view = preview.view();
+            assert_eq!(view.state, StageState::Unavailable, "{}", view.message);
+            assert!(view.can_retry, "{}", view.message);
+            preview
+        };
+        let mut preview = gave_up();
+        let again = preview.input(Input::Retry);
+        assert_eq!(requested(only(&again)).1, PictureFrame::Index { index: 0 });
+        let view = preview.view();
+        assert!(!view.can_retry);
+        assert_ne!(view.state, StageState::Unavailable, "{}", view.message);
+        // Every retry has the full number of restarts again.
+        assert_eq!(preview.process_ended("exit status: 101", false).len(), 1);
+
+        let mut preview = gave_up();
+        let other = preview.sync(stage(source_subject(2, "b.y4m")));
+        only(&other);
+        assert_ne!(preview.view().state, StageState::Unavailable);
+    }
+    // A file that cannot be shown is not a failure of the process.
+    let (mut preview, effects) = shown(source_subject(1, "a.y4m"));
+    let Command::Picture { generation, .. } = only(&effects).command else {
+        unreachable!()
+    };
+    preview.unavailable(generation, PictureFailure::Unreadable, "bad file", None);
+    assert!(!preview.view().can_retry);
+    none(preview.input(Input::Retry));
+}
+
+#[test]
 fn an_incompatible_or_missing_engine_gives_up_at_once() {
     let (mut preview, _) = shown(source_subject(1, "a.y4m"));
     none(preview.process_ended("protocol 4", true));

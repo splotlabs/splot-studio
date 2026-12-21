@@ -393,6 +393,7 @@ impl Preview {
         }
         if self.document_id().is_some() {
             self.fail_document(text::stopped(why));
+            self.process_failed = true;
             return Vec::new();
         }
         self.pump()
@@ -406,8 +407,31 @@ impl Preview {
         }
         self.set_reference_error(why.clone());
         self.broken = Some(why);
+        self.process_failed = true;
         self.dirty.view = true;
         Vec::new()
+    }
+
+    /// Lets the next request start a process again.
+    pub(super) fn revive(&mut self) {
+        self.broken = None;
+        self.deaths = 0;
+        self.process_failed = false;
+    }
+
+    /// The user asks again for everything that a dead process left out.
+    pub(super) fn retry(&mut self) {
+        if !self.process_failed {
+            return;
+        }
+        self.revive();
+        self.stage_failure = None;
+        self.failed = None;
+        self.thumb_failures.clear();
+        self.clear_filmstrip_failures();
+        self.retry_reference();
+        self.dirty.picture = true;
+        self.dirty.view = true;
     }
 
     /// The shown picture shows the side the user is looking at.

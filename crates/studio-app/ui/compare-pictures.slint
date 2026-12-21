@@ -80,6 +80,7 @@ export global ComparePictures {
     in property <string> spoken;
     // The engine could not read one side of the row.
     in property <bool> can-retry;
+    in property <bool> can-assume;
 
     callback choose-mode(int);
     callback show-side(int);
@@ -104,6 +105,7 @@ export global ComparePictures {
     callback move-sample(int, int);
     callback clear-sample();
     callback retry();
+    callback align-by-order();
 }
 
 // One picture in its own frame: scaled to fit, or at whole pixels per
@@ -1128,6 +1130,21 @@ export component ComparePicturesPanel inherits FocusScope {
         wrap: word-wrap;
         accessible-role: text;
         accessible-live-region: polite;
+    }
+
+    if ComparePictures.can-assume: HorizontalLayout {
+        alignment: start;
+
+        ActionButton {
+            compact: true;
+            primary: true;
+            text: "Align by Picture Order";
+            description: "Assume that picture N of side A matches picture N of side B. The comparison records this as an assumption.";
+            clicked => {
+                area.focus-all();
+                ComparePictures.align-by-order();
+            }
+        }
     }
 
     if ComparePictures.can-retry: HorizontalLayout {

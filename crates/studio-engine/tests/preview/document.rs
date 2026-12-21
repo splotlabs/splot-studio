@@ -376,6 +376,46 @@ fn derived_show_existing_keeps_the_coded_and_showing_bytes() -> TestResult {
     preview.finish()
 }
 
+/// The first two records of an IVF file as one record.
+fn first_records_joined(input: &[u8]) -> Fallible<Vec<u8>> {
+    const HEADER: usize = 32;
+    const RECORD: usize = 12;
+    let len = |at: usize| -> Fallible<usize> {
+        Ok(usize::try_from(u32::from_le_bytes(
+            input[at..at + 4].try_into()?,
+        ))?)
+    };
+    let first = len(HEADER)?;
+    let second_at = HEADER + RECORD + first;
+    let second = len(second_at)?;
+    let mut bytes = input[..HEADER].to_vec();
+    bytes.extend(u32::try_from(first + second)?.to_le_bytes());
+    bytes.extend(&input[HEADER + 4..second_at]);
+    bytes.extend(&input[second_at + RECORD..]);
+    Ok(bytes)
+}
+
+/// One timestamp cannot be the time of each unit in its record. Shown as
+/// such, the times of the pictures repeat or go back.
+#[test]
+fn a_record_with_more_temporal_units_gives_no_picture_time() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("joined.ivf");
+    fs::write(&path, first_records_joined(IVF_10.input)?)?;
+    let joined = target(&path, 1)?;
+    for random in [false, true] {
+        let mut preview = Preview::spawn()?;
+        let order: [u64; 4] = if random { [3, 1, 2, 0] } else { [0, 1, 2, 3] };
+        for (generation, ordinal) in (1..).zip(order) {
+            let (header, rgb) = preview.frame(generation, &joined, ordinal)?;
+            check_picture(&header, &rgb, &IVF_10, ordinal)?;
+            assert_eq!(header.time.is_some(), ordinal >= 2, "output {ordinal}");
+        }
+        preview.finish()?;
+    }
+    Ok(())
+}
+
 #[test]
 fn document_timing_uses_ivf_ticks_and_keeps_invalid_timing_unknown() -> TestResult {
     let dir = tempfile::tempdir()?;

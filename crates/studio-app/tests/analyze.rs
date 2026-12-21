@@ -27,7 +27,7 @@ use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapte
 use slint::{
     ComponentHandle, Model, PhysicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
-use studio_app::analysis::{Input, Position, VISIBLE_ROWS};
+use studio_app::analysis::{DEFAULT_ROWS, Input, Position};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent};
@@ -170,7 +170,7 @@ impl Rig {
         self.settle(what, |s| {
             s.analysis().shown().is_some_and(|d| {
                 let rows = d.total().is_some_and(|t| {
-                    (d.top()..t.min(d.top() + VISIBLE_ROWS)).all(|p| d.row(p).is_some())
+                    (d.top()..t.min(d.top() + DEFAULT_ROWS)).all(|p| d.row(p).is_some())
                 });
                 rows && d.bytes().data.is_some()
             }) && !s.analysis().waiting()

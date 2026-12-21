@@ -494,6 +494,10 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move |offset| send(Input::Offset(i64::from(offset)))
     });
+    window.global::<ComparePictures>().on_align_by_order({
+        let send = send.clone();
+        move || send(Input::Offset(0))
+    });
     global.on_set_grain({
         let send = send.clone();
         move |apply| send(Input::Grain(apply))
@@ -1041,6 +1045,7 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_show(on(Input::Show));
     global.on_row_clicked(on(Input::RowClicked));
     global.on_scroll(on(Input::Scroll));
+    global.on_fit_rows(on(Input::NavigatorRows));
     global.on_byte_clicked(on(Input::ByteClicked));
     global.on_type_filter(on(Input::TypeFilter));
     global.on_layer_filter(on(Input::LayerFilter));

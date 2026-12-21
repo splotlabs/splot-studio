@@ -223,6 +223,7 @@ impl Analysis {
                     WorkbenchLayout::NAV_RANGE,
                 );
             }
+            Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
             Input::ResizeInspector(delta) => {
                 self.workbench.inspector_width = resize_pane(
                     self.workbench.inspector_width,
@@ -369,11 +370,6 @@ impl Analysis {
                         false,
                         out,
                     );
-                    if self.workbench.inspect_detail == InspectDetail::References
-                        && self.documents[at].references.evidence().is_none()
-                    {
-                        self.request_references(at, out);
-                    }
                 }
                 self.fetch_bytes(at, out);
             }
@@ -524,13 +520,39 @@ impl Analysis {
         let next_offset = self.documents[at].coded_offset();
         if prev_offset != next_offset {
             self.dirty = true;
-            match self.documents[at].evidence.tab {
-                references::TAB => self.request_references(at, &mut out),
-                blocks::TAB => self.request_blocks(at, &mut out),
-                _ => {}
-            }
+            self.clear_frame_evidence(at, &mut out);
         }
+        self.load_shown_detail(&mut out);
         out
+    }
+
+    /// Asks for what the shown panel displays and the engine has not sent.
+    /// A read that failed or that the user stopped waits for the user.
+    pub(crate) fn load_shown_detail(&mut self, out: &mut Vec<Effect>) {
+        self.sync_entropy(out);
+        let Some(at) = self.open_index() else {
+            return;
+        };
+        match self.workbench.task {
+            AnalyzeTask::Statistics => self.load_statistics(at, out),
+            AnalyzeTask::Inspect
+                if self.workbench.inspector_open && !self.workbench.focus_viewer =>
+            {
+                match self.workbench.inspect_detail {
+                    InspectDetail::References if self.documents[at].references.wanted() => {
+                        self.request_references(at, out);
+                    }
+                    InspectDetail::Blocks if self.documents[at].blocks.wanted() => {
+                        self.request_blocks(at, out);
+                    }
+                    InspectDetail::Stages => self.load_stages(at, out),
+                    InspectDetail::Entropy => self.load_entropy(out),
+                    InspectDetail::Summary => self.load_motion_references(at, out),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Toggles playback open/closed on the currently shown Analyze document.

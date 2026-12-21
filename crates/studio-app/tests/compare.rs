@@ -956,6 +956,11 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     let a = rig.global().get_a_actions();
     assert!(!a.can_analyze && !a.can_reuse && !a.reason.is_empty());
     rig.inputs.borrow_mut().clear();
+    rig.area().invoke_align_by_order();
+    assert!(matches!(
+        rig.inputs.borrow_mut().drain(..).as_slice(),
+        [Input::Offset(0)]
+    ));
     rig.inputs
         .borrow_mut()
         .extend([Input::Basis(1), Input::Grain(false)]);
