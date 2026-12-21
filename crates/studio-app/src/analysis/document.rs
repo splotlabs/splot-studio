@@ -257,7 +257,7 @@ pub(super) enum AutoInit {
     #[default]
     Pending,
     Done,
-    SyncSelectionAfterScan,
+    SyncSelectionWhenIndexed,
 }
 
 /// One open, opening or failed document.
@@ -395,6 +395,26 @@ impl Document {
     #[must_use]
     pub const fn playback_open(&self) -> bool {
         matches!(self.playback, ViewerVisibility::Open)
+    }
+
+    pub(crate) fn restoring_picture(&self) -> bool {
+        self.playback == ViewerVisibility::Unset
+            && self.timeline.busy()
+            && (self.timeline.selection_pending()
+                || (self.auto_init == AutoInit::SyncSelectionWhenIndexed
+                    && (self.locating.is_some() || self.selected_frame())))
+    }
+
+    fn selected_frame(&self) -> bool {
+        let Some(Element::Obu { obu }) = self.selected.as_ref().map(|s| &s.row.element) else {
+            return false;
+        };
+        self.summary().is_some_and(|summary| {
+            summary
+                .obu_types
+                .iter()
+                .any(|kind| kind.obu_type == obu.obu_type && kind.frame_bearing)
+        })
     }
 
     pub(super) fn shown_picture_coded_offset(&self) -> Option<u64> {

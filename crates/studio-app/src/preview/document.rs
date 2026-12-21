@@ -176,10 +176,7 @@ impl Preview {
             Some(Sent::Picture { key, .. }) => {
                 key.options == header.options
                     && super::viewer::valid_geometry(header, key.view, key.size)
-                    && key.frame
-                        == PictureFrame::Index {
-                            index: header.frame,
-                        }
+                    && matches!(key.frame, PictureFrame::Index { index } | PictureFrame::Filmstrip { index } if index == header.frame)
             }
             Some(Sent::Play {
                 options,
@@ -246,7 +243,13 @@ impl Preview {
         let Some(request_id) = self.document_request_generation() else {
             return Vec::new();
         };
-        self.inflight = None;
+        if let Some(Sent::Picture { key, .. }) = self.inflight.take()
+            && let Some(shown) = &self.shown
+            && shown.same_frame(&key)
+        {
+            // A cancelled zoom must not restart on the next unrelated input.
+            self.viewer.restore_transform(shown.picture.header.view);
+        }
         self.playing = false;
         self.replay = false;
         self.document_progress.clear();
@@ -266,6 +269,7 @@ impl Preview {
         if self.shown.is_some() {
             self.document_notice = message;
         } else {
+            self.dirty.thumbs = true;
             self.stage_failure = Some(message);
             self.dirty.picture = true;
         }
@@ -282,6 +286,7 @@ impl Preview {
         self.before_next = None;
         self.shown = None;
         self.document_progress.clear();
+        self.dirty.thumbs = true;
         self.stage_failure = Some(message);
         if let Some(Want::Picture(key)) = self.want() {
             self.failed = Some(key);

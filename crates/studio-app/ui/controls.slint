@@ -1762,7 +1762,7 @@ export component SelectField inherits KeyboardFocus {
     in property <bool> borderless: false;
     callback selected(string);
 
-    property <bool> popup-open: false;
+    property <length> row-step: Tokens.row-height + 2px;
 
     function choose-index(idx: int) {
         if !root.enabled || idx < 0 || idx >= root.model.length || idx == root.current-index {
@@ -1776,12 +1776,10 @@ export component SelectField inherits KeyboardFocus {
         if !root.enabled || root.model.length == 0 {
             return;
         }
-        root.popup-open = true;
         popup.show();
     }
 
     function close-popup(restore-keyboard-focus: bool) {
-        root.popup-open = false;
         popup.close();
         if restore-keyboard-focus {
             root.focus-visible();
@@ -1805,22 +1803,12 @@ export component SelectField inherits KeyboardFocus {
     accessible-enabled: root.enabled;
     accessible-value: root.current-value;
     accessible-expandable: true;
-    accessible-expanded: root.popup-open;
+    accessible-expanded: popup.is-open;
     accessible-action-expand => {
         root.open-popup();
     }
     accessible-action-default => {
         root.open-popup();
-    }
-    focus-gained(reason) => {
-        if reason == FocusReason.popup-activation {
-            root.popup-open = false;
-        }
-    }
-    focus-lost(reason) => {
-        if reason != FocusReason.popup-activation {
-            root.popup-open = false;
-        }
     }
     key-pressed(event) => {
         if !root.enabled || root.model.length == 0 {
@@ -1828,18 +1816,18 @@ export component SelectField inherits KeyboardFocus {
         }
         if event.text == " " {
             root.keyboard-used();
-            if root.popup-open {
+            if popup.is-open {
                 root.close-popup(true);
             } else {
                 root.open-popup();
             }
             return accept;
         }
-        if event.text == Key.Return && root.popup-open {
+        if event.text == Key.Return && popup.is-open {
             root.close-popup(true);
             return accept;
         }
-        if event.text == Key.Escape && root.popup-open {
+        if event.text == Key.Escape && popup.is-open {
             root.close-popup(true);
             return accept;
         }
@@ -1881,12 +1869,12 @@ export component SelectField inherits KeyboardFocus {
         border-radius: root.borderless ? Tokens.radius-small - 1px : Tokens.radius-small + 1px;
         background: !root.enabled ? (root.borderless ? transparent : Tokens.track)
             : touch.pressed ? Tokens.control-pressed
-            : touch.has-hover || root.popup-open ? Tokens.control-hover
+            : touch.has-hover || popup.is-open ? Tokens.control-hover
             : root.borderless ? transparent
             : Tokens.control-bg;
         border-width: root.borderless ? 0px : 1px;
         border-color: !root.enabled ? Tokens.border-subtle
-            : root.popup-open || touch.has-hover ? Tokens.border-strong
+            : popup.is-open || touch.has-hover ? Tokens.border-strong
             : Tokens.border;
         animate background { duration: Tokens.motion-short; easing: ease-out; }
         animate border-color { duration: Tokens.motion-short; easing: ease-out; }
@@ -1940,13 +1928,17 @@ export component SelectField inherits KeyboardFocus {
 
     popup := PopupWindow {
         x: 0px;
-        y: root.height + 4px;
+        y: root.height + Tokens.space-1;
         width: max(root.width, 168px);
+        // Slint hit-tests the popup window itself. Its rows must fit inside
+        // those bounds, including the padding and gaps between rows.
+        height: min(260px, root.model.length * root.row-step + 2 * Tokens.space-1);
         close-policy: close-on-click-outside;
+        forward-focus: popup-focus;
 
         Rectangle {
             width: 100%;
-            height: min(260px, menu-list.preferred-height + 2px);
+            height: 100%;
             border-radius: Tokens.radius-medium;
             background: Tokens.raised;
             border-width: 1px;
@@ -1959,14 +1951,6 @@ export component SelectField inherits KeyboardFocus {
             popup-focus := FocusScope {
                 width: 100%;
                 height: 100%;
-                init => {
-                    self.focus();
-                }
-                changed has-focus => {
-                    if !self.has-focus {
-                        root.popup-open = false;
-                    }
-                }
                 key-pressed(event) => {
                     if event.text == Key.Tab || event.text == Key.Backtab {
                         root.close-popup(false);
@@ -2004,10 +1988,12 @@ export component SelectField inherits KeyboardFocus {
                         if root.current-index < 0 || self.visible-height <= 0px {
                             return;
                         }
-                        if (4px + root.current-index * (Tokens.row-height + 2px)) < -self.content-y {
-                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px));
-                        } else if (4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px) > (-self.content-y + self.visible-height) {
-                            self.content-y = -(4px + root.current-index * (Tokens.row-height + 2px) + Tokens.row-height + 4px - self.visible-height);
+                        let top = Tokens.space-1 + root.current-index * root.row-step;
+                        let bottom = top + Tokens.row-height + Tokens.space-1;
+                        if top < -self.content-y {
+                            self.content-y = -top;
+                        } else if bottom > -self.content-y + self.visible-height {
+                            self.content-y = self.visible-height - bottom;
                         }
                     }
                     init => {
@@ -2017,16 +2003,16 @@ export component SelectField inherits KeyboardFocus {
                         self.reveal-active();
                     }
 
-                menu-list := VerticalLayout {
-                    padding: 4px;
-                    spacing: 2px;
+                VerticalLayout {
+                    padding: Tokens.space-1;
+                    spacing: root.row-step - Tokens.row-height;
 
                     for item[i] in root.model: row := Rectangle {
                         property <bool> selected-row: i == root.current-index;
                         height: Tokens.row-height;
                         border-radius: Tokens.radius-small;
-                        background: self.selected-row ? Tokens.accent-subtle
-                            : item-touch.has-hover ? Tokens.row-hover
+                        background: item-touch.has-hover ? Tokens.accent
+                            : self.selected-row ? Tokens.accent-subtle
                             : transparent;
                         accessible-role: list-item;
                         accessible-label: item;
@@ -2055,7 +2041,7 @@ export component SelectField inherits KeyboardFocus {
                                     viewbox-height: 16;
                                     commands: Icons.check;
                                     fill: transparent;
-                                    stroke: Tokens.accent;
+                                    stroke: item-touch.has-hover ? Tokens.on-accent : Tokens.accent;
                                     stroke-width: 1.5px;
                                     stroke-line-cap: round;
                                     stroke-line-join: round;
@@ -2066,7 +2052,7 @@ export component SelectField inherits KeyboardFocus {
                             Text {
                                 horizontal-stretch: 1;
                                 text: item;
-                                color: Tokens.text;
+                                color: item-touch.has-hover ? Tokens.on-accent : Tokens.text;
                                 font-size: Tokens.type-caption * 1rem;
                                 font-weight: row.selected-row ? Tokens.weight-semibold : Tokens.weight-regular;
                                 vertical-alignment: center;

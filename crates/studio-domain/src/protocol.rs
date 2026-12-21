@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 74;
+pub const PROTOCOL_VERSION: u32 = 77;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -330,6 +330,9 @@ pub enum Command {
     /// Any newer `Picture`, `Play` or `StopPlayback` ends it, and that end is
     /// still reported by [`Event::PlaybackEnded`] with this generation.
     Play {
+        /// Accept packed Y, U and V planes for full-resolution document playback.
+        #[serde(default)]
+        planar: bool,
         /// Chosen by the app and increasing; echoed on every answer.
         generation: u64,
         /// What to play.
@@ -2025,6 +2028,7 @@ mod tests {
     fn picture(width: u16, height: u16) -> PictureHeader {
         use crate::preview::{ColorBasis, ColorMatrix, PictureOrigin};
         PictureHeader {
+            planar: false,
             generation: 3,
             origin: PictureOrigin::Live,
             options: PictureOptions::default(),
@@ -2281,8 +2285,8 @@ mod tests {
     #[test]
     fn bad_paired_pictures_are_rejected_before_pixels_move() {
         let big = (
-            crate::preview::MAX_PICTURE_WIDTH,
-            crate::preview::MAX_PICTURE_HEIGHT,
+            crate::preview::MAX_PICTURE_EDGE,
+            crate::preview::MAX_PICTURE_EDGE,
         );
         assert_eq!(
             pair(Some(big), Some(big), None).payload_lens(),

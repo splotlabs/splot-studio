@@ -21,8 +21,7 @@ use studio_domain::preview::GrainPolicy;
 
 use crate::picture::{Frame, Plane, Samples};
 
-/// Threads a preview decoder works with, so that a preview next to a
-/// running encode takes at most this many cores from it.
+/// Worker budget for previewing an encoder result alongside an active job.
 pub const PREVIEW_DECODE_THREADS: usize = 2;
 
 /// The largest temporal unit used for document decoding.

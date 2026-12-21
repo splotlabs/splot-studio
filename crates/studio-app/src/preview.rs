@@ -64,13 +64,12 @@ use transport::{Purpose, Sent, Want};
 use viewer::Viewer;
 pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
 pub(crate) use viewer::{
-    HistoryView, anchored_origin, position_in_view, step_zoom, viewport_center_sample,
-    zoom_anchor_fraction,
+    HistoryView, anchored_origin, position_in_view, region_zoom, sample_grid, step_zoom,
+    viewport_center_sample, zoom_anchor_fraction,
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
-/// The memory answered pictures may hold, in bytes: about a dozen
-/// full-size (1280x720) pictures, or many more stage-sized ones.
+/// The memory answered pictures may hold, in bytes (about five 1080p pictures).
 pub const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many times in a row the preview process may die before the preview
@@ -127,6 +126,8 @@ pub enum Input {
         /// Painted picture height in physical pixels.
         height: i32,
     },
+    /// Left, top, width and height in samples relative to the displayed image.
+    ZoomRegion([i32; 4]),
     /// Frame a coded-luma rectangle inside the Analyze viewer.
     ZoomToRect(studio_domain::preview::SampleRect),
     /// Center and zoom onto the active sample coordinate.
@@ -171,6 +172,16 @@ pub struct Effect {
     pub command: Command,
 }
 
+/// A move on the same grid can wait for the in-flight picture. Changing
+/// magnification must still supersede it.
+pub(crate) fn same_grid(a: PictureView, b: PictureView) -> bool {
+    match (a, b) {
+        (PictureView::Native { .. }, PictureView::Native { .. }) => true,
+        (PictureView::Zoom { factor: a, .. }, PictureView::Zoom { factor: b, .. }) => a == b,
+        _ => false,
+    }
+}
+
 /// What the window must redraw.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Dirty {
@@ -178,7 +189,7 @@ pub struct Dirty {
     pub picture: bool,
     /// Its labels, state and controls.
     pub view: bool,
-    /// The row thumbnails.
+    /// The row thumbnails and document filmstrip.
     pub thumbs: bool,
 }
 
@@ -200,6 +211,17 @@ struct Key {
     size: PictureBox,
 }
 
+impl Key {
+    fn same_pan(&self, other: &Self) -> bool {
+        matches!(self.target, PictureTarget::Document { .. })
+            && self.target == other.target
+            && self.frame == other.frame
+            && self.options == other.options
+            && self.size == other.size
+            && same_grid(self.view, other.view)
+    }
+}
+
 /// The picture on the stage and what it is.
 #[derive(Debug, Clone)]
 struct Shown {
@@ -213,12 +235,15 @@ struct Shown {
 
 impl Shown {
     fn shows(&self, key: &Key) -> bool {
+        self.size == key.size && self.picture.header.view == key.view && self.same_frame(key)
+    }
+
+    fn same_frame(&self, key: &Key) -> bool {
         self.target.as_ref() == Some(&key.target)
-            && self.size == key.size
-            && self.picture.header.view == key.view
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
+                PictureFrame::Filmstrip { .. } => false,
                 PictureFrame::Canvas { key } => {
                     self.picture.header.origin == PictureOrigin::Canvas(key)
                 }
@@ -235,8 +260,9 @@ impl Shown {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Preview {
+    pub(crate) planar: bool,
     scene: Scene,
-    stage_box: PictureBox,
+    viewport: PictureBox,
     thumb_box: PictureBox,
     /// A size has been reported; nothing is requested before.
     sized: bool,
@@ -299,11 +325,6 @@ impl Default for Preview {
 }
 
 impl Preview {
-    #[cfg(test)]
-    pub(crate) const fn stage_box(&self) -> PictureBox {
-        self.stage_box
-    }
-
     pub(crate) fn update_busy(&self) -> bool {
         self.playing
             || self.inflight.is_some()
@@ -315,8 +336,9 @@ impl Preview {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            planar: false,
             scene: Scene::default(),
-            stage_box: PictureBox::clamped(1, 1),
+            viewport: PictureBox::clamped(1, 1),
             thumb_box: PictureBox::clamped(1, 1),
             sized: false,
             visible: true,
@@ -473,9 +495,9 @@ impl Preview {
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         match input {
             Input::Resized { stage, thumb } => {
-                if (stage, thumb) != (self.stage_box, self.thumb_box) || !self.sized {
+                if (stage, thumb) != (self.viewport, self.thumb_box) || !self.sized {
                     self.dirty.thumbs |= thumb != self.thumb_box;
-                    self.stage_box = stage;
+                    self.viewport = stage;
                     self.thumb_box = thumb;
                     self.sized = true;
                     if let Some(origin) = self.native {
@@ -531,6 +553,7 @@ impl Preview {
                 width,
                 height,
             } => self.zoom_at(step, x, y, width, height),
+            Input::ZoomRegion(region) => self.zoom_region(region),
             Input::ZoomToRect(rect) => self.zoom_to_rect(rect),
             Input::ZoomToSample => self.zoom_to_sample(),
             Input::Grain(grain) => {
@@ -661,7 +684,7 @@ impl Preview {
                     self.shown = Some(Shown {
                         picture: live,
                         target: None,
-                        size: self.stage_box,
+                        size: self.live_box(),
                         poster: false,
                     });
                 } else {
@@ -726,7 +749,15 @@ impl Preview {
         }
         self.replay = self.playing;
         self.dirty.view = true;
-        self.dirty.thumbs = true;
+        self.dirty.thumbs |= self.document_id().is_some();
+    }
+
+    pub(crate) const fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub(crate) fn playing_document(&self) -> bool {
+        self.playing && self.document_id().is_some()
     }
 
     fn show(&mut self, shown: Shown) {
@@ -738,6 +769,15 @@ impl Preview {
             self.viewer.accept_picture(&shown.picture.header);
             self.accept_layer_decode(&shown);
         }
+        // Encode row posters are independent of the frame on stage.
+        self.dirty.thumbs |= self.document_id().is_some()
+            && self.shown.as_ref().is_none_or(|old| {
+                old.target != shown.target
+                    || old.picture.header.frame != shown.picture.header.frame
+                    || old.picture.header.origin != shown.picture.header.origin
+                    || old.picture.header.frame_count != shown.picture.header.frame_count
+                    || old.picture.header.options != shown.picture.header.options
+            });
         self.shown = Some(shown);
         self.follow_filmstrip();
         self.stage_failure = None;
@@ -745,7 +785,6 @@ impl Preview {
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
-        self.dirty.thumbs = true;
     }
 
     /// The frame the user is at: the one asked for, or the one shown.
@@ -804,8 +843,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            width.saturating_sub(u32::from(self.stage_box.width)) / 2,
-            height.saturating_sub(u32::from(self.stage_box.height)) / 2,
+            width.saturating_sub(u32::from(self.stage_box().width)) / 2,
+            height.saturating_sub(u32::from(self.stage_box().height)) / 2,
         )
     }
 
@@ -816,8 +855,8 @@ impl Preview {
             .as_ref()
             .map_or((0, 0), Subject::frame_size);
         (
-            x.min(width.saturating_sub(u32::from(self.stage_box.width))),
-            y.min(height.saturating_sub(u32::from(self.stage_box.height))),
+            x.min(width.saturating_sub(u32::from(self.stage_box().width))),
+            y.min(height.saturating_sub(u32::from(self.stage_box().height))),
         )
     }
 

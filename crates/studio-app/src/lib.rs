@@ -102,7 +102,7 @@ pub use ui::{
     FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
     JobView, Motion, NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow,
     ReferenceLinkRow, References, RowState, SourceView, StageInspector, StageState, StatisticsUi,
-    TimelineUi, Tone, TooltipState, ViewMode, WorkspaceView,
+    TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, EncoderDecisions,
@@ -265,6 +265,19 @@ impl Studio {
     /// # Errors
     /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run(self) -> Result<(), slint::PlatformError> {
+        self.run_observed(|| {})
+    }
+
+    /// As [`Self::run`], with a measurement hook after each GPU draw. Slint has
+    /// one rendering notifier per window, shared with the video presenter.
+    ///
+    /// # Errors
+    /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
+    pub fn run_observed(
+        self,
+        after_draw: impl FnMut() + 'static,
+    ) -> Result<(), slint::PlatformError> {
+        self.ctl.install_playback(&self.window, after_draw);
         let result = self.window.run();
         let save = self.ctl.shutdown();
         let traces = self.ctl.trace_notices();
@@ -724,6 +737,14 @@ pub fn bind_compare_pictures(
                 height,
             });
         }
+    });
+    global.on_zoom_region({
+        let send = send.clone();
+        move |x, y, w, h| send(Input::ZoomRegion([x, y, w, h]))
+    });
+    global.on_zoom_sample({
+        let send = send.clone();
+        move || send(Input::ZoomToSample)
     });
     global.on_choose_tool({
         let send = send.clone();

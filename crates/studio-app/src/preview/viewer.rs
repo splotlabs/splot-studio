@@ -76,6 +76,7 @@ pub(crate) fn anchored_origin(
     anchor_sample: (u32, u32),
     anchor_fraction: (f64, f64),
 ) -> (u32, u32) {
+    let stage_box = stage_box.for_zoom(new_factor);
     let factor = u32::from(new_factor.max(1));
     let visible_w = (u32::from(stage_box.width) / factor)
         .max(1)
@@ -116,19 +117,22 @@ pub(crate) fn zoom_anchor_fraction(
     paint_height: i32,
 ) -> (f64, f64) {
     let factor = u32::from(new_factor.max(1));
-    let axis = |stage_px: u16, frame_len: u32, pos: i32, old_paint: i32| -> f64 {
+    let request = stage_box.for_zoom(new_factor);
+    let axis = |stage_px: u16, request_px: u16, frame_len: u32, pos: i32, old_paint: i32| -> f64 {
         let stage = f64::from(stage_px);
         let old_p = f64::from(old_paint.max(1));
         let old_offset = ((stage - old_p) * 0.5).floor();
         let cursor_in_stage = old_offset + f64::from(pos);
-        let visible = (u32::from(stage_px) / factor).max(1).min(frame_len.max(1));
+        let visible = (u32::from(request_px) / factor)
+            .max(1)
+            .min(frame_len.max(1));
         let new_p = f64::from(visible.saturating_mul(factor).max(1));
         let new_offset = ((stage - new_p) * 0.5).floor();
         ((cursor_in_stage - new_offset) / new_p).clamp(0.0, 1.0)
     };
     (
-        axis(stage_box.width, frame.0, x, paint_width),
-        axis(stage_box.height, frame.1, y, paint_height),
+        axis(stage_box.width, request.width, frame.0, x, paint_width),
+        axis(stage_box.height, request.height, frame.1, y, paint_height),
     )
 }
 
@@ -206,30 +210,65 @@ pub(crate) fn fit_rect_view(
     // Add ~50% surrounding context (minimum 8 samples) so neighbouring partitions stay visible.
     let padded_w = rel_w.saturating_add((rel_w / 2).max(8));
     let padded_h = rel_h.saturating_add((rel_h / 2).max(8));
-    let stage_w = u32::from(stage_box.width);
-    let stage_h = u32::from(stage_box.height);
-    let min_stage = stage_w.min(stage_h);
-
-    let chosen = [16_u8, 8, 4, 2, 1].into_iter().find(|&factor| {
-        let f = u32::from(factor);
-        f <= min_stage
-            && padded_w.saturating_mul(f) <= stage_w
-            && padded_h.saturating_mul(f) <= stage_h
+    let factor = fitting_zoom(stage_box, padded_w, padded_h);
+    let center = (rel_x + rel_w / 2, rel_y + rel_h / 2);
+    let origin = (factor > 0).then(|| {
+        anchored_origin(
+            (visible.width, visible.height),
+            stage_box,
+            factor,
+            center,
+            (0.5, 0.5),
+        )
     });
-    match chosen {
-        Some(factor) => {
-            let center = (rel_x + rel_w / 2, rel_y + rel_h / 2);
-            let origin = anchored_origin(
-                (visible.width, visible.height),
-                stage_box,
-                factor,
-                center,
-                (0.5, 0.5),
-            );
-            Some((factor, Some(origin)))
-        }
-        None => Some((0, None)),
+    Some((factor, origin))
+}
+
+fn fitting_zoom(viewport: PictureBox, width: u32, height: u32) -> u8 {
+    ZOOMS
+        .into_iter()
+        .rev()
+        .find(|&factor| {
+            let request = viewport.for_zoom(factor);
+            let f = u32::from(factor);
+            width.saturating_mul(f) <= u32::from(viewport.width.min(request.width))
+                && height.saturating_mul(f) <= u32::from(viewport.height.min(request.height))
+        })
+        .unwrap_or(0)
+}
+
+// Fit may show a reduced preview. Integer zoom paints a 1:1 sample buffer.
+pub(crate) fn sample_grid(view: PictureView, frame: (u32, u32), shown: (u16, u16)) -> (u32, u32) {
+    match view {
+        PictureView::Fit => frame,
+        _ => (u32::from(shown.0), u32::from(shown.1)),
     }
+}
+
+/// Map the drag relative to the pixels still on screen, even during a pending pan.
+pub(crate) fn region_zoom(
+    view: PictureView,
+    frame: (u32, u32),
+    shown: (u16, u16),
+    [x, y, width, height]: [i32; 4],
+    viewport: PictureBox,
+) -> Option<(u8, (u32, u32))> {
+    let (columns, rows) = sample_grid(view, frame, shown);
+    let (left, top) = match view {
+        PictureView::Fit => (0, 0),
+        PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => (x, y),
+    };
+    let axis = |origin: u32, size: u32, start: i32, span: i32| {
+        let start = u32::try_from(start).ok()?;
+        let span = u32::try_from(span).ok()?;
+        if span == 0 || start.checked_add(span)? > size {
+            return None;
+        }
+        Some((origin.checked_add(start + span / 2)?, span))
+    };
+    let (cx, w) = axis(left, columns, x, width)?;
+    let (cy, h) = axis(top, rows, y, height)?;
+    Some((fitting_zoom(viewport, w, h), (cx, cy)))
 }
 
 /// The view of a picture in the current source and decode policy.
@@ -387,7 +426,7 @@ pub(super) struct Viewer {
     pub(super) options: PictureOptions,
     pub(super) tool: ViewerTool,
     zoom: u8,
-    origin: Option<(u32, u32)>,
+    pub(super) origin: Option<(u32, u32)>,
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
     sample: Option<Sample>,
@@ -482,6 +521,15 @@ impl Viewer {
         })
     }
 
+    pub(super) fn restore_transform(&mut self, view: PictureView) {
+        (self.zoom, self.origin) = match view {
+            PictureView::Fit => (0, None),
+            PictureView::Native { x, y } => (1, Some((x, y))),
+            PictureView::Zoom { x, y, factor } => (factor, Some((x, y))),
+        };
+        self.pan_remainder = (0, 0);
+    }
+
     pub(super) fn accept_picture(&mut self, header: &PictureHeader) {
         self.retain_sample_for(header.frame, header.options.surface, header.options.grain);
         if let Some(pick) = self.pick {
@@ -547,6 +595,18 @@ impl Viewer {
 }
 
 impl Preview {
+    pub(crate) fn stage_box(&self) -> PictureBox {
+        if matches!(self.scene.stage, Some(super::Subject::Live { .. })) {
+            return self.live_box();
+        }
+        let zoom = if self.document_id().is_some() {
+            self.viewer.zoom
+        } else {
+            1
+        };
+        self.viewport.for_zoom(zoom)
+    }
+
     pub(crate) fn history_view(&self, document: u64) -> Option<HistoryView> {
         (self.document_id() == Some(document)).then_some(HistoryView {
             output: self.position.filter(|_| self.viewer.canvas.is_none()),
@@ -570,7 +630,7 @@ impl Preview {
             self.viewer.zoom = view.zoom;
             self.viewer.origin = view.origin;
             self.viewer.info = None;
-            self.refresh_document_view();
+            self.replace_document_picture();
             self.viewer.pick = view.pick;
             return self.pump();
         }
@@ -584,7 +644,7 @@ impl Preview {
             if plane_changed {
                 self.viewer.origin = None;
             }
-            self.refresh_document_view();
+            self.replace_document_picture();
         }
     }
 
@@ -595,7 +655,7 @@ impl Preview {
         {
             self.viewer.options.grain = grain;
             self.reset_layer_decode_feedback();
-            self.refresh_document_view();
+            self.replace_document_picture();
         }
     }
 
@@ -642,10 +702,27 @@ impl Preview {
         let header = &shown.picture.header;
         if let Some(sample) = position_from_paint(header, x, y, width, height) {
             let frame = (header.frame_width, header.frame_height);
-            let frac = zoom_anchor_fraction(self.stage_box, next, frame, x, y, width, height);
+            let frac = zoom_anchor_fraction(self.viewport, next, frame, x, y, width, height);
             self.apply_zoom_with_anchor(next, Some(sample), frac);
         } else {
             self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
+        }
+    }
+
+    pub(super) fn zoom_region(&mut self, region: [i32; 4]) {
+        let Some(shown) = &self.shown else { return };
+        let header = &shown.picture.header;
+        if self.document_id().is_some()
+            && let Some((factor, center)) = region_zoom(
+                header.view,
+                (header.frame_width, header.frame_height),
+                (header.width, header.height),
+                region,
+                self.viewport,
+            )
+        {
+            self.playing = false;
+            self.apply_zoom_with_anchor(factor, Some(center), (0.5, 0.5));
         }
     }
 
@@ -656,12 +733,9 @@ impl Preview {
         let Some(info) = self.viewer.info else {
             return;
         };
-        let Some((factor, origin)) = fit_rect_view(
-            info,
-            self.viewer.options.surface,
-            coded_luma,
-            self.stage_box,
-        ) else {
+        let Some((factor, origin)) =
+            fit_rect_view(info, self.viewer.options.surface, coded_luma, self.viewport)
+        else {
             return;
         };
         self.playing = false;
@@ -697,15 +771,15 @@ impl Preview {
                 header.view,
                 (header.frame_width, header.frame_height),
                 Some((header.width, header.height)),
-                self.stage_box,
+                self.stage_box(),
             ));
         }
         let rect = self.viewer.rect()?;
         Some(viewport_center_sample(
-            self.viewer.view(self.stage_box),
+            self.viewer.view(self.stage_box()),
             (rect.width, rect.height),
             None,
-            self.stage_box,
+            self.stage_box(),
         ))
     }
 
@@ -721,7 +795,7 @@ impl Preview {
         } else if let (Some(sample), Some(rect)) = (anchor, self.viewer.rect()) {
             self.viewer.origin = Some(anchored_origin(
                 (rect.width, rect.height),
-                self.stage_box,
+                self.stage_box(),
                 factor,
                 sample,
                 fraction,
@@ -732,6 +806,13 @@ impl Preview {
         self.refresh_document_view();
     }
 
+    fn replace_document_picture(&mut self) {
+        self.shown = None;
+        self.dirty.picture = true;
+        self.refresh_document_view();
+    }
+
+    // Zoom keeps the current pixels and their transform until the new view arrives.
     fn refresh_document_view(&mut self) {
         if let Some(ordinal) = self.current_frame()
             && (self.viewer.canvas.is_none() || self.viewer.pick.is_some())
@@ -748,18 +829,16 @@ impl Preview {
         self.before_next = None;
         self.failed = None;
         self.stage_failure = None;
-        self.shown = None;
-        self.dirty.picture = true;
         self.dirty.view = true;
     }
 
     pub(super) fn pan_document(&mut self, dx: i64, dy: i64) {
-        let (x, y, factor) = match self.viewer.view(self.stage_box) {
+        let (x, y, factor) = match self.viewer.view(self.stage_box()) {
             PictureView::Fit => return,
             PictureView::Native { x, y } => (x, y, 1),
             PictureView::Zoom { x, y, factor } => (x, y, factor),
         };
-        let max = self.viewer.max_origin(self.stage_box);
+        let max = self.viewer.max_origin(self.stage_box());
         let shift = |origin: u32, delta: i64, remainder: &mut i64, max: u32| {
             let factor = i64::from(factor);
             let pixels = remainder.saturating_add(delta);
@@ -781,7 +860,6 @@ impl Preview {
             self.viewer.origin = Some(position);
             self.before_next = None;
             self.failed = None;
-            self.dirty.view = true;
         }
     }
 

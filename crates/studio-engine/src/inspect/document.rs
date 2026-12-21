@@ -37,6 +37,7 @@ use crate::output::FileId;
 use crate::source::{self, FileChangeStamp};
 
 mod cache;
+pub(crate) use cache::thumbnails::Thumbnails;
 mod cache_session;
 pub(super) mod evidence;
 

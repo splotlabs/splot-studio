@@ -154,6 +154,7 @@ impl PairHeader {
             return None;
         }
         let side = |header: &Option<Box<PictureHeader>>| match header {
+            Some(header) if header.planar => None,
             Some(header) => header.payload_len(),
             None => Some(0),
         };

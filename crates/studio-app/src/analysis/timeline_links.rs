@@ -186,6 +186,14 @@ impl Timeline {
         self.page().is_some_and(|page| match (page.view, target) {
             (TimelineView::Coded, TimelineTarget::Coded { index })
             | (TimelineView::Output, TimelineTarget::Output { index }) => index < page.total,
+            // The filmstrip uses output order even when the graph uses coded order.
+            (TimelineView::Coded, TimelineTarget::Output { index }) => index < page.outputs,
+            // A coded frame can be indexed before its display event arrives.
+            (TimelineView::Coded, TimelineTarget::CodedOffset { offset }) => page
+                .buckets
+                .iter()
+                .filter_map(|bucket| bucket.entry.as_ref())
+                .any(|entry| entry.coded_offset == offset && entry.output_ordinal.is_some()),
             _ => false,
         })
     }
@@ -347,7 +355,7 @@ impl Analysis {
                     let document = doc.id;
                     doc.timeline.cancelling = true;
                     doc.timeline.pending_sync_output = None;
-                    if doc.auto_init == super::document::AutoInit::SyncSelectionAfterScan {
+                    if doc.auto_init == super::document::AutoInit::SyncSelectionWhenIndexed {
                         doc.auto_init = super::document::AutoInit::Done;
                     }
                     self.send(
@@ -581,6 +589,8 @@ impl Analysis {
                             true,
                             out,
                         );
+                    } else {
+                        self.maybe_sync_deferred_selection(at, out);
                     }
                 } else {
                     timeline.notice =
@@ -693,20 +703,27 @@ impl Analysis {
 
     pub(super) fn maybe_sync_deferred_selection(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        if doc.auto_init != super::document::AutoInit::SyncSelectionAfterScan
-            || doc.timeline.collecting
+        if doc.auto_init != super::document::AutoInit::SyncSelectionWhenIndexed
             || doc.timeline.scan.is_none()
             || doc.locating.is_some()
+            || doc.timeline.selection_pending()
+        {
+            return;
+        }
+        let target = doc
+            .selected_coded_offset()
+            .map(|offset| TimelineTarget::CodedOffset { offset });
+        if doc.timeline.collecting
+            && !target.is_some_and(|target| doc.timeline.has_indexed_target(target))
         {
             return;
         }
         doc.auto_init = super::document::AutoInit::Done;
         if doc.output_target.is_none()
-            && doc.timeline.queued_target.is_none()
             && doc.timeline.selection.is_none()
-            && let Some(offset) = doc.selected_coded_offset()
+            && let Some(target) = target
         {
-            self.request_timeline_target(at, TimelineTarget::CodedOffset { offset }, false, out);
+            self.request_timeline_target(at, target, false, out);
         }
     }
 

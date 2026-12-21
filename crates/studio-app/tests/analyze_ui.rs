@@ -257,6 +257,7 @@ fn check_compact_inspect_stage_and_resize_stability(
         window.get_stage_px_height()
     );
 
+    check_playback_repaint(platform, window);
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
@@ -270,6 +271,31 @@ fn check_compact_inspect_stage_and_resize_stability(
         0,
         "resizing Analyze Inspect must not silently change the selected frame"
     );
+}
+
+// A new picture and new byte offsets must not resize the stage or leave
+// stale pixels while the neighboring panes are cached.
+fn check_playback_repaint(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let playback = window.global::<Playback>();
+    playback.set_playing(true);
+    playback.set_output_unit("byte 0x10".into());
+    let first = pixels(platform, window);
+    let extent = (window.get_stage_px_width(), window.get_stage_px_height());
+    let color = Rgb8Pixel::new(0x20, 0xA0, 0x50);
+    let mut next = SharedPixelBuffer::new(64, 36);
+    next.make_mut_slice().fill(color);
+    playback.set_image(Image::from_rgb8(next));
+    playback.set_output_unit("byte 0x1234".into());
+    let second = pixels(platform, window);
+    assert!(!first.contains(&color));
+    assert!(second.contains(&color));
+    assert_eq!(
+        extent,
+        (window.get_stage_px_width(), window.get_stage_px_height())
+    );
+    playback.set_playing(false);
+    playback.set_output_unit(SharedString::default());
+    playback.set_image(sample_picture());
 }
 
 fn check_dock_splitter_sync_in_short_wide_viewport(
@@ -867,7 +893,13 @@ fn render_session_window(platform: &MinimalSoftwareWindow, window: &AppWindow, s
             thumbs: true,
         },
     );
+    let strip = window.global::<FilmstripUi>();
+    let rows = strip.get_items();
     studio_app::render_filmstrip(window, session.preview());
+    assert!(
+        rows == strip.get_items(),
+        "an unchanged filmstrip must retain its row model"
+    );
     render_once(platform, window);
 }
 
@@ -1060,6 +1092,118 @@ fn check_real_live_session_resize(
     }
 }
 
+fn check_large_viewport_zoom(
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    deadline: Instant,
+) {
+    let resize = |width, height| PreviewInput::Resized {
+        stage: PictureBox::viewport(width, height),
+        thumb: PictureBox::clamped(64, 36),
+    };
+    let _ = session.preview_input(resize(2728, 1176));
+    // No engine replies are delivered between these inputs. The old picture
+    // and its sample mapping must stay on screen throughout the wheel burst.
+    let playback = window.global::<Playback>();
+    for zoom in [2, 4, 8] {
+        let _ = session.preview_input(PreviewInput::Zoom(zoom));
+        assert!(session.preview().waiting());
+        studio_app::render_preview(
+            window,
+            session.state(),
+            session.preview(),
+            PreviewDirty {
+                picture: true,
+                view: true,
+                thumbs: false,
+            },
+        );
+        assert_eq!(playback.get_state(), StageState::Picture);
+        assert!(playback.get_decode_work().is_empty());
+        assert_eq!(playback.get_magnification(), 0);
+        let size = playback.get_image().size();
+        assert_eq!((size.width, size.height), (512, 256));
+    }
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    // Consecutive steps anchor on the displayed center sample (256, 128).
+    assert_eq!(
+        session.preview().view().picture.map(|p| p.header.view),
+        Some(PictureView::Zoom {
+            x: 256 - 170,
+            y: 128 - 73,
+            factor: 8
+        })
+    );
+    // A nested drag is relative to that displayed crop. At 16× the 2728×1176
+    // viewport covers 171×74 samples, centered on (86 + 130, 55 + 50).
+    let _ = session.preview_input(PreviewInput::ZoomRegion([80, 30, 100, 40]));
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    assert_eq!(
+        session.preview().view().picture.map(|p| p.header.view),
+        Some(PictureView::Zoom {
+            x: 131,
+            y: 68,
+            factor: 16
+        })
+    );
+    // A direct jump from Fit centers the whole viewport instead.
+    let _ = session.preview_input(PreviewInput::Zoom(0));
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    let _ = session.preview_input(PreviewInput::Zoom(8));
+    for left in [85, 86] {
+        settle_session(session, rx, deadline, |s| !s.preview().waiting());
+        let view = session.preview().view();
+        let header = &view
+            .picture
+            .unwrap_or_else(|| unreachable!("expected zoomed output"))
+            .header;
+        assert_eq!((header.width, header.height), (341, 147));
+        assert_eq!(
+            header.view,
+            PictureView::Zoom {
+                x: left,
+                y: 54,
+                factor: 8
+            }
+        );
+        if left == 85 {
+            let _ = session.preview_input(PreviewInput::Pan { dx: 8, dy: 0 });
+        }
+    }
+    // Finish background thumbnails first. Preempting a pending thumbnail
+    // legitimately changes the filmstrip once, moving a settled view does not.
+    settle_session(session, rx, deadline, |s| {
+        s.preview()
+            .filmstrip()
+            .items
+            .iter()
+            .all(|cell| cell.state == studio_app::preview::FilmstripCellState::Picture)
+    });
+    // Give the engine no opportunity to deliver a picture during a drag.
+    for _ in 0..32 {
+        let outcome = session.preview_input(PreviewInput::Pan { dx: 8, dy: 0 });
+        assert!(!outcome.analysis && !outcome.preview.thumbs);
+    }
+    let left = |s: &Session| match s.preview().view().picture?.header.view {
+        PictureView::Zoom { x, .. } => Some(x),
+        _ => None,
+    };
+    settle_session(session, rx, deadline, |s| left(s) != Some(86));
+    assert_eq!(left(session), Some(87));
+    assert!(session.preview().waiting());
+    settle_session(session, rx, deadline, |s| !s.preview().waiting());
+    assert_eq!(left(session), Some(118));
+    let _ = session.preview_input(resize(512, 256));
+    let _ = session.preview_input(PreviewInput::Zoom(0));
+    settle_session(session, rx, deadline, |s| {
+        s.preview()
+            .view()
+            .picture
+            .is_some_and(|f| f.header.view == PictureView::Fit)
+    });
+}
+
 fn check_real_distant_block_evidence_and_return(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -1086,6 +1230,7 @@ fn check_real_distant_block_evidence_and_return(
             && s.preview().view().state == PreviewStageState::Picture
             && s.preview().view().viewer.can_sample
     });
+    check_large_viewport_zoom(window, session, rx, deadline);
     let _ = session.block_overlay_input(BlockOverlayInput::Mode(1));
     settle_session(session, rx, deadline, |s| !s.analysis().waiting());
     let _ = session.block_overlay_input(BlockOverlayInput::Pick {

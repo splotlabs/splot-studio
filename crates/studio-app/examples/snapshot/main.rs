@@ -1289,6 +1289,10 @@ fn render_headless_case(
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
+        if analyze::zoom_scenario(name) {
+            runtime.capture_rgb(&adapter, width, height)?;
+            analyze.zoom_viewer(&window, name)?;
+        }
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
             if blocks.get_rows().row_count() == 0 {
@@ -1576,6 +1580,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         studio_app::render_analysis(&window, analyze.session.analysis());
         analyze::Scenario::apply_post_render(&window, name, long);
         studio_app::render_filmstrip(&window, analyze.session.preview());
+        if analyze::zoom_scenario(name) {
+            window.window().take_snapshot()?;
+            analyze.zoom_viewer(&window, name)?;
+        }
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
             if blocks.get_rows().row_count() == 0 {
@@ -1693,7 +1701,7 @@ fn answer(preview: &mut Preview, mut effects: Vec<preview::Effect>, timed: bool)
             let index = match frame {
                 PictureFrame::Poster => 42,
                 PictureFrame::Canvas { .. } => continue,
-                PictureFrame::Index { index } => index,
+                PictureFrame::Index { index } | PictureFrame::Filmstrip { index } => index,
             };
             effects.extend(preview.picture(paint(generation, origin, index, view, size, timed)));
         }
@@ -1754,6 +1762,7 @@ fn paint(
         }
     }
     let header = PictureHeader {
+        planar: false,
         generation,
         origin,
         frame,

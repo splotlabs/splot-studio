@@ -337,6 +337,7 @@ pub struct Session {
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
     inspect_data_dir: Option<PathBuf>,
+    filmstrip_dir: Option<PathBuf>,
     /// The Analyze Open dialog is showing.
     analyze_dialog: bool,
     /// The Locate dialog is showing for the missing document of this path.
@@ -394,12 +395,12 @@ impl Session {
             lab.curves = curves;
         }
         let exports = state.take_restored_exports();
-        let restored_workbench = state.take_restored_workbench();
+
         let reduce_motion = state
             .take_restored_reduce_motion()
             .unwrap_or(crate::motion::ReduceMotionPref::System);
         let mut analysis = Analysis::restored(view);
-        if let Some(workbench) = restored_workbench {
+        if let Some(workbench) = state.take_restored_workbench() {
             analysis.set_workbench(workbench);
         }
         let mut session = Self {
@@ -466,6 +467,7 @@ impl Session {
             lab_workers_started: 0,
             inspector: None,
             inspectors_started: 0,
+            filmstrip_dir: engine::filmstrip_dir(),
             inspect_data_dir,
             analyze_dialog: false,
             locating: None,
@@ -528,6 +530,10 @@ impl Session {
     #[must_use]
     pub const fn state(&self) -> &AppState {
         &self.state
+    }
+
+    pub(crate) fn set_planar_playback(&mut self, enabled: bool) {
+        self.preview.planar = enabled;
     }
 
     /// The picture area.
@@ -910,7 +916,13 @@ impl Session {
         } else {
             None
         };
-        let mut effects = self.analysis.sync_shown_picture(block_picture);
+        // Inspection is suspended during a drag, but the selected output and
+        // its analysis are still valid until the frame itself changes.
+        let mut effects = if self.preview.moving_view() {
+            Vec::new()
+        } else {
+            self.analysis.sync_shown_picture(block_picture)
+        };
         let picture = block_picture
             .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
         effects.extend(self.analysis.sync_overlay(picture));
@@ -1875,6 +1887,7 @@ impl Session {
             engine,
             role,
             self.inspect_data_dir.as_deref(),
+            self.filmstrip_dir.as_deref(),
             move |delivery| post(route, delivery),
         )
         .map_err(|e| e.to_string())
@@ -2074,6 +2087,13 @@ impl Session {
     pub(crate) fn finish_update(&mut self) {
         self.shut_down = true;
         self.journal.take();
+        self.remove_filmstrip();
+    }
+
+    fn remove_filmstrip(&mut self) {
+        if let Some(dir) = self.filmstrip_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Writes and confirms the current snapshot, even after an earlier write failed.
@@ -2149,6 +2169,7 @@ impl Session {
         for worker in workers.into_iter().flatten() {
             worker.shutdown(engine::EXIT_GRACE);
         }
+        self.remove_filmstrip();
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);
         self.persist();
@@ -2379,7 +2400,13 @@ mod update_save_tests {
             unreachable!("the confirmed snapshot is absent")
         };
         assert_eq!(restored.view.workspace, journal::JournalWorkspace::Analyze);
+        let cache = session
+            .filmstrip_dir
+            .clone()
+            .ok_or("missing session cache")?;
+        fs::write(cache.join("thumbnail"), b"pixels")?;
         session.finish_update();
+        assert!(!cache.try_exists()?);
         Ok(())
     }
 }

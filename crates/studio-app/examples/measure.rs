@@ -667,7 +667,11 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("the scratch data folder is taken".into());
     };
     let studio = studio_app::build(*prepared, vec![first, second])?;
-    let frames_seen = drawn::watch(studio.window());
+    let frames_seen = if headless::installed() {
+        "after each draw of the headless loop"
+    } else {
+        "from the renderer when supported"
+    };
     let out = Rc::new(RefCell::new(vec![format!(
         "clips {w}x{h} 8-bit, {frames} and {} frames; scale factor {}; frames seen: {frames_seen}",
         frames * 4,
@@ -987,7 +991,7 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    studio.run()?;
+    studio.run_observed(drawn::frame)?;
     done.store(true, Ordering::SeqCst);
     let _ = poster.join();
     let mut out = out.borrow_mut();
@@ -1209,25 +1213,6 @@ mod drawn {
             (now, at) if now > count => at,
             _ => None,
         })
-    }
-
-    /// Counts the frames of a real window. The headless loop counts its
-    /// own. Says how frames are seen.
-    pub fn watch(window: &studio_app::AppWindow) -> &'static str {
-        use slint::ComponentHandle as _;
-        if super::headless::installed() {
-            return "after each draw of the headless loop";
-        }
-        let notified = window.window().set_rendering_notifier(|state, _| {
-            if matches!(state, slint::RenderingState::AfterRendering) {
-                frame();
-            }
-        });
-        if notified.is_ok() {
-            "from the rendering notifier of the renderer"
-        } else {
-            "not seen: this renderer has no rendering notifier"
-        }
     }
 }
 

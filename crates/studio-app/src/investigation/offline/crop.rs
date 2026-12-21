@@ -25,7 +25,7 @@ impl Crop {
     pub(super) fn capture(preview: &Preview, sample: SampleLocation) -> Option<Self> {
         let view = preview.view();
         let picture = view.picture?;
-        let header = picture.header;
+        let header = &picture.header;
         let (w, h) = (usize::from(header.width), usize::from(header.height));
         let point = sample.point;
         // Zoom is a paint transform. The accepted buffer still contains
@@ -47,9 +47,10 @@ impl Crop {
         let left = x.saturating_sub(width / 2).min(w - width);
         let top = y.saturating_sub(height / 2).min(h - height);
         let mut rgb = Vec::with_capacity(width * height * 3);
+        let pixels = picture.rgb();
         for row in top..top + height {
             let start = (row * w + left) * 3;
-            rgb.extend_from_slice(picture.pixels.as_bytes().get(start..start + width * 3)?);
+            rgb.extend_from_slice(pixels.as_bytes().get(start..start + width * 3)?);
         }
         let caption = format!(
             "Rendered RGB8 crop of decoded output {}. Surface {:?}. {} × {} px at ({left}, {top}) \

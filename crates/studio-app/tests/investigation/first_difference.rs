@@ -441,7 +441,7 @@ fn check_narrow_toolbar(rig: &Rig) {
         let zoom = zoom.clone();
         move |index| zoom.set(Some(index))
     });
-    for label in ["Actual pixels (1:1)", "Focus Viewer"] {
+    for label in ["Fit", "Actual pixels (1:1)", "Focus Viewer"] {
         let item = accessible_button(rig, label);
         let bounds = item.geometry();
         let left = item.map_to_window(bounds.origin).x;
@@ -464,12 +464,14 @@ fn check_narrow_toolbar(rig: &Rig) {
         rig.press(Key::Return);
     };
     tab_from_zoom_in(1);
-    assert_eq!(zoom.take(), Some(1), "Actual pixels (1:1)");
+    assert_eq!(zoom.take(), Some(0), "Fit");
     tab_from_zoom_in(2);
+    assert_eq!(zoom.take(), Some(1), "Actual pixels (1:1)");
+    tab_from_zoom_in(3);
     assert!(pictures.get_focus_viewer());
     rig.press(Key::Escape);
     assert!(!pictures.get_focus_viewer());
-    // Fit is selected via the Zoom selector (Home selects index 0 = Fit).
+    // Home also selects Fit from the Zoom selector.
     WindowInner::from_pub(native).set_focus_item(&zoom_box, true, FocusReason::TabNavigation);
     rig.press(Key::Home);
     assert_eq!(zoom.take(), Some(0), "Fit via Zoom selector");
@@ -638,7 +640,7 @@ fn approve_crop(
         .unwrap_or_else(|| unreachable!());
     assert_eq!((picture.header.width, picture.header.height), (64, 48));
     let bytes: Vec<_> = picture
-        .pixels
+        .rgb()
         .as_bytes()
         .as_chunks::<192>()
         .0

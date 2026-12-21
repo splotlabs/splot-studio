@@ -13,8 +13,7 @@
 //! and, if the process keeps its output open, by killing it after a grace
 //! period when the [`Worker`] is dropped or shut down.
 //!
-//! Pictures are converted into the window's pixel format on the reader
-//! thread, never on the Slint thread, and are not queued: each process keeps
+//! The reader hands off RGB buffers or owned decoder planes. Each process keeps
 //! only its newest unclaimed picture in a [`PictureSlot`], and its newest
 //! unclaimed comparison row in a [`PairSlot`].
 
@@ -73,15 +72,80 @@ impl Role {
     }
 }
 
-/// One picture from the engine, its pixels already in the window's format.
+#[derive(Clone)]
+enum Pixels {
+    Rgb(SharedPixelBuffer<Rgb8Pixel>),
+    Planar(Arc<Planes>),
+}
+
+/// A validated full-resolution 4:2:0 payload, with no stride padding.
+pub(crate) struct Planes {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u8,
+    pub matrix: studio_domain::preview::ColorMatrix,
+    pub data: Vec<u8>,
+}
+
+impl Planes {
+    #[cfg(test)]
+    pub(crate) fn chart(depth: u8, matrix: studio_domain::preview::ColorMatrix, seed: u16) -> Self {
+        // Odd dimensions exercise both chroma edges and non-aligned uploads.
+        let samples = (0..27).map(|i| (89 * i + seed) % (1 << depth));
+        let data = if depth == 8 {
+            samples.map(|s: u16| s.to_le_bytes()[0]).collect()
+        } else {
+            samples.flat_map(u16::to_le_bytes).collect()
+        };
+        Self {
+            width: 5,
+            height: 3,
+            depth,
+            matrix,
+            data,
+        }
+    }
+
+    fn slices(&self) -> [&[u8]; 3] {
+        let n = (self.width * self.height) as usize * if self.depth == 8 { 1 } else { 2 };
+        let (y, chroma) = self.data.split_at(n);
+        let (u, v) = chroma.split_at(chroma.len() / 2);
+        [y, u, v]
+    }
+
+    // Only for consumers that explicitly need CPU pixels, such as a report crop.
+    pub fn rgb(&self) -> SharedPixelBuffer<Rgb8Pixel> {
+        let [luma, cb, cr] = self.slices();
+        let sample = |plane: &[u8], i: usize| {
+            if self.depth == 8 {
+                f32::from(plane[i])
+            } else {
+                f32::from(u16::from_le_bytes([plane[i * 2], plane[i * 2 + 1]]))
+            }
+        };
+        let convert = studio_domain::preview::rgb_transform(self.depth, self.matrix);
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(self.width, self.height);
+        let width = self.width as usize;
+        for (i, dst) in pixels.make_mut_slice().iter_mut().enumerate() {
+            let chroma = (i / width / 2) * width.div_ceil(2) + (i % width / 2);
+            let [r, g, b] = convert(
+                sample(luma, i),
+                Some((sample(cb, chroma), sample(cr, chroma))),
+            );
+            *dst = Rgb8Pixel { r, g, b };
+        }
+        pixels
+    }
+}
+
+/// One picture from the engine.
 #[derive(Clone)]
 pub struct Picture {
     /// The request it was sent under.
     pub request_id: u64,
     /// What the pixels are.
     pub header: PictureHeader,
-    /// `header.width` x `header.height` RGB pixels.
-    pub pixels: SharedPixelBuffer<Rgb8Pixel>,
+    pixels: Pixels,
 }
 
 impl Picture {
@@ -90,7 +154,7 @@ impl Picture {
     #[must_use]
     pub fn new(request_id: u64, header: PictureHeader, bytes: &[u8]) -> Option<Self> {
         let len = header.payload_len()? as usize;
-        if bytes.len() != len {
+        if header.planar || bytes.len() != len {
             return None;
         }
         let pixels = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
@@ -101,14 +165,54 @@ impl Picture {
         Some(Self {
             request_id,
             header,
-            pixels,
+            pixels: Pixels::Rgb(pixels),
         })
+    }
+
+    fn from_payload(request_id: u64, header: PictureHeader, data: Vec<u8>) -> Option<Self> {
+        if !header.planar {
+            return Self::new(request_id, header, &data);
+        }
+        if header.payload_len()? as usize != data.len() {
+            return None;
+        }
+        let planes = Planes {
+            width: u32::from(header.width),
+            height: u32::from(header.height),
+            depth: header.document_info.as_ref()?.bit_depth,
+            matrix: header.basis.matrix,
+            data,
+        };
+        Some(Self {
+            request_id,
+            header,
+            pixels: Pixels::Planar(Arc::new(planes)),
+        })
+    }
+
+    pub(crate) fn planes(&self) -> Option<&Arc<Planes>> {
+        match &self.pixels {
+            Pixels::Planar(planes) => Some(planes),
+            Pixels::Rgb(_) => None,
+        }
+    }
+
+    /// Obtain display RGB for snapshots and reports, converting planar playback on demand.
+    #[must_use]
+    pub fn rgb(&self) -> SharedPixelBuffer<Rgb8Pixel> {
+        match &self.pixels {
+            Pixels::Rgb(pixels) => pixels.clone(),
+            Pixels::Planar(planes) => planes.rgb(),
+        }
     }
 
     /// The memory its pixels take.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        self.pixels.as_bytes().len()
+        match &self.pixels {
+            Pixels::Rgb(pixels) => pixels.as_bytes().len(),
+            Pixels::Planar(planes) => planes.data.len(),
+        }
     }
 }
 
@@ -235,7 +339,7 @@ impl<T> Slot<T> {
 
     /// Stores `value`; `true` when the slot was empty, so the consumer
     /// needs telling.
-    fn put(&self, value: T) -> bool {
+    pub(crate) fn put(&self, value: T) -> bool {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -389,19 +493,26 @@ impl Worker {
         role: Role,
         deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
-        Self::spawn_with_data_dir(engine, role, None, deliver)
+        Self::spawn_with_data_dir(engine, role, None, None, deliver)
     }
 
     pub(crate) fn spawn_with_data_dir(
         engine: &Path,
         role: Role,
         data_dir: Option<&Path>,
+        filmstrip_dir: Option<&Path>,
         deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
-        use studio_domain::analysis::INSPECT_DATA_DIR_VAR;
+        use studio_domain::analysis::{FILMSTRIP_DIR_VAR, INSPECT_DATA_DIR_VAR};
 
         let mut command = Process::new(engine);
         command.env_remove(INSPECT_DATA_DIR_VAR);
+        command.env_remove(FILMSTRIP_DIR_VAR);
+        if matches!(role, Role::Inspect | Role::Preview)
+            && let Some(dir) = filmstrip_dir
+        {
+            command.env(FILMSTRIP_DIR_VAR, dir);
+        }
         if role == Role::Inspect
             && let Some(dir) = data_dir
         {
@@ -569,14 +680,15 @@ fn read_worker(
                 };
                 let (width, height) = (header.width, header.height);
                 // `read_event` checked the length; this cannot fail.
-                let Some(picture) = Picture::new(envelope.request_id, header, &bytes) else {
+                let len = bytes.len();
+                let Some(picture) = Picture::from_payload(envelope.request_id, header, bytes)
+                else {
                     break Some(ProtocolError::InvalidPicture {
                         width,
                         height,
-                        bytes: bytes.len(),
+                        bytes: len,
                     });
                 };
-                drop(bytes);
                 if slot.put(picture) {
                     deliver(Delivery::Pictures(slot.clone()));
                 }
@@ -775,6 +887,26 @@ impl EngineStatus {
             Self::Failed(why) => format!("Engine failed: {why}"),
         }
     }
+}
+
+/// Prefer the per-user runtime filesystem (usually RAM on Linux). Never adopt
+/// an existing directory, even if an earlier session did not shut down cleanly.
+pub(crate) fn filmstrip_dir() -> Option<std::path::PathBuf> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut nonce = [0; 16];
+    SystemRandom::new().fill(&mut nonce).ok()?;
+    let parent = directories::BaseDirs::new()
+        .and_then(|dirs| dirs.runtime_dir().map(Path::to_owned))
+        .unwrap_or_else(std::env::temp_dir);
+    let path = parent.join(format!(
+        "splot-filmstrip-{:032x}",
+        u128::from_le_bytes(nonce)
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&path).ok()?;
+    Some(path)
 }
 
 #[cfg(test)]

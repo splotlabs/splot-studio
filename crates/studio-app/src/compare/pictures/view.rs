@@ -56,6 +56,8 @@ pub struct PicturesView {
     pub available: bool,
     /// What the area is doing.
     pub stage: Stage,
+    /// The displayed pair matches the requested row, content and scale.
+    pub current: bool,
     /// Why there is no picture, or what the engine is doing.
     pub message: String,
     /// How the pictures are arranged.
@@ -423,7 +425,7 @@ impl Pictures {
                 None => side_label(side, ordinal),
             };
             Pane {
-                pixels: picture.as_ref().map(|picture| picture.pixels.clone()),
+                pixels: picture.as_ref().map(crate::engine::Picture::rgb),
                 label,
             }
         };
@@ -594,16 +596,6 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     let blocked = pictures.blocked(plan, want.as_ref());
     // The pictures of the row before stay while the engine decodes the
     // selected row, so stepping does not flicker. They keep their own labels.
-    let (current, usable) = match (&want, &pictures.shown) {
-        (Some(key), Some(shown)) => (
-            shown.key == *key,
-            shown.key.epoch == key.epoch
-                && shown.key.surface == key.surface
-                && std::mem::discriminant(&shown.key.content)
-                    == std::mem::discriminant(&key.content),
-        ),
-        _ => (false, false),
-    };
     let waiting = || {
         if pictures.progress.is_empty() {
             "Studio decodes the pictures of this row.".to_owned()
@@ -613,25 +605,25 @@ pub fn view(pictures: &Pictures) -> PicturesView {
     };
     if let Some(message) = blocked {
         view.message = message;
-    } else if usable {
+    } else if let (Some(key), Some(shown)) = (&want, &pictures.shown)
+        && shown.key.epoch == key.epoch
+        && shown.key.surface == key.surface
+        && std::mem::discriminant(&shown.key.content) == std::mem::discriminant(&key.content)
+    {
         view.stage = Stage::Picture;
-        view.presented = pictures
-            .shown
-            .as_ref()
-            .map(|shown| (shown.pictures.generation, shown.key.position));
-        if !current {
+        view.presented = Some((shown.pictures.generation, shown.key.position));
+        view.current = shown.key == *key || shown.key.same_pan(key);
+        // A change of scale still displays the selected pair. Only indicate
+        // decoding when the user is waiting for different picture content.
+        if !shown.key.same_frame(key) {
             view.message = waiting();
         }
         (view.arrangement, view.panes) = pictures.panes();
-        view.magnification = pictures
-            .shown
-            .as_ref()
-            .and_then(super::Shown::geometry)
-            .map_or(0, |(view, ..)| match view {
-                PictureView::Fit => 0,
-                PictureView::Native { .. } => 1,
-                PictureView::Zoom { factor, .. } => i32::from(factor),
-            });
+        view.magnification = shown.geometry().map_or(0, |(view, ..)| match view {
+            PictureView::Fit => 0,
+            PictureView::Native { .. } => 1,
+            PictureView::Zoom { factor, .. } => i32::from(factor),
+        });
     } else {
         view.stage = Stage::Loading;
         view.message = waiting();

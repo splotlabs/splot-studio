@@ -1295,6 +1295,7 @@ mod tests {
 
     fn test_viewport() -> BlockViewport {
         let header = PictureHeader {
+            planar: false,
             generation: 1,
             origin: PictureOrigin::Document,
             output: None,

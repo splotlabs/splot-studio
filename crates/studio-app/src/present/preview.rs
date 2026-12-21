@@ -320,6 +320,7 @@ mod tests {
 
     fn header(origin: PictureOrigin, assumed: bool) -> PictureHeader {
         PictureHeader {
+            planar: false,
             generation: 0,
             origin,
             frame: 116,

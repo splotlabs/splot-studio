@@ -290,6 +290,7 @@ impl Live {
         let index = held.props().user_data;
         let (num, den) = stream.frame_rate;
         let header = PictureHeader {
+            planar: false,
             generation: request.generation,
             origin: PictureOrigin::Live,
             output: None,

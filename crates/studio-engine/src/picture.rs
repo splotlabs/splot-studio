@@ -17,7 +17,10 @@
 //! of [`basis`] picks one and the picture says it was assumed.
 
 use studio_domain::compare::DifferenceDisplay;
-use studio_domain::preview::{ColorBasis, ColorMatrix, PictureBox, PictureView, SamplePlane};
+use studio_domain::preview::{
+    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SamplePlane, rgb_transform,
+    to_byte,
+};
 
 pub mod scopes;
 
@@ -109,6 +112,18 @@ impl<'a> Plane<'a> {
         }
     }
 
+    /// Native views use the exact sample at each luma position. A short
+    /// chroma edge repeats its last sample, just as in the area filter.
+    fn native(&self, x: usize, y: usize, full: (usize, usize)) -> f32 {
+        let x = if self.width < full.0 { x / 2 } else { x };
+        let y = if self.height < full.1 { y / 2 } else { y };
+        let index = self.offset + y.min(self.height - 1) * self.stride + x.min(self.width - 1);
+        match self.samples {
+            Samples::Narrow(values) => f32::from(values[index]),
+            Samples::Wide(values) => f32::from(values[index]),
+        }
+    }
+
     /// The sum of squared differences of the code values of this plane and
     /// `other`, exactly. `None` when the sizes differ or the sum does not
     /// fit 64 bits.
@@ -142,24 +157,19 @@ impl<'a> Plane<'a> {
         Some(sum)
     }
 
-    /// Adds `weight` times the samples `lo..hi` of row `y` to `acc[0..]`.
-    fn add_row(&self, y: usize, lo: usize, hi: usize, weight: f32, acc: &mut [f32]) {
-        let start = self.offset + y * self.stride;
-        match self.samples {
-            Samples::Narrow(s) => {
-                if let Some(row) = s.get(start + lo..start + hi) {
-                    for (a, &v) in acc.iter_mut().zip(row) {
-                        *a += weight * f32::from(v);
-                    }
+    fn add_row(&self, y: usize, weight: f32, acc: &mut [f32]) {
+        match self.row(y) {
+            Some(Samples::Narrow(row)) => {
+                for (a, &v) in acc.iter_mut().zip(row) {
+                    *a += weight * f32::from(v);
                 }
             }
-            Samples::Wide(s) => {
-                if let Some(row) = s.get(start + lo..start + hi) {
-                    for (a, &v) in acc.iter_mut().zip(row) {
-                        *a += weight * f32::from(v);
-                    }
+            Some(Samples::Wide(row)) => {
+                for (a, &v) in acc.iter_mut().zip(row) {
+                    *a += weight * f32::from(v);
                 }
             }
+            None => {}
         }
     }
 }
@@ -185,6 +195,27 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    /// Copy only visible samples. Decoder row padding never crosses the pipe.
+    pub(crate) fn packed_planes(&self, len: usize) -> Option<Vec<u8>> {
+        let [u, v] = self.chroma?;
+        let mut bytes = Vec::with_capacity(len);
+        for plane in [self.luma, u, v] {
+            for y in 0..plane.size().1 {
+                match (self.bit_depth, plane.row(y)?) {
+                    (8, Samples::Narrow(row)) => bytes.extend_from_slice(row),
+                    (8, Samples::Wide(row)) => {
+                        bytes.extend(row.iter().map(|&s| s.to_le_bytes()[0]));
+                    }
+                    (10, Samples::Wide(row)) => {
+                        bytes.extend(row.iter().flat_map(|s| s.to_le_bytes()));
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        (bytes.len() == len).then_some(bytes)
+    }
+
     /// The planes the source reader returns: packed `u16`, the chroma
     /// planes empty for monochrome. `None` when a plane's length does not
     /// match its size.
@@ -337,51 +368,91 @@ pub fn render(
     view: PictureView,
     size: PictureBox,
 ) -> Rendered {
+    render_rgb(frame, basis, view, size, None)
+}
+
+/// During a drag, only the newly exposed rows and columns need conversion.
+/// The caller matches the source, frame, surface and grain policy.
+pub(crate) fn render_rgb(
+    frame: &Frame<'_>,
+    basis: ColorBasis,
+    view: PictureView,
+    size: PictureBox,
+    previous: Option<(&PictureHeader, &[u8])>,
+) -> Rendered {
     let (width, height) = frame.size();
     let (ow, oh, used) = layout(width, height, view, size);
-    let origin = crop_origin(used);
-    let resample = |plane: &Plane<'_>| {
-        // Chroma is subsampled by 2 exactly when it is narrower (shorter).
-        let sub_x = if plane.width < width { 2 } else { 1 };
-        let sub_y = if plane.height < height { 2 } else { 1 };
-        let ax = axis(width, ow, sub_x, plane.width, origin.map(|o| o.0));
-        let ay = axis(height, oh, sub_y, plane.height, origin.map(|o| o.1));
-        resample(plane, &ax, &ay, ow)
-    };
-    let luma = resample(&frame.luma);
-    let chroma = frame
-        .chroma
-        .as_ref()
-        .map(|[cb, cr]| (resample(cb), resample(cr)));
-    let mut pixels = Vec::with_capacity(ow * oh * 3);
-    let scale = f32::from(1_u16 << frame.bit_depth.saturating_sub(8).min(8));
-    let black = 16.0 * scale;
-    let luma_range = 219.0 * scale;
-    let mid = 128.0 * scale;
-    let chroma_range = 224.0 * scale;
-    let (kr, kb) = match basis.matrix {
-        ColorMatrix::Bt601 => (0.299, 0.114),
-        ColorMatrix::Bt709 => (0.2126, 0.0722),
-        ColorMatrix::Bt2020 => (0.2627, 0.0593),
-        ColorMatrix::Monochrome => (0.0, 0.0),
-    };
-    let kg = 1.0 - kr - kb;
-    for (i, &y) in luma.iter().enumerate() {
-        let y = (y - black) / luma_range;
-        let rgb = match &chroma {
-            Some((cb, cr)) if basis.matrix != ColorMatrix::Monochrome => {
-                let cb = (cb[i] - mid) / chroma_range;
-                let cr = (cr[i] - mid) / chroma_range;
-                // G from Cb and Cr directly, so neutral chroma gives
-                // exactly R = G = B = Y.
-                let r = y + 2.0 * (1.0 - kr) * cr;
-                let b = y + 2.0 * (1.0 - kb) * cb;
-                let g = y - (2.0 * kb * (1.0 - kb) / kg) * cb - (2.0 * kr * (1.0 - kr) / kg) * cr;
-                [r, g, b]
+    let mut pixels = vec![0; ow * oh * 3];
+    let rgb = rgb_transform(frame.bit_depth, basis.matrix);
+    if let Some((left, top)) = sample_origin(used, (ow, oh) == (width, height)) {
+        let full = (width, height);
+        let overlap = previous.and_then(|(header, rgb)| {
+            let (x, y) = stored_origin(header)?;
+            let stride = usize::from(header.width);
+            let start = x.max(left);
+            let end = (x + stride).min(left + ow);
+            (basis == header.basis && start < end).then_some((
+                start..end,
+                y..y + usize::from(header.height),
+                stride,
+                rgb,
+                start - x,
+            ))
+        });
+        let convert = |out: &mut [u8], y, start| {
+            for (i, dst) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let x = start + i;
+                let chroma = frame
+                    .chroma
+                    .as_ref()
+                    .map(|[cb, cr]| (cb.native(x, y, full), cr.native(x, y, full)));
+                *dst = rgb(frame.luma.native(x, y, full), chroma);
             }
-            _ => [y, y, y],
         };
-        pixels.extend(rgb.map(to_byte));
+        rgb_bands(&mut pixels, ow, |first, band| {
+            for (row, dst) in band.chunks_exact_mut(ow * 3).enumerate() {
+                let y = top + first + row;
+                if let Some((cols, rows, stride, source, offset)) = &overlap
+                    && rows.contains(&y)
+                {
+                    let at = ((y - rows.start) * stride + offset) * 3;
+                    let (before, rest) = dst.split_at_mut(3 * (cols.start - left));
+                    let (copy, after) = rest.split_at_mut(3 * cols.len());
+                    convert(before, y, left);
+                    copy.copy_from_slice(&source[at..at + copy.len()]);
+                    convert(after, y, cols.end);
+                } else {
+                    convert(dst, y, left);
+                }
+            }
+        });
+    } else {
+        let filter = |plane: &Plane<'_>| {
+            let sub_x = if plane.width < width { 2 } else { 1 };
+            let sub_y = if plane.height < height { 2 } else { 1 };
+            (
+                axis(width, ow, sub_x, plane.width),
+                axis(height, oh, sub_y, plane.height),
+            )
+        };
+        let luma = filter(&frame.luma);
+        let chroma = frame
+            .chroma
+            .map(|planes| planes.map(|plane| filter(&plane)));
+        rgb_bands(&mut pixels, ow, |first, band| {
+            let rows = first..first + band.len() / (ow * 3);
+            let scaled =
+                |plane, (ax, ay): &(Axis, Axis)| resample_rows(plane, ax, ay, ow, rows.clone());
+            let y = scaled(&frame.luma, &luma);
+            let uv = frame
+                .chroma
+                .as_ref()
+                .zip(chroma.as_ref())
+                .map(|([u, v], [a, b])| (scaled(u, a), scaled(v, b)));
+            for (i, dst) in band.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *dst = rgb(y[i], uv.as_ref().map(|(cb, cr)| (cb[i], cr[i])));
+            }
+        });
     }
     rendered(pixels, ow, oh, used)
 }
@@ -398,13 +469,21 @@ pub fn render_plane(
 ) -> Rendered {
     let (width, height) = plane.size();
     let (ow, oh, used) = layout(width, height, view, size);
-    let origin = crop_origin(used);
-    let x = axis(width, ow, 1, width, origin.map(|xy| xy.0));
-    let y = axis(height, oh, 1, height, origin.map(|xy| xy.1));
     let max = f32::from((1_u16 << bit_depth.clamp(1, 15)) - 1);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
-    for value in resample(plane, &x, &y, ow) {
-        pixels.extend([to_byte(value / max); 3]);
+    let mut write = |value| pixels.extend_from_slice(&[to_byte(value / max); 3]);
+    if let Some((left, top)) = sample_origin(used, (ow, oh) == (width, height)) {
+        for y in top..top + oh {
+            for x in left..left + ow {
+                write(plane.native(x, y, (width, height)));
+            }
+        }
+    } else {
+        let x = axis(width, ow, 1, width);
+        let y = axis(height, oh, 1, height);
+        for value in resample(plane, &x, &y, ow) {
+            write(value);
+        }
     }
     rendered(pixels, ow, oh, used)
 }
@@ -440,8 +519,8 @@ pub fn render_difference(
     }
     let (ow, oh, used) = layout(width, height, view, size);
     // The part of the plane the picture shows: the crop, or all of it.
-    let (left, top, columns, rows) =
-        crop_origin(used).map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
+    let (left, top, columns, rows) = sample_origin(used, (ow, oh) == (width, height))
+        .map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
     let max = (1_u16 << bit_depth.clamp(1, 15)) - 1;
     let bias = if display.signed { i32::from(max) } else { 0 };
     let mut values = Vec::with_capacity(columns * rows);
@@ -462,8 +541,8 @@ pub fn render_difference(
         f32::from(max),
         f32::from(display.gain),
     );
-    let across = axis(columns, ow, 1, columns, None);
-    let down = axis(rows, oh, 1, rows, None);
+    let across = axis(columns, ow, 1, columns);
+    let down = axis(rows, oh, 1, rows);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
     for value in resample(&plane, &across, &down, ow) {
         let scaled = (value - bias) * gain / max;
@@ -478,12 +557,21 @@ pub fn render_difference(
     Some(rendered(pixels, ow, oh, used))
 }
 
-fn crop_origin(view: PictureView) -> Option<(usize, usize)> {
+/// Only a downscaled Fit has lost the original sample grid.
+pub(crate) fn stored_origin(header: &PictureHeader) -> Option<(usize, usize)> {
+    sample_origin(
+        header.view,
+        u32::from(header.width) == header.frame_width
+            && u32::from(header.height) == header.frame_height,
+    )
+}
+
+fn sample_origin(view: PictureView, full_size: bool) -> Option<(usize, usize)> {
     match view {
         PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
             Some((x as usize, y as usize))
         }
-        PictureView::Fit => None,
+        PictureView::Fit => full_size.then_some((0, 0)),
     }
 }
 
@@ -494,13 +582,6 @@ fn rendered(pixels: Vec<u8>, width: usize, height: usize, view: PictureView) -> 
         height: u16::try_from(height).unwrap_or(u16::MAX),
         view,
     }
-}
-
-fn to_byte(value: f32) -> u8 {
-    // In 0..=255 after the clamp, so the cast cannot truncate.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let byte = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    byte
 }
 
 /// For each output position, the plane samples it covers and their weights.
@@ -520,19 +601,14 @@ impl Axis {
 }
 
 /// The taps along one axis: `out` outputs over `full` luma samples, on a
-/// plane of `len` samples subsampled by `sub`. With `origin`, one luma
-/// sample per output from there (the native view); otherwise each output
-/// averages its share of the frame (an area filter).
-fn axis(full: usize, out: usize, sub: usize, len: usize, origin: Option<usize>) -> Axis {
+/// plane of `len` samples subsampled by `sub`. Each output averages its
+/// share of the frame (an area filter).
+fn axis(full: usize, out: usize, sub: usize, len: usize) -> Axis {
     let mut starts = Vec::with_capacity(out + 1);
     let mut taps = Vec::with_capacity(out * 2);
     let last = len.saturating_sub(1);
     for i in 0..out {
         starts.push(taps.len());
-        if let Some(origin) = origin {
-            taps.push((((origin + i) / sub).min(last), 1.0));
-            continue;
-        }
         // Luma span of output i, in plane samples. Sizes are far below
         // 2^52, so they are exact as `f64`.
         #[allow(clippy::cast_precision_loss)]
@@ -567,30 +643,72 @@ fn axis(full: usize, out: usize, sub: usize, len: usize, origin: Option<usize>) 
     Axis { starts, taps }
 }
 
+/// Independent horizontal bands keep the filter taps and RGB rounding identical
+/// at every worker count. Small crops and thumbnails stay on the caller.
+fn rgb_bands(pixels: &mut [u8], width: usize, paint: impl Fn(usize, &mut [u8]) + Sync) {
+    let workers = (pixels.len() / (3 * 65_536)).min(12);
+    if workers < 2 {
+        paint(0, pixels);
+        return;
+    }
+    let workers = workers.min(std::thread::available_parallelism().map_or(1, usize::from));
+    let stride = width * 3;
+    let rows = (pixels.len() / stride).div_ceil(workers * 2);
+    let bands = std::sync::Mutex::new(pixels.chunks_mut(rows * stride).enumerate());
+    let work = || loop {
+        let next = bands
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next();
+        let Some((i, band)) = next else { break };
+        paint(i * rows, band);
+    };
+    std::thread::scope(|scope| {
+        // If a helper cannot start, the caller still drains all remaining bands.
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, work)
+                .is_err()
+            {
+                break;
+            }
+        }
+        work();
+    });
+}
+
 /// The plane resampled to `ax` x `ay`, as code values.
 fn resample(plane: &Plane<'_>, ax: &Axis, ay: &Axis, out_width: usize) -> Vec<f32> {
-    let lo = ax.taps.iter().map(|t| t.0).min().unwrap_or(0);
-    let hi = ax
-        .taps
-        .iter()
-        .map(|t| t.0 + 1)
-        .max()
-        .unwrap_or(0)
-        .min(plane.width);
-    let mut acc = vec![0.0_f32; hi.saturating_sub(lo)];
-    let rows = ay.starts.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(out_width * rows);
-    for oy in 0..rows {
+    resample_rows(
+        plane,
+        ax,
+        ay,
+        out_width,
+        0..ay.starts.len().saturating_sub(1),
+    )
+}
+
+fn resample_rows(
+    plane: &Plane<'_>,
+    ax: &Axis,
+    ay: &Axis,
+    out_width: usize,
+    rows: std::ops::Range<usize>,
+) -> Vec<f32> {
+    // The filter covers the entire plane. Axis construction clips every tap
+    // to the visible sample grid, including the last odd chroma column.
+    let mut acc = vec![0.0_f32; plane.width];
+    let mut out = Vec::with_capacity(out_width * rows.len());
+    for oy in rows {
         acc.fill(0.0);
         for &(y, weight) in ay.taps(oy) {
-            plane.add_row(y.min(plane.height - 1), lo, hi, weight, &mut acc);
+            plane.add_row(y, weight, &mut acc);
         }
         for ox in 0..out_width {
-            let value: f32 = ax
-                .taps(ox)
-                .iter()
-                .map(|&(x, w)| w * acc.get(x - lo).copied().unwrap_or(0.0))
-                .sum();
+            let mut value = 0.0;
+            for &(x, weight) in ax.taps(ox) {
+                value += weight * acc[x];
+            }
             out.push(value);
         }
     }
@@ -827,6 +945,50 @@ mod tests {
     }
 
     #[test]
+    fn large_fit_and_native_keep_every_row_in_order() -> Result<(), &'static str> {
+        // Each 2x2 block has one colour. Halving the frame must reproduce
+        // those exact colours, even at boundaries between worker bands.
+        let (w, h) = (1024, 514);
+        for depth in [8, 10] {
+            let mut planes = flat(w, h, [0; 3]);
+            for (p, plane) in planes.iter_mut().enumerate() {
+                for (i, sample) in plane.iter_mut().enumerate() {
+                    let block = if p == 0 {
+                        i / w / 2 * (w / 2) + (i % w) / 2
+                    } else {
+                        i
+                    };
+                    *sample = u16::try_from((block + p * 67) % 220 + 16).unwrap_or_default()
+                        << (depth - 8);
+                }
+            }
+            let frame = Frame::packed(&planes, sizes420(w, h), depth).ok_or("bad frame")?;
+            let basis = basis_of(ColorMatrix::Bt709);
+            let native = render(
+                &frame,
+                basis,
+                PictureView::Native { x: 0, y: 0 },
+                PictureBox::clamped(1024, 514),
+            );
+            let fit = render(
+                &frame,
+                basis,
+                PictureView::Fit,
+                PictureBox::clamped(512, 257),
+            );
+            for (i, pixel) in fit.pixels.as_chunks::<3>().0.iter().enumerate() {
+                let start = 3 * (i / 512 * 2 * w + i % 512 * 2);
+                assert_eq!(
+                    pixel,
+                    &native.pixels[start..start + 3],
+                    "pixel {i} at {depth} bits"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fit_keeps_the_aspect() {
         for ((w, h), (bw, bh), want) in [
             ((1920, 1080), (1280, 720), (1280, 720)),
@@ -909,6 +1071,19 @@ mod tests {
             px(0)
         );
         assert_eq!(px(2), [128; 3]);
+
+        // An odd origin crosses the chroma boundary after one sample.
+        let zoom = render(
+            &frame,
+            basis_of(ColorMatrix::Bt601),
+            PictureView::Zoom {
+                x: 1,
+                y: 1,
+                factor: 8,
+            },
+            PictureBox::clamped(16, 8),
+        );
+        assert_eq!(zoom.pixels, out.pixels[15..21]);
     }
 
     #[test]

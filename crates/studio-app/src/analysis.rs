@@ -437,6 +437,12 @@ impl Analysis {
             self.close(&mut out);
         }
         self.set_documents(view, "the investigation");
+        // Investigation files store the timeline layout but no workbench.
+        // Session journals restore the active task independently.
+        if self.layout.timeline {
+            self.workbench.task = AnalyzeTask::Statistics;
+            self.workbench.focus_viewer = false;
+        }
         out
     }
 
@@ -450,10 +456,6 @@ impl Analysis {
             ..
         } = view;
         self.layout = layout;
-        if self.layout.timeline {
-            self.workbench.task = AnalyzeTask::Statistics;
-            self.workbench.focus_viewer = false;
-        }
         let wanted = saved.get(shown).map(|s| (s.path.clone(), s.origin.clone()));
         let mut documents: Vec<Document> = Vec::new();
         for saved in saved {

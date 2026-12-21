@@ -4,14 +4,22 @@
 //! Pushes the picture area of Compare into the window's `ComparePictures`
 //! global.
 
-use slint::{ComponentHandle, Image, SharedString};
+use slint::{ComponentHandle, Image, ModelRc, SharedString};
 
-use super::model;
+use super::refill;
 use crate::compare::pictures::{Arrangement, Pane, Pictures, Stage, view};
 use crate::ui::{AppWindow, CompareArrangement, ComparePictures, StageState};
 
-fn labels<T: AsRef<str>>(labels: &[T]) -> slint::ModelRc<SharedString> {
-    model(labels.iter().map(|label| label.as_ref().into()).collect())
+// Keep an open selector attached to the same model across frame updates.
+fn labels<T: AsRef<str>>(
+    current: &ModelRc<SharedString>,
+    values: &[T],
+    replace: impl FnOnce(ModelRc<SharedString>),
+) {
+    let rows = values.iter().map(|value| value.as_ref().into()).collect();
+    if let Some(rows) = refill(current, rows) {
+        replace(rows);
+    }
 }
 
 fn int(value: u64) -> i32 {
@@ -52,22 +60,33 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_has_second(second.pixels.is_some());
     global.set_first_label(first.label.as_str().into());
     global.set_second_label(second.label.as_str().into());
+    let (columns, rows) = pictures.sample_grid();
+    global.set_grid_width(int(u64::from(columns)));
+    global.set_grid_height(int(u64::from(rows)));
     global.set_magnification(view.magnification);
-    global.set_mode_labels(labels(&view.modes));
+    labels(&global.get_mode_labels(), &view.modes, |rows| {
+        global.set_mode_labels(rows);
+    });
     global.set_mode_index(int(view.mode as u64));
     global.set_single(view.single);
     global.set_showing_b(view.showing_b);
     global.set_difference(view.difference);
-    global.set_surface_labels(labels(&view.surfaces));
+    labels(&global.get_surface_labels(), &view.surfaces, |rows| {
+        global.set_surface_labels(rows);
+    });
     global.set_surface_index(int(view.surface as u64));
-    global.set_zoom_labels(labels(&view.zooms));
+    labels(&global.get_zoom_labels(), &view.zooms, |rows| {
+        global.set_zoom_labels(rows);
+    });
     global.set_zoom_index(int(view.zoom as u64));
     global.set_tool(view.tool);
     global.set_can_zoom_out(view.can_zoom_out);
     global.set_can_zoom_in(view.can_zoom_in);
     global.set_shared(view.shared);
     global.set_signed(view.signed);
-    global.set_gain_labels(labels(&view.gains));
+    labels(&global.get_gain_labels(), &view.gains, |rows| {
+        global.set_gain_labels(rows);
+    });
     global.set_gain_index(int(view.gain as u64));
     global.set_wipe(view.wipe);
     global.set_row(int(view.row));
@@ -80,10 +99,14 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_row_text(view.row_text.into());
     global.set_row_status(view.row_status.into());
     global.set_row_unmatched(view.row_unmatched);
-    global.set_notes(labels(&view.notes));
+    labels(&global.get_notes(), &view.notes, |rows| {
+        global.set_notes(rows);
+    });
     global.set_sample_x(view.sample_x.into());
     global.set_sample_y(view.sample_y.into());
-    global.set_sample_lines(labels(&view.sample_lines));
+    labels(&global.get_sample_lines(), &view.sample_lines, |rows| {
+        global.set_sample_lines(rows);
+    });
     global.set_sample_problem(view.sample_problem);
     global.set_sample_copy(view.sample_copy.into());
     global.set_marker(view.marker.is_some());

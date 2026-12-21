@@ -256,6 +256,50 @@ fn a_document_reopens_for_each_operating_point() -> TestResult {
 }
 
 #[test]
+fn planar_playback_matches_decoder_bytes_and_falls_back_when_scaled() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut preview = Preview::spawn()?;
+    for (generation, fixture, scaled) in
+        [(1, &IVF_8, false), (2, &IVF_10, false), (3, &IVF_8, true)]
+    {
+        let target = fixture.write(dir.path(), generation)?;
+        let mut command = play(generation, &target, 0);
+        if let Command::Play { planar, size, .. } = &mut command {
+            *planar = true;
+            if scaled {
+                *size = PictureBox::clamped(32, 32);
+            }
+        }
+        preview.send(generation, command)?;
+        let mut last = None;
+        loop {
+            let (envelope, pixels) = preview.picture_answer(generation)?;
+            match envelope.body {
+                Event::Picture { picture } => {
+                    let bytes = pixels.ok_or("missing playback pixels")?;
+                    assert_eq!(picture.planar, !scaled);
+                    if scaled {
+                        assert_eq!(bytes.len(), 32 * 32 * 3);
+                    } else {
+                        let len = FRAME_SAMPLES * if fixture.depth == 8 { 1 } else { 2 };
+                        let offset = usize::try_from(picture.frame)? * len;
+                        assert_eq!(bytes, &fixture.reference_raw()?[offset..offset + len]);
+                    }
+                    last = Some(picture.frame);
+                }
+                Event::PlaybackEnded { frame, .. } => {
+                    assert_eq!(frame, Some(fixture.outputs - 1));
+                    assert_eq!(last, frame);
+                    break;
+                }
+                other => return Err(format!("unexpected {other:?}").into()),
+            }
+        }
+    }
+    preview.finish()
+}
+
+#[test]
 fn document_playback_shows_reference_outputs_through_eof() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;
@@ -541,4 +585,62 @@ fn scrubbing_reaches_the_newest_document_output_with_a_blocked_writer() -> TestR
         worker.join().map_err(|_| "preview thread panicked")??;
         Ok(())
     })
+}
+
+#[test]
+fn filmstrip_survives_restart_and_repairs_corrupt_pixels() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let target = IVF_10.write(dir.path(), 1)?;
+    let thumbnail = |generation| -> Fallible<_> {
+        let mut preview = Preview::spawn_in(true, Some(dir.path()))?;
+        let (header, pixels) = preview
+            .ask(
+                generation,
+                &target,
+                PictureFrame::Filmstrip { index: 2 },
+                studio_domain::preview::PictureView::Fit,
+                PictureBox::FILMSTRIP,
+            )?
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(header.generation, generation);
+        Ok(pixels)
+    };
+    let expected = thumbnail(1)?;
+    let entry = fs::read_dir(dir.path().join("analysis-thumbnails"))?
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("index-"))
+        .ok_or("missing thumbnail")?
+        .path();
+    let original = fs::read(&entry)?;
+    assert_eq!(thumbnail(2)?, expected);
+    assert_eq!(fs::read(&entry)?, original);
+    let mut broken = original.clone();
+    let byte = broken.len() - 33;
+    broken[byte] ^= 1;
+    fs::write(&entry, broken)?;
+    assert_eq!(thumbnail(3)?, expected);
+    assert_ne!(fs::read(&entry)?[byte], original[byte] ^ 1);
+    Ok(())
+}
+
+#[test]
+fn playback_fills_filmstrip_without_a_thumbnail_request() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let target = IVF_8.write(dir.path(), 1)?;
+    let mut preview = Preview::spawn_in(true, Some(dir.path()))?;
+    preview.send(1, play(1, &target, 0))?;
+    loop {
+        match preview.picture_answer(1)?.0.body {
+            Event::Picture { .. } => {}
+            Event::PlaybackEnded { frame: Some(3), .. } => break,
+            other => return Err(format!("unexpected {other:?}").into()),
+        }
+    }
+    preview.finish()?;
+    let cells = fs::read_dir(dir.path().join("analysis-thumbnails"))?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("index-"))
+        .count();
+    assert!(cells > 0);
+    Ok(())
 }

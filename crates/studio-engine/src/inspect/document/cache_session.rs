@@ -200,6 +200,9 @@ pub(crate) fn clear_cache() -> Result<(), Refusal> {
         if let Some(cache) = Cache::from_env()? {
             cache.clear()?;
         }
+        // Preview can be writing a disposable thumbnail while the durable
+        // index is cleared. Its lock does not affect the index result.
+        let _ = super::Thumbnails::clear();
         Ok::<(), io::Error>(())
     };
     operation().map_err(|error| {

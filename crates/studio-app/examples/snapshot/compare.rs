@@ -11,6 +11,7 @@
 //! `compare-reference-setup` shows the external reference import setup
 //! (with a raw-layout validation error when `long` is passed; no engine needed).
 //! `compare-seek` shows the last requested pair after three playback seeks.
+//! `compare-zoom-pending` retains both panes during a scale change.
 //! `compare-ready` pairs two compatible 8-bit AV2 streams, renders their
 //! decoded pictures side by side, completes the first-difference scan, settles
 //! the mismatch picture and sample readout, and verifies measured native
@@ -216,7 +217,9 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
         "compare-empty" | "compare-reference-setup" => {
             Err("No engine is required for this compare snapshot scenario.".to_owned())
         }
-        "compare-ready" | "compare-seek" | "compare-incompatible" => Ok(find_engine()?),
+        "compare-ready" | "compare-zoom-pending" | "compare-seek" | "compare-incompatible" => {
+            Ok(find_engine()?)
+        }
         other => return Err(format!("unknown compare scenario {other:?}")),
     };
     let folder = create_unique_dir()?;
@@ -264,6 +267,16 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
             }
         }
         "compare-ready" => run_ready(&mut scenario)?,
+        "compare-zoom-pending" => {
+            scenario.load_pair(
+                ("baseline-8bit.ivf", IVF_8BIT_A),
+                ("candidate-8bit.ivf", IVF_8BIT_B),
+                Some(1),
+            )?;
+            scenario
+                .session
+                .compare_pictures_input(pictures::Input::Zoom(3));
+        }
         "compare-seek" => {
             scenario.load_pair(
                 ("baseline-8bit.ivf", IVF_8BIT_A),

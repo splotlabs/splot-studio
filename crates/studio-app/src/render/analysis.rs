@@ -55,6 +55,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     let notice = analysis.notice_line().unwrap_or_default();
     global.set_notice(notice.into());
     global.set_clearing_cache(analysis.clearing_cache());
+    global.set_restoring_picture(analysis.shown().is_some_and(Document::restoring_picture));
     global.set_can_playback(
         analysis
             .shown()

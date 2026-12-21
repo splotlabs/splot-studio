@@ -1113,6 +1113,17 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
             track.height = track.height.filter(|&h| h > 0);
         }
     }
+    // Before v20 the timeline was the only indication of the active view.
+    // Since v20 an omitted workbench means the default task (Inspect).
+    if (13..20).contains(&journal.version)
+        && journal.view.layout.timeline
+        && journal.workbench.is_none()
+    {
+        journal.workbench = Some(WorkbenchPrefs {
+            task: AnalyzeTask::Statistics.as_index(),
+            ..WorkbenchPrefs::default()
+        });
+    }
     journal.version = journal.write_version();
     journal
 }
@@ -2103,6 +2114,10 @@ mod tests {
         assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
         let expected = Journal {
             earlier_metrics: Vec::new(),
+            workbench: Some(WorkbenchPrefs {
+                task: 2,
+                ..WorkbenchPrefs::default()
+            }),
             ..journal()
         };
         assert_eq!(load(&path), Loaded::Found(expected.clone()));
@@ -2127,6 +2142,10 @@ mod tests {
         assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
         let expected = Journal {
             staged: Vec::new(),
+            workbench: Some(WorkbenchPrefs {
+                task: 2,
+                ..WorkbenchPrefs::default()
+            }),
             ..journal()
         };
         assert_eq!(load(&path), Loaded::Found(expected));
