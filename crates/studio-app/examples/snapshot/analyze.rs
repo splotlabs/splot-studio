@@ -20,6 +20,7 @@
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-surface-menu` and `analyze-overlay-menu` hover the final viewer menu option.
 //! `analyze-native` shows the decoded frame at one sample per physical pixel.
 //! `analyze-region` shows the sample count while dragging a zoom rectangle.
 //! `analyze-pan` shows Ctrl held after a burst of pointer moves.
@@ -328,6 +329,34 @@ impl Scenario {
             stage: stage_size(window),
             thumb: PictureBox::clamped(64, 36),
         });
+        if matches!(name, "analyze-surface-menu" | "analyze-overlay-menu") {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            let (x, offset) = if name == "analyze-surface-menu" {
+                (64., 124.)
+            } else {
+                (164., 184.)
+            };
+            let y = match window.window().size().width {
+                460 => 252.,
+                760 => 156.,
+                _ => 186.,
+            };
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            window
+                .window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            window.window().dispatch_event(WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, y + offset),
+            });
+            return Ok(());
+        }
         if name == "analyze-region" {
             use slint::platform::{PointerEventButton, WindowEvent};
             self.wait_until(|session| !session.preview().waiting())?;
@@ -796,6 +825,8 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-pan"
         | "analyze-region"
         | "analyze-native"
+        | "analyze-surface-menu"
+        | "analyze-overlay-menu"
         | "analyze-extraction"
         | "analyze-extract-consent"
         | "analyze-compact"
@@ -935,6 +966,8 @@ pub(super) fn zoom_scenario(name: &str) -> bool {
             | "analyze-pan"
             | "analyze-region"
             | "analyze-native"
+            | "analyze-surface-menu"
+            | "analyze-overlay-menu"
     )
 }
 
@@ -956,6 +989,8 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-pan"
                 | "analyze-region"
                 | "analyze-native"
+                | "analyze-surface-menu"
+                | "analyze-overlay-menu"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-compact"

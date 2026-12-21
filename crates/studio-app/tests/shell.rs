@@ -615,6 +615,59 @@ fn check_zoom_gestures(window: &AppWindow, picked: &Cell<(i32, i32)>, left: f32,
     }
 }
 
+fn analyze_dropdowns(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let playback = window.global::<studio_app::Playback>();
+    let overlay = window.global::<studio_app::BlockOverlay>();
+    playback.set_chroma(true);
+    playback.set_surface(0);
+    overlay.set_mode(0);
+    let inner = WindowInner::from_pub(window.window());
+    let open = |label: &str| {
+        let (x, y, right, bottom) = find_item_rect(window, label, false, None)
+            .unwrap_or_else(|| unreachable!("missing {label}"));
+        click_at(window, x.midpoint(right), y.midpoint(bottom));
+        assert_eq!(inner.active_popups().len(), 1, "{label}");
+        bottom
+    };
+    let choose = |label: &str, item: &str| {
+        let bottom = open(label);
+        let (left, top, end, lower) =
+            find_item_rect(window, item, true, Some(AccessibleRole::ListItem))
+                .unwrap_or_else(|| unreachable!("missing {item}"));
+        assert!(
+            top >= bottom,
+            "{item} overlaps its trigger ({top} < {bottom})"
+        );
+        click_at(window, left.midpoint(end), top.midpoint(lower));
+        assert!(
+            inner.active_popups().is_empty(),
+            "{item} did not close the menu"
+        );
+    };
+    // Exercise both ends of each menu, which used to paint outside its hit area.
+    for (item, index) in [("Y luma", 1), ("V chroma", 3), ("U chroma", 2), ("RGB", 0)] {
+        choose("Picture surface", item);
+        assert_eq!(playback.get_surface(), index, "{item}");
+    }
+    for (item, index) in [("Tool Use", 5), ("Partitions", 1), ("Overlay Off", 0)] {
+        choose("Decoder overlay", item);
+        assert_eq!(overlay.get_mode(), index, "{item}");
+    }
+    // Dismiss by keyboard to return keyboard focus to the trigger.
+    open("Decoder overlay");
+    press(window, Key::DownArrow);
+    assert_eq!(overlay.get_mode(), 1);
+    press(window, Key::Escape);
+    assert!(inner.active_popups().is_empty());
+    press(window, " ");
+    assert_eq!(inner.active_popups().len(), 1);
+    press(window, Key::UpArrow);
+    press(window, Key::Return);
+    assert!(inner.active_popups().is_empty());
+    assert_eq!(overlay.get_mode(), 0);
+    pixels_sized(platform, window, 3456, 2090);
+}
+
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     use slint::private_unstable_api::re_exports::{ItemTreeRc, Orientation};
 
@@ -665,6 +718,7 @@ fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         }
     }
     analyze_fit_and_actual_pixels(platform, window);
+    analyze_dropdowns(platform, window);
     window
         .window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });

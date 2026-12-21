@@ -129,7 +129,7 @@ export component ViewerPane inherits PanelCard {
 
                     SelectField {
                         compact: true;
-                        min-width: root.very-narrow-toolbar ? 76px : 92px;
+                        min-width: root.width < 420px ? 76px : 108px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                         model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
