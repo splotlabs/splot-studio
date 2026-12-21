@@ -37,6 +37,13 @@ pub struct PictureBox {
 }
 
 impl PictureBox {
+    /// Shared backing size for the 96 × 54 logical filmstrip cell at up to 2× DPI.
+    pub const FILMSTRIP: Self = Self {
+        width: 192,
+        height: 108,
+    };
+
+
     /// Live encoding previews and thumbnails have a smaller transfer budget.
     pub const PREVIEW_LIMIT: Self = Self {
         width: 1280,

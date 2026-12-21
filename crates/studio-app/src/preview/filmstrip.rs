@@ -188,17 +188,16 @@ impl Default for FilmstripState {
 }
 
 impl Preview {
-    /// Physical pixel size for filmstrip thumbnails derived from the DPI-scaled
-    /// row thumbnail box (`64×36` -> `96×54`, exact 3:2 ratio).
+    /// Use the shared thumbnail unless a higher-density display needs more pixels.
     pub(super) fn filmstrip_box(&self) -> PictureBox {
         let width = u32::from(self.thumb_box.width)
             .saturating_mul(3)
             .saturating_div(2)
-            .clamp(96, 384);
+            .clamp(u32::from(PictureBox::FILMSTRIP.width), 384);
         let height = u32::from(self.thumb_box.height)
             .saturating_mul(3)
             .saturating_div(2)
-            .clamp(54, 216);
+            .clamp(u32::from(PictureBox::FILMSTRIP.height), 216);
         PictureBox::clamped(width, height)
     }
 

@@ -1108,7 +1108,7 @@ impl Target {
                 selection,
                 ..
             } => result::ResultPictures::open(path, None, Some((*fingerprint, digest)), context)
-                .map(|r| Self::Result(Box::new(r.with_layer_selection(*selection)))),
+                .map(|r| Self::Result(Box::new(r.with_layer_selection(*selection, digest)))),
         }
     }
 
@@ -1602,7 +1602,23 @@ impl Previews {
             }
         };
         let open = &mut entry.target;
-        if let Some((mut header, pixels)) = self.cache.get(target, index, display) {
+        let thumbnails = match &*open {
+            Target::Result(result)
+                if !foreground
+                    && !display.planar
+                    && display.view == PictureView::Fit
+                    && display.size == PictureBox::FILMSTRIP
+                    && display.options.surface == PictureSurface::Rgb =>
+            {
+                result.thumbnails.clone()
+            }
+            _ => None,
+        };
+        let cached = self
+            .cache
+            .get(target, index, display)
+            .or_else(|| thumbnails.as_ref()?.get(index, grain));
+        if let Some((mut header, pixels)) = cached {
             open.verify_cached_frame(index, context)?;
             header.generation = context.generation;
             header.frame_count = open.frame_count();
@@ -1627,6 +1643,9 @@ impl Previews {
         open.check_document()?;
         if foreground {
             self.recent.keep(target, grain, &decoded);
+        }
+        if let Some(cache) = thumbnails {
+            let _ = cache.put(&header, &pixels);
         }
         self.cache.put(target.clone(), display, &header, &pixels);
         self.release_references();

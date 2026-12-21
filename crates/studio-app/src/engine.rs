@@ -506,7 +506,7 @@ impl Worker {
 
         let mut command = Process::new(engine);
         command.env_remove(INSPECT_DATA_DIR_VAR);
-        if role == Role::Inspect
+        if matches!(role, Role::Inspect | Role::Preview)
             && let Some(dir) = data_dir
         {
             command.env(INSPECT_DATA_DIR_VAR, dir);

@@ -586,3 +586,39 @@ fn scrubbing_reaches_the_newest_document_output_with_a_blocked_writer() -> TestR
         Ok(())
     })
 }
+
+#[test]
+fn filmstrip_survives_restart_and_repairs_corrupt_pixels() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let target = IVF_10.write(dir.path(), 1)?;
+    let thumbnail = |generation| -> Fallible<_> {
+        let mut preview = Preview::spawn_in(true, Some(dir.path()))?;
+        let (header, pixels) = preview
+            .ask(
+                generation,
+                &target,
+                PictureFrame::Filmstrip { index: 2 },
+                studio_domain::preview::PictureView::Fit,
+                PictureBox::FILMSTRIP,
+            )?
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(header.generation, generation);
+        Ok(pixels)
+    };
+    let expected = thumbnail(1)?;
+    let entry = fs::read_dir(dir.path().join("analysis-thumbnails"))?
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with("index-"))
+        .ok_or("missing thumbnail")?
+        .path();
+    let original = fs::read(&entry)?;
+    assert_eq!(thumbnail(2)?, expected);
+    assert_eq!(fs::read(&entry)?, original);
+    let mut broken = original.clone();
+    let byte = broken.len() - 33;
+    broken[byte] ^= 1;
+    fs::write(&entry, broken)?;
+    assert_eq!(thumbnail(3)?, expected);
+    assert_ne!(fs::read(&entry)?[byte], original[byte] ^ 1);
+    Ok(())
+}

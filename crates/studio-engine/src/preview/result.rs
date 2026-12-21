@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
 use splot_core::types::ObuType;
@@ -29,7 +30,7 @@ use studio_domain::preview::{
 use self::replay::DocumentInput;
 use super::document::{DocumentPicture, History};
 use super::{Context, Decoded, Outcome, Stopped};
-use crate::inspect::document::HashReader;
+use crate::inspect::document::{HashReader, Thumbnails};
 use crate::output::FileId;
 use crate::source::{self, FileChangeStamp, Selection};
 use crate::stream::{
@@ -69,6 +70,7 @@ pub struct ResultPictures {
     id: FileId,
     /// Present for a document, whose identity must match analysis.
     document: Option<FileChangeStamp>,
+    pub(super) thumbnails: Option<Arc<Thumbnails>>,
     verified_bytes: u64,
     selection: LayerDecodeSelection,
     file: File,
@@ -166,6 +168,7 @@ impl ResultPictures {
             fingerprint,
             id,
             document,
+            thumbnails: None,
             verified_bytes,
             selection: LayerDecodeSelection::Default,
             file,
@@ -180,7 +183,14 @@ impl ResultPictures {
         })
     }
 
-    pub(super) fn with_layer_selection(mut self, selection: LayerDecodeSelection) -> Self {
+    pub(super) fn with_layer_selection(
+        mut self,
+        selection: LayerDecodeSelection,
+        digest: &SourceDigest,
+    ) -> Self {
+        if self.verified_bytes == self.fingerprint.len {
+            self.thumbnails = Thumbnails::open(digest, selection).map(Arc::new);
+        }
         self.selection = selection;
         self
     }

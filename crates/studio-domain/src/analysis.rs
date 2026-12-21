@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::export::ExportTempIdentity;
 use crate::job::SourceFingerprint;
 
-/// The app passes its locked data directory to the inspection process through this variable.
+/// The app passes its locked data directory to the inspection and preview processes through this variable.
 pub const INSPECT_DATA_DIR_VAR: &str = "SPLOT_STUDIO_INSPECT_DATA_DIR";
 
 /// The most elements one page request may ask for. A page holds fewer when

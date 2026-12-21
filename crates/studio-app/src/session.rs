@@ -375,7 +375,7 @@ impl Session {
     }
 
     /// As in [`Session::new`], with an optional private application data directory
-    /// for the inspection worker's on-disk index cache.
+    /// for the analysis index and shared filmstrip cache.
     #[must_use]
     pub fn with_inspect_data_dir(
         mut state: AppState,

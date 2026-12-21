@@ -29,6 +29,7 @@ use crate::output::FileId;
 
 #[cfg(unix)]
 mod directory;
+pub(crate) mod thumbnails;
 
 const DIRECTORY: &str = "analysis-index";
 const ENTRY_PREFIX: &str = "index-";
@@ -144,8 +145,12 @@ impl Cache {
 
     /// Use the app data directory selected at startup.
     pub(super) fn new(app_data: &Path) -> io::Result<Self> {
+        Self::in_directory(app_data, DIRECTORY)
+    }
+
+    fn in_directory(app_data: &Path, directory: &str) -> io::Result<Self> {
         let app_data = app_data.canonicalize()?;
-        let root = app_data.join(DIRECTORY);
+        let root = app_data.join(directory);
         #[cfg(unix)]
         let directory = directory::Directory::create(&root)?;
         #[cfg(not(unix))]
