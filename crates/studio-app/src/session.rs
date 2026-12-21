@@ -2087,6 +2087,13 @@ impl Session {
     pub(crate) fn finish_update(&mut self) {
         self.shut_down = true;
         self.journal.take();
+        self.remove_filmstrip();
+    }
+
+    fn remove_filmstrip(&mut self) {
+        if let Some(dir) = self.filmstrip_dir.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Writes and confirms the current snapshot, even after an earlier write failed.
@@ -2162,9 +2169,7 @@ impl Session {
         for worker in workers.into_iter().flatten() {
             worker.shutdown(engine::EXIT_GRACE);
         }
-        if let Some(dir) = self.filmstrip_dir.take() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        self.remove_filmstrip();
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);
         self.persist();
@@ -2395,7 +2400,10 @@ mod update_save_tests {
             unreachable!("the confirmed snapshot is absent")
         };
         assert_eq!(restored.view.workspace, journal::JournalWorkspace::Analyze);
+        let cache = session.filmstrip_dir.clone().ok_or("missing session cache")?;
+        fs::write(cache.join("thumbnail"), b"pixels")?;
         session.finish_update();
+        assert!(!cache.try_exists()?);
         Ok(())
     }
 }
