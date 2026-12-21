@@ -97,11 +97,35 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    prefer_video_gpu();
     match studio_app::build(prepared, files).and_then(studio_app::Studio::run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{APP_NAME}: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prefer the faster adapter on hybrid systems. An explicit renderer selection
+/// or a failed hardware probe leaves Slint's normal startup path in control.
+#[cfg(not(studio_installed_update_test))]
+fn prefer_video_gpu() {
+    use slint::wgpu_30::{WGPUConfiguration, WGPUSettings, wgpu};
+
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        return;
+    }
+    let mut settings = WGPUSettings::default();
+    settings.power_preference =
+        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+    // Slint's WebGL2 defaults disable the compute pass used by planar playback.
+    settings.device_required_limits = wgpu::Limits::downlevel_defaults();
+    settings.device_memory_hints = wgpu::MemoryHints::Performance;
+    if let Err(error) = slint::BackendSelector::new()
+        .require_wgpu_30(WGPUConfiguration::Automatic(settings))
+        .select()
+    {
+        eprintln!("{APP_NAME}: using default renderer after GPU selection failed: {error}");
     }
 }
