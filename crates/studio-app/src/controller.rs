@@ -431,6 +431,20 @@ impl Controller {
                 return EventResult::Propagate;
             };
             desktop.update(&w, event);
+            // The pointer can be over a picture while the keyboard focus is
+            // still in the toolbar, or before any item has taken focus.
+            match event {
+                WinitWindowEvent::ModifiersChanged(modifiers) => {
+                    let keys = modifiers.state();
+                    w.global::<crate::ViewerKeys>().set_pan_held(
+                        keys.control_key() || (cfg!(target_os = "macos") && keys.super_key()),
+                    );
+                }
+                WinitWindowEvent::Focused(false) => {
+                    w.global::<crate::ViewerKeys>().set_pan_held(false)
+                }
+                _ => {}
+            }
             if let WinitWindowEvent::ThemeChanged(theme) = event {
                 w.global::<Appearance>()
                     .set_system_dark(*theme == WinitTheme::Dark);

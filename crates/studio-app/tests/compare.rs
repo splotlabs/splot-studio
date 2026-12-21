@@ -1075,6 +1075,17 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             button: PointerEventButton::Middle,
         });
     assert_eq!(rig.sent(), [PictureInput::Pan(20, -10)]);
+    let ctrl: SharedString = Key::Control.into();
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    rig.pointer(right, inside, Some(true));
+    rig.pointer(right - 20.0, inside + 10.0, None);
+    rig.pointer(right - 20.0, inside + 10.0, Some(false));
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    assert_eq!(rig.sent(), [PictureInput::Pan(20, -10)]);
     rig.pointer(right, inside, Some(true));
     rig.pointer(right, inside, Some(false));
     let click = rig.sent();

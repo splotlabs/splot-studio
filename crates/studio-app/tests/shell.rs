@@ -524,6 +524,38 @@ fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, window: &AppW
     assert_eq!((right - left + 1, bottom - top + 1), (2728, 1176));
     click_at(window, 600., 400.);
     assert_eq!(picked.get(), (2728, 1176));
+
+    // Releasing Ctrl during a drag must not turn its mouse-up into a pick.
+    let pan = Rc::new(Cell::new((0., 0.)));
+    let movement = pan.clone();
+    playback.on_pan(move |dx, dy| movement.set((dx, dy)));
+    picked.set((0, 0));
+    let ctrl: SharedString = Key::Control.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: ctrl.clone() });
+    click_at(window, 600., 400.);
+    assert_eq!(picked.get(), (0, 0));
+    let button = PointerEventButton::Left;
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: LogicalPosition::new(600., 400.),
+        button,
+    });
+    let position = LogicalPosition::new(580., 410.);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: ctrl });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(pan.get(), (20., -10.));
+    assert_eq!(picked.get(), (0, 0));
+    assert_eq!(playback.get_tool(), 0);
+    click_at(window, 600., 400.);
+    assert_eq!(picked.get(), (2728, 1176));
 }
 
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {

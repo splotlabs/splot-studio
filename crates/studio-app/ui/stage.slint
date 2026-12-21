@@ -11,6 +11,10 @@ import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 
 export { IconButton, ToggleChip }
 
+export global ViewerKeys {
+    in property <bool> pan-held;
+}
+
 // What the picture area shows: nothing (no file), a quiet placeholder, a
 // picture, or why there is none.
 export enum StageState { none, loading, picture, unavailable }
@@ -208,7 +212,9 @@ export component Stage inherits PressFocus {
     property <bool> can-pan-view: root.native || (root.precise && (root.magnification > 0 || root.linked-pan));
     property <length> drag-x;
     property <length> drag-y;
-    property <bool> left-down;
+    property <bool> pan-tool: root.can-pan-view && (root.tool == 1 || (root.precise && ViewerKeys.pan-held));
+    // A drag keeps its initial tool even when Ctrl is released before the button.
+    property <bool> left-pan;
     property <bool> middle-down;
     property <bool> dragged;
     callback pick-sample(int, int, int, int);
@@ -224,7 +230,7 @@ export component Stage inherits PressFocus {
     callback pan(length, length);
 
     changed tool => {
-        root.left-down = false;
+        root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
     }
@@ -239,7 +245,7 @@ export component Stage inherits PressFocus {
             : root.precise && root.tool == 1 && root.can-sample ? " Enter sample coordinates in the inspector."
             : "")
         + (root.precise && (root.magnification > 0 || root.linked-pan)
-            ? (root.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.")
+            ? (root.tool == 1 ? " Drag or press W, A, S or D to pan." : " Hold Ctrl and drag, or press W, A, S or D to pan.")
             : "");
     // Screen readers cannot hold: activating switches sides until activated again.
     accessible-action-default => {
@@ -317,7 +323,7 @@ export component Stage inherits PressFocus {
         reject
     }
     focus-ended => {
-        root.left-down = false;
+        root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
         if root.comparing || root.key-held {
@@ -411,8 +417,8 @@ export component Stage inherits PressFocus {
     }
 
     touch := TouchArea {
-        mouse-cursor: root.middle-down || (root.left-down && root.tool == 1 && root.can-pan-view) ? grabbing
-            : root.tool == 1 && root.can-pan-view ? grab
+        mouse-cursor: root.middle-down || root.left-pan ? grabbing
+            : root.pan-tool ? grab
             : root.precise && ((root.use-block-overlay && BlockOverlay.can-pick) || root.can-sample) ? crosshair
             : default;
 
@@ -426,13 +432,13 @@ export component Stage inherits PressFocus {
                 if event.button == PointerEventButton.middle {
                     root.middle-down = true;
                 } else if event.button == PointerEventButton.left {
-                    root.left-down = true;
+                    root.left-pan = root.pan-tool || (root.can-pan-view && root.precise && event.modifiers.control);
                     if root.can-compare || root.comparing {
                         root.compare(true);
                     }
                 }
             } else if event.kind == PointerEventKind.move {
-                let pan-active = root.can-pan-view && (root.middle-down || (root.left-down && root.tool == 1));
+                let pan-active = root.can-pan-view && (root.middle-down || root.left-pan);
                 if pan-active {
                     let dx = root.drag-x - self.mouse-x;
                     let dy = root.drag-y - self.mouse-y;
@@ -449,7 +455,7 @@ export component Stage inherits PressFocus {
                     root.middle-down = false;
                 }
                 if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
-                    root.left-down = false;
+                    root.left-pan = false;
                     if root.can-compare || root.comparing {
                         root.compare(false);
                     }
@@ -457,7 +463,7 @@ export component Stage inherits PressFocus {
             }
         }
         clicked => {
-            if root.precise && root.tool == 0 && !root.dragged {
+            if root.precise && root.tool == 0 && !root.left-pan && !root.dragged {
                 let x = floor((self.mouse-x - root.paint-x) / 1phx);
                 let y = floor((self.mouse-y - root.paint-y) / 1phx);
                 let width = round(root.paint-width / 1phx);

@@ -9,7 +9,7 @@
 
 import { ActionButton, Caption, CheckField, ControlGroup, Icons, NumericText, SectionTitle, Segmented, SelectField, TextField } from "controls.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
-import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
+import { Badge, IconButton, Scrubber, StageState, ToggleChip, ViewerKeys } from "stage.slint";
 import { Semantic } from "semantic.slint";
 import { Tokens } from "tokens.slint";
 
@@ -219,7 +219,9 @@ component PictureArea inherits PressFocus {
     property <length> split: round((left.paint-x + left.paint-width * ComparePictures.wipe) / 1phx) * 1phx;
     property <length> drag-x;
     property <length> drag-y;
-    property <bool> left-down;
+    property <bool> pan-tool: root.zoomed && (ComparePictures.tool == 1 || ViewerKeys.pan-held);
+    // A drag keeps its initial tool even when Ctrl is released before the button.
+    property <bool> left-pan;
     property <bool> middle-down;
     property <bool> dragged;
     // O is down: its release lets go, whatever Rust says meanwhile.
@@ -245,7 +247,7 @@ component PictureArea inherits PressFocus {
         + (ComparePictures.can-play || ComparePictures.playing ? (ComparePictures.single ? " Press P to play or pause." : " Press Space or P to play or pause.") : "")
         + (ComparePictures.single ? " Space shows the other side. Hold O to see the other side for a moment." : "")
         + (root.wiping ? " The square bracket keys move the wipe line." : "")
-        + (root.zoomed ? (ComparePictures.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.") : "")
+        + (root.zoomed ? (ComparePictures.tool == 1 ? " Drag or press W, A, S or D to pan." : " Hold Ctrl and drag, or press W, A, S or D to pan.") : "")
         + (root.can-sample ? (ComparePictures.tool == 0 ? " Click a sample, or press I, J, K or L to move the sample." : " Press I, J, K or L to move the sample.") : "");
     // A screen reader cannot hold a key: its action changes the side.
     accessible-action-default => {
@@ -335,7 +337,7 @@ component PictureArea inherits PressFocus {
     }
 
     focus-ended => {
-        root.left-down = false;
+        root.left-pan = false;
         root.middle-down = false;
         root.dragged = false;
         if root.key-held {
@@ -455,8 +457,8 @@ component PictureArea inherits PressFocus {
     }
 
     touch := TouchArea {
-        mouse-cursor: root.middle-down || (root.left-down && ComparePictures.tool == 1 && root.zoomed) ? grabbing
-            : ComparePictures.tool == 1 && root.zoomed ? grab
+        mouse-cursor: root.middle-down || root.left-pan ? grabbing
+            : root.pan-tool ? grab
             : root.can-sample ? crosshair
             : default;
 
@@ -470,10 +472,10 @@ component PictureArea inherits PressFocus {
                 if event.button == PointerEventButton.middle {
                     root.middle-down = true;
                 } else if event.button == PointerEventButton.left {
-                    root.left-down = true;
+                    root.left-pan = root.pan-tool || (root.zoomed && event.modifiers.control);
                 }
             } else if event.kind == PointerEventKind.move {
-                let pan-active = root.zoomed && (root.middle-down || (root.left-down && ComparePictures.tool == 1));
+                let pan-active = root.zoomed && (root.middle-down || root.left-pan);
                 if pan-active {
                     let dx = root.drag-x - self.mouse-x;
                     let dy = root.drag-y - self.mouse-y;
@@ -490,12 +492,12 @@ component PictureArea inherits PressFocus {
                     root.middle-down = false;
                 }
                 if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
-                    root.left-down = false;
+                    root.left-pan = false;
                 }
             }
         }
         clicked => {
-            if root.can-sample && ComparePictures.tool == 0 && !root.dragged {
+            if root.can-sample && ComparePictures.tool == 0 && !root.left-pan && !root.dragged {
                 let in-gap = root.two && self.mouse-x >= root.pane-width && self.mouse-x < root.pane-width + root.gap;
                 if !in-gap {
                     let in-right = root.two && self.mouse-x >= root.pane-width + root.gap;
@@ -550,6 +552,7 @@ component PictureArea inherits PressFocus {
 
     // The handle of the wipe line. A drag moves the line.
     if root.shown && root.wiping: TouchArea {
+        enabled: !(root.zoomed && ViewerKeys.pan-held);
         x: root.split - 10px;
         width: 20px;
         height: parent.height;
@@ -749,7 +752,7 @@ export component ComparePicturesPanel inherits FocusScope {
                 options: ["Select", "Pan"];
                 label: "Viewer tool";
                 enabled: ComparePictures.shared;
-                selected: ComparePictures.tool;
+                selected: ViewerKeys.pan-held && ComparePictures.magnification > 0 && ComparePictures.shared ? 1 : ComparePictures.tool;
                 chosen(index) => {
                     if ComparePictures.shared {
                         ComparePictures.choose-tool(index);

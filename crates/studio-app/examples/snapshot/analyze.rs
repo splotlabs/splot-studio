@@ -20,7 +20,7 @@
 //! byte-offset notice). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
-//! `analyze-pan` shows the settled position after a burst of pointer moves.
+//! `analyze-pan` shows Ctrl held after a burst of pointer moves.
 //! `analyze-sample` shows a decoded Y plane at 4× and an
 //! exact sample value.
 //! `analyze-results` opens a local report from two real benchmark jobs.
@@ -333,6 +333,7 @@ impl Scenario {
         }
         self.wait_until(|session| !session.preview().waiting())?;
         if name == "analyze-pan" {
+            window.global::<studio_app::ViewerKeys>().set_pan_held(true);
             for _ in 0..32 {
                 self.session
                     .preview_input(preview::Input::Pan { dx: 8, dy: -8 });

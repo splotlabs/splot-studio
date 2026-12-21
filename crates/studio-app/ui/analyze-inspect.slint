@@ -23,7 +23,7 @@ import {
     SelectField,
     TextField,
 } from "controls.slint";
-import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
+import { Playback, PlaybackPanel, StageState, ToggleChip, ViewerKeys } from "stage.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
 import { LayerPanel } from "layers.slint";
 import { ReferencePane } from "references.slint";
@@ -151,7 +151,7 @@ export component ViewerPane inherits PanelCard {
                         min-width: root.very-narrow-toolbar ? 92px : 104px;
                         options: ["Select", "Pan"];
                         label: "Viewer tool";
-                        selected: Playback.tool;
+                        selected: ViewerKeys.pan-held && Playback.magnification > 0 ? 1 : Playback.tool;
                         chosen(index) => { Playback.choose-tool(index); }
                     }
 
