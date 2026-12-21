@@ -11,7 +11,8 @@
 //! selection is hidden), `analyze-damaged` (a truncated Annex B stream, its
 //! unparsed region selected), `analyze-failed` (not an AV2 stream),
 //! `analyze-jobs` (two files read, one reading and one queued behind it,
-//! the first shown, for the Jobs list), and two documents restored from a last session:
+//! the first shown, for the Jobs list), and documents restored from a last session:
+//! `analyze-restored` (Inspect after visiting Statistics),
 //! `analyze-changed` (the file was replaced since) and `analyze-missing`
 //! (nothing is at its path any more). `analyze-playback` decodes an AV2 file
 //! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
@@ -95,6 +96,10 @@ fn ivf() -> Vec<u8> {
     }
     bytes
 }
+
+const WIDE: &[u8] = include_bytes!(
+    "../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"
+);
 
 /// TD, sequence header, then a padding OBU that declares 131 bytes and has
 /// two. 11 bytes.
@@ -581,10 +586,7 @@ impl Scenario {
         Ok(())
     }
 
-    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
-        if canvas_scenario(name) {
-            return self.show_canvas(stage, name);
-        }
+    fn playback_file(&self, name: &str) -> Result<PathBuf, String> {
         let path = if matches!(
             name,
             "analyze-extraction"
@@ -599,10 +601,7 @@ impl Scenario {
                 include_bytes!("../../../studio-engine/tests/inspect/fixtures/c16-closure-10.ivf"),
             )?
         } else if name == "analyze-fit" || zoom_scenario(name) {
-            self.file(
-                "wide.ivf",
-                include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"),
-            )?
+            self.file("wide.ivf", WIDE)?
         } else if name == "analyze-entropy-state" {
             self.file("adaptation.ivf", include_bytes!(
                 "../../../studio-engine/tests/inspect/fixtures/syn-segment-cdf-inheritance-96x96-q140.ivf"
@@ -623,7 +622,13 @@ impl Scenario {
                 ),
             )?
         };
-        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        path.canonicalize().map_err(|e| e.to_string())
+    }
+
+    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+        if canvas_scenario(name) {
+            return self.show_canvas(stage, name);
+        }
         self.session.preview_input(preview::Input::Resized {
             stage,
             thumb: PictureBox::clamped(64, 36),
@@ -633,7 +638,10 @@ impl Scenario {
                 first: 0,
                 visible: 8,
             });
-        self.input(Input::Open(vec![path]));
+        if name != "analyze-restored" {
+            let path = self.playback_file(name)?;
+            self.input(Input::Open(vec![path]));
+        }
         self.wait_until(|session| {
             let preview_done = matches!(
                 session.preview().view().state,
@@ -718,13 +726,13 @@ fn stage_size(window: &studio_app::AppWindow) -> PictureBox {
     )
 }
 
-/// A state restored from a last session that had `path` open in Analyze,
-/// as a file of 4096 bytes with its seventh element selected.
-fn restored(path: PathBuf) -> AppState {
+/// Restore the default Inspect view after expanding the timeline. For
+/// changed and missing files, remember a selection in the previous file.
+fn restored(path: PathBuf, previous_file: bool) -> AppState {
     let saved = Saved {
         path,
         origin: Origin::File,
-        restore: Some(Restore {
+        restore: previous_file.then_some(Restore {
             fingerprint: SourceFingerprint {
                 len: 4096,
                 modified: Some((1_795_000_000, 0)),
@@ -764,7 +772,10 @@ fn restored(path: PathBuf) -> AppState {
                 investigation: studio_app::investigation::Record::default(),
                 metrics: None,
                 earlier_metrics: Vec::new(),
-                layout: studio_app::analysis::Layout::default(),
+                layout: studio_app::analysis::Layout {
+                    timeline: true,
+                    timeline_table: true,
+                },
             },
         }),
         problem: None,
@@ -789,14 +800,21 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
     });
-    // The file at each path was replaced or moved away since.
     let state = match name {
+        "analyze-restored" => {
+            let path = folder.path().join("wide.ivf");
+            std::fs::write(&path, WIDE).map_err(|e| e.to_string())?;
+            restored(path, false)
+        }
         "analyze-changed" => {
             let changed_path = folder.path().join("park walk.ivf");
             std::fs::write(&changed_path, ivf()).map_err(|e| e.to_string())?;
-            restored(changed_path)
+            restored(changed_path, true)
         }
-        "analyze-missing" => restored(PathBuf::from("/home/user/Videos/drone over the jetty.ivf")),
+        "analyze-missing" => restored(
+            PathBuf::from("/home/user/Videos/drone over the jetty.ivf"),
+            true,
+        ),
         _ => AppState::default(),
     };
     let journal = if name.starts_with("analyze-results") {
@@ -939,6 +957,14 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::Show(0));
         }
         "analyze-changed" | "analyze-missing" => scenario.settle()?,
+        "analyze-restored" => {
+            scenario.settle()?;
+            if scenario.session.analysis().workbench().task
+                != studio_app::analysis::AnalyzeTask::Inspect
+            {
+                return Err("The restored timeline displaced Inspect.".into());
+            }
+        }
         "analyze-failed" => {
             let path = scenario.file("notes.txt", b"not a stream")?;
             scenario.input(Input::Open(vec![path]));
@@ -983,6 +1009,7 @@ fn playback_scenario(name: &str) -> bool {
         || matches!(
             name,
             "analyze-playback"
+                | "analyze-restored"
                 | "analyze-fit"
                 | "analyze-zoom"
                 | "analyze-zoom-pending"

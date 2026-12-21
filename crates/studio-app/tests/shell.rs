@@ -452,6 +452,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
+    analyze_task_survives_restart();
     reduce_motion_mode_persists_and_controls_motion_freeze(&platform);
     notice_window_accepts_escape_return_and_space(studio_app::ALREADY_OPEN);
     notice_window_accepts_escape_return_and_space((
@@ -4700,6 +4701,38 @@ fn open_headless_studio(data_dir: &Path) -> studio_app::Studio {
     };
     studio_app::build_with_engine(*prepared, Vec::new(), Err("no engine in shell test".into()))
         .unwrap_or_else(|e| unreachable!("build_with_engine failed: {e}"))
+}
+
+fn analyze_task_survives_restart() {
+    use studio_app::analysis::AnalyzeTask::{Bitstream, Findings, Inspect, Statistics};
+
+    let dir = TempDataDir::new("analyze-task");
+    {
+        let studio = open_headless_studio(&dir.0);
+        let window = studio.window();
+        window.invoke_workspace_chosen(1);
+        window
+            .global::<studio_app::TimelineUi>()
+            .invoke_layout(true, true);
+        let analysis = window.global::<studio_app::Analysis>();
+        assert_eq!(analysis.get_task(), Statistics.as_index());
+        analysis.invoke_choose_task(Inspect.as_index());
+    }
+    // The timeline stays expanded even when Inspect omits its default preferences.
+    for (expected, next) in [
+        (Inspect, Statistics),
+        (Statistics, Bitstream),
+        (Bitstream, Findings),
+        (Findings, Inspect),
+    ] {
+        let studio = open_headless_studio(&dir.0);
+        let window = studio.window();
+        assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
+        assert!(window.global::<studio_app::TimelineUi>().get_expanded());
+        let analysis = window.global::<studio_app::Analysis>();
+        assert_eq!(analysis.get_task(), expected.as_index());
+        analysis.invoke_choose_task(next.as_index());
+    }
 }
 
 fn reduce_motion_mode_persists_and_controls_motion_freeze(platform: &MinimalSoftwareWindow) {

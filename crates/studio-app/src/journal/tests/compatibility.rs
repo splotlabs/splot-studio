@@ -181,12 +181,26 @@ fn a_version_19_journal_defaults_workbench_and_v20_clamps_restored_sizes() -> se
     let mut old = serde_json::to_value(journal())?;
     old["version"] = serde_json::json!(19);
     assert!(old.get("workbench").is_none());
+    old["view"]["layout"]["timeline"] = serde_json::json!(false);
     assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
     let Loaded::Found(migrated) = load(&path) else {
         unreachable!("{:?}", load(&path));
     };
     assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
     assert_eq!(migrated.workbench, None);
+
+    old["view"]["layout"]["timeline"] = serde_json::json!(true);
+    assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+    let Loaded::Found(with_timeline) = load(&path) else {
+        unreachable!("{:?}", load(&path));
+    };
+    assert_eq!(
+        with_timeline.workbench,
+        Some(WorkbenchPrefs {
+            task: AnalyzeTask::Statistics.as_index(),
+            ..WorkbenchPrefs::default()
+        })
+    );
 
     let mut custom = migrated;
     custom.workbench = Some(WorkbenchPrefs {
