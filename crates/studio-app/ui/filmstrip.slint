@@ -40,6 +40,15 @@ export global FilmstripUi {
     callback jump(int);
 }
 
+component FilmstripStatus inherits Caption {
+    horizontal-stretch: 1;
+    text: FilmstripUi.status;
+    vertical-alignment: center;
+    wrap: no-wrap;
+    overflow: elide;
+    accessible-live-region: polite;
+}
+
 component FilmstripScroll inherits Scrubber {
     label: "Scroll thumbnails";
     count: FilmstripUi.total - self.page-size + 1;
@@ -91,23 +100,20 @@ export component FilmstripBar inherits VerticalLayout {
             }
         }
 
-        Rectangle {
+        if !root.compact: FilmstripStatus {}
+
+        if root.compact: Rectangle {
             horizontal-stretch: 1;
             min-width: 48px;
 
-            if root.compact && root.scrollable: FilmstripScroll {
+            if root.scrollable: FilmstripScroll {
                 width: parent.width;
                 page-size: root.cells-fit;
             }
 
-            if !root.compact || !root.scrollable: Caption {
+            if !root.scrollable: FilmstripStatus {
                 width: parent.width;
                 height: parent.height;
-                text: FilmstripUi.status;
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
-                accessible-live-region: polite;
             }
         }
 
