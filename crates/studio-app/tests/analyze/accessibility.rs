@@ -54,3 +54,35 @@ pub(super) fn focused(window: &studio_app::AppWindow, label: &str) -> bool {
         contains_focus(&ItemRc::new_root(inner.component()), &focus, Some(label))
     })
 }
+
+/// The selected row must fit wholly inside the symbol list.
+pub(super) fn assert_visible_symbol(window: &studio_app::AppWindow, label: &str) {
+    use slint::ComponentHandle;
+    use slint::private_unstable_api::re_exports::WindowInner;
+
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let list = find_accessible_item(&root, &|_, name| name == "Captured entropy symbols")
+        .unwrap_or_else(|| unreachable!("The entropy list is not in view"));
+    let item = find_accessible_item(&list, &|_, name| name == label)
+        .unwrap_or_else(|| unreachable!("{label} is not in view"));
+    // The table has its own item tree. Mapping both edges to the window
+    // can round a shared edge differently when the outer pane scrolls.
+    let span = |item: &ItemRc| {
+        let top = item
+            .map_to_item_tree(item.geometry().origin, list.item_tree())
+            .y;
+        (top, top + item.geometry().height())
+    };
+    let ((above, below), (top, bottom)) = (span(&list), span(&item));
+    assert!(
+        above <= top && bottom <= below,
+        "{top}..{bottom} in {above}..{below}"
+    );
+    let selected = |item: &ItemRc| {
+        item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+            .is_some_and(|value| value == "true")
+    };
+    assert!(selected(&item));
+    let other = find_accessible_item(&list, &|other, name| label != name && selected(other));
+    assert!(other.is_none(), "two selected rows");
+}
