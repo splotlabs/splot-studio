@@ -168,8 +168,8 @@ fn verify_reports(rig: &mut Rig, scratch: &Scratch, metric: StructuralMetric) {
         let shown = shown_rows.row_data(at).unwrap_or_else(|| unreachable!());
         assert_eq!(json["a"], row.a);
         assert_eq!(json["b"], row.b);
-        assert_eq!(shown.a, row.a.to_string());
-        assert_eq!(shown.b, row.b.to_string());
+        assert_eq!(shown.a, (row.a + 1).to_string());
+        assert_eq!(shown.b, (row.b + 1).to_string());
         let shown = [shown.y, shown.u, shown.v, shown.all];
         let csv_values: Vec<_> = line.rsplit(',').take(4).collect();
         let scores = row.structural.unwrap_or_else(|| unreachable!());
