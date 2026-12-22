@@ -1699,6 +1699,35 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(preview.filmstrip().following);
 }
 
+/// A wide window has room for more thumbnails than the 24 of old.
+#[test]
+fn a_wide_filmstrip_decodes_each_thumbnail_that_fits() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let start = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 40,
+    });
+    none(preview.sync_filmstrip_timeline(7, Some(100), true, Vec::new()));
+    let mut request = only(&start).request_id;
+    for ordinal in 0..40 {
+        let next = preview.picture(output_picture(request, ordinal, None));
+        if ordinal == 39 {
+            none(next);
+        } else {
+            request = only(&next).request_id;
+        }
+    }
+    let strip = preview.filmstrip();
+    assert_eq!(strip.items.len(), 40);
+    assert!(
+        strip
+            .items
+            .iter()
+            .all(|cell| cell.state == FilmstripCellState::Picture)
+    );
+}
+
 #[test]
 fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     let (mut preview, opening) = shown(document_subject(7));

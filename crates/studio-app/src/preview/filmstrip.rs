@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Bounded, lowest-priority decoded thumbnail filmstrip for Analyze documents.
+//! Lowest-priority decoded thumbnail filmstrip for Analyze documents.
 //!
 //! Thumbnails are decoded through the existing preview process using
 //! [`PictureTarget::Document`] at filmstrip dimensions (`96×54` logical scaled
@@ -21,7 +21,6 @@ use crate::engine::Picture;
 use crate::present::preview as text;
 
 const MIN_VISIBLE: u32 = 3;
-const MAX_VISIBLE: u32 = 24;
 const MAX_FILMSTRIP_FAILURES: usize = 2048;
 
 /// User interaction with the Analyze thumbnail filmstrip.
@@ -263,7 +262,7 @@ impl Preview {
         self.filmstrip.enabled = true;
         match input {
             FilmstripInput::SetViewport { first, visible } => {
-                let visible = visible.clamp(MIN_VISIBLE, MAX_VISIBLE);
+                let visible = visible.max(MIN_VISIBLE);
                 let changed = self.filmstrip.visible_count != visible
                     || (!self.filmstrip.following && self.filmstrip.first_visible != first);
                 self.filmstrip.visible_count = visible;
