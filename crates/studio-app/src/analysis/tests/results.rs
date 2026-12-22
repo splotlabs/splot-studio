@@ -6,6 +6,7 @@
 
 use studio_domain::statistics::{HitPage, Statistics};
 
+use super::super::evidence::Source;
 use super::super::memory::MAX_RESULT_BYTES;
 use super::super::statistics::{History, Query, View};
 use super::stopped::{failure, pending_statistics, statistics_reply};
@@ -284,7 +285,7 @@ fn hidden_findings_without_room_are_freed_and_keep_the_selection() {
     assert_eq!(doc(&analysis).evidence.selected_index(), Some(1));
 
     // Studio cannot read a report from Jobs again.
-    analysis.documents[0].evidence.attached = true;
+    analysis.documents[0].evidence.source = Source::Attached;
     assert_eq!(releases(&hide(&mut analysis)), 0);
     assert_eq!(analysis.documents[0].evidence.findings.len(), 3);
 }

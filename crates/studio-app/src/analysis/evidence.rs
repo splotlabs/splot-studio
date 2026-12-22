@@ -91,6 +91,17 @@ impl Filter {
     }
 }
 
+/// Where the findings of the report are.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    #[default]
+    Read,
+    /// The report comes from Jobs. This document cannot read it again.
+    Attached,
+    /// They were freed. They are read again when they are shown.
+    Freed,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct Evidence {
     pub(crate) tab: i32,
@@ -114,10 +125,7 @@ pub(crate) struct Evidence {
     pub(super) selected: Option<Pick>,
     trace: Option<u64>,
     findings_total: u64,
-    /// The report comes from Jobs. This document cannot read it again.
-    pub(super) attached: bool,
-    /// The findings were freed. They are read again when they are shown.
-    freed: bool,
+    pub(super) source: Source,
     /// The freed report that the running check reads again.
     replaces: Option<u64>,
     syntax_request: Option<(u64, u64)>,
@@ -128,12 +136,12 @@ pub(crate) struct Evidence {
 impl Evidence {
     /// Frees the findings and keeps the summary. Returns whether there were any.
     pub(super) fn free(&mut self) -> bool {
-        if self.attached || self.findings.is_empty() {
+        if self.source == Source::Attached || self.findings.is_empty() {
             return false;
         }
         self.findings = Vec::new();
         self.findings_loading = false;
-        self.freed = true;
+        self.source = Source::Freed;
         true
     }
 
@@ -611,7 +619,7 @@ impl Analysis {
         let evidence = &doc.evidence;
         if evidence.tab == 2
             && evidence.running.is_none()
-            && (evidence.validation.is_none() || evidence.freed)
+            && (evidence.validation.is_none() || evidence.source == Source::Freed)
             && evidence.findings_error.is_none()
             && doc.digest().is_some()
         {
@@ -631,13 +639,12 @@ impl Analysis {
             return;
         }
         doc.evidence.tab = 2;
-        let freed = std::mem::take(&mut doc.evidence.freed);
+        let freed = std::mem::take(&mut doc.evidence.source) == Source::Freed;
         let last = doc.evidence.validation.take();
         doc.evidence.replaces = last.map(|(report, _)| report).filter(|_| freed);
         if !freed {
             doc.evidence.first = 0;
         }
-        doc.evidence.attached = false;
         doc.evidence.findings.clear();
         doc.evidence.findings_loading = false;
         doc.evidence.findings_error = None;
