@@ -237,7 +237,7 @@ impl Scenario {
     }
 
     fn render_evidence(
-        &self,
+        &mut self,
         window: &studio_app::AppWindow,
         name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -259,6 +259,13 @@ impl Scenario {
             if ui.get_retained() != 1 || !ui.get_frame().contains("byte 207") {
                 return Err(format!("Missing adaptive MVD match. {}", ui.get_status()).into());
             }
+        }
+        if name == "analyze-long-timeline" {
+            studio_app::bind_analysis(window, |_| {});
+            // No event loop runs here, so the graph cannot report its room.
+            let room = window.window().size().width.saturating_sub(64) / 4;
+            self.input(Input::TimelineBars(i32::try_from(room)?));
+            self.settle()?;
         }
         Ok(())
     }
@@ -1330,7 +1337,6 @@ fn long_timeline(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()?;
     scenario.input(Input::ChooseTask(2));
     scenario.settle()?;
-    scenario.input(Input::TimelineBars(320));
     scenario.input(Input::TimelineRange {
         view: TimelineView::Coded,
         first: 0,
