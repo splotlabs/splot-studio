@@ -76,6 +76,7 @@ component Navigator inherits RowList {
     count: Analysis.total-rows;
     selected: Analysis.selected-row;
     first <=> Analysis.top-row;
+    keeps-first: true;
     accessible-label: "Elements";
     accessible-description: Analysis.rows-line + ". Up and Down select, Left selects the packet that holds the selection.";
     view(first, rows) => { Analysis.view-rows(first, rows); }

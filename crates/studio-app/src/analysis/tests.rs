@@ -734,6 +734,8 @@ fn playback_links_reveal_bytes_only_in_the_current_read() {
     let bytes = doc(&analysis).bytes();
     assert!(bytes.shown);
     assert_eq!(bytes.cursor, 723);
+    let view = bytes.offset..bytes.offset + 8 * LINE_BYTES;
+    assert!(view.contains(&723), "{view:?}");
     assert!(bytes.get(723).is_some());
 }
 

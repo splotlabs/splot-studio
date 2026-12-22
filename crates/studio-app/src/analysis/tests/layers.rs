@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-use studio_domain::layers::{LayerDecodeSelection, LayerEvidence};
+use studio_domain::layers::{LayerDecodeSelection, LayerEvidence, LayerFact, LayerRow, LayerScope};
 
-use super::{Command, Effect, Event, Input, doc, opened};
+use super::{Command, Effect, Event, Input, LayerInput, doc, opened};
 
 #[test]
 fn a_cancelled_layer_read_cannot_replace_the_new_anchor() {
@@ -53,6 +53,106 @@ fn a_cancelled_layer_read_cannot_replace_the_new_anchor() {
             .map(|page| page.evidence.offset),
         Some(19)
     );
+}
+
+/// The point of the operating-point set 0 that a record declares.
+fn point(point: u8) -> LayerDecodeSelection {
+    LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point,
+    }
+}
+
+#[test]
+fn another_request_keeps_the_selected_record() {
+    let (mut analysis, engine) = opened(4);
+    let selected = analysis.input(Input::RowClicked(0));
+    engine.settle(&mut analysis, selected);
+    let mut read = analysis.input(Input::EvidenceView(3));
+    // Each step: the request, its operating points, the record that is then
+    // selected, and the next input.
+    let decode = |at| Input::Layer(LayerInput::Decode(at));
+    let steps = [
+        (
+            LayerDecodeSelection::Default,
+            vec![0, 1, 2, 3],
+            0,
+            Input::Layer(LayerInput::Select(2)),
+        ),
+        (LayerDecodeSelection::Default, vec![], 2, decode(2)),
+        (
+            point(2),
+            vec![9, 8, 0, 1, 2],
+            4,
+            Input::Layer(LayerInput::DecodeDefault),
+        ),
+        (LayerDecodeSelection::Default, vec![0, 2], 1, decode(0)),
+        (
+            point(0),
+            vec![0],
+            0,
+            Input::Layer(LayerInput::DecodeDefault),
+        ),
+    ];
+    for (selection, points, record, next) in steps {
+        if !points.is_empty() {
+            answer(&mut analysis, &read, selection, &points);
+        }
+        let layers = &doc(&analysis).layers;
+        assert_eq!(layers.record, record, "{points:?}");
+        let rows = layers.current.as_ref().map_or(0, |page| page.rows.len());
+        assert!(record < rows, "{points:?}");
+        read = analysis.input(next);
+    }
+}
+
+/// Answers a read of the layers with one record for each operating point.
+fn answer(
+    analysis: &mut super::Analysis,
+    read: &[Effect],
+    selection: LayerDecodeSelection,
+    points: &[u8],
+) {
+    let request = |effects: &[Effect], wanted: fn(&Command) -> bool| {
+        let found = effects.iter().find(|effect| wanted(&effect.command));
+        found.map_or_else(|| unreachable!("no layer read"), |effect| effect.request_id)
+    };
+    let inspection = request(read, |c| matches!(c, Command::AnalysisLayers { .. }));
+    let mut first = ready(1, 0, 1);
+    if let Event::AnalysisLayersReady {
+        evidence, total, ..
+    } = &mut first
+    {
+        evidence.selection = selection;
+        *total = points.len() as u64;
+    }
+    let page = analysis.event(inspection, first);
+    let page = request(&page, |c| matches!(c, Command::AnalysisLayerPage { .. }));
+    let rows = points.iter().map(|point| LayerRow {
+        scope: LayerScope::Global,
+        origin: Some(u64::from(*point)),
+        fact: LayerFact::OperatingPoint {
+            set: 0,
+            point: Some(*point),
+            reset: false,
+            xlayer_map: None,
+            profiles: Vec::new(),
+            layers: Vec::new(),
+            layer_info_mode: None,
+            priority: None,
+            intent: None,
+            reserved: None,
+        },
+    });
+    let answer = Event::AnalysisLayerPage {
+        document: 1,
+        inspection,
+        first: 0,
+        total: points.len() as u64,
+        rows: rows.collect(),
+    };
+    assert_eq!(analysis.event(page, answer), Vec::new());
 }
 
 fn layer_request(effects: &[Effect], element: u64) -> u64 {

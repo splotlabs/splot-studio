@@ -825,6 +825,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
     workbench::inspect(&mut rig, &scratch);
+    places_come_back(&mut rig, &scratch);
     press_focus_keeps_analyze_scrolls(&mut rig);
     compact_hidpi_and_focus_viewer_escape(&mut rig);
 
@@ -1780,6 +1781,73 @@ fn click_cut_in_pane(
     // Scroll back so later steps see the unscrolled pane.
     wheel(-moved);
     rig.animate();
+}
+
+/// The rows and the bytes in view come back with their document and their
+/// task. A new selection shows its row.
+fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+
+    let drawn = |rig: &mut Rig| {
+        for _ in 0..3 {
+            rig.idle("the rows in view");
+            rig.animate();
+        }
+    };
+    let wheel = |rig: &mut Rig, label: &str, distance: f32| {
+        let root = ItemRc::new_root(WindowInner::from_pub(rig.window.window()).component());
+        let list = accessibility::find_accessible_item(&root, &|_, name| name == label)
+            .unwrap_or_else(|| unreachable!("no {label}"));
+        let at = list.map_to_native_window(list.geometry().center());
+        rig.window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y: -distance,
+            });
+        drawn(rig);
+    };
+    let place = |rig: &Rig| {
+        let global = rig.global();
+        (global.get_top_row(), global.get_first_byte_line())
+    };
+    rig.session.analysis_input(Input::ChooseTask(1));
+    let first = i32::try_from(rig.session.analysis().documents().len()).unwrap_or(i32::MAX);
+    let mut places = Vec::new();
+    for (name, count, lines) in [("long a.obu", 300, 10.0), ("long b.obu", 200, 7.0)] {
+        let path = scratch.0.join(name);
+        fs::write(&path, [0x01, 0x08].repeat(count)).unwrap_or_else(|e| unreachable!("{e}"));
+        rig.session.analysis_input(Input::Open(vec![path]));
+        drawn(rig);
+        rig.session.analysis_input(Input::RowClicked(1));
+        drawn(rig);
+        // Both navigators have the same first row.
+        wheel(rig, "Elements", 50.0 * 38.0);
+        wheel(rig, "Bytes", lines * 18.0);
+        places.push(place(rig));
+    }
+    assert_eq!(places, [(50, 10), (50, 7)]);
+    for at in [0, 1, 0] {
+        rig.session.analysis_input(Input::Show(first + at));
+        drawn(rig);
+        let wanted = places[usize::try_from(at).unwrap_or(0)];
+        assert_eq!(place(rig), wanted, "document {at}");
+        for task in [0, 1] {
+            rig.session.analysis_input(Input::ChooseTask(task));
+            drawn(rig);
+        }
+        assert_eq!(place(rig), wanted, "document {at} after another task");
+    }
+    rig.session
+        .analysis_input(Input::Move(studio_app::analysis::Step::Down));
+    drawn(rig);
+    assert_eq!(rig.selected(), Some((2, Position::Row(2))));
+    assert_eq!(place(rig), (2, 0));
+    for _ in 0..2 {
+        rig.session.analysis_input(Input::Close);
+    }
+    rig.idle("the document before");
 }
 
 /// Checks press-focus scroll stability for `EvidenceList` (inside

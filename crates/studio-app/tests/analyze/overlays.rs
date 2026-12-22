@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use slint::language::ColorScheme::{Dark, Light};
 use slint::platform::Key;
+use slint::private_unstable_api::re_exports::{
+    AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+};
 use slint::{ComponentHandle, Model};
 use studio_app::analysis::{BlockOverlayInput, Input};
 use studio_app::preview::{Dirty, Input as PreviewInput, StageState};
@@ -159,24 +162,50 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     inspect_dense(rig, scratch, &settle);
 }
 
+/// The index of the list row at a point of the window.
+fn row_at(rig: &Rig, x: usize, y: usize) -> i32 {
+    let inner = WindowInner::from_pub(rig.window.window());
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y) = (x as f32, y as f32);
+    let row = super::accessibility::find_accessible_item(
+        &ItemRc::new_root(inner.component()),
+        &|item, _| {
+            let rect = item.geometry();
+            let (from, to) = (
+                item.map_to_native_window(rect.origin),
+                item.map_to_native_window(rect.max()),
+            );
+            item.accessible_role() == AccessibleRole::ListItem
+                && (from.x..to.x).contains(&x)
+                && (from.y..to.y).contains(&y)
+        },
+    );
+    row.and_then(|row| row.accessible_string_property(AccessibleStringProperty::ItemIndex))
+        .and_then(|at| at.parse().ok())
+        .unwrap_or_else(|| unreachable!("no list row at {x}, {y}"))
+}
+
 fn click_cut_block_overlay(
     rig: &mut Rig,
     actions: &RefCell<Vec<BlockOverlayInput>>,
     settle: &impl Fn(&mut Rig, &str),
 ) {
-    // Clicking a BlockOverlayPanel row while summary-col's ScrollView cuts
-    // `records` focuses `records` without scrolling (#223).
+    // Clicking a row while the inspector's ScrollView cuts the list focuses
+    // the list without scrolling (#223).
+    rig.animate();
+    let list = rig.ring();
+    let expected = row_at(rig, list.0 + 3 + 40, list.1 + 3 + 12);
     super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
     assert!(
         actions
             .borrow()
             .iter()
-            .any(|action| matches!(action, BlockOverlayInput::Select(_)))
+            .any(|action| matches!(action, BlockOverlayInput::Select(row) if *row == expected))
             && actions
                 .borrow()
                 .iter()
                 .any(|action| matches!(action, BlockOverlayInput::Move(1))),
-        "BlockOverlayPanel records did not handle a click + DownArrow: {:?}",
+        "BlockOverlayPanel records did not handle click({expected}) + DownArrow: {:?}",
         actions.borrow()
     );
     settle(rig, "cut block overlay row selection");
@@ -307,7 +336,7 @@ fn navigate_coefficient_table(
         rig.window.global::<CoefficientView>().get_report().as_str()
     );
 
-    // Clicking a CoefficientsPane row while summary-col's ScrollView cuts
+    // Clicking a CoefficientsPane row while the inspector's ScrollView cuts
     // `table` focuses `table` without scrolling (#223).
     // Let each focus change finish scrolling the inspector before the next key.
     rig.animate();

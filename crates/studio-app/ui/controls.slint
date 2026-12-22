@@ -2826,9 +2826,12 @@ export component RowList inherits PressFocus {
     in property <length> row-height: Tokens.dense-row-height;
     // The rows that stay in view when the panel has no room.
     in property <int> min-rows: 5;
-    // The first row in view. An owner that holds only the rows in view may
-    // set it. A pixel offset has too few digits for millions of rows.
+    // The first row in view. A pixel offset has too few digits for millions
+    // of rows.
     in-out property <int> first;
+    // The owner holds `first`, and its value wins over the selection. A
+    // document or a pane that comes back then has its rows.
+    in property <bool> keeps-first;
     // The right edge of the scrollbar, for a list wider than its view.
     in property <length> bar-right: self.width;
     // The room at the right of the cells for the scrollbar.
@@ -2862,6 +2865,7 @@ export component RowList inherits PressFocus {
     // How much of the first row is above the view.
     property <length> shift;
     property <int> placed;
+    property <int> revealed: -1;
     // What the owner knows of the view.
     property <int> told-first: -1;
     property <int> told-rows;
@@ -2885,15 +2889,20 @@ export component RowList inherits PressFocus {
         row - root.whole + (root.rest > 0px ? 0 : 1)
     }
 
+    pure function in-view(row: int) -> bool {
+        (row > root.first || (row == root.first && root.shift == 0px))
+            && (row - root.first + 1) * root.row-height - root.shift <= root.height + 0.01px
+    }
+
     // A disabled list does not move: `first` can belong to another list.
     function place(row: int, shift: length) {
         if !root.enabled {
             return;
         }
-        let past-end = row > root.end || (row == root.end && root.rest > 0px && shift > root.row-height - root.rest);
+        let end-shift = root.rest > 0px ? root.row-height - root.rest : 0px;
+        let past-end = row > root.end || (row == root.end && shift > end-shift);
         let to = max(0, past-end ? root.end : row);
-        root.shift = row < 0 || root.end < 0 ? 0px
-            : past-end ? (root.rest > 0px ? root.row-height - root.rest : 0px) : shift;
+        root.shift = row < 0 || root.end < 0 ? 0px : past-end ? end-shift : shift;
         root.placed = to;
         root.first = to;
         if to != root.told-first || root.page != root.told-rows {
@@ -2903,17 +2912,27 @@ export component RowList inherits PressFocus {
         }
     }
 
-    function scroll-by(distance: length) {
+    // Whether the list moved.
+    function scroll(row: int, shift: length) -> bool {
+        let old-first = root.first;
+        let old-shift = root.shift;
+        root.place(row, shift);
+        if root.first == old-first && root.shift == old-shift {
+            return false;
+        }
+        root.follow = false;
+        true
+    }
+
+    function scroll-by(distance: length) -> bool {
         let to = root.shift + distance;
         let rows = floor(to / root.row-height);
-        root.follow = false;
-        root.place(root.first + rows, to - rows * root.row-height);
+        root.scroll(root.first + rows, to - rows * root.row-height)
     }
 
     function scroll-to(share: float) {
         let to = clamp(share, 0, 1) * max(0, root.count - root.height / root.row-height);
-        root.follow = false;
-        root.place(floor(to), (to - floor(to)) * root.row-height);
+        root.scroll(floor(to), (to - floor(to)) * root.row-height);
     }
 
     // Scrolls the least that shows the whole of `row`.
@@ -2928,19 +2947,36 @@ export component RowList inherits PressFocus {
         }
     }
 
-    function settle() {
-        root.follow ? root.show(root.selected) : root.place(root.first, root.shift);
+    // Shows a new selection, or the rows that the owner chose with it.
+    function reveal() {
+        if !root.keeps-first {
+            root.show(root.selected);
+            return;
+        }
+        root.revealed = root.selected;
+        root.told-first = root.first;
+        root.place(root.first, root.first == root.placed && root.selected != root.first ? root.shift : 0px);
+        root.follow = root.in-view(root.selected);
     }
 
-    init => { self.show(self.selected); }
-    changed selected => { self.show(self.selected); }
+    function settle() {
+        if root.keeps-first && (root.first != root.placed || root.selected != root.revealed) {
+            root.reveal();
+        } else if root.follow {
+            root.show(root.selected);
+        } else {
+            root.place(root.first, root.shift);
+        }
+    }
+
+    init => { self.reveal(); }
+    changed selected => { self.reveal(); }
     changed count => { self.settle(); }
     changed height => { self.settle(); }
     changed enabled => { self.settle(); }
     changed first => {
         if self.first != self.placed {
-            self.told-first = self.first;
-            root.place(self.first, 0px);
+            self.reveal();
         }
     }
 
@@ -2969,10 +3005,7 @@ export component RowList inherits PressFocus {
         }
         // At an end the wheel goes on to the panel around the list.
         scroll-event(event) => {
-            let first = root.first;
-            let shift = root.shift;
-            root.scroll-by(-event.delta-y);
-            root.first == first && root.shift == shift ? reject : accept
+            event.delta-y != 0px && root.scroll-by(-event.delta-y) ? accept : reject
         }
     }
 

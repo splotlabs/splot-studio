@@ -4,7 +4,7 @@
 use slint::{ComponentHandle, SharedString};
 use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus};
 
-use super::{model, refill};
+use super::{Same, lazy, model};
 use crate::analysis::layers::{LayerInspector, selection_name};
 use crate::analysis::{Document, Input, LayerInput};
 use crate::ui::{AppWindow, LayerDetail, Layers};
@@ -72,12 +72,21 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
         .into(),
     );
     let page = state.current.as_ref();
-    target
-        .set_has_hdr(page.is_some_and(|p| p.has_hdr) && !state.loading() && state.error.is_none());
-    let rows = page.map_or_else(Vec::new, |page| {
-        page.rows
-            .iter()
-            .map(|row| LayerDetail {
+    let ready = !state.loading() && state.error.is_none();
+    target.set_has_hdr(page.is_some_and(|p| p.has_hdr) && ready);
+    let count = page.map_or(0, |page| page.rows.len());
+    let key = (
+        page.map(|page| Same(page.rows.clone())),
+        state.selection,
+        ready,
+    );
+    if let Some(rows) = lazy(
+        &target.get_rows(),
+        key,
+        count,
+        |(rows, selection, ready), at| {
+            let row = rows.as_ref()?.0.get(at)?;
+            Some(LayerDetail {
                 label: row.label.as_str().into(),
                 value: row.value.as_str().into(),
                 line: row.value.replace('\n', " · ").into(),
@@ -86,14 +95,11 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
                     .origin
                     .map_or_else(String::new, |origin| format!("Show OBU at byte {origin}"))
                     .into(),
-                can_show_canvas: row.canvas.is_some() && state.error.is_none() && !state.loading(),
-                can_request: row
-                    .request
-                    .is_some_and(|selection| selection != state.selection),
+                can_show_canvas: row.canvas.is_some() && *ready,
+                can_request: row.request.is_some_and(|request| request != *selection),
             })
-            .collect()
-    });
-    if let Some(rows) = refill(&target.get_rows(), rows) {
+        },
+    ) {
         target.set_rows(rows);
     }
     target.set_selected(i32::try_from(state.record).unwrap_or(i32::MAX));

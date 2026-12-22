@@ -309,15 +309,20 @@ fn decisions(window: &AppWindow) {
     view.set_shown(true);
 }
 
-/// Turns the wheel down over the middle of an item.
-fn wheel(window: &AppWindow, item: &ItemRc) {
-    let position = item.map_to_native_window(item.geometry().center());
+/// The middle of an item in the window.
+fn middle(item: &ItemRc) -> slint::LogicalPosition {
+    let at = item.map_to_native_window(item.geometry().center());
+    slint::LogicalPosition::new(at.x, at.y)
+}
+
+/// Turns the wheel down by a distance over an item.
+fn wheel(window: &AppWindow, item: &ItemRc, distance: f32) {
     window
         .window()
         .dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(position.x, position.y),
+            position: middle(item),
             delta_x: 0.0,
-            delta_y: -120.0,
+            delta_y: -distance,
         });
 }
 
@@ -460,14 +465,88 @@ pub(super) fn check(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let top = whole_rows(window, table);
         assert_eq!(top[0].0, 0, "{label}");
 
-        wheel(window, &top[2].1);
+        // A click finds its row while the first row is cut.
+        wheel(window, &top[2].1, 10.0);
+        sized(platform, window, (1320, 1300));
+        let (at, row) = whole_rows(window, table).swap_remove(2);
+        assert_eq!(at, 3, "{label}: no cut row");
+        click_at(window, middle(&row));
+        sized(platform, window, (1320, 1300));
+        assert_eq!((table.selected)(window), at, "{label}");
+        press(window, Key::Home);
+        sized(platform, window, (1320, 1300));
+
+        let top = whole_rows(window, table);
+        wheel(window, &top[2].1, 120.0);
         sized(platform, window, (1320, 1300));
         assert!(whole_rows(window, table)[0].0 > 0, "{label}: no wheel");
         assert_eq!((table.selected)(window), 0, "{label}");
     }
+    ends(platform, window);
+    places(platform, window);
     bytes(platform, window);
     window.global::<EncoderDecisions>().set_shown(false);
     window.global::<BlockOverlay>().set_mode(0);
+}
+
+/// At its end a list stays where it is, and small wheel steps move the panel
+/// around it.
+fn ends(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let table = &TABLES[3];
+    let list = || {
+        let list = find(window, &|item| {
+            item.accessible_role() == AccessibleRole::List && named(item, table.label)
+        });
+        span(&list.unwrap_or_else(|| unreachable!("no records"))).0
+    };
+    for count in [2, COUNT] {
+        detail(window, 0);
+        sized(platform, window, (460, 540));
+        layers(window);
+        let view = window.global::<Layers>();
+        view.set_rows(rows(&view.get_rows(), 0..count, |row, _| {
+            row.context = "One line\n".repeat(20).into();
+        }));
+        view.set_selected(count - 1);
+        sized(platform, window, (460, 540));
+        let first = || {
+            let (at, row) = whole_rows(window, table).swap_remove(0);
+            (at, span(&row).0 - list(), row)
+        };
+        let (top, (at, offset, _)) = (list(), first());
+        for _ in 0..4 {
+            wheel(window, &first().2, 10.0);
+            sized(platform, window, (460, 540));
+            let now = first();
+            assert_eq!(now.0, at, "{count} records");
+            assert!((now.1 - offset).abs() < 0.1, "{count} records: {}", now.1);
+        }
+        assert!(list() < top - 30.0, "{count} records: the panel stays");
+    }
+}
+
+/// The rows in view belong to the document: they come back with it and with
+/// the pane, also when the selection is not among them.
+fn places(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let table = &TABLES[0];
+    elements(window);
+    let size = (1320, 700);
+    sized(platform, window, size);
+    let analysis = window.global::<Analysis>();
+    // The first row, the selection and the rows of a document.
+    for (first, selected, total) in [(50, 3, 200), (50, 180, 190), (0, 60, 100), (50, 3, 200)] {
+        analysis.set_total_rows(total);
+        analysis.set_top_row(first);
+        analysis.set_selected_row(selected);
+        sized(platform, window, size);
+        let shown = || (analysis.get_top_row(), whole_rows(window, table)[0].0);
+        assert_eq!(shown(), (first, first), "selection {selected}");
+        analysis.set_navigator_open(false);
+        sized(platform, window, size);
+        analysis.set_navigator_open(true);
+        sized(platform, window, size);
+        assert_eq!(shown(), (first, first), "selection {selected}");
+    }
 }
 
 /// The byte view tells Rust the lines that fit.
@@ -498,6 +577,7 @@ fn bytes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     wheel(
         window,
         &view.unwrap_or_else(|| unreachable!("no byte view")),
+        120.0,
     );
     assert!(*first.borrow() > 0, "no wheel over the bytes");
     // Rust shows a byte of the last line: the view stays full.

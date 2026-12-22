@@ -3,6 +3,8 @@
 
 //! Per-document layer inspection and decoder request state.
 
+use std::sync::Arc;
+
 use studio_domain::analysis::{Element, MAX_PAGE_ELEMENTS, ScanOutcome};
 use studio_domain::layers::{
     LayerDecodeSelection, LayerDecodeStatus, LayerEvidence, LayerFact, LayerRow, LayerScope,
@@ -64,7 +66,7 @@ pub(crate) struct Inspection {
     /// The facts that were read, until all are here.
     facts: Vec<LayerRow>,
     /// The records of all facts.
-    pub rows: Vec<Detail>,
+    pub rows: Arc<[Detail]>,
     pub has_hdr: bool,
     /// The picture layers in the stream.
     pub present: usize,
@@ -101,6 +103,8 @@ pub(crate) struct LayerInspector {
     pub current: Option<Inspection>,
     /// The selected record. It can be past the end while Studio reads.
     pub record: usize,
+    /// The label and the origin of the selected record, for the next read.
+    resume: Option<(String, Option<u64>)>,
     pub error: Option<String>,
     key: Option<Anchor>,
     pending: Option<(u64, Request)>,
@@ -124,6 +128,21 @@ impl LayerInspector {
                 self.error = Some(message);
             }
         }
+    }
+
+    /// Selects the record that was selected before the read. Another request
+    /// can add, remove and move records.
+    fn resume_record(&mut self) {
+        let Some(page) = &self.current else {
+            return;
+        };
+        let was = self.record;
+        let same = self.resume.take().and_then(|(label, origin)| {
+            (0..page.rows.len())
+                .filter(|&at| page.rows[at].label == label && page.rows[at].origin == origin)
+                .min_by_key(|at| at.abs_diff(was))
+        });
+        self.record = same.unwrap_or(was.min(page.rows.len().saturating_sub(1)));
     }
 
     fn accepts(&self, request: Request) -> bool {
@@ -344,6 +363,12 @@ impl Analysis {
         if refresh {
             if wanted.map(|wanted| wanted.element) != state.key.map(|key| key.element) {
                 state.record = 0;
+                state.resume = None;
+            } else if let Some(row) = i32::try_from(state.record)
+                .ok()
+                .and_then(|at| find_row(state, at))
+            {
+                state.resume = Some((row.label.clone(), row.origin));
             }
             state.key = None;
             state.current = None;
@@ -417,7 +442,7 @@ impl Analysis {
                     evidence,
                     total,
                     facts: Vec::new(),
-                    rows: Vec::new(),
+                    rows: Arc::default(),
                     has_hdr: false,
                     present: 0,
                 });
@@ -446,6 +471,7 @@ impl Analysis {
                         self.request_layer_page(at, next, out);
                     } else {
                         page.finish();
+                        state.resume_record();
                     }
                 } else {
                     state.error =

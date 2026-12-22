@@ -267,6 +267,7 @@ export component ByteView inherits RowList {
     count: Analysis.total-byte-lines;
     selected: Analysis.cursor-row;
     first <=> Analysis.first-byte-line;
+    keeps-first: true;
     // A read-only text field with a caret is the closest role that takes
     // keyboard focus; the value is the byte under the cursor, in words.
     accessible-role: text-input;
