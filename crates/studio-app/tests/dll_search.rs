@@ -167,6 +167,7 @@ fn app_modules(scratch: &Scratch) -> Vec<PathBuf> {
     let mut child = Command::new(&scratch.exe)
         .current_dir(&scratch.dir)
         .env(DATA_DIR_VAR, scratch.dir.join("data"))
+        .env_remove("SLINT_BACKEND")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())

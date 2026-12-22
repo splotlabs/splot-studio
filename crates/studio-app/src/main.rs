@@ -113,13 +113,34 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
 }
 
+// These Slint 1.19 winit renderers do not request a wgpu device. A bare
+// backend name such as "winit" still lets Slint choose its default renderer.
+fn explicit_non_wgpu(backend: &str) -> bool {
+    matches!(
+        backend.to_ascii_lowercase().as_str(),
+        "femtovg"
+            | "software"
+            | "sw"
+            | "winit-femtovg"
+            | "winit-gl"
+            | "winit-software"
+            | "winit-sw"
+    )
+}
+
 /// Prefer the faster adapter for video. Keep the default settings for
 /// notices and explicit renderer choices unless DirectX needs a restriction.
 fn select_renderer(video: bool) -> Result<(), slint::PlatformError> {
     use slint::wgpu_30::{WGPUConfiguration, WGPUSettings, wgpu};
 
-    let prefer_gpu = video && std::env::var_os("SLINT_BACKEND").is_none();
-    if !cfg!(windows) && !prefer_gpu {
+    let backend = std::env::var_os("SLINT_BACKEND");
+    let prefer_gpu = video && backend.is_none();
+    if (!cfg!(windows) && !prefer_gpu)
+        || backend
+            .as_ref()
+            .and_then(|b| b.to_str())
+            .is_some_and(explicit_non_wgpu)
+    {
         return Ok(());
     }
     let mut settings = WGPUSettings::default();
@@ -163,4 +184,22 @@ fn select_renderer(video: bool) -> Result<(), slint::PlatformError> {
         eprintln!("{APP_NAME}: using default renderer after GPU selection failed: {error}");
     }
     Ok(())
+}
+
+#[test]
+fn explicit_renderers_bypass_the_wgpu_probe_only_when_they_select_another_api() {
+    for name in [
+        "femtovg",
+        "winit-gl",
+        "Winit-FemtoVG",
+        "software",
+        "sw",
+        "winit-sw",
+        "winit-software",
+    ] {
+        assert!(explicit_non_wgpu(name), "{name}");
+    }
+    for name in ["", "winit", "winit-femtovg-wgpu", "unknown"] {
+        assert!(!explicit_non_wgpu(name), "{name}");
+    }
 }
