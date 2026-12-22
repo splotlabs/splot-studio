@@ -698,6 +698,10 @@ impl Analysis {
         }
         if self.overlay.map().is_none() {
             self.overlay.map = scope.and_then(|scope| Some((scope, self.read_frame(scope)?)));
+            if self.overlay.map.is_some() {
+                // A capture of an earlier picture must not replace the map.
+                self.cancel_overlay(&mut out);
+            }
             if self.overlay.map.is_none() && self.overlay.ended.is_none() {
                 self.request_frame(&mut out);
             }
@@ -771,6 +775,7 @@ impl Analysis {
             BlockOverlayInput::Mode(index) => {
                 let mode = Mode::from_index(index);
                 self.overlay.off_for_entropy = mode == Mode::Off
+                    && self.workbench.task == super::AnalyzeTask::Inspect
                     && self.workbench.inspect_detail == super::InspectDetail::Entropy;
                 self.set_overlay_mode(mode, picture, &mut out);
             }

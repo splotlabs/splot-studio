@@ -193,7 +193,12 @@ fn headline(
         .zip(sizes().max_by_key(|(area, _)| *area))
     {
         parts.push(if small == large {
-            format!("Each is {} × {}", most.width, most.height)
+            let each = if sizes().nth(1).is_some() {
+                "Each is "
+            } else {
+                ""
+            };
+            format!("{each}{} × {}", most.width, most.height)
         } else {
             format!(
                 "From {} × {} to {} × {}",
@@ -212,7 +217,8 @@ fn headline(
     (title, parts.join(" · "))
 }
 
-/// How much of the visible picture area each kind of prediction covers.
+/// How much of the visible picture area each kind of prediction covers, the
+/// largest first.
 fn shares(evidence: &BlockEvidence) -> Vec<Share> {
     let mut areas = [
         ("From this picture (intra)", 0_u64),
@@ -231,6 +237,7 @@ fn shares(evidence: &BlockEvidence) -> Vec<Share> {
             .visible
             .map_or(0, |rect| u64::from(rect.width) * u64::from(rect.height));
     }
+    areas.sort_by_key(|(_, area)| std::cmp::Reverse(*area));
     super::shares(&areas, |_, percent| percent)
 }
 

@@ -447,6 +447,9 @@ pub(super) struct Viewer {
     scope: Option<scopes::Scope>,
     /// The plane whose measurement the user cancelled. It waits for Measure.
     pub(super) scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
+    /// The plane and the region of the last measurement. A resize ends a
+    /// measurement, and the next one takes the same region.
+    scope_region: Option<(studio_domain::preview::scopes::ScopeQuery, SampleRect)>,
     sample: Option<Sample>,
     sample_error: String,
 }

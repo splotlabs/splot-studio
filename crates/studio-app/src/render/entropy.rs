@@ -14,6 +14,7 @@ use studio_domain::blocks::{
 };
 
 use super::{blocks::rect, model};
+use crate::analysis::block_overlay::Mode;
 use crate::analysis::entropy::{
     Entropy, EntropyCapture, EntropyInput, OVERHEAD, coding_name as coding, cost_text, operation,
 };
@@ -79,7 +80,10 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else {
         "Select a coding block or transform in the picture overlay.".to_owned()
     };
-    let (title, summary) = headline(capture.map(|c| &**c), scope, busy, &status);
+    let (title, mut summary) = headline(capture.map(|c| &**c), scope, busy, &status);
+    if capture.is_none() && scope.is_none() && !busy && overlay.mode == Mode::Off {
+        "Turn on Partitions above the picture, then click a block.".clone_into(&mut summary);
+    }
     view.set_title(title.into());
     view.set_summary(summary.into());
     view.set_status(status.into());

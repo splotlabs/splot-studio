@@ -535,10 +535,7 @@ impl Analysis {
         let next_offset = self.documents[at].coded_offset();
         if prev_offset != next_offset {
             self.dirty = true;
-            // The same area of the next picture shows with the same settings.
-            let settings = self.documents[at].stages.settings();
             self.clear_frame_evidence(at, &mut out);
-            self.documents[at].stages = settings;
         }
         self.load_shown_detail(&mut out);
         out

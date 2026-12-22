@@ -847,14 +847,13 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
     }
 }
 
-/// The nonzero parts of a whole, the largest first. `text` gets the amount and
+/// The nonzero parts of a whole, in the order of `parts`. `text` gets the amount and
 /// the percentage of a part.
 fn shares(parts: &[(&str, u64)], text: impl Fn(u64, String) -> String) -> Vec<Share> {
     let total: u64 = parts.iter().map(|(_, amount)| amount).sum();
-    let mut parts: Vec<_> = parts.iter().filter(|(_, amount)| *amount > 0).collect();
-    parts.sort_by_key(|(_, amount)| std::cmp::Reverse(*amount));
     parts
-        .into_iter()
+        .iter()
+        .filter(|(_, amount)| *amount > 0)
         .map(|(label, amount)| {
             // A bar and a whole percent need no more than this precision.
             #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]

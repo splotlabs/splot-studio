@@ -190,6 +190,14 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     assert!(ui.get_detail().contains("Shift 6 bits."));
     assert!(ui.get_detail().contains("kept the CDF unchanged"));
     assert!(ui.get_rows().row_count() > 96 && !ui.get_can_read_next());
+    // The bars name the largest elements first and what is left last.
+    let bars: Vec<_> = ui.get_shares().iter().map(|share| share.label).collect();
+    assert_eq!(
+        bars.iter().position(|label| label == "Everything else"),
+        Some(5),
+        "{bars:?}"
+    );
+    assert_eq!(bars.len(), 6);
     divergence::ten_bit(viewer, scratch).unwrap_or_else(|error| unreachable!("{error}"));
 }
 

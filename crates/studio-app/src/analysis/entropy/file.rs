@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::{EntropyComparison, EntropyTrace, MAX_ENTROPY_TRACE_BYTES};
 
@@ -263,21 +264,41 @@ impl EntropyFile {
     }
 }
 
-/// The parts of a trace file whose types ignore unrecognized fields.
+/// The parts of a trace file that are always short. A file can put any amount
+/// of JSON there, so their length is checked before a parser copies them.
 #[derive(Deserialize)]
-struct Shared {
-    source: serde_json::Value,
-    selection: serde_json::Value,
+struct Short<'a> {
+    #[serde(borrow)]
+    source: &'a RawValue,
+    #[serde(borrow)]
+    selection: &'a RawValue,
+    #[serde(borrow)]
+    page: ShortPage<'a>,
 }
+
+#[derive(Deserialize)]
+struct ShortPage<'a> {
+    #[serde(borrow)]
+    scope: &'a RawValue,
+}
+
+const MAX_SHORT_BYTES: usize = 4096;
 
 fn compare(trace: &EntropyTrace, bytes: &[u8]) -> Result<Comparison, String> {
     let invalid = "Select a valid entropy trace JSON file.";
+    let short: Short<'_> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    if [short.source, short.selection, short.page.scope]
+        .iter()
+        .any(|part| part.get().len() > MAX_SHORT_BYTES)
+    {
+        return Err(invalid.into());
+    }
     let other: EntropyTrace = serde_json::from_slice(bytes).map_err(|_| invalid)?;
     // The decoder types refuse unrecognized fields, including implementation
     // registers. Saved work shares these two types, which ignore them.
-    let shared: Shared = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-    if shared.source != serde_json::to_value(&other.source).map_err(|_| invalid)?
-        || shared.selection != serde_json::to_value(other.selection).map_err(|_| invalid)?
+    let written = |part: &RawValue| serde_json::from_str::<serde_json::Value>(part.get());
+    if written(short.source).ok() != serde_json::to_value(&other.source).ok()
+        || written(short.selection).ok() != serde_json::to_value(other.selection).ok()
     {
         return Err(invalid.into());
     }

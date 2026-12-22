@@ -121,7 +121,12 @@ impl Preview {
         if self.viewer.scope_cancelled == Some(query) {
             return Vec::new();
         }
-        self.measure_scope(query.region)
+        let region = self
+            .viewer
+            .scope_region
+            .filter(|(plane, _)| *plane == query)
+            .map_or(query.region, |(_, region)| region);
+        self.measure_scope(region)
     }
 
     pub(crate) fn measure_scope(&mut self, region: SampleRect) -> Vec<Effect> {
@@ -136,6 +141,8 @@ impl Preview {
         };
         let digest = digest.clone();
         let target = target.clone();
+        self.viewer.scope_cancelled = None;
+        self.viewer.scope_region = Some((query, region));
         let bounds = query.region;
         query.region = region;
         // An invalid region sends no replacement command to the worker.

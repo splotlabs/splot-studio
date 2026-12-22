@@ -203,6 +203,15 @@ fn invalid_files(
         run(viewer, false, path);
         assert!(ui.get_comparison().is_empty() && !ui.get_file_notice().is_empty());
     }
+    // The short parts cannot hold a long value for the parser to copy.
+    for part in ["/source", "/selection", "/page/scope"] {
+        let mut long: serde_json::Value = serde_json::from_slice(saved)?;
+        let part = long.pointer_mut(part).ok_or("no such part")?;
+        part["extra"] = serde_json::json!(vec![0; 4096]);
+        fs::write(path, serde_json::to_vec(&long)?)?;
+        run(viewer, false, path);
+        assert!(ui.get_comparison().is_empty() && !ui.get_file_notice().is_empty());
+    }
     let mut extra: serde_json::Value = serde_json::from_slice(saved)?;
     extra["page"]["symbols"][0]["command"] = serde_json::json!("open /private/example");
     fs::write(path, serde_json::to_vec(&extra)?)?;
