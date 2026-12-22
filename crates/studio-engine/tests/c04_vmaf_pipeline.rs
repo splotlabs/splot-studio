@@ -38,7 +38,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::OptionValue;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
-    BuildIdentity, Capabilities, Command, Envelope, Event, read_event, write_message,
+    BuildIdentity, Capabilities, Command, Envelope, Event, read_event, write_command, write_message,
 };
 use studio_domain::settings::OutputKind;
 
@@ -131,7 +131,7 @@ impl InspectProcess {
         let id = self.next_id;
         self.next_id += 1;
         let stdin = self.stdin.as_mut().ok_or("stdin closed")?;
-        write_message(stdin, &Envelope::new(id, command))?;
+        write_command(stdin, id, command)?;
         stdin.flush()?;
         Ok(id)
     }

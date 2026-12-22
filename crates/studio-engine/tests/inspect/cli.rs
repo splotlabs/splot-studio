@@ -611,7 +611,7 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
     let flags = [
         "--statistics",
         "--cost-pages",
-        "256",
+        "all",
         "--filter",
         r#"{"tool":"adaptive_mvd"}"#,
         "--report",
@@ -660,7 +660,8 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
         &["--first", "1"][..],
         &["--statistics", "--filter", "{}", "--filter", "{}"],
         &["--statistics", "--filter", r#"{"unknown":0}"#],
-        &["--statistics", "--cost-pages", "257"],
+        &["--statistics", "--cost-pages", "some"],
+        &["--statistics", "--frames", "0"],
     ] {
         exit(&run("analyze", &path, args)?, 2);
     }

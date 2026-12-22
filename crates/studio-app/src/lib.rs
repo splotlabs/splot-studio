@@ -103,7 +103,8 @@ pub use ui::{
     FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
     JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, Playback, Property,
     QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
-    StageState, StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
+    StageState, StatisticsUi, TimelineBar, TimelineRow, TimelineUi, Tone, TooltipState, ViewMode,
+    ViewerKeys, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, DecisionRows,

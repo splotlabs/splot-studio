@@ -43,8 +43,9 @@ mod hdr;
 
 const REPLAY_BYTES: u64 = 512 << 20;
 const REPLAY_OBUS: u64 = 1 << 20;
-const MAX_DECLARATIONS: usize = 1024;
-const MAX_DECLARATION_ROWS: usize = 8192;
+/// A damaged file can declare a new metadata type every few bytes, so this
+/// limits the memory of the catalog.
+const MAX_DECLARATION_ROWS: usize = 1 << 16;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Query {
@@ -375,13 +376,10 @@ impl Replay {
                 )
             }
             Some(ParsedObu::MetadataGroup(group)) => {
-                const MAX_GROUP_ROWS: usize = 64;
                 if group.units.iter().any(|entry| is_hdr(entry.metadata_type)) {
                     self.hdr_scopes.insert(scope);
                 }
-                self.catalog_limited |= group.units.len() > MAX_GROUP_ROWS;
                 let rows = group_metadata(&group)
-                    .take(MAX_GROUP_ROWS)
                     .map(|metadata| row(metadata_fact(kind, Some(metadata))))
                     .collect();
                 (0, u8::from(group.metadata_is_suffix), rows)
@@ -392,12 +390,9 @@ impl Replay {
     }
 
     fn retain(&mut self, key: DeclarationKey, rows: Vec<LayerRow>) {
-        let previous = self.declarations.get(&key);
-        let before = previous.map_or(0, Vec::len);
+        let before = self.declarations.get(&key).map_or(0, Vec::len);
         let count = self.declaration_rows - before + rows.len();
-        if count <= MAX_DECLARATION_ROWS
-            && (previous.is_some() || self.declarations.len() < MAX_DECLARATIONS)
-        {
+        if count <= MAX_DECLARATION_ROWS {
             self.declarations.insert(key, rows);
             self.declaration_rows = count;
         } else {
@@ -838,6 +833,39 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(rows.len(), 3);
+        Ok(())
+    }
+
+    /// A temporal delimiter, then one metadata OBU for each type.
+    fn declared(types: u32) -> Result<(LayerEvidence, usize), Refusal> {
+        let mut bytes = vec![1, 0x08];
+        for kind in 0..types {
+            // Types from 1 << 14 have three bytes and no defined payload.
+            let value = (1 << 14) + kind;
+            let [low, mid, high] = [value & 0x7f | 0x80, value >> 7 & 0x7f | 0x80, value >> 14]
+                .map(|byte| byte.to_le_bytes()[0]);
+            bytes.extend([6, 0x20, 0x08, low, mid, high, 0x80]);
+        }
+        let query = Query {
+            element: 0,
+            offset: bytes.len() as u64 - 6,
+            source_len: bytes.len() as u64,
+            selection: LayerDecodeSelection::Default,
+        };
+        let (evidence, rows) = inspect_input(bytes.as_slice(), query, &|| false)?;
+        let metadata = rows
+            .iter()
+            .filter(|row| matches!(row.fact, LayerFact::Metadata { .. }))
+            .count();
+        Ok((evidence, metadata))
+    }
+
+    #[test]
+    fn each_declaration_is_kept_up_to_the_memory_budget() -> Result<(), Refusal> {
+        for (types, kept, limited) in [(3000, 3000, false), (70_000, MAX_DECLARATION_ROWS, true)] {
+            let (evidence, metadata) = declared(types)?;
+            assert_eq!((metadata, evidence.catalog_limited), (kept, limited));
+        }
         Ok(())
     }
 

@@ -536,7 +536,7 @@ fn y4m_uses_only_declared_timing_for_reference_alignment() -> TestResult {
                     Side::A
                 )))
             );
-            pair.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+            pair.edit_setup(|setup| setup.basis = AlignmentBasis::AssumedOffset { offset: 1 });
             assert_eq!(pair.alignment()?.matched(), 3);
             1
         };
@@ -788,10 +788,10 @@ fn explicit_offset_maps_untimed_references_without_claiming_provenance() -> Test
             Side::A
         )))
     );
-    untimed.setup.basis = AlignmentBasis::Provenance;
+    untimed.edit_setup(|setup| setup.basis = AlignmentBasis::Provenance);
     assert_eq!(untimed.alignment(), Err(AlignmentRefusal::NoProvenance));
 
-    untimed.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+    untimed.edit_setup(|setup| setup.basis = AlignmentBasis::AssumedOffset { offset: 1 });
     let mapping = untimed.alignment()?;
     assert_eq!(mapping.matched(), 3);
     assert_eq!(

@@ -32,7 +32,7 @@ use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor};
 use studio_domain::preview::PictureHeader;
 use studio_domain::protocol::{
     BuildIdentity, Capabilities, Command, Envelope, Event, PROTOCOL_VERSION, ProtocolError,
-    read_event, write_message,
+    read_event, write_command,
 };
 use studio_domain::settings::OutputKind;
 
@@ -593,7 +593,7 @@ impl Worker {
             .stdin
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "worker input is closed"))?;
-        write_message(stdin, &Envelope::new(request_id, command))
+        write_command(stdin, request_id, command)
     }
 
     /// Ends the worker's input. An idle worker then exits; a running job is

@@ -155,7 +155,7 @@ fn answer(
     assert_eq!(analysis.event(page, answer), Vec::new());
 }
 
-fn layer_request(effects: &[Effect], element: u64) -> u64 {
+pub(super) fn layer_request(effects: &[Effect], element: u64) -> u64 {
     effects
         .iter()
         .find_map(|effect| {
@@ -169,7 +169,7 @@ fn layer_request(effects: &[Effect], element: u64) -> u64 {
         .unwrap_or_else(|| unreachable!("expected layer inspection for element {element}"))
 }
 
-fn ready(document: u64, element: u64, offset: u64) -> Event {
+pub(super) fn ready(document: u64, element: u64, offset: u64) -> Event {
     Event::AnalysisLayersReady {
         document,
         evidence: Box::new(LayerEvidence {

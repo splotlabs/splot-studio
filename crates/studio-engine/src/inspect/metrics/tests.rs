@@ -390,7 +390,7 @@ fn a_stream_against_itself_has_no_error_at_both_depths() -> TestResult {
 
         // An offset pairs other pictures: the error is then not zero.
         let mut shifted = session(&a.path, &b.path)?;
-        shifted.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+        shifted.edit_setup(|setup| setup.basis = AlignmentBasis::AssumedOffset { offset: 1 });
         let request = MetricRequest::of(&shifted, MetricRange::All)?;
         assert_eq!((request.coverage.pairs, request.coverage.only_a), (3, 1));
         let (rows, _) = measured(&request);

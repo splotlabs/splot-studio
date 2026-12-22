@@ -40,7 +40,7 @@ impl Position {
 }
 
 impl Segment {
-    const fn rows(self) -> u64 {
+    pub(super) const fn rows(self) -> u64 {
         match self {
             Self::Matched { count, .. } | Self::OnlyA { count, .. } | Self::OnlyB { count, .. } => {
                 count
@@ -65,66 +65,39 @@ impl Segment {
             },
         }
     }
-
-    /// The row of this segment that is exactly `position`.
-    fn find(self, position: Position) -> Option<u64> {
-        let first = self.row(0);
-        let n = match (position.a, first.a, position.b, first.b) {
-            (Some(at), Some(from), _, _) | (None, None, Some(at), Some(from)) => {
-                at.checked_sub(from)?
-            }
-            _ => return None,
-        };
-        (n < self.rows() && self.row(n) == position).then_some(n)
-    }
 }
 
 impl Mapping {
     /// The number of rows: the matched pairs and the unmatched outputs of both sides.
     #[must_use]
     pub fn rows(&self) -> u64 {
-        self.segments.iter().map(|segment| segment.rows()).sum()
+        self.end_before(self.segments().len()).rows
     }
 
     /// The row at `index` in presentation order.
     #[must_use]
     pub fn row(&self, index: u64) -> Option<Position> {
-        let mut left = index;
-        for segment in &self.segments {
-            if left < segment.rows() {
-                return Some(segment.row(left));
-            }
-            left -= segment.rows();
-        }
-        None
+        let at = self.holding(index, |end| end.rows);
+        let segment = self.segments().get(at)?;
+        Some(segment.row(index - self.end_before(at).rows))
     }
 
     /// The index of the row that is exactly `position`.
     #[must_use]
     pub fn index_of(&self, position: Position) -> Option<u64> {
-        let mut before = 0;
-        for segment in &self.segments {
-            if let Some(n) = segment.find(position) {
-                return Some(before + n);
-            }
-            before += segment.rows();
-        }
-        None
+        let index = match position.a {
+            Some(a) => self.index_of_output(Side::A, a)?,
+            None => self.index_of_output(Side::B, position.b?)?,
+        };
+        (self.row(index) == Some(position)).then_some(index)
     }
 
     /// The index of the row that holds output `ordinal` of `side`.
     #[must_use]
     pub fn index_of_output(&self, side: Side, ordinal: u64) -> Option<u64> {
-        let mut before = 0;
-        for segment in &self.segments {
-            if let Some(from) = segment.row(0).ordinal(side)
-                && let Some(n) = ordinal.checked_sub(from).filter(|n| *n < segment.rows())
-            {
-                return Some(before + n);
-            }
-            before += segment.rows();
-        }
-        None
+        let at = self.holding(ordinal, |end| end.outputs(side));
+        let before = self.end_before(at);
+        (at < self.segments().len()).then(|| before.rows + (ordinal - before.outputs(side)))
     }
 
     /// The index of the row nearest to a position of another mapping of the

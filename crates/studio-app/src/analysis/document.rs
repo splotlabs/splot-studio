@@ -299,6 +299,7 @@ pub struct Document {
     pub(crate) stages: super::stages::Stages,
     pub(crate) blocks: super::blocks::Blocks,
     pub(crate) references: super::references::References,
+    pub(super) held: super::memory::Held,
     /// Report awaiting source fingerprint verification at open.
     pub(super) pending_batch: Option<Box<crate::batch::Report>>,
     pub(super) at: usize,
@@ -333,6 +334,9 @@ pub struct Document {
     /// The canonical path of the file that the last open of the engine
     /// read. Every fact of the read is about this file.
     pub(super) file: Option<WirePath>,
+    /// The last request before another document was shown. It orders the
+    /// documents by when they were last shown.
+    pub(super) left: u64,
 }
 
 impl Document {
@@ -363,6 +367,7 @@ impl Document {
             stages: super::stages::Stages::default(),
             blocks: super::blocks::Blocks::default(),
             references: super::references::References::default(),
+            held: super::memory::Held::default(),
             pending_batch: None,
             at: 0,
             bytes: Bytes {
@@ -379,6 +384,7 @@ impl Document {
             relinking: None,
             output_target: None,
             auto_init: AutoInit::Pending,
+            left: 0,
             user_selected: false,
             playback: ViewerVisibility::Unset,
             shown_picture: None,

@@ -130,7 +130,7 @@ fn headline(state: &LayerInspector) -> (String, String) {
     (title, playback)
 }
 
-fn status(state: &LayerInspector) -> String {
+pub(crate) fn status(state: &LayerInspector) -> String {
     if let Some(reason) = &state.error {
         return reason.clone();
     }
@@ -149,7 +149,10 @@ fn status(state: &LayerInspector) -> String {
             message.push_str(reason);
         }
         if evidence.catalog_limited {
-            message.push_str(". The declaration catalog reached its limit.");
+            message.push_str(
+                ". The list leaves out later declarations to limit memory. To read one, select its \
+                 OBU and open Syntax.",
+            );
         }
         if page.total == 0 {
             message.push_str(". No layer facts are available here.");

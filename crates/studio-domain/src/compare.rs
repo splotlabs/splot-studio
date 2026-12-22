@@ -92,6 +92,17 @@ pub enum Side {
     B,
 }
 
+impl Side {
+    /// The side compared with this one.
+    #[must_use]
+    pub const fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
 impl fmt::Display for Side {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -568,7 +579,7 @@ fn compare_with_reference_grain(
 /// A pair of inputs with the facts the engine read from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonSession {
-    /// The inputs and policy.
+    /// The inputs and policy. [`Self::edit_setup`] changes them.
     pub setup: ComparisonSetup,
     /// The Splot revision of the engine that described both sides.
     pub codec_revision: String,
@@ -576,6 +587,8 @@ pub struct ComparisonSession {
     pub a: SideFacts,
     /// What the engine read from side B.
     pub b: SideFacts,
+    alignment: Result<Mapping, AlignmentRefusal>,
+    timestamps_agree: Option<bool>,
 }
 
 impl ComparisonSession {
@@ -653,12 +666,34 @@ impl ComparisonSession {
                 }
             }
         }
-        Ok(Self {
+        let mut session = Self {
             setup,
             codec_revision,
             a,
             b,
-        })
+            alignment: Ok(Mapping::default()),
+            timestamps_agree: None,
+        };
+        session.align();
+        Ok(session)
+    }
+
+    /// Changes the policy and maps the outputs again.
+    pub fn edit_setup(&mut self, edit: impl FnOnce(&mut ComparisonSetup)) {
+        edit(&mut self.setup);
+        self.align();
+    }
+
+    /// Maps the outputs once: the mapping can be as long as the streams, and
+    /// each view of the session reads it.
+    fn align(&mut self) {
+        self.alignment = self.mapping();
+        let exact = |side| matches!(self.facts(side).clock, Clock::Exact { .. });
+        self.timestamps_agree = (exact(Side::A) && exact(Side::B)).then(|| {
+            self.setup.basis == AlignmentBasis::Timestamps && self.alignment.is_ok()
+                || align_by_timestamps(self.track(Side::A), self.track(Side::B))
+                    .is_ok_and(|timed| self.alignment.as_ref() == Ok(&timed))
+        });
     }
 
     /// The facts of `side`.
@@ -750,7 +785,11 @@ impl ComparisonSession {
     /// # Errors
     /// When the basis cannot map the outputs. The user must then choose
     /// another basis.
-    pub fn alignment(&self) -> Result<Mapping, AlignmentRefusal> {
+    pub fn alignment(&self) -> Result<&Mapping, AlignmentRefusal> {
+        self.alignment.as_ref().map_err(|refusal| *refusal)
+    }
+
+    fn mapping(&self) -> Result<Mapping, AlignmentRefusal> {
         let (a, b) = (self.track(Side::A), self.track(Side::B));
         match self.setup.basis {
             AlignmentBasis::Provenance if self.setup.common_source().is_none() => {
@@ -776,13 +815,8 @@ impl ComparisonSession {
     /// Whether exact timestamps give the same mapping as the session's
     /// basis. `None` when a side has no usable timestamps.
     #[must_use]
-    pub fn timestamps_agree(&self) -> Option<bool> {
-        let exact = |side| matches!(self.facts(side).clock, Clock::Exact { .. });
-        if !(exact(Side::A) && exact(Side::B)) {
-            return None;
-        }
-        let timed = align_by_timestamps(self.track(Side::A), self.track(Side::B));
-        Some(self.alignment().is_ok_and(|mapping| Ok(mapping) == timed))
+    pub const fn timestamps_agree(&self) -> Option<bool> {
+        self.timestamps_agree
     }
 
     /// The differences between the recorded settings of both sides.
@@ -810,7 +844,7 @@ impl ComparisonSession {
     ) -> Result<PairSchedule, String> {
         let mapping = self.alignment().map_err(|refusal| refusal.to_string())?;
         PairSchedule::new(
-            mapping,
+            mapping.clone(),
             self.a.clock.clone(),
             self.b.clock.clone(),
             self.setup.basis,

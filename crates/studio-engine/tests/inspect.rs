@@ -55,7 +55,7 @@ use studio_domain::preview::{
     PictureView,
 };
 use studio_domain::protocol::{
-    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_message,
+    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_command, write_message,
 };
 use studio_domain::settings::OutputKind;
 use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxValue};
@@ -129,7 +129,7 @@ impl Inspect {
         let mut bytes = Vec::new();
         let mut ids = Vec::new();
         for command in commands {
-            write_message(&mut bytes, &Envelope::new(self.next_id, command))?;
+            write_command(&mut bytes, self.next_id, command)?;
             ids.push(self.next_id);
             self.next_id += 1;
         }
@@ -853,7 +853,7 @@ fn a_cancel_and_the_open_it_cancels_agree() -> TestResult {
 }
 
 #[test]
-fn versions_foreign_commands_and_the_document_limit() -> TestResult {
+fn versions_foreign_commands_and_many_documents() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("td.obu");
     fs::write(&path, [0x01, 0x08])?;
@@ -904,28 +904,25 @@ fn versions_foreign_commands_and_the_document_limit() -> TestResult {
         ),
         "{probe:?}"
     );
-    for document in 1..=4 {
+    // Each document stays open and answers.
+    for document in 1..=40 {
         inspect.open(document, &path)?;
     }
-    let fifth = inspect.ask(Command::AnalysisOpen {
-        document: 5,
-        source: WirePath::from_path(&path),
-        expected: None,
-    })?;
-    assert_eq!(failure(&fifth), Some(AnalysisFailure::LimitReached));
+    for document in 1..=40 {
+        assert!(matches!(
+            inspect.ask(Command::AnalysisClose { document })?,
+            Event::AnalysisClosed { .. }
+        ));
+    }
+    inspect.open(41, &path)?;
     assert!(matches!(
-        inspect.ask(Command::AnalysisClose { document: 1 })?,
-        Event::AnalysisClosed { .. }
-    ));
-    inspect.open(6, &path)?;
-    assert!(matches!(
-        inspect.ask(Command::AnalysisClose { document: 6 })?,
+        inspect.ask(Command::AnalysisClose { document: 41 })?,
         Event::AnalysisClosed { .. }
     ));
     let empty = dir.path().join("empty.ivf");
     fs::write(&empty, [])?;
     let refused = inspect.ask(Command::AnalysisOpen {
-        document: 7,
+        document: 42,
         source: WirePath::from_path(&empty),
         expected: None,
     })?;
@@ -933,20 +930,20 @@ fn versions_foreign_commands_and_the_document_limit() -> TestResult {
     // The expected file is compared before the scan: the empty file is not
     // read, so its framing is not refused.
     let other = inspect.ask(Command::AnalysisOpen {
-        document: 8,
+        document: 43,
         source: WirePath::from_path(&empty),
         expected: Some(ExpectedFile::Size { len: 1 }),
     })?;
     assert_eq!(
         other,
         Event::AnalysisChanged {
-            document: 8,
+            document: 43,
             found: common::fingerprint(&empty),
             file: common::key(&empty),
         }
     );
     let gone = inspect.ask(Command::AnalysisOpen {
-        document: 9,
+        document: 44,
         source: WirePath::from_path(&dir.path().join("gone.ivf")),
         expected: None,
     })?;
@@ -1084,32 +1081,27 @@ fn a_changed_source_closes_its_document() -> TestResult {
 }
 
 /// A cancel does not hide why an open failed: an open cancelled before it
-/// started is answered cancelled, one that already failed (here: too many
-/// documents) keeps its reason.
+/// started is answered cancelled, one that already failed keeps its reason.
 #[test]
 fn a_cancel_does_not_hide_why_an_open_failed() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let small = dir.path().join("td.obu");
-    fs::write(&small, [0x01, 0x08])?;
+    let empty = dir.path().join("empty.ivf");
+    fs::write(&empty, [])?;
     let long = dir.path().join("long.obu");
     long_stream(&long)?;
     let mut inspect = Inspect::spawn()?;
-    for document in 1..=3 {
-        inspect.open(document, &small)?;
-    }
-    // The fourth document fills the limit while the fifth waits behind it.
     let ids = inspect.send(vec![
         Command::AnalysisOpen {
-            document: 4,
+            document: 1,
             source: WirePath::from_path(&long),
             expected: None,
         },
         Command::AnalysisOpen {
-            document: 5,
-            source: WirePath::from_path(&small),
+            document: 2,
+            source: WirePath::from_path(&empty),
             expected: None,
         },
-        Command::AnalysisCancel { document: 5 },
+        Command::AnalysisCancel { document: 2 },
     ])?;
     let mut answers = std::collections::HashMap::new();
     for _ in 0..3 {
@@ -1119,7 +1111,7 @@ fn a_cancel_does_not_hide_why_an_open_failed() -> TestResult {
     assert!(
         matches!(
             answers.get(&ids[0]),
-            Some(Event::AnalysisOpened { document: 4, .. })
+            Some(Event::AnalysisOpened { document: 1, .. })
         ),
         "{answers:?}"
     );
@@ -1136,52 +1128,10 @@ fn a_cancel_does_not_hide_why_an_open_failed() -> TestResult {
                         ..
                     }
             ),
-            Some(AnalysisFailure::LimitReached)
+            Some(AnalysisFailure::Unsupported)
         )
     );
     assert!(consistent, "{answers:?}");
-    Ok(())
-}
-
-/// A document closed while it is read gives its slot back before a later
-/// open, whether the cancel stopped the read or came too late: the close
-/// waits behind the open in the queue.
-#[test]
-fn a_document_closed_while_read_frees_its_slot() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let small = dir.path().join("td.obu");
-    fs::write(&small, [0x01, 0x08])?;
-    let long = dir.path().join("long.obu");
-    long_stream(&long)?;
-    let mut inspect = Inspect::spawn()?;
-    for document in 1..=3 {
-        inspect.open(document, &small)?;
-    }
-    let ids = inspect.send(vec![
-        Command::AnalysisOpen {
-            document: 4,
-            source: WirePath::from_path(&long),
-            expected: None,
-        },
-        Command::AnalysisClose { document: 4 },
-        Command::AnalysisOpen {
-            document: 5,
-            source: WirePath::from_path(&small),
-            expected: None,
-        },
-    ])?;
-    let mut answers = std::collections::HashMap::new();
-    for _ in 0..3 {
-        let answer = inspect.next()?;
-        answers.insert(answer.request_id, answer.body);
-    }
-    assert!(
-        matches!(
-            answers.get(&ids[2]),
-            Some(Event::AnalysisOpened { document: 5, .. })
-        ),
-        "{answers:?}"
-    );
     Ok(())
 }
 

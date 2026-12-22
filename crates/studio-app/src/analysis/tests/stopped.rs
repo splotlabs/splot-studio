@@ -7,7 +7,7 @@
 use super::held_pick::pending_pick;
 use super::*;
 
-fn failure(code: AnalysisFailure) -> Event {
+pub(super) fn failure(code: AnalysisFailure) -> Event {
     Event::AnalysisFailed {
         file: None,
         document: 1,
@@ -110,7 +110,7 @@ fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
     assert_eq!(doc(&analysis).file(), Some(&file));
 }
 
-fn pending_statistics() -> (Analysis, u64) {
+pub(super) fn pending_statistics() -> (Analysis, u64) {
     use studio_domain::layers::{LayerDecodeSelection, LayerScope};
     let (mut analysis, _) = opened(40);
     let policy = LayerDecodeSelection::OperatingPoint {
@@ -159,6 +159,8 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
         frames: 1,
         selected: 9,
         pages: 0,
+        records: 0,
+        frame_records: 0,
     };
     let _ = analysis.event(job, progress());
     assert!(doc(&analysis).timeline.statistics.running());
@@ -177,7 +179,7 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
     assert!(changed(&analysis));
 }
 
-fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
+pub(super) fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
     use studio_domain::statistics::{
         Costs, FileAccounting, HitCounts, Statistics, StatisticsEnd, ToolCounts,
     };
@@ -193,7 +195,6 @@ fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
             examined: 1,
             matched: 1,
             retained: 1,
-            indexed: true,
             unknown: 0,
         }
     };
@@ -232,31 +233,6 @@ fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
             hits: Some(hits),
         }),
     }
-}
-
-#[test]
-fn a_refused_hit_page_can_retry_the_same_query_until_the_source_changes() {
-    let (mut analysis, job) = pending_statistics();
-    let reply = statistics_reply(&analysis, false);
-    let page = analysis.event(job, reply)[0].request_id;
-    let _ = analysis.event(page, failure(AnalysisFailure::LimitReached));
-    let view = &doc(&analysis).timeline.statistics;
-    assert_eq!(view.job, Some(job));
-    assert!(view.pending.is_none());
-    assert!(view.notice.contains("Retry"));
-    let report = view.report.as_ref().unwrap_or_else(|| unreachable!());
-    assert_eq!(report.bytes.timeline.file, 360);
-    assert_eq!(
-        report.export(view.page.as_deref(), view.selected).selected,
-        None
-    );
-    let retry = analysis.input(Input::Statistics(StatisticsInput::Select(0)));
-    assert!(
-        matches!(retry[0].command, Command::StatisticsPage {job: original, first: 0, ..} if original == job)
-    );
-    let _ = analysis.event(retry[0].request_id, failure(AnalysisFailure::SourceChanged));
-    assert!(changed(&analysis));
-    assert!(doc(&analysis).timeline.statistics.report.is_none());
 }
 
 #[test]

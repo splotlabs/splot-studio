@@ -564,7 +564,7 @@ fn a_restored_view_the_file_does_not_offer_is_not_applied() {
 }
 
 #[test]
-fn at_most_four_documents_are_restored_each_once() {
+fn each_document_is_restored_once() {
     let at = |name: &str| Saved {
         path: PathBuf::from(name),
         origin: Origin::File,
@@ -576,18 +576,21 @@ fn at_most_four_documents_are_restored_each_once() {
         2,
     );
     let paths: Vec<_> = analysis.documents().iter().map(Document::path).collect();
-    assert_eq!(paths, ["/a", "/b", "/c", "/d"].map(std::path::Path::new));
+    assert_eq!(
+        paths,
+        ["/a", "/b", "/c", "/d", "/e"].map(std::path::Path::new)
+    );
     // Past the end: the first.
     assert_eq!(analysis.shown_index(), 0);
     // The shown one stays shown when a twin before it is dropped.
     let twins = restored(vec![at("/a"), at("/a"), at("/b")], 2, 0);
     assert_eq!(doc(&twins).path(), std::path::Path::new("/b"));
     // Every document not restored is counted: the 2 foreign paths of the
-    // journal, the twin and the fifth.
+    // journal and the twin.
     assert!(
         analysis
             .notice_line()
-            .is_some_and(|n| n.starts_with("4 documents")),
+            .is_some_and(|n| n.starts_with("3 documents")),
         "{:?}",
         analysis.notice_line()
     );

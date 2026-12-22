@@ -240,7 +240,12 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     assert!(!compare.reading());
     let session = ready(&compare);
     assert_eq!(session.setup.basis, AlignmentBasis::Provenance);
-    assert_eq!(session.alignment().map(|m| m.matched()), Ok(5));
+    assert_eq!(
+        session
+            .alignment()
+            .map(studio_domain::compare::Mapping::matched),
+        Ok(5)
+    );
     assert_eq!(compare.notice(), None);
     let saved = compare.saved();
     assert!(saved.as_ref().is_some_and(|s| s.identity.is_some()));

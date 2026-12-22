@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Bounded, lowest-priority decoded thumbnail filmstrip for Analyze documents.
+//! Lowest-priority decoded thumbnail filmstrip for Analyze documents.
 //!
 //! Thumbnails are decoded through the existing preview process using
 //! [`PictureTarget::Document`] at filmstrip dimensions (`96×54` logical scaled
@@ -14,16 +14,18 @@ use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use studio_domain::preview::{
-    PictureBox, PictureFrame, PictureOptions, PictureTarget, PictureView,
+    PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFrame, PictureOptions, PictureTarget, PictureView,
 };
 
-use super::{Effect, Key, Preview, Purpose, Sent, Subject};
+use super::{CACHE_BYTES, Effect, Key, Preview, Purpose, Sent, Subject};
 use crate::engine::Picture;
 use crate::present::preview as text;
 
 const MIN_VISIBLE: u32 = 3;
-const MAX_VISIBLE: u32 = 24;
 const MAX_FILMSTRIP_FAILURES: usize = 2048;
+/// The pixels of all visible thumbnails.
+#[allow(clippy::cast_possible_truncation)] // The cache has 32 MiB.
+const MAX_THUMBNAIL_PIXELS: u32 = CACHE_BYTES as u32 / 2 / PICTURE_BYTES_PER_PIXEL;
 
 /// User interaction with the Analyze thumbnail filmstrip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +191,10 @@ impl Default for FilmstripState {
 }
 
 impl Preview {
-    /// Use the shared thumbnail unless a higher-density display needs more pixels.
+    /// Use the shared thumbnail unless a higher-density display needs more
+    /// pixels. Many cells get fewer pixels each, because a thumbnail that
+    /// leaves the cache is decoded again. They take up to half of the cache,
+    /// so that the pictures of the stage keep their room.
     pub(super) fn filmstrip_box(&self) -> PictureBox {
         let width = u32::from(self.thumb_box.width)
             .saturating_mul(3)
@@ -199,7 +204,13 @@ impl Preview {
             .saturating_mul(3)
             .saturating_div(2)
             .clamp(u32::from(PictureBox::FILMSTRIP.height), 216);
-        PictureBox::clamped(width, height)
+        let cells = self.filmstrip.visible_count.max(1);
+        let pixels = MAX_THUMBNAIL_PIXELS / cells;
+        if width * height <= pixels {
+            return PictureBox::clamped(width, height);
+        }
+        let scaled = (pixels * width / height).isqrt().max(1);
+        PictureBox::clamped(scaled, pixels / scaled)
     }
 
     pub(super) fn reset_filmstrip(&mut self, document: Option<u64>) {
@@ -264,7 +275,7 @@ impl Preview {
         self.filmstrip.enabled = true;
         match input {
             FilmstripInput::SetViewport { first, visible } => {
-                let visible = visible.clamp(MIN_VISIBLE, MAX_VISIBLE);
+                let visible = visible.max(MIN_VISIBLE);
                 let changed = self.filmstrip.visible_count != visible
                     || (!self.filmstrip.following && self.filmstrip.first_visible != first);
                 self.filmstrip.visible_count = visible;

@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use studio_domain::compare::{
     AlignmentBasis, Clock, ClockFault, ComparisonSession, ComparisonSetup, Compatibility,
     ConfigCell, ConfigComparison, ConfigDifference, ConfigPair, DomainMismatch, DomainProperty,
-    EncodeProvenance, ExternalReference, MAX_OPERATING_POINTS, Mapping, Reference, ReferenceFormat,
-    SampleDomain, Segment, Side, SideFacts, StreamInput,
+    EncodeProvenance, ExternalReference, MAX_CLOCK_RUNS, MAX_OPERATING_POINTS, Mapping, Reference,
+    ReferenceFormat, SampleDomain, Segment, Side, SideFacts, StreamInput,
 };
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -246,7 +246,10 @@ fn clock_text(clock: &Clock) -> String {
                 ClockFault::Repeated => "two pictures share one timestamp",
                 ClockFault::Decreasing => "a timestamp goes back",
                 ClockFault::SharedPacket => "one timestamp covers more than one temporal unit",
-                ClockFault::Irregular => "the cadence changes too often",
+                ClockFault::Irregular =>
+                    return format!(
+                        "timestamps not usable: the cadence changes more than {MAX_CLOCK_RUNS} times, the most that Studio keeps in memory"
+                    ),
                 ClockFault::Invalid => "the time base is not valid",
             }
         ),
@@ -627,7 +630,7 @@ fn range(first: u64, count: u64) -> String {
 
 fn segment_lines(mapping: &Mapping) -> Vec<String> {
     let mut lines: Vec<String> = mapping
-        .segments
+        .segments()
         .iter()
         .take(SEGMENT_LINES)
         .map(|segment| match *segment {
@@ -642,10 +645,10 @@ fn segment_lines(mapping: &Mapping) -> Vec<String> {
             }
         })
         .collect();
-    if mapping.segments.len() > SEGMENT_LINES {
+    if mapping.segments().len() > SEGMENT_LINES {
         lines.push(format!(
             "{} more segments are not listed.",
-            mapping.segments.len() - SEGMENT_LINES
+            mapping.segments().len() - SEGMENT_LINES
         ));
     }
     lines
@@ -690,7 +693,7 @@ fn alignment(session: &ComparisonSession) -> (String, bool, Vec<String>) {
                 }
                 _ => {}
             }
-            (text, false, segment_lines(&mapping))
+            (text, false, segment_lines(mapping))
         }
         Err(refusal) => (
             format!(

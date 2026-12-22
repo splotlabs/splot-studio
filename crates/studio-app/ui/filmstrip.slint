@@ -66,7 +66,7 @@ export component FilmstripBar inherits VerticalLayout {
     alignment: start;
     spacing: root.compact ? 2px : Tokens.space-1;
 
-    property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / (root.compact ? 88px : 102px))));
+    property <int> cells-fit: max(3, floor((strip.width - 8px) / (root.compact ? 88px : 102px)));
 
     property <bool> scrollable: FilmstripUi.total > root.cells-fit;
 

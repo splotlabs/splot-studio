@@ -132,14 +132,13 @@ fn an_encode_pairs_with_the_source_its_job_recorded() {
     );
     let session = resolved(setup, a, b);
     assert_eq!(
-        session.alignment(),
-        Ok(Mapping {
-            segments: vec![Segment::Matched {
-                a: 0,
-                b: 0,
-                count: 10
-            }]
-        })
+        session.alignment().map(Mapping::segments),
+        Ok([Segment::Matched {
+            a: 0,
+            b: 0,
+            count: 10
+        }]
+        .as_slice())
     );
     assert_eq!(session.timestamps_agree(), Some(true));
     assert_eq!(
@@ -451,7 +450,7 @@ fn another_operating_point_is_the_same_published_file() {
          encode job encoded. The frame order of the job does not map them."
     );
     let session = resolved(setup, a, published);
-    assert_eq!(session.alignment().map(|mapping| mapping.matched()), Ok(10));
+    assert_eq!(session.alignment().map(Mapping::matched), Ok(10));
 }
 
 #[test]
@@ -462,7 +461,7 @@ fn unrelated_results_pair_without_invented_metadata() {
     );
     assert_eq!(setup.basis, AlignmentBasis::Timestamps);
     assert_eq!(setup.common_source(), None);
-    let session = resolved(
+    let mut session = resolved(
         setup,
         facts(500, 4, clock((1, 25), 0..4)),
         facts(600, 4, Clock::Absent),
@@ -476,14 +475,12 @@ fn unrelated_results_pair_without_invented_metadata() {
         session.alignment(),
         Err(AlignmentRefusal::NoTimestamps(Side::B))
     );
-    let mut provenance = session.clone();
-    provenance.setup.basis = AlignmentBasis::Provenance;
-    assert_eq!(provenance.alignment(), Err(AlignmentRefusal::NoProvenance));
+    session.edit_setup(|setup| setup.basis = AlignmentBasis::Provenance);
+    assert_eq!(session.alignment(), Err(AlignmentRefusal::NoProvenance));
     // The labelled assumption maps them and stays in the session.
-    let mut assumed = session;
-    assumed.setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
-    assert_eq!(assumed.alignment().map(|m| m.matched()), Ok(4));
-    assert_eq!(assumed.timestamps_agree(), None);
+    session.edit_setup(|setup| setup.basis = AlignmentBasis::AssumedOffset { offset: 0 });
+    assert_eq!(session.alignment().map(Mapping::matched), Ok(4));
+    assert_eq!(session.timestamps_agree(), None);
 }
 
 #[test]
@@ -541,14 +538,49 @@ fn the_builder_keeps_exact_runs_and_names_faults() {
         Some(ClockFault::Decreasing)
     );
     assert_eq!(fault(clock((0, 25), [0, 1])), Some(ClockFault::Invalid));
-    // Alternating steps start a run at every second output.
-    let cadence = (0..200).map(|n| n * 3 / 2);
-    assert_eq!(fault(clock((1, 50), cadence)), Some(ClockFault::Irregular));
+    // Milliseconds of a 30 fps file: the step changes twice in three outputs.
+    let film = |outputs: u64| clock((1, 1_000), (0..outputs).map(|n| (n * 1_000 + 15) / 30));
+    let Clock::Exact { runs, .. } = film(10_000) else {
+        unreachable!("the clock keeps each run")
+    };
+    assert!(runs.len() > 3_000, "{}", runs.len());
+    assert_eq!(fault(film(4 << 20)), Some(ClockFault::Irregular));
     let mut shared = ClockBuilder::new(RATE);
     shared.push(0);
     shared.fail(ClockFault::SharedPacket);
     shared.push(0);
     assert_eq!(fault(shared.finish()), Some(ClockFault::SharedPacket));
+}
+
+#[test]
+fn a_clock_of_any_cadence_reaches_the_app() -> Result<(), crate::protocol::ProtocolError> {
+    use crate::protocol::{Envelope, Event, read_event, write_inspect_event};
+
+    let film = clock((1, 1_000), (0..9_000).map(|n| (n * 1_000 + 15) / 30));
+    let described = Envelope::new(
+        3,
+        Event::CompareDescribed {
+            codec_revision: "r".into(),
+            facts: Box::new(facts(600, 9_000, film)),
+        },
+    );
+    let mut wire = Vec::new();
+    write_inspect_event(&mut wire, &described)?;
+    assert_eq!(read_event(&mut wire.as_slice())?, Some((described, None)));
+    Ok(())
+}
+
+#[test]
+fn a_mapping_has_a_limit_that_names_the_reason() {
+    // Two rates that share few timestamps part at almost each output.
+    let (slower, faster) = (clock((1, 25), 0..2), clock((1, 30), 0..2));
+    let refused = align_by_timestamps(track(1 << 20, &slower), track(1 << 20, &faster));
+    assert_eq!(refused, Err(AlignmentRefusal::Fragmented));
+    assert_eq!(
+        AlignmentRefusal::Fragmented.to_string(),
+        "The timestamps match in more than 1048576 separate pieces. Studio stops there to limit \
+         memory."
+    );
 }
 
 #[test]
@@ -562,23 +594,22 @@ fn timestamps_map_offsets_tails_and_gaps_across_time_bases() {
     );
     assert_eq!(
         align_by_timestamps(track(10, &a), track(7, &b)),
-        Ok(Mapping {
-            segments: vec![
-                Segment::OnlyA { first: 0, count: 3 },
-                Segment::Matched {
-                    a: 3,
-                    b: 0,
-                    count: 4
-                },
-                Segment::OnlyA { first: 7, count: 2 },
-                Segment::Matched {
-                    a: 9,
-                    b: 4,
-                    count: 1
-                },
-                Segment::OnlyB { first: 5, count: 2 },
-            ]
-        })
+        Mapping::new(vec![
+            Segment::OnlyA { first: 0, count: 3 },
+            Segment::Matched {
+                a: 3,
+                b: 0,
+                count: 4
+            },
+            Segment::OnlyA { first: 7, count: 2 },
+            Segment::Matched {
+                a: 9,
+                b: 4,
+                count: 1
+            },
+            Segment::OnlyB { first: 5, count: 2 },
+        ])
+        .ok_or(AlignmentRefusal::Fragmented)
     );
     let mapping = align_by_timestamps(track(10, &a), track(7, &b)).unwrap_or_default();
     assert_eq!(
@@ -615,8 +646,8 @@ fn timestamps_refuse_what_they_cannot_order() {
     let faster = clock((1, 30), 0..6_000);
     let slower = clock((1, 25), 0..5_000);
     assert_eq!(
-        align_by_timestamps(track(5_000, &slower), track(6_000, &faster)),
-        Err(AlignmentRefusal::Fragmented)
+        align_by_timestamps(track(5_000, &slower), track(6_000, &faster)).map(|m| m.matched()),
+        Ok(1_000)
     );
     let short = align_by_timestamps(track(6, &slower), track(7, &faster)).unwrap_or_default();
     assert_eq!(short.matched(), 2);
@@ -635,7 +666,6 @@ fn a_malformed_clock_is_refused_before_any_arithmetic() {
         vec![run(0, 0, 1), run(2, 1, 1)],
         vec![run(0, 0, 1), run(9, 50, 1)],
         vec![run(0, u64::MAX, u64::MAX)],
-        vec![run(0, 0, 1); MAX_CLOCK_RUNS + 1],
     ] {
         let bad = exact(runs);
         assert_eq!(
@@ -675,7 +705,7 @@ fn a_malformed_clock_is_refused_before_any_arithmetic() {
 #[test]
 fn an_assumed_offset_keeps_unequal_lengths_explicit() {
     assert_eq!(
-        align_by_offset(10, 8, 3).segments,
+        align_by_offset(10, 8, 3).segments(),
         vec![
             Segment::OnlyB { first: 0, count: 3 },
             Segment::Matched {
@@ -687,7 +717,7 @@ fn an_assumed_offset_keeps_unequal_lengths_explicit() {
         ]
     );
     assert_eq!(
-        align_by_offset(10, 8, -4).segments,
+        align_by_offset(10, 8, -4).segments(),
         vec![
             Segment::OnlyA { first: 0, count: 4 },
             Segment::Matched {
@@ -718,7 +748,7 @@ fn provenance_reports_timestamps_that_disagree() {
     let (setup, a, mut b) = encode_pair(10);
     b.clock = clock((1, 25), 5..15);
     let session = resolved(setup, a, b);
-    assert_eq!(session.alignment().map(|m| m.matched()), Ok(10));
+    assert_eq!(session.alignment().map(Mapping::matched), Ok(10));
     assert_eq!(session.timestamps_agree(), Some(false));
 }
 
@@ -816,8 +846,10 @@ fn evidence_identity_follows_inputs_codec_and_policy() -> serde_json::Result<()>
     assert!(identity.is_some());
 
     let mut assumed = session.clone();
-    assumed.setup.basis = AlignmentBasis::AssumedOffset { offset: -2 };
-    assumed.setup.grain = GrainPolicy::Skip;
+    assumed.edit_setup(|setup| {
+        setup.basis = AlignmentBasis::AssumedOffset { offset: -2 };
+        setup.grain = GrainPolicy::Skip;
+    });
     assert_ne!(assumed.identity(), identity);
 
     // The stored values are the setup and the identity. A session made

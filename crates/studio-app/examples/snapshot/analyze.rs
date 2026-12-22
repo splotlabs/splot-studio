@@ -57,7 +57,9 @@
 //! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
 //! `analyze-buffer` shows the first removal in the coded-data buffer.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
-//! (and with `long` exercises active range buttons and long wrapping match rows).
+//! (and with `long` a stopped read and long wrapping match rows).
+//! `analyze-long-timeline` shows a bar for each of 300 pictures
+//! (and with `long` the coding tools of the stream while Studio reads them).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -220,10 +222,22 @@ impl Scenario {
                 .global::<studio_app::EncoderDecisions>()
                 .set_back_to_pair(true);
         }
+        if name == "analyze-long-timeline" && long {
+            let ui = window.global::<studio_app::StatisticsUi>();
+            ui.set_shown(true);
+            ui.set_busy(true);
+            ui.set_can_cancel(true);
+            ui.set_costs_choice(2);
+            ui.set_progress(0.25);
+            ui.set_status("Read 150 of 600 coded frames · 42,000 cost pages".into());
+        }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();
-            ui.set_previous("0".into());
-            ui.set_next("32".into());
+            ui.set_can_resume(true);
+            ui.set_result(
+                "Stopped after 1,250 of 5,000 coded frames. Select Continue to read the rest."
+                    .into(),
+            );
             ui.set_retained(2);
             ui.set_selected(0);
             ui.set_bytes(slint::SharedString::new());
@@ -233,12 +247,12 @@ impl Scenario {
                 std::rc::Rc::new(slint::VecModel::from(vec![
                     studio_app::HitRow {
                         index: 0,
-                        label: "Hit 0".into(),
+                        label: "Hit 1".into(),
                         detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · 443821527 microbits estimated across extended coding-tool replay".into(),
                     },
                     studio_app::HitRow {
                         index: 1,
-                        label: "Hit 1".into(),
+                        label: "Hit 2".into(),
                         detail: format!(
                             "Coded 1 · output 1 · identifier_{}",
                             "0123456789abcdef".repeat(4)
@@ -252,7 +266,7 @@ impl Scenario {
     }
 
     fn render_evidence(
-        &self,
+        &mut self,
         window: &studio_app::AppWindow,
         name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -274,6 +288,13 @@ impl Scenario {
             if ui.get_retained() != 1 || !ui.get_frame().contains("byte 207") {
                 return Err(format!("Missing adaptive MVD match. {}", ui.get_status()).into());
             }
+        }
+        if name == "analyze-long-timeline" {
+            studio_app::bind_analysis(window, |_| {});
+            // No event loop runs here, so the graph cannot report its room.
+            let room = window.window().size().width.saturating_sub(64) / 4;
+            self.input(Input::TimelineBars(i32::try_from(room)?));
+            self.settle()?;
         }
         Ok(())
     }
@@ -1075,6 +1096,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::Buffer(BufferInput::Select(6)));
         }
         "analyze-coding-tools" => coding_tools(&mut scenario)?,
+        "analyze-long-timeline" => long_timeline(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
         "analyze-opening" => {
             // Asked for, and never answered here.
@@ -1353,7 +1375,7 @@ fn scroll_inspector(window: &studio_app::AppWindow, x: f32, y: f32, distance: f3
 
 fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
     use studio_app::analysis::StatisticsInput;
-    use studio_domain::statistics::{BlockFilter, CapturePolicy, MAX_COST_PAGES, Tool};
+    use studio_domain::statistics::{BlockFilter, CapturePolicy, Tool};
 
     let bytes = include_bytes!(
         "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
@@ -1365,7 +1387,7 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()?;
     scenario.input(Input::Statistics(StatisticsInput::Read(
         CapturePolicy {
-            cost_pages: MAX_COST_PAGES,
+            cost_pages: None,
             ..CapturePolicy::default()
         },
         BlockFilter {
@@ -1373,6 +1395,28 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
             ..BlockFilter::default()
         },
     )));
+    scenario.settle()
+}
+
+fn long_timeline(scenario: &mut Scenario) -> Result<(), String> {
+    use studio_domain::timeline::TimelineView;
+
+    let clip = include_bytes!(
+        "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
+    );
+    let mut bytes = clip[..32].to_vec();
+    bytes[24..28].copy_from_slice(&600_u32.to_le_bytes());
+    bytes.extend(clip[32..].repeat(300));
+    let path = scenario.file("long.ivf", &bytes)?;
+    scenario.input(Input::Open(vec![path]));
+    scenario.settle()?;
+    scenario.input(Input::ChooseTask(2));
+    scenario.settle()?;
+    scenario.input(Input::TimelineRange {
+        view: TimelineView::Coded,
+        first: 0,
+        limit: 300,
+    });
     scenario.settle()
 }
 

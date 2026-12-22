@@ -15,7 +15,7 @@ mod compare;
 mod compare_pictures;
 mod decisions;
 pub(crate) mod entropy;
-mod evidence;
+pub(crate) mod evidence;
 mod experiment;
 mod investigation;
 pub(crate) mod layers;

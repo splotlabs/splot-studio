@@ -9,8 +9,8 @@ use studio_domain::analysis::{MAX_PAGE_ELEMENTS, SourceDigest};
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::protocol::{Command, Event};
 use studio_domain::validation::{
-    BatchOutcome, Finding, MAX_BATCH_FILES, MAX_EXTERNAL_HLS_BYTES, ReportFormat,
-    VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
+    BatchOutcome, Finding, MAX_BATCH_FILES, MAX_EXTERNAL_HLS_BYTES, MAX_VALIDATION_FINDINGS,
+    ReportFormat, VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
 };
 
 /// One file submitted through Validate Files.
@@ -458,7 +458,7 @@ impl Batch {
         let end = first.saturating_add(page.len() as u64);
         if first != retained.len() as u64
             || total != *expected
-            || total > u64::from(summary.finding_limit).min(4_096)
+            || total > u64::from(summary.finding_limit.min(MAX_VALIDATION_FINDINGS))
             || page.len() > MAX_PAGE_ELEMENTS as usize
             || end > total
             || (first < total && page.is_empty())
@@ -531,5 +531,89 @@ fn refusal(event: Event) -> String {
     match event {
         Event::Error { message, .. } => message,
         _ => "The validation worker returned an unexpected reply.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use studio_domain::validation::{Severity, ValidationCompletion};
+
+    use super::*;
+
+    #[test]
+    fn a_report_of_a_batch_shows_every_retained_finding() {
+        let total = u64::from(MAX_VALIDATION_FINDINGS);
+        let mut batch = Batch::default();
+        let settings = ValidationSettings::default();
+        let Some(Effect::Send(check, _)) = batch.start(vec!["/media/a.obu".into()], settings)
+        else {
+            unreachable!("the settings are checked first")
+        };
+        let _ = batch.event(check, Event::BatchSettingsChecked);
+        let validation = batch.files[0].id;
+        let outcome = BatchOutcome::Validated {
+            fingerprint: SourceFingerprint {
+                len: 36,
+                modified: None,
+            },
+            digest: SourceDigest {
+                sha256: "0".repeat(64),
+                bytes: 36,
+            },
+            summary: Box::new(ValidationSummary {
+                schema: VALIDATION_SCHEMA,
+                buffer: None,
+                spec_revision: "AV2 v1.0.0".into(),
+                codec_revision: "fixture".into(),
+                engine_version: "fixture".into(),
+                strict: false,
+                context: None,
+                scope: "Fixture".into(),
+                completion: ValidationCompletion::EndOfInput,
+                checked_obus: 4,
+                last_checked_obu_end: Some(36),
+                malformed_units: 0,
+                finalized: true,
+                errors: total,
+                warnings: 0,
+                info: 0,
+                finding_limit: MAX_VALIDATION_FINDINGS,
+                omitted: 0,
+            }),
+            total,
+        };
+        let _ = batch.event(
+            validation,
+            Event::BatchValidated {
+                outcome: Box::new(outcome),
+            },
+        );
+        let mut next = batch.show(validation);
+        while let Some(Effect::Send(request, Command::BatchFindings { first, count, .. })) = next {
+            let finding = Finding {
+                rule_id: "fixture/rule".into(),
+                severity: Severity::Error,
+                message: "Fixture finding".into(),
+                spec_section: None,
+                file_offset: None,
+                stream_offset: None,
+                bit_offset: None,
+                extended_layer_id: None,
+            };
+            let rows = (total - first).min(u64::from(count));
+            next = batch.event(
+                request,
+                Event::BatchFindings {
+                    validation,
+                    first,
+                    total,
+                    findings: vec![finding; usize::try_from(rows).unwrap_or_default()],
+                },
+            );
+        }
+        let Some(Effect::Show(report)) = next else {
+            unreachable!("{:?}", batch.notice)
+        };
+        assert_eq!(report.findings.len() as u64, total);
     }
 }

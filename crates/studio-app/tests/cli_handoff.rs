@@ -297,6 +297,43 @@ fn validation_panel(
     assert_eq!(panel.get_notes(), USER_NOTE);
 }
 
+/// The file limit of a report is lower than the size of a full list.
+#[test]
+fn a_full_finding_list_fits_a_report_that_studio_opens() {
+    let scratch = Scratch::new();
+    let engine = PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
+        .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX));
+    // A temporal delimiter must use the global layer. This one signals layer 5.
+    let input = scratch.0.join("findings.obu");
+    ok(fs::write(&input, [0x02, 0x88, 0x05].repeat(70_000)));
+    let path = scratch.0.join("findings.json");
+    run(
+        Command::new(engine)
+            .arg("validate")
+            .arg(&input)
+            .arg("--report")
+            .arg(&path),
+        3,
+    );
+    let evidence: TaskReport<ValidateResult> = ok(serde_json::from_value(json(&path)));
+    let ValidateOutcome::Validated {
+        validation,
+        retained,
+        ..
+    } = evidence.result.outcome
+    else {
+        unreachable!("validation evidence");
+    };
+    assert_eq!(retained, evidence.result.findings.len() as u64);
+    assert!((32_768..u64::from(validation.finding_limit)).contains(&retained));
+    let all = validation.errors + validation.warnings + validation.info;
+    assert_eq!(validation.omitted, all - retained);
+    let limit = studio_domain::task::MAX_TASK_REPORT_BYTES as u64;
+    let bytes = ok(fs::metadata(&path)).len();
+    assert!((limit - 65_536..=limit).contains(&bytes), "{bytes}");
+    assert!(read_open(&path).is_ok());
+}
+
 #[test]
 fn cli_results_open_in_the_compiled_investigation_panel() {
     let scratch = Scratch::new();

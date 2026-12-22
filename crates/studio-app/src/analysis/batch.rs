@@ -3,6 +3,7 @@
 
 //! Attaches a batch report to the matching Analyze document.
 
+use super::memory::{FINDING_BYTES, MAX_RESULT_BYTES};
 use super::{Analysis, Asked, Command, Effect, Origin, Phase, same_file};
 use crate::batch::Report;
 use studio_domain::analysis::DocumentSummary;
@@ -12,6 +13,13 @@ impl Analysis {
         self.dirty = true;
         self.notice = None;
         let mut effects = Vec::new();
+        if !self.has_room_for(&report) {
+            // A document is open, because its report takes the room.
+            self.documents[self.shown].notice = Some(
+                "The open reports from Jobs use all memory for results. Close a file that shows such a report. Then open this report again from Jobs.".into(),
+            );
+            return effects;
+        }
         let existing = self
             .documents
             .iter()
@@ -70,7 +78,23 @@ impl Analysis {
         effects
     }
 
-    pub(super) fn attach_batch(&mut self, at: usize, report: Report) {
+    /// Whether the budget holds `report` next to the reports of the other
+    /// files. Studio cannot free these: Jobs runs in another process and the
+    /// user can remove the job, and a new check needs the external context.
+    fn has_room_for(&self, report: &Report) -> bool {
+        let others: usize = self
+            .documents
+            .iter()
+            .filter(|doc| doc.path != report.path)
+            .map(|doc| {
+                let waiting = doc.pending_batch.as_ref();
+                waiting.map_or(0, |report| report.findings.len()) + doc.evidence.attached_findings()
+            })
+            .sum();
+        others == 0 || (others + report.findings.len()) * FINDING_BYTES <= MAX_RESULT_BYTES
+    }
+
+    pub(super) fn attach_batch(&mut self, at: usize, report: Report, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         if !doc
             .summary()
@@ -88,6 +112,9 @@ impl Analysis {
         self.next_request += 1;
         doc.evidence.validation = Some((self.next_request, report.summary));
         doc.evidence.findings = report.findings;
+        doc.evidence.findings_loading = false;
+        doc.evidence.source = super::evidence::Source::Attached;
+        self.trim_results(MAX_RESULT_BYTES, out);
     }
 }
 

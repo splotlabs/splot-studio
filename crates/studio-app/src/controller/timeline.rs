@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Saves bounded Analyze reports selected by the user.
+//! Saves Analyze reports selected by the user.
 
 use std::cell::RefCell;
 use std::io;
@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 
 use slint::ComponentHandle;
 
+use super::Controller;
 use crate::journal::Staging;
 use crate::ui::{AppWindow, CoefficientView, StatisticsUi, TimelineUi};
 
@@ -40,30 +41,39 @@ impl ReportWriters {
     }
 }
 
-pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
+pub(super) fn bind(ctl: &Rc<Controller>, window: &AppWindow) {
+    let writers = &ctl.report_writers;
     let weak = window.as_weak();
-    let coding_writers = Rc::downgrade(writers);
+    let controller = Rc::downgrade(ctl);
     window.global::<StatisticsUi>().on_save(move || {
-        let Some(window) = weak.upgrade() else { return };
+        let (Some(window), Some(ctl)) = (weak.upgrade(), controller.upgrade()) else {
+            return;
+        };
         let view = window.global::<StatisticsUi>();
-        let snapshot_id = view.get_snapshot_id().to_string();
-        let snapshot = view.get_report().to_string();
-        if window.get_update_transition() || snapshot.is_empty() || view.get_exporting() {
+        if window.get_update_transition() || view.get_exporting() {
             return;
         }
+        let report = ctl
+            .session
+            .borrow()
+            .analysis()
+            .shown()
+            .and_then(crate::analysis::Document::coding_report);
+        let Some(report) = report else { return };
+        let report_id = view.get_report_id().to_string();
         view.set_exporting(true);
         view.set_export_status("".into());
         save_report(
             &window,
-            coding_writers.clone(),
-            snapshot,
+            Rc::downgrade(&ctl.report_writers),
+            move || report.json().map_err(io::Error::from),
             "Save Coding Statistics",
             "coding-statistics.json",
             ("JSON report", "json"),
             move |window, status| {
                 let view = window.global::<StatisticsUi>();
                 view.set_exporting(false);
-                if view.get_snapshot_id() == snapshot_id {
+                if view.get_report_id() == report_id {
                     view.set_export_status(status);
                 }
             },
@@ -84,7 +94,7 @@ pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
         save_report(
             &window,
             timeline_writers.clone(),
-            snapshot,
+            move || Ok(snapshot.into_bytes()),
             "Save Timeline Statistics",
             "timeline-statistics.txt",
             ("Text report", "txt"),
@@ -110,7 +120,7 @@ pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
         save_report(
             &window,
             coefficient_writers.clone(),
-            snapshot,
+            move || Ok(snapshot.into_bytes()),
             "Save Transform Coefficients",
             "transform-coefficients.json",
             ("JSON report", "json"),
@@ -126,7 +136,7 @@ pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
 fn save_report(
     window: &AppWindow,
     writers: Weak<ReportWriters>,
-    snapshot: String,
+    snapshot: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
     title: &str,
     file_name: &str,
     filter: (&str, &str),
@@ -157,8 +167,8 @@ fn save_report(
         let result = crate::file_task::thread()
             .name("analysis-report".into())
             .spawn(move || {
-                let outcome =
-                    crate::publish::new_file(&path, snapshot.as_bytes(), staging.as_ref());
+                let outcome = snapshot()
+                    .and_then(|bytes| crate::publish::new_file(&path, &bytes, staging.as_ref()));
                 let _ = completion.upgrade_in_event_loop(move |window| {
                     complete(&window, save_status(outcome));
                 });

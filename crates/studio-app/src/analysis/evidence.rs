@@ -3,10 +3,13 @@
 
 //! Per-document syntax and validation reports, read in bounded protocol pages.
 
+use std::cell::{Ref, RefCell};
+
 use studio_domain::analysis::{Element, LocateTarget, Row};
 use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxSpan, SyntaxSummary};
 use studio_domain::validation::{
-    Finding, Severity, VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
+    Finding, MAX_VALIDATION_FINDINGS, Severity, VALIDATION_SCHEMA, ValidationSettings,
+    ValidationSummary,
 };
 
 use super::{Analysis, Asked, Command, Effect, Event, Position, Purpose, Step};
@@ -15,7 +18,6 @@ use super::{Analysis, Asked, Command, Effect, Event, Position, Purpose, Step};
 pub(super) const DEFAULT_VIEW_ROWS: usize = 8;
 const WIRE_ROWS: u32 = 128;
 const MAX_SYNTAX_EVENTS: u64 = 32_768;
-const MAX_FINDINGS: u64 = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
@@ -30,6 +32,73 @@ pub(super) enum Request {
 pub(super) enum Pick {
     Syntax { element: u64, index: usize },
     Finding { report: u64, index: usize },
+}
+
+/// The rows that pass the filters. A change of the filters or of the report
+/// starts again, and rows that arrive later are added.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Matches {
+    filter: Filter,
+    /// Rows that were compared with the filters.
+    seen: usize,
+    rows: Vec<usize>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Filter {
+    report: Option<u64>,
+    tab: i32,
+    query: String,
+    rule: String,
+    severity: i32,
+    layer: i32,
+}
+
+impl Filter {
+    fn finding(&self, finding: &Finding) -> bool {
+        let severity = match finding.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+        };
+        let layer = finding.extended_layer_id.map_or(33, |id| i32::from(id) + 1);
+        if (self.severity != 0 && self.severity != severity)
+            || (self.layer != 0 && self.layer != layer)
+        {
+            return false;
+        }
+        if self.rule.is_empty() && self.query.is_empty() {
+            return true;
+        }
+        let rule_id = finding.rule_id.to_lowercase();
+        rule_id.contains(&self.rule)
+            && (rule_id.contains(&self.query)
+                || finding.message.to_lowercase().contains(&self.query))
+    }
+
+    fn event(&self, event: &SyntaxEvent) -> bool {
+        let label = match event {
+            SyntaxEvent::Structure { name, .. }
+            | SyntaxEvent::LoopItem { name, .. }
+            | SyntaxEvent::Signaled { name, .. }
+            | SyntaxEvent::Absent { name, .. } => name.as_str(),
+            SyntaxEvent::Condition { condition, .. } => condition.as_str(),
+            SyntaxEvent::ExitScope => return false,
+            SyntaxEvent::UnknownScope | SyntaxEvent::UnknownEvent => "Unknown syntax",
+        };
+        self.query.is_empty() || label.to_lowercase().contains(&self.query)
+    }
+}
+
+/// Where the findings of the report are.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Source {
+    #[default]
+    Read,
+    /// The report comes from Jobs. This document cannot read it again.
+    Attached,
+    /// They were freed. They are read again when they are shown.
+    Freed,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -55,11 +124,37 @@ pub(crate) struct Evidence {
     pub(super) selected: Option<Pick>,
     trace: Option<u64>,
     findings_total: u64,
+    pub(super) source: Source,
+    /// The freed report that the running check reads again.
+    replaces: Option<u64>,
     syntax_request: Option<(u64, u64)>,
     depth: i32,
+    matches: RefCell<Matches>,
 }
 
 impl Evidence {
+    /// Frees the findings, also while their pages arrive or after a page
+    /// failed, and keeps the summary.
+    pub(super) fn free(&mut self) {
+        if self.source == Source::Attached || self.validation.is_none() || self.findings_total == 0
+        {
+            return;
+        }
+        self.findings = Vec::new();
+        self.findings_loading = false;
+        self.findings_error = None;
+        self.source = Source::Freed;
+    }
+
+    /// The findings of a report from Jobs, which this document cannot read again.
+    pub(super) fn attached_findings(&self) -> usize {
+        if self.source == Source::Attached {
+            self.findings.len()
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn selected_finding(&self) -> Option<(usize, &Finding)> {
         let pick @ Pick::Finding { index, .. } = self.selected? else {
             return None;
@@ -71,6 +166,24 @@ impl Evidence {
     pub(super) fn has_finding(&self, pick: Pick) -> bool {
         matches!(pick, Pick::Finding { report, index } if self.validation.as_ref().is_some_and(|(current, _)| *current == report)
             && self.findings.get(index).is_some())
+    }
+
+    /// Whether `pick` stays selected. A finding stays while its report is
+    /// freed or read again, because the same check gives the same findings.
+    pub(super) fn keeps(&self, pick: Pick) -> bool {
+        let Pick::Finding { report, .. } = pick else {
+            return true;
+        };
+        self.replaces == Some(report)
+            || self
+                .validation
+                .as_ref()
+                .is_some_and(|(current, _)| *current == report)
+    }
+
+    /// Whether the list has all findings of its report.
+    pub(super) fn has_all_findings(&self) -> bool {
+        self.source != Source::Freed && !self.findings_loading
     }
 
     pub(super) fn fail(&mut self, id: u64, request: Request, message: String) {
@@ -110,47 +223,44 @@ impl Evidence {
         }
     }
 
-    pub(crate) fn matching(&self) -> Vec<usize> {
-        let query = self.query().to_lowercase();
-        if self.tab == 2 {
-            let rule = self.rule_query.to_lowercase();
-            self.findings
-                .iter()
-                .enumerate()
-                .filter_map(|(index, finding)| {
-                    let severity = match finding.severity {
-                        Severity::Error => 1,
-                        Severity::Warning => 2,
-                        Severity::Info => 3,
-                    };
-                    let layer = finding.extended_layer_id.map_or(33, |id| i32::from(id) + 1);
-                    let rule_id = finding.rule_id.to_lowercase();
-                    ((self.severity == 0 || self.severity == severity)
-                        && (self.layer == 0 || self.layer == layer)
-                        && rule_id.contains(&rule)
-                        && (rule_id.contains(&query)
-                            || finding.message.to_lowercase().contains(&query)))
-                    .then_some(index)
-                })
-                .collect()
+    /// The rows of the shown list that pass the filters, in order.
+    pub(crate) fn matching(&self) -> Ref<'_, Vec<usize>> {
+        let findings = self.tab == 2;
+        let filter = Filter {
+            report: if findings {
+                self.validation.as_ref().map(|(report, _)| *report)
+            } else {
+                self.trace
+            },
+            tab: self.tab,
+            query: self.query().to_lowercase(),
+            rule: self.rule_query.to_lowercase(),
+            severity: self.severity,
+            layer: self.layer,
+        };
+        let total = if findings {
+            self.findings.len()
         } else {
-            self.events
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (_, event))| {
-                    let label = match event {
-                        SyntaxEvent::Structure { name, .. }
-                        | SyntaxEvent::LoopItem { name, .. }
-                        | SyntaxEvent::Signaled { name, .. }
-                        | SyntaxEvent::Absent { name, .. } => name.as_str(),
-                        SyntaxEvent::Condition { condition, .. } => condition.as_str(),
-                        SyntaxEvent::ExitScope => return None,
-                        SyntaxEvent::UnknownScope | SyntaxEvent::UnknownEvent => "Unknown syntax",
-                    };
-                    (query.is_empty() || label.to_lowercase().contains(&query)).then_some(index)
-                })
-                .collect()
+            self.events.len()
+        };
+        let mut matches = self.matches.borrow_mut();
+        if matches.filter != filter || matches.seen > total {
+            *matches = Matches {
+                filter,
+                ..Matches::default()
+            };
         }
+        let Matches { filter, seen, rows } = &mut *matches;
+        rows.extend((*seen..total).filter(|&row| {
+            if findings {
+                filter.finding(&self.findings[row])
+            } else {
+                filter.event(&self.events[row].1)
+            }
+        }));
+        *seen = total;
+        drop(matches);
+        Ref::map(self.matches.borrow(), |matches| &matches.rows)
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -204,9 +314,10 @@ impl Evidence {
     }
 
     pub(super) fn reveal_selection(&mut self) {
-        if let Some(index) = self.selected_index()
-            && let Ok(position) = self.matching().binary_search(&index)
-        {
+        let position = self
+            .selected_index()
+            .and_then(|index| self.matching().binary_search(&index).ok());
+        if let Some(position) = position {
             self.first = position;
         }
     }
@@ -408,6 +519,8 @@ impl Analysis {
                 evidence.findings_loading = next < total;
                 if next < total {
                     self.findings_page(at, report, next, out);
+                } else {
+                    self.trim_results(super::memory::MAX_RESULT_BYTES, out);
                 }
             }
             (Request::Cancel, Event::CancelRequested) => {}
@@ -471,7 +584,11 @@ impl Analysis {
         }
         evidence.validation = Some((id, summary));
         evidence.findings_total = total;
-        if total > MAX_FINDINGS {
+        if let Some(old) = evidence.replaces.take() {
+            self.renumber_findings(at, old, id);
+        }
+        let evidence = &mut self.documents[at].evidence;
+        if total > u64::from(MAX_VALIDATION_FINDINGS) {
             evidence.findings_error =
                 Some("The engine supplied an invalid finding count.".to_owned());
             return;
@@ -479,6 +596,20 @@ impl Analysis {
         evidence.findings_loading = total > 0;
         if evidence.findings_loading {
             self.findings_page(at, id, 0, out);
+        }
+    }
+
+    /// The same check of the same bytes gives the same findings, so the
+    /// selections in report `old` are valid in report `new`.
+    fn renumber_findings(&mut self, at: usize, old: u64, new: u64) {
+        let doc = &mut self.documents[at];
+        let places = doc.history.iter_mut().map(|place| &mut place.evidence);
+        for pick in places.chain([&mut doc.evidence.selected]).flatten() {
+            if let Pick::Finding { report, .. } = pick
+                && *report == old
+            {
+                *report = new;
+            }
         }
     }
 
@@ -516,7 +647,7 @@ impl Analysis {
         let evidence = &doc.evidence;
         if evidence.tab == 2
             && evidence.running.is_none()
-            && evidence.validation.is_none()
+            && (evidence.validation.is_none() || evidence.source == Source::Freed)
             && evidence.findings_error.is_none()
             && doc.digest().is_some()
         {
@@ -536,12 +667,16 @@ impl Analysis {
             return;
         }
         doc.evidence.tab = 2;
-        doc.evidence.first = 0;
-        doc.evidence.validation = None;
+        let freed = std::mem::take(&mut doc.evidence.source) == Source::Freed;
+        let last = doc.evidence.validation.take();
+        doc.evidence.replaces = last.map(|(report, _)| report).filter(|_| freed);
+        if !freed {
+            doc.evidence.first = 0;
+        }
         doc.evidence.findings.clear();
         doc.evidence.findings_loading = false;
         doc.evidence.findings_error = None;
-        if matches!(doc.evidence.selected, Some(Pick::Finding { .. })) {
+        if !freed && matches!(doc.evidence.selected, Some(Pick::Finding { .. })) {
             doc.evidence.selected = None;
         }
         let id = self.send(
@@ -609,8 +744,10 @@ impl Analysis {
             (Step::PageUp, Some(i)) => i.saturating_sub(rows),
             (Step::PageDown, Some(i)) => (i + rows).min(last),
         };
+        let row = matches[index];
+        drop(matches);
         self.documents[at].evidence.first = index;
-        self.pick_evidence(at, matches[index], out);
+        self.pick_evidence(at, row, out);
     }
 
     pub(super) fn pick_evidence(&mut self, at: usize, index: usize, out: &mut Vec<Effect>) {

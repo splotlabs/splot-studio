@@ -127,7 +127,7 @@ struct Entry {
     parent: Option<usize>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Page {
     offset: u64,
     len: usize,
@@ -157,7 +157,7 @@ impl Page {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Index {
     file: Arc<Mutex<FileLease>>,
     base: u64,

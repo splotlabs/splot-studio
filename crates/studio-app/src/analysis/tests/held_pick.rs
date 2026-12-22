@@ -18,7 +18,7 @@ use studio_domain::preview::{
 
 use super::*;
 use crate::analysis::InspectDetail;
-use crate::analysis::block_overlay::Mode;
+use crate::analysis::block_overlay::{Mode, Overlay};
 use crate::preview::{BlockPicture, BlockViewport};
 
 const POINT: SamplePoint = SamplePoint {
@@ -209,6 +209,33 @@ fn pick(analysis: &mut Analysis, picture: BlockPicture, point: (u32, u32)) -> Ve
         height: 0,
     };
     analysis.change_overlay(input, Some(picture), Some(point), None)
+}
+
+#[test]
+fn a_hidden_document_drops_its_blocks_over_the_budget_and_reads_them_again() {
+    let (mut analysis, wide) = answered();
+    let _ = analysis.sync_shown_picture(Some(wide));
+    let mut out = analysis.input(Input::ChooseInspectDetail(InspectDetail::Blocks.as_index()));
+    analysis.load_shown_detail(&mut out);
+    let files = ["b", "c"].map(|name| PathBuf::from(format!("/media/{name}.obu")));
+    let effects = analysis.input(Input::Open(files.into()));
+    Engine { rows: stream(6) }.settle(&mut analysis, effects);
+    let map = analysis.documents[0].blocks.map.clone();
+    assert!(map.is_some(), "the budget holds the map of one frame");
+    let _ = analysis.input(Input::Show(1));
+    analysis.documents[1].blocks.map = map;
+    let _ = analysis.input(Input::Show(2));
+
+    // Two records in each map. The document shown last keeps its map.
+    let three = 3 * size_of::<studio_domain::blocks::BlockRecord>();
+    analysis.trim_results(three, &mut Vec::new());
+    let kept = [0, 1].map(|at| analysis.documents[at].blocks.map.is_some());
+    assert_eq!(kept, [false, true]);
+    // The overlay can have the records too. Without it, they are read again.
+    analysis.overlay = Overlay::default();
+    let mut out = analysis.input(Input::Show(0));
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(captures(&out).len(), 1, "{out:?}");
 }
 
 #[test]

@@ -100,9 +100,12 @@ without `--buffer` omits this check. No result certifies full AV2 conformance.
 
 ## Query coding decisions
 
-In **Analyze → Statistics**, select **Coding Tools**. Choose a tool and a cost
-limit. Select **Run**. Use **Next Range** for the next 32 coded frames. Check
-the coverage of each range. A limit can leave part of the range uncaptured.
+In **Analyze → Statistics**, select **Coding Tools**. Choose a tool, the coded
+frames and the block costs. Studio reads all selected frames and shows the
+progress. Select **Stop** to keep the frames read so far. After a stop or
+a failed read, select **Continue** to read the rest. If the engine refuses to
+continue, the earlier results are lost. Select **Run Again** to read all
+selected frames again.
 Select a hit to see its coded frame, first output and block location.
 Use **Timeline** to select the exact coded frame. For a displayed output,
 use **Block** to see the picture or **Symbols** to open the entropy inspector.
@@ -111,15 +114,16 @@ Start a symbol read there. Use **Back** to return to the selected hit.
 To run the same query from a POSIX shell, use the following command.
 
 ```sh
-splot-studio-engine analyze clip.ivf --statistics --first 0 --cost-pages 256 \
+splot-studio-engine analyze clip.ivf --statistics --first 0 --frames 100 --cost-pages 256 \
   --filter '{"tool":"adaptive_mvd"}' --json --report coding.json
 ```
 
 The CLI uses the default operating point. Each query requires a complete
-verified timeline. It reads up to 32 coded frames and 16,384 structural
-records. The optional entropy replay uses up to 256 pages and 64 MiB of
-cumulative input. The default is zero pages. Use a smaller page limit
-to reduce the work. An incomplete estimate cannot satisfy a cost threshold.
+verified timeline. It reads each coded frame from `--first` to the end of the
+stream, or as many as `--frames` gives. `--cost-pages` gives the number of
+entropy pages to read, or `all`. The default is zero pages. Each page needs
+one replay from the start of the file, and a block can need more than one page.
+Use a page limit to reduce the work. An incomplete estimate cannot satisfy a cost threshold.
 
 The filter selects matching blocks. All captured leaves contribute to the
 totals. Omit the filter to match every captured coding leaf. Supply one
@@ -132,12 +136,19 @@ JSON object to combine conditions on the same leaf.
   `qindex` for the effective quantizer index or `min_block_microbits` for
   the minimum estimated cost of a complete block.
 
-The query counts all observed matches and retains the first 512 locations.
+The query counts all observed matches and retains the first 1,048,576
+locations to limit memory. To list later matches, start at a later frame or
+use a filter. A JSON report has at most 16 MiB. For a long stream, use
+`--first` and `--frames` to write one report for each part.
 Use `--hit N` to select a retained match and its page of up to 16 locations.
-Hit indices and coded ordinals start at zero. Check `coverage`, `hit_coverage`
-and `cost_coverage` separately. A partial result gives exit code 4. A complete
-range covers the requested start through the end of the stream. Never add
-the whole-file byte counts from different ranges.
+Hit indices and coded ordinals start at zero. The text output numbers matches
+from 1, so `--hit 0` selects "Hit 1". Check `coverage`, `hit_coverage`
+and `cost_coverage` separately. Coverage is that of the frames that `--first`
+and `--frames` select. A TIP or bridge frame has no coded blocks, so it is
+complete with zero blocks. A partial result gives exit code 4. After a
+failure, `end.failed.message` gives the reason, and the report holds the
+frames read before it. Never add the whole-file byte counts from different
+ranges.
 
 The CLI command field is `statistics`. Its `result` has the same fields as the
 desktop **Save JSON** file. Check `statistics.key` for the schema, source
@@ -177,4 +188,6 @@ not obtain scan evidence, read `result.failure`. For validate, check the
 `kind` in `result.outcome` to distinguish validation evidence from a refusal.
 Validation evidence includes the completion reason, coverage and finding counts.
 Use `result.findings` for the retained findings. The summary records how many
-findings the engine omitted when it reached its retention limit.
+findings the engine omitted. It keeps at most 65,536 findings, and only as many
+as fit a report of 16 MiB. Correct these findings and check the file again to
+read the omitted ones.

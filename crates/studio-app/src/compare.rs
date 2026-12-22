@@ -195,10 +195,10 @@ impl Pair {
         }
     }
 
-    fn setup_mut(&mut self) -> &mut ComparisonSetup {
+    fn edit_setup(&mut self, edit: impl FnOnce(&mut ComparisonSetup)) {
         match self {
-            Self::Saved(setup) | Self::Failed { setup, .. } => setup,
-            Self::Ready(session) => &mut session.setup,
+            Self::Saved(setup) | Self::Failed { setup, .. } => edit(setup),
+            Self::Ready(session) => session.edit_setup(edit),
         }
     }
 }
@@ -854,10 +854,12 @@ impl Compare {
     }
 
     fn edit_policy(&mut self, edit: impl Fn(&mut ComparisonSetup)) {
-        let accepted = self.pair.as_mut().map(Pair::setup_mut);
-        let running = self.running.as_mut().map(|operation| &mut operation.setup);
-        for setup in accepted.into_iter().chain(running) {
-            edit(setup);
+        if let Some(pair) = &mut self.pair {
+            pair.edit_setup(&edit);
+            self.dirty = true;
+        }
+        if let Some(operation) = &mut self.running {
+            edit(&mut operation.setup);
             self.dirty = true;
         }
         // The accepted identity follows the policy. Its files stay the same.

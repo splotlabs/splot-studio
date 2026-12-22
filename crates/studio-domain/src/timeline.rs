@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::layers::LayerDecodeSelection;
 
-/// Maximum number of buckets in a timeline response.
-pub const MAX_TIMELINE_BUCKETS: u32 = 96;
+/// The most buckets of a timeline response. The app asks for one per bar that
+/// fits the graph, and no display is this wide: the value bounds the memory
+/// for a count from the other process.
+pub const MAX_TIMELINE_BUCKETS: u32 = 1 << 14;
 
 /// Which order and byte scope to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,7 +177,7 @@ pub struct TimelineFileBytes {
 }
 
 /// One contiguous group of rows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TimelineBucket {
     /// Index of its first row.
     pub first: u64,
@@ -187,7 +189,7 @@ pub struct TimelineBucket {
     pub entry: Option<TimelineEntry>,
 }
 
-/// A bounded timeline response.
+/// The rows of one range of a timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelinePage {
     /// The operating point requested for this timeline.
@@ -214,8 +216,27 @@ pub struct TimelinePage {
     /// Bits per second in the output-display scope over the selection.
     /// The window ends at the next output timestamp after the last selected row.
     pub rate: Option<TimelineTime>,
-    /// Contiguous resolution buckets covering the selected rows.
+    /// Contiguous resolution buckets covering the selected rows. They follow
+    /// the message as records.
+    #[serde(skip)]
     pub buckets: Vec<TimelineBucket>,
+}
+
+impl TimelinePage {
+    /// Whether the buckets start at the first row and follow each other
+    /// within the indexed rows.
+    #[must_use]
+    pub fn buckets_match(&self) -> bool {
+        let end = self.buckets.iter().try_fold(self.first, |next, bucket| {
+            let known = bucket
+                .entry
+                .is_none_or(|entry| bucket.count == 1 && entry.ordinal == next);
+            (bucket.first == next && bucket.count > 0 && known)
+                .then(|| next.checked_add(bucket.count))
+                .flatten()
+        });
+        end.is_some_and(|end| end <= self.total || self.buckets.is_empty())
+    }
 }
 
 // Serde's tagged enums buffer values. Use a decimal string for the full precision of u128.
@@ -237,37 +258,24 @@ pub(crate) mod numerator {
 mod tests {
     use super::*;
     use crate::protocol::{
-        Command, Envelope, Event, ProtocolError, decode, read_frame, write_message,
+        Command, Envelope, Event, ProtocolError, decode, read_event, read_frame,
+        write_inspect_event, write_message,
     };
 
-    #[test]
-    fn a_full_resolution_page_fits_the_wire_budget() -> Result<(), ProtocolError> {
+    fn page(buckets: u64) -> TimelinePage {
         let time = Some(TimelineTime {
             num: u128::MAX,
             den: u64::MAX,
         });
         let bytes = Some(ByteDistribution {
-            min: u64::MAX,
+            min: 1,
             max: u64::MAX,
             sum: u64::MAX,
         });
-        let entry = Some(TimelineEntry {
-            ordinal: u64::MAX,
-            coded_offset: u64::MAX,
-            showing_offset: Some(u64::MAX),
-            sequence_offset: u64::MAX,
-            coded_ordinal: u64::MAX,
-            output_ordinal: Some(u64::MAX),
-            bytes: u64::MAX,
-            time,
-            interval: time,
-            random_access: false,
-            quantizer: TimelineQuantizer::InheritedBase { value: u32::MAX },
-        });
-        let page = TimelinePage {
+        TimelinePage {
             decode_selection: LayerDecodeSelection::Default,
             view: TimelineView::Output,
-            first: u64::MAX,
+            first: 7,
             total: u64::MAX,
             outputs: u64::MAX,
             complete: false,
@@ -283,28 +291,77 @@ mod tests {
             },
             bytes,
             rate: time,
-            buckets: (0..MAX_TIMELINE_BUCKETS)
-                .map(|_| TimelineBucket {
-                    first: u64::MAX,
+            buckets: (7..7 + buckets)
+                .map(|ordinal| TimelineBucket {
+                    first: ordinal,
                     count: 1,
                     bytes,
-                    entry,
+                    entry: Some(TimelineEntry {
+                        ordinal,
+                        coded_offset: u64::MAX,
+                        showing_offset: Some(u64::MAX),
+                        sequence_offset: u64::MAX,
+                        coded_ordinal: u64::MAX,
+                        output_ordinal: Some(u64::MAX),
+                        bytes: u64::MAX,
+                        time,
+                        interval: time,
+                        random_access: false,
+                        quantizer: TimelineQuantizer::InheritedBase { value: u32::MAX },
+                    }),
                 })
                 .collect(),
-        };
-        let envelope = Envelope::new(
+        }
+    }
+
+    fn event(page: TimelinePage) -> Envelope<Event> {
+        Envelope::new(
             u64::MAX,
             Event::AnalysisTimeline {
                 document: u64::MAX,
                 scan: u64::MAX,
                 page: Box::new(page),
             },
-        );
+        )
+    }
+
+    /// 2,000 bars are more than a JSON message holds.
+    #[test]
+    fn a_page_of_any_width_travels_whole() -> Result<(), ProtocolError> {
+        let sent = event(page(2000));
         let mut wire = Vec::new();
-        write_message(&mut wire, &envelope)?;
-        let frame = read_frame(&mut wire.as_slice())?.ok_or(ProtocolError::Truncated)?;
-        let decoded: Envelope<Event> = decode(&frame)?;
-        assert_eq!(decoded, envelope);
+        write_inspect_event(&mut wire, &sent)?;
+        write_inspect_event(&mut wire, &Envelope::new(1, Event::Cancelled))?;
+        let mut reader = wire.as_slice();
+        let (got, _) = read_event(&mut reader)?.ok_or(ProtocolError::Truncated)?;
+        assert_eq!(got, sent);
+        let (next, _) = read_event(&mut reader)?.ok_or(ProtocolError::Truncated)?;
+        assert_eq!(next.body, Event::Cancelled);
+        Ok(())
+    }
+
+    #[test]
+    fn a_page_with_buckets_that_do_not_fit_it_is_refused() -> Result<(), ProtocolError> {
+        type Change = fn(&mut TimelinePage);
+        let changes: [Change; 5] = [
+            |page| page.first = 8,
+            |page| page.total = 8,
+            |page| page.buckets[1].first = 9,
+            |page| page.buckets[1].count = 0,
+            |page| page.buckets[1].count = 2,
+        ];
+        for (at, change) in changes.into_iter().enumerate() {
+            let mut bad = page(3);
+            change(&mut bad);
+            let refused = write_inspect_event(&mut Vec::new(), &event(bad.clone()));
+            assert!(matches!(refused, Err(ProtocolError::InvalidList)), "{at}");
+            // A peer that does not check its own page.
+            let mut wire = Vec::new();
+            write_message(&mut wire, &event(bad.clone()))?;
+            crate::blocks::wire::write_records(&mut wire, &bad.buckets)?;
+            let refused = read_event(&mut wire.as_slice());
+            assert!(matches!(refused, Err(ProtocolError::InvalidList)), "{at}");
+        }
         Ok(())
     }
 

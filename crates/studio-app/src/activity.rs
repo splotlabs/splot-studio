@@ -303,6 +303,7 @@ impl Activity {
             | Event::AnalysisChanged { .. }
             | Event::AnalysisOpenProgress { .. }
             | Event::AnalysisCacheCleared
+            | Event::AnalysisReleased { .. }
             | Event::AnalysisPage { .. }
             | Event::AnalysisLocated { .. }
             | Event::AnalysisBytes { .. }

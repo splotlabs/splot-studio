@@ -337,6 +337,8 @@ struct Plan {
     clocks: [Clock; 2],
     /// The alignment basis that produced `mapping`.
     basis: AlignmentBasis,
+    /// The clock of paired playback. `None` when no row can play.
+    clock_source: Option<PairClockSource>,
     /// The targets of side A and side B, or why a side cannot be read.
     targets: Result<[PictureTarget; 2], String>,
     domains: [Option<SampleDomain>; 2],
@@ -389,7 +391,14 @@ impl Plan {
         Some(Self {
             identity: session.identity()?,
             files: session.files(),
-            mapping: session.alignment().map_err(|refusal| refusal.to_string()),
+            clock_source: session.alignment().ok().and_then(|mapping| {
+                let (a, b) = (&session.a.clock, &session.b.clock);
+                PairClockSource::of(mapping, a, b, session.setup.basis, ASSUMED_PLAYBACK_RATE).ok()
+            }),
+            mapping: session
+                .alignment()
+                .cloned()
+                .map_err(|refusal| refusal.to_string()),
             clocks: [session.a.clock.clone(), session.b.clock.clone()],
             basis: session.setup.basis,
             targets: a.and_then(|a| Ok([a, stream(Side::B, &session.setup.b, 2)?])),
@@ -572,7 +581,7 @@ impl Pictures {
         {
             return false;
         }
-        self.schedule_for(self.current_content()).is_ok()
+        self.clock_source().is_some()
     }
 
     /// Observable scheduling state during active paired playback.
@@ -593,12 +602,10 @@ impl Pictures {
         self.playback_note.as_deref()
     }
 
-    /// Presentation clock ownership for the current pair and mode.
+    /// Presentation clock ownership for the current pair.
     #[must_use]
     pub fn clock_source(&self) -> Option<PairClockSource> {
-        self.schedule_for(self.current_content())
-            .ok()
-            .map(|schedule| schedule.clock_source())
+        self.plan.as_ref()?.clock_source
     }
 
     const fn is_visible(&self) -> bool {
