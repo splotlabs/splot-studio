@@ -23,6 +23,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use slint::wgpu_30::{WGPUSettings, wgpu};
 use studio_app::engine::ENGINE_NAME;
 use studio_app::instance::DATA_DIR_VAR;
 use studio_domain::protocol::{
@@ -166,15 +167,37 @@ fn app_modules(scratch: &Scratch) -> Vec<PathBuf> {
     let mut child = Command::new(&scratch.exe)
         .current_dir(&scratch.dir)
         .env(DATA_DIR_VAR, scratch.dir.join("data"))
+        .env_remove("SLINT_BACKEND")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", scratch.exe.display()));
-    // The window is shown after the renderer has loaded OpenGL.
+    // The window is shown after the renderer starts.
     let modules = modules(&mut child, true);
     let _ = child.kill();
     let _ = child.wait();
+
+    // Verify that the probe covers both validation modules when available.
+    let settings = WGPUSettings::default();
+    let system = system32();
+    let diagnostics = ["dxgidebug.dll", "d3d12sdklayers.dll"].map(|dll| system.join(dll));
+    if settings.backends.contains(wgpu::Backends::DX12)
+        && settings
+            .instance_flags
+            .intersects(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION)
+        && diagnostics.iter().all(|dll| dll.is_file())
+    {
+        for dll in diagnostics {
+            assert!(
+                modules
+                    .iter()
+                    .any(|path| path.as_os_str().eq_ignore_ascii_case(dll.as_os_str())),
+                "Missing {}",
+                dll.display()
+            );
+        }
+    }
     modules
 }
 
