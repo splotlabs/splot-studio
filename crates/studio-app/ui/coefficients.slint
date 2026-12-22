@@ -65,7 +65,7 @@ export component CoefficientsPane inherits VerticalLayout {
         alignment: start;
         cross-axis-alignment: center;
 
-        if !CoefficientView.active && CoefficientView.can-read: ActionButton {
+        if CoefficientView.can-read: ActionButton {
             compact: true;
             text: "Read Again";
             description: "Decode the coefficient grid for the selected transform.";

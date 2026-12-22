@@ -393,6 +393,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     window.set_workspace_labels(labels(
         &workspace::Workspace::OFFERED.map(workspace::Workspace::label),
     ));
+    render::bind_block_drawing(&window);
     render::render_analysis(&window, &analysis::Analysis::new());
     render::render_filmstrip(&window, &preview::Preview::new());
     render::render_compare(&window, &compare::Compare::default());

@@ -54,7 +54,7 @@ pub const DECODE_STORE_BYTES: u64 = 1 << 30;
 
 /// Keep the original luma limit (8 GiB / 224 planes / 2 bytes per sample).
 /// Encoder lookahead does not affect the streams that Studio can decode.
-const MAX_DECODE_LUMA_SAMPLES: u64 = 19_173_961;
+const MAX_DECODE_LUMA_SAMPLES: u64 = studio_domain::blocks::MAX_FRAME_LUMA_SAMPLES as u64;
 
 /// The IVF record or raw unit that holds the bytes of one decoder submission.
 /// The decoder returns it with each picture, in the duration property.

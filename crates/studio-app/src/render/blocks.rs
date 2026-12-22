@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Presents the bounded decoder records for the selected coded frame.
+//! Presents the decoder records of the selected coded frame.
 
+use std::any::Any;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, ModelRc, ModelTracker};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidence, BlockMotion, BlockPrediction, BlockRecord, BlockRect,
     BlockTree, BlockVector, IntraAngleDelta, IntraPredictor,
@@ -84,10 +86,9 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
         "Select an indexed coded frame in the timeline or OBU list.".to_owned()
     };
     let waiting = busy || document.is_some_and(|doc| doc.timeline().resolving());
-    let (title, summary) = headline(evidence, waiting, ready, &status);
+    let (title, summary) = headline(evidence.map(Arc::as_ref), waiting, ready, &status);
     view.set_title(title.into());
     view.set_summary(summary.into());
-    view.set_shares(model(evidence.map_or_default(shares)));
     view.set_status(status.into());
     let context = document.zip(evidence).and_then(|(doc, evidence)| {
         evidence.frame.map(|frame| {
@@ -104,17 +105,40 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
         })
     });
     view.set_context(context.unwrap_or_default().into());
-    view.set_rows(model(evidence.map_or_default(|evidence| {
-        let is_partition =
-            |record: &&BlockRecord| matches!(record.data, BlockData::Partition { .. });
-        evidence
-            .records
-            .iter()
-            .filter(|record| !is_partition(record))
-            .chain(evidence.records.iter().filter(is_partition))
-            .map(row)
-            .collect()
-    })));
+    let shown = view.get_rows();
+    let unchanged = match (shown.as_any().downcast_ref::<Rows>(), evidence) {
+        (Some(rows), Some(evidence)) => Arc::ptr_eq(&rows.0, evidence),
+        (rows, evidence) => rows.is_none() && evidence.is_none(),
+    };
+    if !unchanged {
+        view.set_shares(model(evidence.map_or_default(|evidence| shares(evidence))));
+        view.set_rows(evidence.map_or_default(|evidence| ModelRc::new(Rows(evidence.clone()))));
+    }
+}
+
+/// One row for each record. A frame can have more than a hundred thousand, so
+/// a row gets its text when the list shows it.
+struct Rows(Arc<BlockEvidence>);
+
+impl Model for Rows {
+    type Data = BlockTableRow;
+
+    fn row_count(&self) -> usize {
+        self.0.records.len()
+    }
+
+    fn row_data(&self, index: usize) -> Option<BlockTableRow> {
+        self.0.records.get(index).map(row)
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        // The records never change. Another capture replaces them.
+        &()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
 }
 
 /// The coding blocks of the luma or shared tree: each covers its picture area

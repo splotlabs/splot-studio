@@ -3,9 +3,11 @@
 
 //! The opt-in block query for the current coded frame.
 
+use std::sync::Arc;
+
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
-    BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockData, BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::protocol::Command;
 
@@ -17,7 +19,7 @@ pub(crate) const TAB: i32 = 5;
 pub(crate) struct Blocks {
     pending: Option<u64>,
     stopping: bool,
-    evidence: Option<Box<BlockEvidence>>,
+    evidence: Option<Arc<BlockEvidence>>,
     notice: Option<String>,
 }
 
@@ -39,11 +41,15 @@ impl Blocks {
         self.notice.as_deref()
     }
 
-    pub(super) fn accept(&mut self, request: u64, evidence: Box<BlockEvidence>) {
+    pub(super) fn accept(&mut self, request: u64, mut evidence: Box<BlockEvidence>) {
         if self.pending == Some(request) {
             self.pending = None;
             self.stopping = false;
-            self.evidence = Some(evidence);
+            // The table shows the blocks before the partition nodes.
+            evidence
+                .records
+                .sort_by_key(|record| matches!(record.data, BlockData::Partition { .. }));
+            self.evidence = Some(evidence.into());
         }
     }
 
@@ -98,9 +104,9 @@ impl Document {
         }
     }
 
-    pub(crate) fn block_evidence(&self) -> Option<&BlockEvidence> {
+    pub(crate) fn block_evidence(&self) -> Option<&Arc<BlockEvidence>> {
         let offset = self.coded_offset()?;
-        self.blocks.evidence.as_deref().filter(|evidence| {
+        self.blocks.evidence.as_ref().filter(|evidence| {
             evidence.query.coded_offset == offset
                 && evidence.query.selection == self.layer_decode_selection()
         })

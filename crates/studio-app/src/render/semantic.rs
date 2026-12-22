@@ -4,6 +4,7 @@
 //! Shared wording for the selected observation and offline reports.
 
 use slint::ComponentHandle as _;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use studio_domain::blocks::{BlockCoverage, BlockData, BlockPrediction, BlockReference};
 use studio_domain::compare::headers::{FieldFact, FieldScope, HeaderMatch, HeaderRole};
@@ -87,33 +88,32 @@ fn block_text(map: &RegionReport, side: Side, row: usize) -> String {
 
 fn overlaps(map: &RegionReport, left: usize, right: usize, detail: &mut String) {
     // Count distinct partners. The same two records can span several adjacent strips.
-    const _: () = assert!(studio_domain::blocks::MAX_BLOCK_RECORDS <= u64::BITS);
-    let mut a = 0_u64;
-    let mut b = 0_u64;
+    let mut a = BTreeSet::new();
+    let mut b = BTreeSet::new();
     for item in map.regions() {
         if let (Some(i), Some(j), Correspondence::Paired { .. }) =
             (item.a, item.b, item.correspondence)
         {
             if i == left {
-                b |= 1_u64 << j;
+                b.insert(j);
             }
             if j == right {
-                a |= 1_u64 << i;
+                a.insert(i);
             }
         }
     }
-    if b.count_ones() > 1 {
+    if b.len() > 1 {
         let _ = writeln!(
             detail,
             "This A record overlaps {} B records in the selection.",
-            b.count_ones()
+            b.len()
         );
     }
-    if a.count_ones() > 1 {
+    if a.len() > 1 {
         let _ = writeln!(
             detail,
             "This B record overlaps {} A records in the selection.",
-            a.count_ones()
+            a.len()
         );
     }
 }

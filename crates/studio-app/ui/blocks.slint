@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ActionButton, Caption, Disclosure, MicroText, PanelHeadline, SectionTitle, Share, ShareGroup, VirtualScrollContainer } from "controls.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct BlockTableRow {
@@ -28,130 +29,162 @@ export global Blocks {
     callback cancel();
 }
 
-export component BlockPane inherits VirtualScrollContainer {
+export component BlockPane inherits PressFocus {
     property <length> row-height: 56px;
     property <length> list-top: header.preferred-height + Tokens.space-1;
-    property <int> first: max(0, floor((-self.content-y - root.list-top) / root.row-height));
-    property <int> fitting: ceil(self.visible-height / root.row-height) + 1;
-    content-height: root.list-top + Blocks.rows.length * root.row-height + Tokens.space-4;
+    property <int> first: max(0, floor((-scroll.content-y - root.list-top) / root.row-height));
+    property <int> fitting: ceil(scroll.visible-height / root.row-height) + 1;
+    property <string> context: Blocks.context;
+    changed context => { scroll.content-y = 0px; }
+    accessible-role: groupbox;
+    accessible-label: "Blocks of the picture";
+    accessible-description: "Use the arrow and page keys to scroll. Use Home or End to show the first or the last block.";
 
-    header := VerticalLayout {
-        x: 0px;
-        y: 0px;
-        width: root.visible-width;
-        height: self.preferred-height;
-        padding-top: 4px;
-        padding-left: 4px;
-        padding-right: Tokens.space-3;
-        spacing: Tokens.space-3;
-
-        PanelHeadline {
-            title: Blocks.title;
-            detail: Blocks.summary;
+    key-pressed(event) => {
+        let step = event.text == Key.UpArrow ? -root.row-height
+            : event.text == Key.DownArrow ? root.row-height
+            : event.text == Key.PageUp ? -scroll.visible-height
+            : event.text == Key.PageDown ? scroll.visible-height
+            : event.text == Key.Home ? -scroll.content-height
+            : event.text == Key.End ? scroll.content-height : 0px;
+        if step == 0px {
+            return reject;
         }
-
-        if Blocks.can-inspect || Blocks.busy: HorizontalLayout {
-            alignment: start;
-            if Blocks.can-inspect: ActionButton {
-                compact: true;
-                primary: true;
-                text: "Read Again";
-                description: "Read decoder block records for the selected coded frame.";
-                clicked => { Blocks.inspect(); }
-            }
-            if Blocks.busy: ActionButton {
-                compact: true;
-                busy: Blocks.stopping;
-                text: "Stop";
-                description: "Stop block inspection.";
-                clicked => { Blocks.cancel(); }
-            }
-        }
-
-        if Blocks.shares.length > 0: ShareGroup {
-            label: "How the picture area is predicted";
-            shares: Blocks.shares;
-        }
-
-        if Blocks.context != "": VerticalLayout {
-            spacing: Tokens.space-1;
-            Disclosure {
-                text: "Technical details";
-                open <=> Blocks.details-open;
-            }
-            if Blocks.details-open: Caption {
-                text: Blocks.status + "\n" + Blocks.context;
-                wrap: word-wrap;
-            }
-        }
-
-        if Blocks.rows.length > 0: SectionTitle {
-            text: "Every block";
-        }
+        root.keyboard-used();
+        scroll.content-y = clamp(scroll.content-y - step, min(0px, scroll.visible-height - scroll.content-height), 0px);
+        accept
     }
 
-    // Only the rows in view exist, so a frame can have any number of blocks.
-    Rectangle {
-        x: 0px;
-        y: root.list-top;
-        width: root.visible-width;
-        height: Blocks.rows.length * root.row-height;
-        accessible-role: list;
-        accessible-label: "Decoder block records";
+    scroll := VirtualScrollContainer {
+        width: 100%;
+        height: 100%;
+        content-height: root.list-top + Blocks.rows.length * root.row-height + Tokens.space-4;
 
-        for slot in min(root.fitting, max(0, Blocks.rows.length - root.first)): Rectangle {
-            property <int> index: root.first + slot;
-            property <BlockTableRow> record: Blocks.rows[self.index];
-            y: self.index * root.row-height;
-            height: root.row-height;
-            background: Math.mod(self.index, 2) == 1 ? Tokens.zebra : transparent;
-            accessible-role: list-item;
-            accessible-label: self.record.title + ". " + self.record.prediction + ". " + self.record.quantizer + ". " + self.record.identity;
-            accessible-item-index: self.index;
-            accessible-item-count: Blocks.rows.length;
+        header := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: scroll.visible-width;
+            height: self.preferred-height;
+            padding-top: 4px;
+            padding-left: 4px;
+            padding-right: Tokens.space-3;
+            spacing: Tokens.space-3;
 
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Tokens.border-subtle;
+            PanelHeadline {
+                title: Blocks.title;
+                detail: Blocks.summary;
             }
 
-            VerticalLayout {
-                padding-left: Tokens.space-2;
-                padding-right: Tokens.space-3;
-                alignment: center;
-                HorizontalLayout {
-                    spacing: Tokens.space-2;
+            if Blocks.can-inspect || Blocks.busy: HorizontalLayout {
+                alignment: start;
+                if Blocks.can-inspect: ActionButton {
+                    compact: true;
+                    primary: true;
+                    text: "Read Again";
+                    description: "Read decoder block records for the selected coded frame.";
+                    clicked => { Blocks.inspect(); }
+                }
+                if Blocks.busy: ActionButton {
+                    compact: true;
+                    busy: Blocks.stopping;
+                    text: "Stop";
+                    description: "Stop block inspection.";
+                    clicked => { Blocks.cancel(); }
+                }
+            }
+
+            if Blocks.shares.length > 0: ShareGroup {
+                label: "How the picture area is predicted";
+                shares: Blocks.shares;
+            }
+
+            if Blocks.context != "": VerticalLayout {
+                spacing: Tokens.space-1;
+                Disclosure {
+                    text: "Technical details";
+                    open <=> Blocks.details-open;
+                }
+                if Blocks.details-open: Caption {
+                    text: Blocks.status + "\n" + Blocks.context;
+                    wrap: word-wrap;
+                }
+            }
+
+            if Blocks.rows.length > 0: SectionTitle {
+                text: "Every block";
+            }
+        }
+
+        // Only the rows in view exist, so a frame can have any number of blocks.
+        Rectangle {
+            x: 0px;
+            y: root.list-top;
+            width: scroll.visible-width;
+            height: Blocks.rows.length * root.row-height;
+            accessible-role: list;
+            accessible-label: "Decoder block records";
+
+            for slot in min(root.fitting, max(0, Blocks.rows.length - root.first)): Rectangle {
+                property <int> index: root.first + slot;
+                property <BlockTableRow> record: Blocks.rows[self.index];
+                y: self.index * root.row-height;
+                height: root.row-height;
+                background: Math.mod(self.index, 2) == 1 ? Tokens.zebra : transparent;
+                accessible-role: list-item;
+                accessible-label: self.record.title + ". " + self.record.prediction + ". " + self.record.quantizer + ". " + self.record.identity;
+                accessible-item-index: self.index;
+                accessible-item-count: Blocks.rows.length;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                VerticalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-3;
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        Caption {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: record.title;
+                            color: Tokens.text;
+                            font-weight: Tokens.weight-semibold;
+                            overflow: elide;
+                            wrap: no-wrap;
+                            accessible-role: none;
+                        }
+                        Caption {
+                            text: record.quantizer;
+                            color: Tokens.text;
+                            accessible-role: none;
+                        }
+                    }
                     Caption {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        text: record.title;
+                        text: record.prediction;
                         color: Tokens.text;
-                        font-weight: Tokens.weight-semibold;
                         overflow: elide;
                         wrap: no-wrap;
                         accessible-role: none;
                     }
-                    Caption {
-                        text: record.quantizer;
-                        color: Tokens.text;
+                    MicroText {
+                        text: record.identity;
+                        overflow: elide;
+                        wrap: no-wrap;
                         accessible-role: none;
                     }
                 }
-                Caption {
-                    text: record.prediction;
-                    color: Tokens.text;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    accessible-role: none;
-                }
-                MicroText {
-                    text: record.identity;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    accessible-role: none;
-                }
             }
         }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        width: 100%;
+        height: 100%;
+        radius: Tokens.radius-small;
     }
 }

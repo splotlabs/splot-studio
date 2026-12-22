@@ -6,15 +6,17 @@ use std::fs;
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockId, BlockMotion,
-    BlockPrediction, BlockQuery, BlockRect, BlockReference, BlockVector, IntraAngleDelta,
-    IntraPredictor, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockPrediction, BlockQuery, BlockRect, BlockReference, BlockTree, BlockVector,
+    IntraAngleDelta, IntraPredictor, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
 use studio_domain::protocol::{Command, Event};
+use studio_domain::settings::OutputKind;
 use studio_domain::timeline::TimelineTarget;
 
-use super::{Inspect, TestResult, failure};
+use super::compare::encoded;
+use super::{Clip, Inspect, TestResult, failure};
 
 const MULTI_TILE: &[u8] = include_bytes!("fixtures/syn-2tile-zone1-edge-128x64-q192.ivf");
 const PADDED: &[u8] = include_bytes!("../preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf");
@@ -109,6 +111,51 @@ fn block_query_preserves_tile_intra_and_budget_coverage() -> TestResult {
         ..query
     }))?;
     assert_eq!(failure(&invalid), Some(AnalysisFailure::InvalidRequest));
+    Ok(())
+}
+
+/// One query for the frame returns all of it, however many blocks it has.
+#[test]
+fn a_frame_query_returns_every_block_of_a_dense_frame() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    for (name, colorspace) in [("dense8", "420"), ("dense10", "420p10")] {
+        let clip = Clip::new(640, 480, colorspace, 1);
+        let (job, _) = encoded(dir.path(), &clip, name, OutputKind::Ivf)?;
+        let mut inspect = Inspect::spawn()?;
+        inspect.open(1, &job.destination.to_path_buf()?)?;
+        let offset = coded_offsets(&mut inspect, 1)?[0];
+        for kind in [BlockEvidenceKind::Structure, BlockEvidenceKind::Transforms] {
+            let query = BlockQuery {
+                region: None,
+                kind,
+                ..query(offset, 0, 0)
+            };
+            let evidence = capture(&mut inspect, query)?;
+            assert_eq!(
+                evidence.coverage,
+                BlockCoverage::Complete,
+                "{name} {kind:?}"
+            );
+            assert!(
+                evidence.records.len() > 1024,
+                "{name} {kind:?}: {}",
+                evidence.records.len()
+            );
+            // The luma blocks and the luma transforms tile the frame.
+            let area: u64 = evidence
+                .records
+                .iter()
+                .filter(|record| match &record.data {
+                    BlockData::Coding { .. } => record.id.tree != BlockTree::Chroma,
+                    BlockData::Transform { transform } => transform.id.plane == SamplePlane::Y,
+                    _ => false,
+                })
+                .filter_map(|record| record.visible)
+                .map(|rect| u64::from(rect.width) * u64::from(rect.height))
+                .sum();
+            assert_eq!(area, 640 * 480, "{name} {kind:?}");
+        }
+    }
     Ok(())
 }
 

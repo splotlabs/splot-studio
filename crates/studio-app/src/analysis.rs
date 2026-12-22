@@ -58,7 +58,7 @@ use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 mod batch;
-pub(crate) mod block_cache;
+pub(crate) mod block_map;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
@@ -2049,7 +2049,7 @@ impl Analysis {
                 if fatal {
                     fail_or_notice(doc, code, &message);
                 }
-                self.fail_overlay(request_id, code, &message, out);
+                self.fail_overlay(request_id, code, &message);
             }
             Asked::VerifySource
             | Asked::Cancel

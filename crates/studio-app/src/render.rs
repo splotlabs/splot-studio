@@ -51,6 +51,7 @@ use crate::ui::{
 use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
+pub(crate) use block_overlay::bind_drawing as bind_block_drawing;
 pub use compare::{
     render_canvases, render_compare, render_compare_actions, render_first_difference,
 };
