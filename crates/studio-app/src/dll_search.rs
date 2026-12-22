@@ -10,10 +10,10 @@
 //! DLLs that the executable imports when it starts.
 //!
 //! This flag does not set the search policy of imported modules. Delay-load
-//! OpenGL and the Windows crypto modules so their dependencies resolve after
-//! the process restriction. The crypto dependencies include `cryptbase.dll`.
+//! OpenGL, DXGI and the Windows crypto modules so their dependencies resolve
+//! after the process restriction. DXGI brings in the power management modules.
 //! Load OpenGL before Slint checks the formats available through GDI.
-
+//!
 //! An explicit `LOAD_LIBRARY_SEARCH_*` flag in a call still overrides this.
 
 use std::io;
@@ -26,6 +26,17 @@ use std::io;
 /// Returns the Windows error if the process policy or a module load fails.
 pub fn restrict() -> io::Result<()> {
     sys::restrict()
+}
+
+/// Load both optional DirectX validation modules from the system directory
+/// before the graphics runtime can request them with its own search flags.
+///
+/// # Errors
+/// Returns the Windows error if either module is unavailable.
+#[cfg(windows)]
+pub fn load_graphics_diagnostics() -> io::Result<()> {
+    sys::load("dxgidebug.dll")?;
+    sys::load("d3d12sdklayers.dll")
 }
 
 #[cfg(not(windows))]
@@ -63,21 +74,26 @@ mod sys {
             // `last_os_error` reads `GetLastError` before another call can change it.
             return Err(io::Error::last_os_error());
         }
-        for name in ["advapi32.dll", "bcrypt.dll", "opengl32.dll"] {
-            let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-            // SAFETY: name is a live NUL-terminated UTF-16 string. The file
-            // handle is null. The flag limits the search for the module and
-            // its dependencies. Keep the module loaded for this process.
-            let module = unsafe {
-                LoadLibraryExW(
-                    name.as_ptr(),
-                    std::ptr::null_mut(),
-                    LOAD_LIBRARY_SEARCH_SYSTEM32,
-                )
-            };
-            if module.is_null() {
-                return Err(io::Error::last_os_error());
-            }
+        for name in ["advapi32.dll", "bcrypt.dll", "opengl32.dll", "dxgi.dll"] {
+            load(name)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn load(name: &'static str) -> io::Result<()> {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: name is a live NUL-terminated UTF-16 string. The file
+        // handle is null. The flag limits the search for the module and
+        // its dependencies. Keep the module loaded for this process.
+        let module = unsafe {
+            LoadLibraryExW(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if module.is_null() {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }

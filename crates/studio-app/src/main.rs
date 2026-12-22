@@ -47,7 +47,9 @@ fn main() -> ExitCode {
     if !missing.is_empty() {
         let (heading, message) = studio_app::cpu::notice(&missing);
         eprintln!("{APP_NAME}: {heading}. {message}");
-        if let Err(error) = studio_app::show_notice(&heading, &message) {
+        if let Err(error) =
+            select_renderer(false).and_then(|()| studio_app::show_notice(&heading, &message))
+        {
             eprintln!("{APP_NAME}: {error}");
         }
         return ExitCode::from(4);
@@ -91,14 +93,18 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
                 "{APP_NAME}: Splot Studio is already open (it owns {}); not opening another",
                 dir.display()
             );
-            if let Err(error) = studio_app::show_already_open() {
+            if let Err(error) =
+                select_renderer(false).and_then(|()| studio_app::show_already_open())
+            {
                 eprintln!("{APP_NAME}: {error}");
             }
             return ExitCode::from(3);
         }
     };
-    prefer_video_gpu();
-    match studio_app::build(prepared, files).and_then(studio_app::Studio::run) {
+    match select_renderer(true)
+        .and_then(|()| studio_app::build(prepared, files))
+        .and_then(studio_app::Studio::run)
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{APP_NAME}: {error}");
@@ -107,25 +113,54 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
     }
 }
 
-/// Prefer the faster adapter on hybrid systems. An explicit renderer selection
-/// or a failed hardware probe leaves Slint's normal startup path in control.
-#[cfg(not(studio_installed_update_test))]
-fn prefer_video_gpu() {
+/// Prefer the faster adapter for video. Keep the default settings for
+/// notices and explicit renderer choices unless DirectX needs a restriction.
+fn select_renderer(video: bool) -> Result<(), slint::PlatformError> {
     use slint::wgpu_30::{WGPUConfiguration, WGPUSettings, wgpu};
 
-    if std::env::var_os("SLINT_BACKEND").is_some() {
-        return;
+    let prefer_gpu = video && std::env::var_os("SLINT_BACKEND").is_none();
+    if !cfg!(windows) && !prefer_gpu {
+        return Ok(());
     }
     let mut settings = WGPUSettings::default();
-    settings.power_preference =
-        wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
-    // Slint's WebGL2 defaults disable the compute pass used by planar playback.
-    settings.device_required_limits = wgpu::Limits::downlevel_defaults();
-    settings.device_memory_hints = wgpu::MemoryHints::Performance;
+    #[cfg(windows)]
+    let missing_tools = {
+        let diagnostics =
+            wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+        if settings.backends.contains(wgpu::Backends::DX12)
+            && settings.instance_flags.intersects(diagnostics)
+            && let Err(error) = studio_app::dll_search::load_graphics_diagnostics()
+        {
+            eprintln!("{APP_NAME}: DirectX validation is unavailable in System32: {error}");
+            settings.instance_flags.remove(diagnostics);
+            true
+        } else {
+            false
+        }
+    };
+    #[cfg(not(windows))]
+    let missing_tools = false;
+    if prefer_gpu {
+        settings.power_preference =
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
+        // Slint's WebGL2 defaults disable the compute pass used by planar playback.
+        settings.device_required_limits = wgpu::Limits::downlevel_defaults();
+        settings.device_memory_hints = wgpu::MemoryHints::Performance;
+    } else if !missing_tools {
+        return Ok(());
+    }
     if let Err(error) = slint::BackendSelector::new()
         .require_wgpu_30(WGPUConfiguration::Automatic(settings))
         .select()
     {
+        if missing_tools {
+            // A default probe would request the unavailable debug layers again.
+            eprintln!("{APP_NAME}: using software rendering after GPU selection failed: {error}");
+            return slint::BackendSelector::new()
+                .renderer_name("software".into())
+                .select();
+        }
         eprintln!("{APP_NAME}: using default renderer after GPU selection failed: {error}");
     }
+    Ok(())
 }
