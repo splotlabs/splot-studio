@@ -542,7 +542,7 @@ fn recodes(rig: &mut Rig, depth: u8) {
         .decisions()
         .codings
         .rows
-        .iter()
+        .values()
         .filter(|c| c.frame.display_index == 5)
         .map(|c| i32::try_from(c.index).unwrap_or_else(|_| unreachable!()))
         .collect();

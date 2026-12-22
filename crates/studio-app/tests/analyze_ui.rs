@@ -1385,6 +1385,14 @@ fn check_long_technical_labels_in_dense_inspector(
         long_value,
         "dense Inspector with long technical labels",
     );
+    // The page scrolls to the focused Inspector.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while window.window().has_active_animations() {
+        assert!(Instant::now() < deadline, "The page is still moving");
+        std::thread::sleep(Duration::from_millis(10));
+        slint::platform::update_timers_and_animations();
+        render_once(platform, window);
+    }
     let buf = pixels(platform, window);
     let width = window.window().size().width as usize;
     let inspector_ring = ring_box(platform, window)
@@ -1435,9 +1443,12 @@ fn ds09_analyze_compact_stage_and_cmd_c_copy_invariants() {
     check_slow_analyze_work_responsiveness(&platform, &window);
     check_real_engine_in_flight_responsiveness(&platform, &window);
     stages::inspect(&platform, &window);
+    tables::check(&platform, &window);
 }
 
 #[path = "analyze/accessibility.rs"]
 mod accessibility;
 #[path = "analyze_ui/stages.rs"]
 mod stages;
+#[path = "analyze_ui/tables.rs"]
+mod tables;

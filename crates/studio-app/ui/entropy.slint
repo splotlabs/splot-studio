@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, Icons, NumericText, PanelHeadline, ScrollContainer, SectionTitle, SelectField, Share, ShareGroup, TextField, VirtualScrollContainer } from "controls.slint";
-import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
+import { ActionButton, Caption, Disclosure, Icons, ListRow, NumericText, PanelHeadline, RowList, ScrollContainer, SectionTitle, SelectField, Share, ShareGroup, TextField } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct EntropyTableRow {
@@ -76,6 +76,7 @@ export global EntropyView {
 }
 
 component Cell inherits Caption {
+    wrap: no-wrap;
     vertical-alignment: center;
     overflow: elide;
     accessible-role: none;
@@ -91,9 +92,7 @@ component NumberCell inherits Cell {
 
 component SymbolTable inherits VerticalLayout {
     callback copy(string);
-    // The target page size before the native scroll view applies its insets.
-    in property <int> page: 5;
-    property <length> row-height: Tokens.dense-row-height;
+    in property <int> min-rows;
     // The widest text sets the width, so no font cuts a number.
     property <length> ordinal-width: max(ordinal-head.preferred-width, ordinal-text.preferred-width);
     property <length> value-width: max(value-head.preferred-width, value-text.preferred-width);
@@ -113,7 +112,7 @@ component SymbolTable inherits VerticalLayout {
 
         HorizontalLayout {
             padding-left: Tokens.space-2;
-            padding-right: Tokens.space-3;
+            padding-right: Tokens.space-3 + list.gutter;
             spacing: Tokens.space-2;
             ordinal-head := HeadCell { width: root.ordinal-width; text: "#"; }
             HeadCell { horizontal-stretch: 1; min-width: 0px; text: "Operation"; }
@@ -122,100 +121,40 @@ component SymbolTable inherits VerticalLayout {
         }
     }
 
-    symbols := PressFocus {
-        property <int> count: EntropyView.rows.length;
-        property <int> first: max(0, floor(-scroll.content-y / root.row-height));
+    list := RowList {
         property <int> reveal: EntropyView.reveal;
-        height: max(Tokens.control-height, min(self.count, root.page) * root.row-height);
-        accessible-role: list;
+        count: EntropyView.rows.length;
+        selected: EntropyView.selected;
+        min-rows: root.min-rows;
         accessible-label: "Captured entropy symbols";
         accessible-description: "Use the arrow keys to select a symbol. Use Page Up or Page Down to move by a page. Use Home or End to select the first or the last symbol.";
-        changed reveal => { self.show-selected(); }
-        init => { self.show-selected(); }
-
-        function show-selected() {
-            let top = EntropyView.selected * root.row-height;
-            scroll.content-y = clamp(scroll.content-y, -top, scroll.visible-height - top - root.row-height);
-        }
-
-        key-pressed(event) => {
+        changed reveal => { self.show(self.selected); }
+        move(step) => { EntropyView.move(step); }
+        picked(row) => { EntropyView.pick(row); }
+        other-key(event) => {
             if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EntropyView.copied-symbol != "" {
                 root.copy(EntropyView.copied-symbol);
                 return accept;
             }
-            let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                : event.text == Key.PageUp ? -root.page : event.text == Key.PageDown ? root.page
-                : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
-            if step == 0 {
-                return reject;
-            }
-            self.keyboard-used();
-            EntropyView.move(step);
-            accept
+            reject
         }
 
-        scroll := VirtualScrollContainer {
-            width: 100%;
-            height: 100%;
-            content-height: symbols.count * root.row-height;
-            changed visible-height => { symbols.show-selected(); }
+        for slot in list.slots: ListRow {
+            property <EntropyTableRow> symbol: EntropyView.rows[self.index];
+            state: list.state;
+            slot: slot;
+            label: self.symbol.accessible;
+            picked => { EntropyView.pick(self.index); }
 
-            // Only the rows in view exist, so a block can have any number of symbols.
-            for slot in min(root.page + 1, max(0, symbols.count - symbols.first)): Rectangle {
-                property <int> index: symbols.first + slot;
-                property <EntropyTableRow> symbol: EntropyView.rows[self.index];
-                property <bool> selected: self.index == EntropyView.selected;
-                y: self.index * root.row-height;
-                width: scroll.visible-width;
-                height: root.row-height;
-                border-radius: 3px;
-                background: self.selected ? Tokens.row-selected
-                    : hit.has-hover ? Tokens.row-hover
-                    : Math.mod(self.index, 2) == 1 ? Tokens.zebra
-                    : transparent;
-                accessible-role: list-item;
-                accessible-label: self.symbol.accessible;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.selected;
-                accessible-item-index: self.index;
-                accessible-item-count: symbols.count;
-                accessible-action-default => { EntropyView.pick(self.index); }
-
-                if self.selected: Rectangle {
-                    x: 0;
-                    width: 3px;
-                    height: parent.height;
-                    background: Tokens.accent;
-                }
-
-                HorizontalLayout {
-                    padding-left: Tokens.space-2;
-                    padding-right: Tokens.space-3;
-                    spacing: Tokens.space-2;
-                    NumberCell { width: root.ordinal-width; text: symbol.ordinal; }
-                    Cell { horizontal-stretch: 1; min-width: 0px; text: symbol.operation; color: Tokens.text; }
-                    NumberCell { width: root.value-width; text: symbol.value; }
-                    NumberCell { width: root.cost-width; text: symbol.cost; }
-                }
-
-                hit := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        symbols.pointer-used();
-                        symbols.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        EntropyView.pick(index);
-                    }
-                }
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-3;
+                spacing: Tokens.space-2;
+                NumberCell { width: root.ordinal-width; text: symbol.ordinal; }
+                Cell { horizontal-stretch: 1; min-width: 0px; text: symbol.operation; color: Tokens.text; }
+                NumberCell { width: root.value-width; text: symbol.value; }
+                NumberCell { width: root.cost-width; text: symbol.cost; }
             }
-        }
-
-        FocusRing {
-            shown: symbols.ring;
-            x: -3px;
-            y: -3px;
-            width: symbols.width + 6px;
-            height: symbols.height + 6px;
-            radius: Tokens.radius-small;
         }
     }
 }
@@ -251,6 +190,7 @@ component StateLine inherits Rectangle {
 export component EntropyPane inherits ScrollContainer {
     callback copy(string);
     min-height: 120px;
+    fill: true;
     pad-top: 0px;
     pad-left: 0px;
     pad-right: 0px;
@@ -350,7 +290,7 @@ export component EntropyPane inherits ScrollContainer {
         }
 
         if EntropyView.rows.length > 0: SymbolTable {
-            page: max(5, floor(root.visible-height / 2 / Tokens.dense-row-height));
+            min-rows: max(5, floor(root.visible-height / 2 / Tokens.dense-row-height));
             copy(text) => { root.copy(text); }
         }
 
@@ -500,5 +440,7 @@ export component EntropyPane inherits ScrollContainer {
                 wrap: word-wrap;
             }
         }
+
+        Rectangle { }
     }
 }

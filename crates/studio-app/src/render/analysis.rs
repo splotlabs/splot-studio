@@ -9,9 +9,7 @@ use studio_domain::analysis::{DocumentSummary, Element, ScanOutcome, Span};
 use studio_domain::syntax::SyntaxSpan;
 
 use super::{model, refill};
-use crate::analysis::{
-    Analysis, Bytes, Document, LINE_BYTES, Phase, Selected, WINDOW_BYTES, extent,
-};
+use crate::analysis::{Analysis, Bytes, Document, LINE_BYTES, Phase, Selected, extent};
 use crate::present::analysis::{self as text, Property as PropertyText};
 use crate::present::file_name;
 use crate::ui::{
@@ -37,7 +35,6 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     let global = window.global::<Global>();
     render_workbench(&global, analysis.workbench());
     super::references::render_document(&window.global::<crate::ui::References>(), analysis.shown());
-    global.set_visible_rows(int(analysis.visible_rows()));
     let documents: Vec<SharedString> = analysis
         .documents()
         .iter()
@@ -109,11 +106,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     let elements = (!matches!(summary.outcome, ScanOutcome::Scanning)).then_some(summary.elements);
     global.set_rows_line(text::rows_line(filter, doc.total(), elements).into());
     global.set_hidden_note(text::hidden_note(doc.selected()).into());
-    if let Some(rows) = refill(&global.get_rows(), rows(doc, analysis.visible_rows())) {
-        global.set_rows(rows);
-    }
-    global.set_total_rows(int(doc.total().unwrap_or(0)));
-    global.set_top_row(int(doc.top()));
+    render_rows(&global, doc, analysis);
     global.set_can_back(doc.can_go_back());
     global.set_can_forward(doc.can_go_forward());
 
@@ -123,7 +116,21 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
         doc.selection_pending(),
         analysis.evidence_rows(),
     );
-    render_inspector(&global, doc, summary, analysis.workbench());
+    render_inspector(&global, doc, summary, analysis);
+}
+
+fn render_rows(global: &Global<'_>, doc: &Document, analysis: &Analysis) {
+    if let Some(rows) = refill(&global.get_rows(), rows(doc, analysis.visible_rows() + 2)) {
+        global.set_rows(rows);
+    }
+    // A loading row stands for the rows until their number is known.
+    global.set_total_rows(int(doc.total().unwrap_or(1)));
+    global.set_top_row(int(doc.top()));
+    global.set_selected_row(
+        doc.selected()
+            .and_then(|selected| selected.position.row())
+            .map_or(-1, int),
+    );
 }
 
 fn render_workbench(global: &Global<'_>, wb: crate::analysis::WorkbenchLayout) {
@@ -142,8 +149,9 @@ fn render_inspector(
     global: &Global<'_>,
     doc: &Document,
     summary: &DocumentSummary,
-    wb: crate::analysis::WorkbenchLayout,
+    analysis: &Analysis,
 ) {
+    let wb = analysis.workbench();
     let (title, properties) = text::properties(summary, doc.origin(), doc.path(), doc.selected());
     global.set_inspector_title(title.into());
     let properties = properties.into_iter().map(property).collect();
@@ -171,6 +179,7 @@ fn render_inspector(
     render_bytes(
         global,
         doc.bytes(),
+        analysis.byte_lines(),
         bytes_shown,
         summary.fingerprint.len,
         selected,
@@ -241,8 +250,10 @@ fn clear(global: &Global<'_>) {
     global.set_rows(model(Vec::new()));
     global.set_total_rows(0);
     global.set_top_row(0);
+    global.set_selected_row(-1);
     global.set_properties(model(Vec::new()));
     global.set_byte_lines(model(Vec::new()));
+    global.set_total_byte_lines(0);
     global.set_selected_line(SharedString::new());
     global.set_selected_offset(SharedString::new());
     global.set_hidden_note(SharedString::new());
@@ -267,14 +278,13 @@ fn property(p: PropertyText) -> Property {
     }
 }
 
-/// The visible rows: those that arrived, and a loading row for each that
-/// has not.
-fn rows(doc: &Document, visible: u64) -> Vec<NavRow> {
-    let selected = doc.selected().map(|s| s.row.index);
+/// The drawn rows: those that arrived, and a loading row for each that has
+/// not.
+fn rows(doc: &Document, drawn: u64) -> Vec<NavRow> {
     let top = doc.top();
-    let end = doc.total().map_or(top.saturating_add(1), |t| {
-        t.min(top.saturating_add(visible))
-    });
+    let end = doc
+        .total()
+        .map_or(top.saturating_add(1), |t| t.min(top.saturating_add(drawn)));
     (top..end)
         .map(|position| match doc.row(position) {
             Some(row) => NavRow {
@@ -283,7 +293,6 @@ fn rows(doc: &Document, visible: u64) -> Vec<NavRow> {
                 title: text::row_title(row).into(),
                 detail: text::row_detail(row).into(),
                 offset: text::row_offset(row).into(),
-                selected: selected == Some(row.index),
                 accessible: text::row_line(row).into(),
             },
             None => NavRow {
@@ -292,7 +301,6 @@ fn rows(doc: &Document, visible: u64) -> Vec<NavRow> {
                 title: SharedString::new(),
                 detail: SharedString::new(),
                 offset: SharedString::new(),
-                selected: false,
                 accessible: "Loading".into(),
             },
         })
@@ -356,6 +364,7 @@ const fn region_name(region: ByteRegion) -> &'static str {
 fn render_bytes(
     global: &Global<'_>,
     bytes: &Bytes,
+    lines: u64,
     shown: bool,
     len: u64,
     selected: Option<&Selected>,
@@ -364,29 +373,30 @@ fn render_bytes(
     let element = selected.map(|s| &s.row.element);
     global.set_bytes_shown(shown);
     global.set_cursor_column(int(bytes.cursor % LINE_BYTES));
+    global.set_cursor_row(int(bytes.cursor / LINE_BYTES));
+    global.set_total_byte_lines(int(len.div_ceil(LINE_BYTES)));
+    global.set_first_byte_line(int(bytes.offset / LINE_BYTES));
     if let Some(legend) = refill(&global.get_legend(), legend(element)) {
         global.set_legend(legend);
     }
-    let end = bytes.offset.saturating_add(WINDOW_BYTES).min(len);
+    let end = |lines: u64| bytes.offset.saturating_add(lines * LINE_BYTES).min(len);
     global.set_bytes_title(
-        match &bytes.data {
-            _ if len == 0 => "The file is empty.".to_owned(),
-            Some(_) => format!(
+        if len == 0 {
+            "The file is empty.".to_owned()
+        } else if bytes.get(bytes.offset).is_none() {
+            "Reading bytes…".to_owned()
+        } else {
+            format!(
                 "0x{:X} to 0x{:X} of {}",
                 bytes.offset,
-                end.saturating_sub(1),
+                end(lines).saturating_sub(1),
                 text::byte_count(len)
-            ),
-            None => "Reading bytes…".to_owned(),
+            )
         }
         .into(),
     );
-    let data = bytes.data.as_deref().unwrap_or_default();
-    let cursor = data
-        .get(usize::try_from(bytes.cursor.saturating_sub(bytes.offset)).unwrap_or(usize::MAX))
-        .filter(|_| bytes.cursor >= bytes.offset);
     global.set_cursor_line(
-        match cursor {
+        match bytes.get(bytes.cursor) {
             Some(value) => format!(
                 "Byte {} is 0x{value:02X}, {}.",
                 text::offset(bytes.cursor),
@@ -396,41 +406,41 @@ fn render_bytes(
         }
         .into(),
     );
-    // 16, which every target's usize holds.
-    let line = usize::try_from(LINE_BYTES).unwrap_or(16);
-    let lines: Vec<ByteLine> = data
-        .chunks(line)
-        .zip((bytes.offset..).step_by(line))
-        .map(|(chunk, start)| ByteLine {
-            offset: format!("{start:08X}").into(),
-            cells: model(
-                chunk
-                    .iter()
-                    .zip(start..)
-                    .map(|(value, at)| ByteCell {
-                        text: format!("{value:02X}").into(),
-                        region: region(element, at),
-                        cursor: at == bytes.cursor,
-                        evidence: evidence.is_some_and(|span| {
-                            let start = at.saturating_mul(8);
-                            start < span.start.file_bit.saturating_add(span.bit_len)
-                                && start.saturating_add(8) > span.start.file_bit
-                                && span.bit_len > 0
-                        }),
+    let marked = |at: u64| {
+        evidence.is_some_and(|span| {
+            let start = at.saturating_mul(8);
+            start < span.start.file_bit.saturating_add(span.bit_len)
+                && start.saturating_add(8) > span.start.file_bit
+                && span.bit_len > 0
+        })
+    };
+    // The lines in view, and a cut line at each edge.
+    let first = bytes.offset / LINE_BYTES;
+    let lines = (first..end(lines + 2).div_ceil(LINE_BYTES))
+        .map(|line| {
+            let start = line * LINE_BYTES;
+            let read = (start..start.saturating_add(LINE_BYTES))
+                .map_while(|at| Some((at, bytes.get(at)?)));
+            ByteLine {
+                offset: format!("{start:08X}").into(),
+                cells: model(
+                    read.clone()
+                        .map(|(at, value)| ByteCell {
+                            text: format!("{value:02X}").into(),
+                            region: region(element, at),
+                            cursor: at == bytes.cursor,
+                            evidence: marked(at),
+                        })
+                        .collect(),
+                ),
+                ascii: read
+                    .map(|(_, value)| match value {
+                        b' '..=b'~' => char::from(value),
+                        _ => '.',
                     })
-                    .collect(),
-            ),
-            ascii: chunk
-                .iter()
-                .map(|b| {
-                    if b.is_ascii_graphic() || *b == b' ' {
-                        char::from(*b)
-                    } else {
-                        '.'
-                    }
-                })
-                .collect::<String>()
-                .into(),
+                    .collect::<String>()
+                    .into(),
+            }
         })
         .collect();
     global.set_byte_lines(model(lines));

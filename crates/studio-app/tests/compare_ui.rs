@@ -402,7 +402,7 @@ fn find_control_x_span(window: &AppWindow, label: &str) -> Option<(f32, f32)> {
     visit(&root, label)
 }
 
-fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+fn check_partial_metrics_at_compact_width(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let cmp = window.global::<Comparison>();
     cmp.set_state(CompareState::Ready);
     cmp.set_verdict_problem(false);
@@ -411,19 +411,16 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     window.global::<ComparePictures>().set_available(false);
 
     // 1. Partial metric state: ranking jump ("Go to Lowest Score") must NOT appear on partial
-    // results, while paging buttons ("Earlier Rows", "Later Rows") wrap cleanly within 460px.
+    // results.
     let metrics = window.global::<QualityMetrics>();
     metrics.set_status("Measurement stopped after 2 of 4 pairs.".into());
     metrics.set_partial(true);
     let partial_scope =
         "Partial result: 2 of 4 matched pairs measured (stopped before completion).";
     metrics.set_scope(partial_scope.into());
-    metrics.set_page("Showing 1–2 of 4".into());
     metrics.set_can_measure(true);
     metrics.set_can_export(true);
     metrics.set_can_select_lowest(false);
-    metrics.set_earlier(true);
-    metrics.set_later(true);
 
     let lowest_hits = Rc::new(RefCell::new(0_usize));
     metrics.on_select_lowest({
@@ -438,33 +435,22 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
         find_control_x_span(window, "Go to Lowest Score").is_none(),
         "partial metric results must not present a ranking jump control"
     );
-    for control in ["Earlier Rows", "Later Rows"] {
-        let (x0, x1) = find_control_x_span(window, control)
-            .unwrap_or_else(|| unreachable!("expected {control} in partial metrics paging row"));
-        assert!(
-            x0 >= 0.0 && x1 <= 460.0,
-            "partial metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
-        );
-    }
     assert!(
         find_control_x_span(window, partial_scope).is_some(),
         "partial metrics result must expose its partial coverage scope"
     );
 
-    // 2. Complete multi-page result: "Go to Lowest Score" + paging controls wrap within 460px
-    // and remain keyboard-reachable.
+    // 2. Complete result: "Go to Lowest Score" is within 460px and keyboard-reachable.
     metrics.set_partial(false);
     metrics.set_scope("Measured 4 of 4 matched pairs.".into());
     metrics.set_can_select_lowest(true);
     render_once(platform, window);
-    for control in ["Go to Lowest Score", "Earlier Rows", "Later Rows"] {
-        let (x0, x1) = find_control_x_span(window, control)
-            .unwrap_or_else(|| unreachable!("expected {control} in complete metrics paging row"));
-        assert!(
-            x0 >= 0.0 && x1 <= 460.0,
-            "metrics paging control {control:?} clipped horizontally at 460px: [{x0}, {x1}]"
-        );
-    }
+    let (x0, x1) = find_control_x_span(window, "Go to Lowest Score")
+        .unwrap_or_else(|| unreachable!("expected the ranking jump of a complete result"));
+    assert!(
+        x0 >= 0.0 && x1 <= 460.0,
+        "Go to Lowest Score clipped horizontally at 460px: [{x0}, {x1}]"
+    );
     let mut reached_lowest = false;
     for _ in 0..48 {
         press(window, Key::Tab);
@@ -478,15 +464,13 @@ fn check_partial_metrics_and_compact_paging(platform: &MinimalSoftwareWindow, wi
     }
     assert!(
         reached_lowest,
-        "complete metrics paging row must keep Go to Lowest Score keyboard-reachable at 460px"
+        "a complete result must keep Go to Lowest Score keyboard-reachable at 460px"
     );
     metrics.set_scope(SharedString::default());
     metrics.set_can_select_lowest(false);
-    metrics.set_earlier(false);
-    metrics.set_later(false);
 }
 
-fn check_ds01_016_metrics_table_paging_shows_focus_ring(
+fn check_ds01_016_metrics_table_keys_show_focus_ring(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
 ) {
@@ -499,13 +483,12 @@ fn check_ds01_016_metrics_table_paging_shows_focus_ring(
 
     let metrics = window.global::<QualityMetrics>();
     metrics.set_status("Measured 3 of 3 pairs.".into());
-    metrics.set_page("Showing 1–3 of 3".into());
+    metrics.set_total(2);
     metrics.set_can_measure(true);
     metrics.set_can_export(true);
     metrics.set_frames(
         Rc::new(VecModel::from(vec![
             MetricFrame {
-                index: 0,
                 a: "0".into(),
                 b: "0".into(),
                 y: "42.10".into(),
@@ -516,7 +499,6 @@ fn check_ds01_016_metrics_table_paging_shows_focus_ring(
                 label: "Pair 0".into(),
             },
             MetricFrame {
-                index: 1,
                 a: "1".into(),
                 b: "1".into(),
                 y: "41.80".into(),
@@ -531,7 +513,7 @@ fn check_ds01_016_metrics_table_paging_shows_focus_ring(
     );
 
     let steps = Rc::new(RefCell::new(Vec::<i32>::new()));
-    metrics.on_step({
+    metrics.on_move({
         let steps = steps.clone();
         move |dir| steps.borrow_mut().push(dir)
     });
@@ -556,10 +538,10 @@ fn check_ds01_016_metrics_table_paging_shows_focus_ring(
     let row_y = rect.1 + 14;
 
     for (key, expected_step, name) in [
-        (Key::PageDown, 3_i32, "PageDown"),
-        (Key::PageUp, 2_i32, "PageUp"),
-        (Key::Home, 4_i32, "Home"),
-        (Key::End, 5_i32, "End"),
+        (Key::PageDown, 2_i32, "PageDown"),
+        (Key::PageUp, -2_i32, "PageUp"),
+        (Key::Home, -i32::MAX, "Home"),
+        (Key::End, i32::MAX, "End"),
     ] {
         // Pointer-focus the table: ring must be hidden.
         click(window, row_x, row_y);
@@ -572,7 +554,7 @@ fn check_ds01_016_metrics_table_paging_shows_focus_ring(
         assert_eq!(
             steps.borrow().get(before).copied(),
             Some(expected_step),
-            "{name} on MetricsSection table must emit QualityMetrics.step({expected_step})"
+            "{name} on MetricsSection table must emit QualityMetrics.move({expected_step})"
         );
         assert!(
             ring_box(platform, window).is_some(),
@@ -1103,7 +1085,7 @@ fn check_zero_size_initial_layout_no_recursion(
         matched: true,
         ..SemanticView::default()
     });
-    metrics.set_page("Rows 1 to 1 of 1".into());
+    metrics.set_total(1);
     metrics.set_frames(Rc::new(VecModel::from(vec![MetricFrame::default()])).into());
     walk_all_geometries(
         platform,
@@ -1113,7 +1095,7 @@ fn check_zero_size_initial_layout_no_recursion(
             "Show side A",
             "Sample only",
             "Metric for the next measurement",
-            "Measured pairs. Rows 1 to 1 of 1. The arrow keys, Page Up, Page Down, Home and End select a pair.",
+            "Measured pairs",
         ],
     );
 
@@ -1126,7 +1108,7 @@ fn check_zero_size_initial_layout_no_recursion(
 
     // Restore clean defaults before subsequent tests.
     metrics.set_frames(Rc::new(VecModel::<MetricFrame>::default()).into());
-    metrics.set_page(SharedString::new());
+    metrics.set_total(0);
     semantic.set_scope_index(0);
     semantic.set_view(SemanticView::default());
     pictures.set_difference(false);
@@ -1282,8 +1264,8 @@ fn ds10_compare_pair_banner_responsive_and_metrics_invariants() {
     check_ds01_009_above_the_fold_pair_and_incompatibility(&platform, &window);
     check_ds01_010_narrow_layout_and_resize_focus_stability(&platform, &window);
     check_ds01_015_notice_inline_rendering(&platform, &window);
-    check_ds01_016_metrics_table_paging_shows_focus_ring(&platform, &window);
-    check_partial_metrics_and_compact_paging(&platform, &window);
+    check_ds01_016_metrics_table_keys_show_focus_ring(&platform, &window);
+    check_partial_metrics_at_compact_width(&platform, &window);
     check_ds11_compact_semantic_panel(&platform, &window);
     check_ds2_compare_toolbar_ergonomics(&platform, &window);
     check_compare_drop_target_highlights(&platform, &window);

@@ -3,11 +3,10 @@
 
 // The Encoder Decisions inspector: the frame codings, the superblock
 // searches and the block events of an attached decision trace, with the
-// facts of the selection. Rust owns every value and string. Each list shows
-// the rows that Rust gives it, and says how many rows the list has.
+// facts of the selection. Rust owns every value and string. Each list asks
+// Rust for the rows in view.
 
-import { ActionButton, Caption, CheckField, FactRow, IconButton, Icons, InlineNotice, Label, LinkButton, ScrollContainer, SectionTitle, Tone } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { ActionButton, Caption, CheckField, FactRow, IconButton, Icons, InlineNotice, Label, LinkButton, ListRow, RowList, ScrollContainer, SectionTitle, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One fact of the selection or of the trace.
@@ -21,9 +20,17 @@ export struct DecisionFact {
 export struct DecisionRow {
     label: string,
     detail: string,
-    selected: bool,
-    // The position of the row in its list.
-    position: int,
+}
+
+// One list, and those of its rows that are in view.
+export struct DecisionRows {
+    total: int,
+    // The selected row, or -1, and the same in words.
+    selected: int,
+    position: string,
+    // The position of the first of `rows`. A row without a label waits for its read.
+    first: int,
+    rows: [DecisionRow],
 }
 
 export global EncoderDecisions {
@@ -40,15 +47,9 @@ export global EncoderDecisions {
     in property <string> located;
     in property <bool> located-problem;
 
-    in property <[DecisionRow]> codings;
-    in property <string> codings-range;
-    in property <int> codings-total;
-    in property <[DecisionRow]> superblocks;
-    in property <string> superblocks-range;
-    in property <int> superblocks-total;
-    in property <[DecisionRow]> events;
-    in property <string> events-range;
-    in property <int> events-total;
+    in property <DecisionRows> codings;
+    in property <DecisionRows> superblocks;
+    in property <DecisionRows> events;
 
     in property <[DecisionFact]> coding-facts;
     in property <[DecisionFact]> superblock-facts;
@@ -104,6 +105,8 @@ export global EncoderDecisions {
     callback explain();
     callback select(int, int);
     callback move(int, int);
+    // A list, its first row in view and the whole rows that fit.
+    callback view(int, int, int);
     callback set-kind(string, bool);
     callback filter-node(bool);
     callback show-bytes();
@@ -111,37 +114,28 @@ export global EncoderDecisions {
     callback export();
 }
 
-// One list of the inspector. Up and Down move the selection, Page Up and
-// Page Down move by the rows that the list shows, Home and End go to the
-// first and last row of the whole list. Ctrl+C copies the explanation of
-// the selection.
+// One list of the inspector. Ctrl+C copies the explanation of the selection.
 component DecisionList inherits VerticalLayout {
     callback copy();
     in property <int> which;
     in property <string> title;
-    in property <string> range;
-    in property <[DecisionRow]> rows;
-    in property <int> total;
-    // Rust shows as many rows: `SHOWN_ROWS` in render/decisions.rs.
-    in property <int> shown-rows: 7;
+    in property <DecisionRows> list;
+    in property <int> min-rows: 5;
     in-out property <int> active-target: -1;
     in-out property <bool> active-ring: false;
 
-    public function focus-list() {
-        records.focus();
-    }
-
-    public function focus-list-mode(with-ring: bool) {
+    public function focus-list(with-ring: bool) {
         if with-ring {
-            records.focus-visible();
+            records.focus-all-visible();
         } else {
-            records.focus();
+            records.focus-all();
         }
     }
 
     spacing: Tokens.space-1;
 
     HorizontalLayout {
+        max-height: self.preferred-height;
         spacing: Tokens.space-2;
 
         SectionTitle {
@@ -150,112 +144,86 @@ component DecisionList inherits VerticalLayout {
         }
 
         Caption {
-            text: root.range;
+            text: root.list.position;
             accessible-role: none;
         }
     }
 
-    records := KeyboardFocus {
-        height: (EncoderDecisions.paired ? max(1, min(root.total, root.shown-rows)) : root.shown-rows) * 24px;
-        accessible-role: list;
-        accessible-label: root.title;
-        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Command or Control C to copy the explanation of the selection.";
-        focused => {
-            root.active-target = root.which;
-            root.active-ring = self.ring;
+    // The list keeps its room while Rust reads the rows of another selection.
+    property <int> room: 1;
+    property <int> total: root.list.total;
+    init => { self.room = max(1, self.total); }
+    changed total => {
+        if self.total > 0 {
+            self.room = self.total;
         }
-        key-pressed(event) => {
-            if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
-                root.copy();
-                return accept;
-            }
-            let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                : event.text == Key.PageUp ? -root.shown-rows : event.text == Key.PageDown ? root.shown-rows
-                : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
-            if step == 0 {
-                return reject;
-            }
-            records.keyboard-used();
-            root.active-ring = true;
-            EncoderDecisions.move(root.which, step);
-            accept
-        }
+    }
 
-        Rectangle {
-            background: Tokens.surface;
-            border-radius: Tokens.radius-small;
-        }
+    Rectangle {
+        min-height: min(root.room, root.min-rows) * Tokens.dense-row-height;
+        max-height: root.room * Tokens.dense-row-height;
+        vertical-stretch: 1;
+        background: Tokens.surface;
+        border-radius: Tokens.radius-small;
 
-        FocusRing {
-            shown: records.ring;
-            x: -3px;
-            y: -3px;
-            width: records.width + 6px;
-            height: records.height + 6px;
-            radius: Tokens.radius-small;
-        }
-
-        for row[index] in root.rows: Rectangle {
-            y: index * 24px;
-            width: parent.width;
-            height: 24px;
-            background: row.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
-            accessible-role: list-item;
-            accessible-label: row.label + ". " + row.detail;
-            accessible-item-selectable: true;
-            accessible-item-selected: row.selected;
-            accessible-item-index: row.position;
-            accessible-item-count: root.total;
-            accessible-action-default => {
-                EncoderDecisions.select(root.which, row.position);
-            }
-
-            touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    records.pointer-used();
-                    root.active-ring = false;
-                    records.focus();
-                    EncoderDecisions.select(root.which, row.position);
+        records := RowList {
+            height: parent.height;
+            count: root.list.total;
+            selected: root.list.selected;
+            accessible-label: root.title;
+            accessible-description: root.list.position + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Command or Control C to copy the explanation of the selection.";
+            changed focused => {
+                if self.focused {
+                    root.active-target = root.which;
+                    root.active-ring = self.ring;
                 }
-                scroll-event(event) => {
-                    if event.delta-y == 0 {
-                        return reject;
+            }
+            changed ring => {
+                if self.focused {
+                    root.active-ring = self.ring;
+                }
+            }
+            view(first, rows) => { EncoderDecisions.view(root.which, first, rows); }
+            move(step) => { EncoderDecisions.move(root.which, step); }
+            picked(row) => { EncoderDecisions.select(root.which, row); }
+            other-key(event) => {
+                if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
+                    root.copy();
+                    return accept;
+                }
+                reject
+            }
+
+            for slot in records.slots: item := ListRow {
+                property <DecisionRow> record: root.list.rows[self.index - root.list.first];
+                state: records.state;
+                slot: slot;
+                loaded: self.record.label != "";
+                label: self.loaded ? self.record.label + ". " + self.record.detail : "Loading";
+                picked => { EncoderDecisions.select(root.which, self.index); }
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    spacing: Tokens.space-2;
+
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: item.loaded ? record.label : "Loading…";
+                        color: item.loaded ? Tokens.text : Tokens.text-secondary;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        vertical-alignment: center;
+                        accessible-role: none;
                     }
-                    EncoderDecisions.move(root.which, event.delta-y < 0 ? root.shown-rows : -root.shown-rows);
-                    accept
-                }
-            }
 
-            if row.selected: Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 3px;
-                height: parent.height;
-                background: Tokens.accent;
-            }
-
-            HorizontalLayout {
-                padding-left: Tokens.space-2;
-                padding-right: Tokens.space-2;
-                spacing: Tokens.space-2;
-
-                Caption {
-                    horizontal-stretch: 1;
-                    text: row.label;
-                    color: Tokens.text;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-
-                Caption {
-                    text: row.detail;
-                    overflow: elide;
-                    wrap: no-wrap;
-                    vertical-alignment: center;
-                    accessible-role: none;
+                    Caption {
+                        text: record.detail;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
                 }
             }
         }
@@ -282,6 +250,7 @@ component Facts inherits VerticalLayout {
 
 component DecisionListsPane inherits VerticalLayout {
     in property <bool> compact;
+    in property <int> min-rows: 5;
     in property <int> focus-seq;
     in-out property <int> active-target: -1;
     in-out property <bool> active-ring: false;
@@ -290,31 +259,28 @@ component DecisionListsPane inherits VerticalLayout {
     init => {
         if EncoderDecisions.attached {
             if root.active-target == 1 {
-                superblocks.focus-list-mode(root.active-ring);
+                superblocks.focus-list(root.active-ring);
             } else if root.active-target == 2 {
-                events.focus-list-mode(root.active-ring);
+                events.focus-list(root.active-ring);
             } else if root.active-target == 0 {
-                codings.focus-list-mode(root.active-ring);
+                codings.focus-list(root.active-ring);
             }
         }
     }
 
     changed focus-seq => {
         if EncoderDecisions.attached {
-            codings.focus-list();
+            codings.focus-list(false);
         }
     }
 
     spacing: root.compact ? Tokens.space-2 : Tokens.space-3;
-    alignment: start;
 
     codings := DecisionList {
         which: 0;
         title: "FRAME CODINGS";
-        range: EncoderDecisions.codings-range;
-        rows: EncoderDecisions.codings;
-        total: EncoderDecisions.codings-total;
-        shown-rows: 7;
+        list: EncoderDecisions.codings;
+        min-rows: root.min-rows;
         active-target <=> root.active-target;
         active-ring <=> root.active-ring;
         copy => { root.copy(); }
@@ -323,16 +289,15 @@ component DecisionListsPane inherits VerticalLayout {
     superblocks := DecisionList {
         which: 1;
         title: "SUPERBLOCK SEARCHES";
-        range: EncoderDecisions.superblocks-range;
-        rows: EncoderDecisions.superblocks;
-        total: EncoderDecisions.superblocks-total;
-        shown-rows: 7;
+        list: EncoderDecisions.superblocks;
+        min-rows: root.min-rows;
         active-target <=> root.active-target;
         active-ring <=> root.active-ring;
         copy => { root.copy(); }
     }
 
     if !root.compact: HorizontalLayout {
+        max-height: self.preferred-height;
         spacing: Tokens.space-2;
 
         CheckField {
@@ -418,6 +383,7 @@ component DecisionListsPane inherits VerticalLayout {
 
     CheckField {
         compact: true;
+        max-height: self.preferred-height;
         text: EncoderDecisions.only-node ? "Only " + EncoderDecisions.node : "Only the node of the selected event";
         description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
         checked <=> EncoderDecisions.only-node;
@@ -432,10 +398,8 @@ component DecisionListsPane inherits VerticalLayout {
     events := DecisionList {
         which: 2;
         title: "BLOCK EVENTS";
-        range: EncoderDecisions.events-range;
-        rows: EncoderDecisions.events;
-        total: EncoderDecisions.events-total;
-        shown-rows: 9;
+        list: EncoderDecisions.events;
+        min-rows: root.min-rows;
         active-target <=> root.active-target;
         active-ring <=> root.active-ring;
         copy => { root.copy(); }
@@ -632,6 +596,7 @@ export component DecisionsPanel inherits Rectangle {
                 spacing: Tokens.space-4;
 
                 wide-lists-scroll := ScrollContainer {
+                    fill: true;
                     horizontal-stretch: 1;
                     min-width: 320px;
                     min-height: 0px;
@@ -642,9 +607,8 @@ export component DecisionsPanel inherits Rectangle {
                     pad-bottom: 0px;
                     content-spacing: 0px;
 
-                    lists-wide := DecisionListsPane {
+                    DecisionListsPane {
                         width: wide-lists-scroll.visible-width;
-                        height: self.preferred-height;
                         padding-top: 4px;
                         padding-left: 4px;
                         padding-right: Tokens.space-4;
@@ -701,6 +665,7 @@ export component DecisionsPanel inherits Rectangle {
 
                     DecisionListsPane {
                         compact: true;
+                        min-rows: max(5, floor(compact-scroll.visible-height / 2 / Tokens.dense-row-height));
                         focus-seq: root.focus-codings-seq;
                         active-target <=> root.active-target;
                         active-ring <=> root.active-ring;

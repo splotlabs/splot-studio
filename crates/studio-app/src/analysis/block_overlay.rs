@@ -220,9 +220,9 @@ struct HeldPick {
 
 /// What selects the records in view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ListingKey {
-    mode: Mode,
-    plane: SamplePlane,
+pub(crate) struct ListingKey {
+    pub(crate) mode: Mode,
+    pub(crate) plane: SamplePlane,
     viewport: BlockViewport,
     /// A selected record that the map does not show itself, such as the
     /// parent partition of a block on the quantizer map.
@@ -232,7 +232,7 @@ struct ListingKey {
 /// The records of the map that meet the painted crop, in list order.
 #[derive(Debug)]
 pub(crate) struct Listing {
-    key: ListingKey,
+    pub(crate) key: ListingKey,
     pub(crate) map: Arc<FrameMap>,
     /// Indices of the records in the map, in ascending order.
     pub(crate) rows: Vec<usize>,
@@ -271,7 +271,7 @@ pub(crate) struct Overlay {
     ended: Option<Scope>,
     /// The details of the selected transform.
     details: Option<BlockTransformDetails>,
-    coefficient_reply: Option<Box<CoefficientCapture>>,
+    coefficient_reply: Option<Arc<CoefficientCapture>>,
     /// The coefficient capture of the selection ended without values.
     coefficients_ended: bool,
     pub(crate) coefficient_index: usize,
@@ -483,9 +483,9 @@ impl Overlay {
         self.details.as_ref()
     }
 
-    pub(crate) fn coefficients(&self) -> Option<(&CoefficientCapture, &BlockCoefficients)> {
+    pub(crate) fn coefficients(&self) -> Option<(&Arc<CoefficientCapture>, &BlockCoefficients)> {
         let selected = self.selected?;
-        let capture = self.coefficient_reply.as_deref()?;
+        let capture = self.coefficient_reply.as_ref()?;
         let reply = &capture.evidence;
         let values = reply.coefficients.as_deref()?;
         (reply.frame == Some(selected.frame)
@@ -1163,7 +1163,7 @@ impl Analysis {
             .documents
             .get(self.shown)
             .and_then(|document| CoefficientCapture::new(evidence, document))
-            .map(Box::new);
+            .map(Arc::new);
         if self.overlay.coefficient_reply.is_none() {
             self.overlay.end_capture(
                 capture,

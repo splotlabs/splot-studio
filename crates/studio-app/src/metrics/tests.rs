@@ -389,22 +389,21 @@ fn the_selection_stays_inside_the_measured_rows() {
         metrics.step(step);
         metrics.selected()
     };
-    // With no selection a page down shows the second page.
-    assert_eq!(moved(Step::PageDown), Some(TABLE_ROWS));
-    assert_eq!(moved(Step::Up), Some(TABLE_ROWS - 1));
-    assert_eq!(moved(Step::Home), Some(0));
-    assert_eq!(moved(Step::Up), Some(0));
-    assert_eq!(moved(Step::PageUp), Some(0));
-    assert_eq!(moved(Step::End), Some(19));
-    assert_eq!(moved(Step::Down), Some(19));
-    assert_eq!(moved(Step::PageDown), Some(19));
-    assert_eq!(moved(Step::PageUp), Some(19 - TABLE_ROWS));
+    // With no selection the first key selects the first row.
+    assert_eq!(moved(8), Some(0));
+    assert_eq!(moved(8), Some(8));
+    assert_eq!(moved(-1), Some(7));
+    assert_eq!(moved(-i32::MAX), Some(0));
+    assert_eq!(moved(-1), Some(0));
+    assert_eq!(moved(i32::MAX), Some(19));
+    assert_eq!(moved(1), Some(19));
+    assert_eq!(moved(-8), Some(11));
     // With no selection, End selects the last row.
     let mut fresh = measured(&compare, &rows, None);
-    fresh.step(Step::End);
+    fresh.step(i32::MAX);
     assert_eq!(fresh.selected(), Some(19));
     let mut empty = Metrics::default();
-    empty.step(Step::Down);
+    empty.step(1);
     assert_eq!(empty.selected(), None);
 }
 

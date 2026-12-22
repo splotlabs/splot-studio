@@ -29,9 +29,11 @@ pub(crate) mod statistics;
 pub(crate) mod timeline;
 mod trace;
 
+use std::any::Any;
+use std::sync::Arc;
 use std::time::Instant;
 
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, SharedString, VecModel};
 use studio_domain::job::FailureCode;
 use studio_domain::preview::OutputEvent;
 use studio_domain::settings::OutputKind;
@@ -895,4 +897,53 @@ pub(crate) fn refill<T: Clone + PartialEq + 'static>(
         }
     }
     None
+}
+
+/// Rows that get their text when a list shows them: a table can have more
+/// than a hundred thousand. `key` holds the data and says when they change.
+struct Lazy<K, T> {
+    key: K,
+    count: usize,
+    row: fn(&K, usize) -> Option<T>,
+}
+
+/// A new model of the rows of `key`, unless `current` already shows them.
+fn lazy<K: PartialEq + 'static, T: 'static>(
+    current: &ModelRc<T>,
+    key: K,
+    count: usize,
+    row: fn(&K, usize) -> Option<T>,
+) -> Option<ModelRc<T>> {
+    let shown = current.as_any().downcast_ref::<Lazy<K, T>>();
+    (shown.is_none_or(|shown| shown.key != key)).then(|| ModelRc::new(Lazy { key, count, row }))
+}
+
+impl<K: 'static, T: 'static> Model for Lazy<K, T> {
+    type Data = T;
+
+    fn row_count(&self) -> usize {
+        self.count
+    }
+
+    fn row_data(&self, row: usize) -> Option<T> {
+        (self.row)(&self.key, row)
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        // The rows never change. Another model replaces them.
+        &()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Shared data that is equal only to itself.
+struct Same<T: ?Sized>(Arc<T>);
+
+impl<T: ?Sized> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }

@@ -3,15 +3,16 @@
 
 //! Displays the exact coefficient table for the selected transform.
 
+use std::sync::Arc;
+
 use slint::ComponentHandle;
 use studio_domain::blocks::{BlockCoefficientDomain, BlockCoefficients};
 use studio_domain::preview::SamplePlane;
 
-use super::refill;
+use super::{Same, lazy};
 use crate::analysis::block_overlay::Overlay;
+use crate::analysis::coefficients::CoefficientCapture;
 use crate::ui::{AppWindow, CoefficientRow, CoefficientView};
-
-const ROWS: usize = 6;
 
 pub(super) fn render(window: &AppWindow, overlay: &Overlay) {
     let view = window.global::<CoefficientView>();
@@ -25,28 +26,16 @@ pub(super) fn render(window: &AppWindow, overlay: &Overlay) {
         return;
     };
     view.set_active(true);
-    let width = usize::from(values.width);
-    let first = overlay.coefficient_index / ROWS * ROWS;
-    let rows: Vec<_> = (first..values.quantized.len())
-        .take(ROWS)
-        .map(|i| CoefficientRow {
-            index: i32::try_from(i).unwrap_or_default(),
-            x: (i % width).to_string().into(),
-            y: (i / width).to_string().into(),
-            scan: values
-                .scan
-                .as_ref()
-                .map_or_else(|| "—".into(), |_| capture.scan_at[i].to_string())
-                .into(),
-            quantized: values.quantized[i].to_string().into(),
-            dequantized: values.dequantized[i].to_string().into(),
-            selected: i == overlay.coefficient_index,
-        })
-        .collect();
-    if let Some(rows) = refill(&view.get_rows(), rows) {
+    let rows = lazy(
+        &view.get_rows(),
+        Same(Arc::clone(capture)),
+        values.quantized.len(),
+        |capture, row| coefficient_row(&capture.0, row),
+    );
+    if let Some(rows) = rows {
         view.set_rows(rows);
     }
-    view.set_count(i32::try_from(values.quantized.len()).unwrap_or_default());
+    view.set_selected(i32::try_from(overlay.coefficient_index).unwrap_or_default());
     view.set_position(
         format!(
             "Coefficient {} of {}",
@@ -58,6 +47,22 @@ pub(super) fn render(window: &AppWindow, overlay: &Overlay) {
 
     render_metadata(&view, values);
     view.set_report(capture.report.clone());
+}
+
+fn coefficient_row(capture: &CoefficientCapture, row: usize) -> Option<CoefficientRow> {
+    let values = capture.evidence.coefficients.as_deref()?;
+    let width = usize::from(values.width);
+    Some(CoefficientRow {
+        x: (row % width).to_string().into(),
+        y: (row / width).to_string().into(),
+        scan: values
+            .scan
+            .as_ref()
+            .map_or_else(|| "—".into(), |_| capture.scan_at[row].to_string())
+            .into(),
+        quantized: values.quantized.get(row)?.to_string().into(),
+        dequantized: values.dequantized.get(row)?.to_string().into(),
+    })
 }
 
 fn render_metadata(view: &CoefficientView<'_>, values: &BlockCoefficients) {

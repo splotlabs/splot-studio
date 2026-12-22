@@ -32,7 +32,7 @@ struct Report<'a> {
 
 #[derive(Debug)]
 pub(crate) struct CoefficientCapture {
-    pub(super) evidence: Box<BlockEvidence>,
+    pub(crate) evidence: Box<BlockEvidence>,
     pub(crate) report: slint::SharedString,
     pub(crate) scan_at: [u16; 1024],
 }
