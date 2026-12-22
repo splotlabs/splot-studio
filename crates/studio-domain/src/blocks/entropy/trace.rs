@@ -10,6 +10,9 @@ use crate::analysis::SourceDigest;
 use crate::blocks::{BlockCoverage, BlockFrame};
 use crate::layers::LayerDecodeSelection;
 
+/// Maximum size of a trace file. It holds the largest page.
+pub const MAX_ENTROPY_TRACE_BYTES: u64 = MAX_ENTROPY_EVENTS as u64 * 1024;
+
 /// One path-free entropy page and its source binding. The file version and
 /// the codec's operation schema evolve independently.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

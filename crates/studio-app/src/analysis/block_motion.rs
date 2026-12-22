@@ -41,6 +41,12 @@ pub(crate) struct SelectedMotion<'a> {
 }
 
 impl SelectedMotion<'_> {
+    /// The block predicts from a frame in a reference slot.
+    pub(crate) fn uses_frames(&self) -> bool {
+        matches!(self.prediction, Some(BlockPrediction::Inter { references, .. })
+            if references.iter().any(|reference| matches!(reference, Some(BlockReference::Frame { .. }))))
+    }
+
     pub(crate) fn retained_reference(
         &self,
         index: usize,
@@ -101,6 +107,17 @@ impl Analysis {
         self.show_motion
     }
 
+    /// Reads the reference slots that the selected block names, once.
+    pub(super) fn load_motion_references(&mut self, at: usize, out: &mut Vec<Effect>) {
+        if let Some(selected) = self.selected_motion()
+            && selected.uses_frames()
+            && selected.references.is_none()
+            && selected.document.references.wanted()
+        {
+            self.request_references_for(at, selected.frame.coded_offset, out);
+        }
+    }
+
     pub(super) fn block_motion_input(
         &mut self,
         at: usize,
@@ -112,9 +129,7 @@ impl Analysis {
         };
         match input {
             BlockMotionInput::InspectReferences => {
-                if matches!(selected.prediction, Some(BlockPrediction::Inter { references, .. })
-                    if references.iter().any(|reference| matches!(reference, Some(BlockReference::Frame { .. }))))
-                {
+                if selected.uses_frames() {
                     self.request_references_for(at, selected.frame.coded_offset, out);
                 }
             }

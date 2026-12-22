@@ -10,7 +10,7 @@
 import { Motion, Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
-    ActionButton, Bar, Caption, FactRow, FormRow, Icons, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
+    ActionButton, Bar, Caption, Fact, FactRow, FormRow, Icons, InlineNotice, Label, LinkButton, MicroText, NumberStepper,
     PanelCard, PrimaryButton, ScrollContainer, SectionTitle, Segmented, SelectField, StatusBadge, StatusDot, Tone,
     Tones, VirtualScrollContainer
 } from "controls.slint";
@@ -48,12 +48,6 @@ export struct QueueRow {
 export struct Notice {
     text: string,
     tone: Tone,
-}
-
-// One fact the engine read from the source header.
-export struct Fact {
-    label: string,
-    value: string,
 }
 
 // One verification check of a finished job.

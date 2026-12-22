@@ -10,8 +10,7 @@ use studio_domain::syntax::SyntaxSpan;
 
 use super::{model, refill};
 use crate::analysis::{
-    Analysis, Bytes, Document, InspectDetail, LINE_BYTES, Phase, Selected, VISIBLE_ROWS,
-    WINDOW_BYTES, extent,
+    Analysis, Bytes, Document, LINE_BYTES, Phase, Selected, WINDOW_BYTES, extent,
 };
 use crate::present::analysis::{self as text, Property as PropertyText};
 use crate::present::file_name;
@@ -36,15 +35,9 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     super::blocks::render_document(&window.global::<crate::ui::Blocks>(), analysis.shown());
     super::layers::render(window, analysis.shown());
     let global = window.global::<Global>();
-    let mut layout = analysis.workbench();
-    if layout.inspect_detail == InspectDetail::Layers
-        && !window.global::<crate::ui::Layers>().get_shown()
-    {
-        layout.inspect_detail = InspectDetail::Summary;
-    }
-    render_workbench(&global, layout);
+    render_workbench(&global, analysis.workbench());
     super::references::render_document(&window.global::<crate::ui::References>(), analysis.shown());
-    global.set_visible_rows(int(VISIBLE_ROWS));
+    global.set_visible_rows(int(analysis.visible_rows()));
     let documents: Vec<SharedString> = analysis
         .documents()
         .iter()
@@ -116,7 +109,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     let elements = (!matches!(summary.outcome, ScanOutcome::Scanning)).then_some(summary.elements);
     global.set_rows_line(text::rows_line(filter, doc.total(), elements).into());
     global.set_hidden_note(text::hidden_note(doc.selected()).into());
-    if let Some(rows) = refill(&global.get_rows(), rows(doc)) {
+    if let Some(rows) = refill(&global.get_rows(), rows(doc, analysis.visible_rows())) {
         global.set_rows(rows);
     }
     global.set_total_rows(int(doc.total().unwrap_or(0)));
@@ -124,7 +117,13 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     global.set_can_back(doc.can_go_back());
     global.set_can_forward(doc.can_go_forward());
 
-    render_inspector(&global, doc, summary, layout);
+    super::evidence::render(
+        &global,
+        &doc.evidence,
+        doc.selection_pending(),
+        analysis.evidence_rows(),
+    );
+    render_inspector(&global, doc, summary, analysis.workbench());
 }
 
 fn render_workbench(global: &Global<'_>, wb: crate::analysis::WorkbenchLayout) {
@@ -162,7 +161,6 @@ fn render_inspector(
             .map_or_else(String::new, |s| extent(&s.row.element).0.to_string())
             .into(),
     );
-    super::evidence::render(global, &doc.evidence, doc.selection_pending());
     let bytes_shown = match wb.task {
         crate::analysis::AnalyzeTask::Inspect => wb.inspect_bytes_open,
         crate::analysis::AnalyzeTask::Bitstream | crate::analysis::AnalyzeTask::Findings => {
@@ -271,11 +269,11 @@ fn property(p: PropertyText) -> Property {
 
 /// The visible rows: those that arrived, and a loading row for each that
 /// has not.
-fn rows(doc: &Document) -> Vec<NavRow> {
+fn rows(doc: &Document, visible: u64) -> Vec<NavRow> {
     let selected = doc.selected().map(|s| s.row.index);
     let top = doc.top();
     let end = doc.total().map_or(top.saturating_add(1), |t| {
-        t.min(top.saturating_add(VISIBLE_ROWS))
+        t.min(top.saturating_add(visible))
     });
     (top..end)
         .map(|position| match doc.row(position) {

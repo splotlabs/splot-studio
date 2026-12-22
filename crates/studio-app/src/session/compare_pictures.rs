@@ -190,6 +190,7 @@ impl Session {
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
+            | Delivery::Blocks { .. }
             | Delivery::ExportCleaned(_) => Vec::new(),
         };
         let mut outcome = self.picture_answer(effects);

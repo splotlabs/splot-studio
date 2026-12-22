@@ -3,12 +3,15 @@
 
 //! The opt-in block query for the current coded frame.
 
+use std::sync::Arc;
+
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::protocol::Command;
 
+use super::block_map::FrameMap;
 use super::{Analysis, Asked, Document, Effect};
 
 pub(crate) const TAB: i32 = 5;
@@ -17,7 +20,7 @@ pub(crate) const TAB: i32 = 5;
 pub(crate) struct Blocks {
     pending: Option<u64>,
     stopping: bool,
-    evidence: Option<Box<BlockEvidence>>,
+    pub(super) map: Option<Arc<FrameMap>>,
     notice: Option<String>,
 }
 
@@ -30,15 +33,20 @@ impl Blocks {
         self.stopping
     }
 
+    /// Nothing was asked for since the frame changed.
+    pub(super) const fn wanted(&self) -> bool {
+        self.pending.is_none() && self.map.is_none() && self.notice.is_none()
+    }
+
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
 
-    pub(super) fn accept(&mut self, request: u64, evidence: Box<BlockEvidence>) {
+    pub(super) fn accept(&mut self, request: u64, map: Arc<FrameMap>) {
         if self.pending == Some(request) {
             self.pending = None;
             self.stopping = false;
-            self.evidence = Some(evidence);
+            self.map = Some(map);
         }
     }
 
@@ -58,21 +66,24 @@ impl Blocks {
 }
 
 impl Document {
+    pub(super) fn accept_block_map(&mut self, id: u64, query: BlockQuery, map: Arc<FrameMap>) {
+        if map.matches(query) {
+            self.blocks.accept(id, map);
+        } else {
+            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
+        }
+    }
+
     pub(super) fn accept_block_query(
         &mut self,
         id: u64,
         query: BlockQuery,
         evidence: Box<BlockEvidence>,
     ) {
-        if !evidence.matches(query) {
-            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
-        } else if matches!(
-            query.kind,
-            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Explain(..)
-        ) {
+        if evidence.matches(query) {
             self.stages.accept(id, evidence);
         } else {
-            self.blocks.accept(id, evidence);
+            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
         }
     }
 
@@ -93,11 +104,12 @@ impl Document {
         }
     }
 
-    pub(crate) fn block_evidence(&self) -> Option<&BlockEvidence> {
+    /// The records of the current frame, after their capture.
+    pub(crate) fn block_map(&self) -> Option<&Arc<FrameMap>> {
         let offset = self.coded_offset()?;
-        self.blocks.evidence.as_deref().filter(|evidence| {
-            evidence.query.coded_offset == offset
-                && evidence.query.selection == self.layer_decode_selection()
+        self.blocks.map.as_ref().filter(|map| {
+            let query = map.evidence().query;
+            query.coded_offset == offset && query.selection == self.layer_decode_selection()
         })
     }
 
@@ -133,6 +145,14 @@ impl Analysis {
             max_events: MAX_BLOCK_RECORDS,
             max_bytes: MAX_BLOCK_BYTES,
         };
+        if let Some(map) = self.overlay.frame_map_for(doc.id, query) {
+            self.documents[at].blocks = Blocks {
+                map: Some(map),
+                ..Blocks::default()
+            };
+            self.dirty = true;
+            return;
+        }
         let request = self.send(doc.id, Asked::Blocks(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
@@ -163,8 +183,12 @@ impl Analysis {
         self.documents[at].blocks = Blocks::default();
     }
 
+    /// Drops what was read of the last frame. The same area of the next frame
+    /// shows with the same stage settings.
     pub(super) fn clear_frame_evidence(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let settings = self.documents[at].stages.settings();
         self.cancel_stages(at, out);
+        self.documents[at].stages = settings;
         self.cancel_references(at, out);
         self.cancel_blocks(at, out);
     }

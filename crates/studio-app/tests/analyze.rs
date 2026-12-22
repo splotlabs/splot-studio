@@ -27,7 +27,7 @@ use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapte
 use slint::{
     ComponentHandle, Model, PhysicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
-use studio_app::analysis::{Input, Position, VISIBLE_ROWS};
+use studio_app::analysis::{DEFAULT_ROWS, Input, Position};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent};
@@ -170,7 +170,7 @@ impl Rig {
         self.settle(what, |s| {
             s.analysis().shown().is_some_and(|d| {
                 let rows = d.total().is_some_and(|t| {
-                    (d.top()..t.min(d.top() + VISIBLE_ROWS)).all(|p| d.row(p).is_some())
+                    (d.top()..t.min(d.top() + DEFAULT_ROWS)).all(|p| d.row(p).is_some())
                 });
                 rows && d.bytes().data.is_some()
             }) && !s.analysis().waiting()
@@ -393,7 +393,7 @@ impl Rig {
     fn tab_to(&mut self, probe: Key, focused: impl Fn(&Input) -> bool) -> usize {
         // The Investigation panel opens on Return and holds the focus for
         // its own stops before Close gives it back.
-        for tabs in 1..40 {
+        for tabs in 1..64 {
             self.press(Key::Tab);
             self.press(probe);
             let hit = self.inputs.borrow().iter().any(&focused);
@@ -657,7 +657,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     let bar = rig
         .find_bar((0x63, 0x42, 0xD6), 20)
         .unwrap_or_else(|| unreachable!("no selection bar"));
-    rig.click((bar.0 + 60, bar.1 + 12 - 24 - 24));
+    rig.click((bar.0 + 60, bar.1 + 19 - 38 - 38));
     rig.idle("the clicked row");
     assert_eq!(rig.selected(), Some((2, Position::Row(2))));
 
@@ -824,6 +824,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     timeline::controls(&mut rig, &scratch);
     statistics::inspect(&mut rig, &scratch);
     blocks::inspect(&mut rig, &scratch);
+    blocks::scroll(&mut rig, &scratch);
     overlays::inspect(&mut rig, &scratch, &clipboard);
     entropy::inspect(&mut rig, &scratch, &clipboard);
     motion::inspect(&mut rig, &scratch);
@@ -1317,7 +1318,7 @@ fn offsets_are_never_cut(rig: &Rig) {
             .map_or(x0 + 3, |x| x + 1);
         let columns: Vec<usize> = (x0 + 3..width)
             .filter(|&x| {
-                (top..top + 24).any(|y| {
+                (top..top + 38).any(|y| {
                     let p = pixels[y * width + x];
                     (p.r, p.g, p.b) != (0xE9, 0xE4, 0xFB) && (p.r, p.g, p.b) != (0x63, 0x42, 0xD6)
                 })
@@ -1326,7 +1327,7 @@ fn offsets_are_never_cut(rig: &Rig) {
             .collect();
         columns.last().map_or(0, |last| last - columns[0])
     };
-    let (short, long) = (ink(y0), ink(y0 + 24));
+    let (short, long) = (ink(y0), ink(y0 + 38));
     assert!(short > 0, "the short offset was not drawn");
     assert!(
         long * 6 >= short * 15,
@@ -1533,8 +1534,8 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     let links = references.get_links();
     assert_eq!(links.row_count(), 1);
     let link = links.row_data(0).unwrap_or_default();
-    assert!(link.label.starts_with("Bridge source"));
-    assert!(link.detail.contains("Coded frame at byte 71"));
+    assert!(link.detail.contains("Bridge source"));
+    assert!(format!("{} {}", link.label, link.detail).contains("Coded frame at byte 71"));
     assert!(link.detail.contains("64 × 64 luma samples"));
     assert!(link.available);
     assert!(

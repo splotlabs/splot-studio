@@ -85,17 +85,13 @@ pub(super) fn inspect(
     assert!(ui.get_provenance().contains("Schema 2."));
     assert!(ui.get_provenance().contains("Coded OBU at byte 83."));
     render_session_window(platform, window, &viewer.session);
-    focus_control(
-        platform,
-        window,
-        "Captured entropy symbols",
-        AccessibleRole::List,
-    );
-    press(window, Key::PageDown);
+    focus_control(platform, window, "Captured entropy symbols");
+    press(window, Key::Home);
+    for _ in 0..6 {
+        press(window, Key::DownArrow);
+    }
     viewer.settle();
-    press(window, Key::DownArrow);
-    viewer.settle();
-    assert_eq!(ui.get_first(), 5);
+    assert_eq!(ui.get_selected(), 6);
     assert!(ui.get_detail().contains("symbol 6. Syntax all_zero."));
     assert!(ui.get_detail().contains("Y transform (0, 0) 8×8"));
     assert!(ui.get_detail().contains("Shift 0 bits."));
@@ -112,7 +108,7 @@ pub(super) fn inspect(
     let copied = ui.get_copied_symbol();
     assert!(copied.contains("Tile payload bytes\t365\n"));
     let accounting = ui.get_accounting();
-    assert!(ui.get_copied_capture().contains(accounting.as_str()));
+    assert!(ui.invoke_capture_text().contains(accounting.as_str()));
     assert!(accounting.contains("estimated bits from 35 of 35"));
     assert!(!accounting.starts_with("2920.000000 estimated bits"));
     assert!(copied.contains("Literal span\tUnavailable\n"));
@@ -162,13 +158,10 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     assert_eq!(ui.get_transition().row_count(), 4);
     state(&ui, &[(45744, 45744), (36911, 20831), (0, -3), (40, 40)]);
     ui.invoke_read();
-    let (route, late) = viewer.hold_tile();
+    let (route, late) = viewer.hold_list();
     pick(viewer, 52);
+    // The late answer is dropped. The new block is read without a click.
     viewer.session.deliver(route, late, Instant::now());
-    viewer.settle();
-    assert_eq!(ui.get_transition().row_count(), 0);
-    assert!(ui.get_copied_capture().is_empty());
-    ui.invoke_read();
     viewer.settle();
     assert!(ui.get_scope().contains("Tile 1."));
     state(
@@ -196,9 +189,15 @@ fn reset_and_padding(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     );
     assert!(ui.get_detail().contains("Shift 6 bits."));
     assert!(ui.get_detail().contains("kept the CDF unchanged"));
-    assert!(ui.get_status().starts_with("Partial capture."));
-    assert!(ui.get_accounting().contains("lower bound"));
-    assert!(ui.get_can_read_next());
+    assert!(ui.get_rows().row_count() > 96 && !ui.get_can_read_next());
+    // The bars name the largest elements first and what is left last.
+    let bars: Vec<_> = ui.get_shares().iter().map(|share| share.label).collect();
+    assert_eq!(
+        bars.iter().position(|label| label == "Everything else"),
+        Some(5),
+        "{bars:?}"
+    );
+    assert_eq!(bars.len(), 6);
     divergence::ten_bit(viewer, scratch).unwrap_or_else(|error| unreachable!("{error}"));
 }
 

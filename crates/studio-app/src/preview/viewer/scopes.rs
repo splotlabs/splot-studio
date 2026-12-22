@@ -108,6 +108,27 @@ impl Preview {
         ))
     }
 
+    /// Measures the whole visible plane for the shown Scopes panel. A result,
+    /// a failure and a plane that the user cancelled stay as they are.
+    pub(crate) fn load_scope(&mut self) -> Vec<Effect> {
+        if self.viewer.scope.is_some() || self.waiting() || self.is_playing() || self.moving_view()
+        {
+            return Vec::new();
+        }
+        let Some(query) = self.scope_query() else {
+            return Vec::new();
+        };
+        if self.viewer.scope_cancelled == Some(query) {
+            return Vec::new();
+        }
+        let region = self
+            .viewer
+            .scope_region
+            .filter(|(plane, _)| *plane == query)
+            .map_or(query.region, |(_, region)| region);
+        self.measure_scope(region)
+    }
+
     pub(crate) fn measure_scope(&mut self, region: SampleRect) -> Vec<Effect> {
         let Some(mut query) = self.scope_query() else {
             return Vec::new();
@@ -120,6 +141,8 @@ impl Preview {
         };
         let digest = digest.clone();
         let target = target.clone();
+        self.viewer.scope_cancelled = None;
+        self.viewer.scope_region = Some((query, region));
         let bounds = query.region;
         query.region = region;
         // An invalid region sends no replacement command to the worker.

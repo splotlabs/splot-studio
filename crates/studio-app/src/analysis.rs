@@ -47,18 +47,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, KindFilter, LayerFilter, LocateTarget, ProblemKind, Row,
     RowFilter, ScanOutcome,
 };
+use studio_domain::blocks::BlockEvidence;
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 mod batch;
-pub(crate) mod block_cache;
+pub(crate) mod block_map;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
@@ -85,6 +87,7 @@ pub(crate) mod references;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use block_map::FrameMap;
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
 pub use block_overlay::{BlockOverlayInput, SavedBlock};
@@ -94,8 +97,9 @@ pub use document::{
     parse_offset, same_file, whole_digest,
 };
 use document::{in_window, line_of};
+use entropy::EntropyCapture;
 pub use entropy::{EntropyFile, EntropyInput, EntropyReply};
-use evidence::{Pick, Request as EvidenceRequest, VIEW_ROWS};
+use evidence::{DEFAULT_VIEW_ROWS, Pick, Request as EvidenceRequest};
 pub use layers::LayerInput;
 
 use crate::recovery::RestoredView;
@@ -103,8 +107,11 @@ use crate::recovery::RestoredView;
 /// Documents open at once: the inspect process keeps at most four.
 pub const MAX_DOCUMENTS: usize = 4;
 
-/// Rows the navigator shows at once; only these are drawn.
-pub const VISIBLE_ROWS: u64 = 12;
+/// Rows the navigator shows until the view reports its height.
+pub const DEFAULT_ROWS: u64 = 12;
+
+/// The most rows the navigator shows at once; only shown rows are drawn.
+const MAX_VISIBLE_ROWS: u64 = 256;
 
 /// Rows asked for in one page request.
 pub const PAGE_ROWS: u32 = 64;
@@ -123,6 +130,26 @@ pub const HISTORY: usize = 64;
 
 /// The bytes the byte view shows at once.
 pub const WINDOW_BYTES: u64 = LINE_BYTES * WINDOW_LINES;
+
+/// A long answer of the inspect process. The thread that reads the process
+/// makes it, so that the UI thread only takes it.
+#[derive(Debug)]
+pub enum BlockList {
+    /// The block records of one frame.
+    Frame(Arc<FrameMap>),
+    /// The entropy symbols of one scope.
+    Symbols(Arc<EntropyCapture>),
+}
+
+impl BlockList {
+    pub(crate) fn new(evidence: Box<BlockEvidence>) -> Self {
+        if evidence.query.kind.is_map() {
+            Self::Frame(Arc::new(FrameMap::new(evidence)))
+        } else {
+            Self::Symbols(Arc::new(EntropyCapture::new(evidence)))
+        }
+    }
+}
 
 /// A command for the inspect process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,6 +225,10 @@ pub enum Input {
     Move(Step),
     /// Scroll the navigator by this many rows.
     Scroll(i32),
+    /// The navigator has room for this many rows.
+    NavigatorRows(i32),
+    /// The Syntax and Findings lists have room for this many rows.
+    EvidenceRows(i32),
     /// Scroll the navigator to this share of its rows.
     ScrollTo(f32),
     /// A byte of the byte window, by its slot.
@@ -396,6 +427,11 @@ pub struct Analysis {
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
     layout: Layout,
+    /// Rows that fit in the navigator; zero until the view reports it.
+    fitting_rows: u64,
+    /// Rows that fit in the Syntax and Findings lists; zero until the view
+    /// reports it.
+    fitting_evidence: usize,
     workbench: WorkbenchLayout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
@@ -677,6 +713,48 @@ impl Analysis {
         layer_choices(self.shown().and_then(Document::summary))
     }
 
+    /// Rows the navigator shows at once.
+    #[must_use]
+    pub const fn visible_rows(&self) -> u64 {
+        match self.fitting_rows {
+            0 => DEFAULT_ROWS,
+            rows => rows,
+        }
+    }
+
+    /// The rows in one page of the Syntax and Findings lists.
+    pub(crate) const fn evidence_rows(&self) -> usize {
+        match self.fitting_evidence {
+            0 => DEFAULT_VIEW_ROWS,
+            rows => rows,
+        }
+    }
+
+    /// The navigator has room for `rows`. A selection in view stays in view.
+    fn set_fitting_rows(&mut self, rows: i32, out: &mut Vec<Effect>) {
+        let rows = u64::try_from(rows).unwrap_or(1).clamp(1, MAX_VISIBLE_ROWS);
+        let before = self.visible_rows();
+        self.fitting_rows = rows;
+        if rows == before {
+            return;
+        }
+        for at in 0..self.documents.len() {
+            let doc = &self.documents[at];
+            let shown = doc.top..doc.top.saturating_add(before);
+            let selected = doc.selected.as_ref().and_then(|s| match s.position {
+                Position::Row(position) => Some(position),
+                _ => None,
+            });
+            self.clamp_top(at);
+            if let Some(position) = selected.filter(|position| shown.contains(position)) {
+                self.reveal(at, position);
+            }
+        }
+        if let Some(at) = self.open_index() {
+            self.fill(at, out);
+        }
+    }
+
     /// The user did something.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         self.input_with_view(input, None)
@@ -789,6 +867,7 @@ impl Analysis {
             self.maybe_sync_deferred_selection(at, out);
         }
         self.ensure_layers(out);
+        self.load_shown_detail(out);
     }
 
     fn reopen(&mut self, out: &mut Vec<Effect>) {
@@ -961,6 +1040,8 @@ impl Analysis {
             | Input::Relink { .. }
             | Input::TogglePlayback
             | Input::PlaybackByte { .. }
+            | Input::NavigatorRows(_)
+            | Input::EvidenceRows(_)
             | Input::ClearCache => {}
         }
     }
@@ -975,7 +1056,7 @@ impl Analysis {
         let last = self.documents[at]
             .total
             .unwrap_or(0)
-            .saturating_sub(VISIBLE_ROWS);
+            .saturating_sub(self.visible_rows());
         // The index row limit is below the largest integer represented exactly by f64.
         #[allow(
             clippy::cast_possible_truncation,
@@ -1065,20 +1146,22 @@ impl Analysis {
             }
             Input::EvidencePick(slot) => {
                 let evidence = &self.documents[at].evidence;
+                let start = evidence.page_start(self.evidence_rows());
                 if let Ok(slot) = usize::try_from(slot)
-                    && let Some(&index) =
-                        evidence.matching().get(evidence.first.saturating_add(slot))
+                    && let Some(&index) = evidence.matching().get(start.saturating_add(slot))
                 {
                     self.pick_evidence(at, index, out);
                 }
             }
             Input::EvidenceMove(step) => self.move_evidence(at, step, out),
             Input::EvidencePage(direction) => {
+                let rows = self.evidence_rows();
                 let evidence = &mut self.documents[at].evidence;
+                let start = evidence.page_start(rows);
                 if direction < 0 {
-                    evidence.first = evidence.first.saturating_sub(VIEW_ROWS);
-                } else if evidence.first + VIEW_ROWS < evidence.matching().len() {
-                    evidence.first += VIEW_ROWS;
+                    evidence.first = start.saturating_sub(rows);
+                } else if start + rows < evidence.matching().len() {
+                    evidence.first = start + rows;
                 }
             }
             Input::FindingStep(direction) => {
@@ -1496,6 +1579,53 @@ impl Analysis {
         }
     }
 
+    /// The block records of a whole frame, or the entropy symbols of a scope,
+    /// from the inspect process.
+    pub(crate) fn block_list(
+        &mut self,
+        request_id: u64,
+        document: u64,
+        list: BlockList,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(&(asked_for, asked)) = self.pending.get(&request_id) else {
+            self.stopped.remove(&request_id);
+            return out;
+        };
+        if document != asked_for {
+            return out;
+        }
+        self.pending.remove(&request_id);
+        let Some(at) = self.index_of(document) else {
+            return out;
+        };
+        self.dirty = true;
+        match (asked, list) {
+            (Asked::Blocks(query), BlockList::Frame(map)) => {
+                self.documents[at].accept_block_map(request_id, query, map);
+                self.next_stage_tile(at, &mut out);
+            }
+            (Asked::Overlay(query), BlockList::Frame(map)) => {
+                self.accept_frame(request_id, query, map, &mut out);
+            }
+            (Asked::Entropy(query), BlockList::Symbols(capture)) => {
+                self.accept_entropy(request_id, query, capture);
+            }
+            _ => self.broken(at, "an unexpected list of block evidence", &mut out),
+        }
+        self.after_answer(document, &mut out);
+        out
+    }
+
+    /// Asks for what the shown document needs after an answer.
+    fn after_answer(&mut self, document: u64, out: &mut Vec<Effect>) {
+        self.ensure_layers(out);
+        if let Some(at) = self.index_of(document) {
+            self.advance_output(at, out);
+        }
+        self.load_shown_detail(out);
+    }
+
     /// An answer from the inspect process.
     pub fn event(&mut self, request_id: u64, event: Event) -> Vec<Effect> {
         let mut out = Vec::new();
@@ -1523,8 +1653,8 @@ impl Analysis {
         self.dirty = true;
         match (asked, event) {
             (Asked::VerifySource, event) => self.checked_source(at, event, &mut out),
-            (Asked::Entropy(query), event) => {
-                self.entropy_event(at, request_id, query, event, &mut out);
+            (Asked::Entropy(_), event) => {
+                self.entropy_event(at, request_id, event, &mut out);
             }
             (Asked::StageIdentity, Event::Hello { capabilities, .. }) => {
                 let codec = capabilities
@@ -1534,10 +1664,7 @@ impl Analysis {
             }
             (asked, event) => self.event_for_document(at, request_id, asked, event, &mut out),
         }
-        self.ensure_layers(&mut out);
-        if let Some(at) = self.index_of(document) {
-            self.advance_output(at, &mut out);
-        }
+        self.after_answer(document, &mut out);
         out
     }
 
@@ -1613,7 +1740,7 @@ impl Analysis {
                 self.next_stage_tile(at, out);
             }
             (Asked::Overlay(query), Event::AnalysisBlocksReady { evidence, .. }) => {
-                self.accept_overlay(request_id, query, evidence, out);
+                self.accept_coefficients(request_id, query, evidence);
             }
             (
                 Asked::ReferencePreview(query),
@@ -1989,7 +2116,7 @@ impl Analysis {
                 if fatal {
                     fail_or_notice(doc, code, &message);
                 }
-                self.fail_overlay(request_id, code, &message, out);
+                self.fail_overlay(request_id, code, &message);
             }
             Asked::VerifySource
             | Asked::Cancel
@@ -2233,8 +2360,8 @@ impl Analysis {
             (Step::Home, _) | (_, None) => 0,
             (Step::Up, Some(p)) => p.saturating_sub(1),
             (Step::Down, Some(p)) => p.saturating_add(1).min(last),
-            (Step::PageUp, Some(p)) => p.saturating_sub(VISIBLE_ROWS - 1),
-            (Step::PageDown, Some(p)) => p.saturating_add(VISIBLE_ROWS - 1).min(last),
+            (Step::PageUp, Some(p)) => p.saturating_sub(self.visible_rows() - 1),
+            (Step::PageDown, Some(p)) => p.saturating_add(self.visible_rows() - 1).min(last),
         };
         if let Some(row) = doc.rows.get(&target).cloned() {
             self.select(at, row, Position::Row(target), true, out);
@@ -2257,25 +2384,28 @@ impl Analysis {
 
     /// Keeps `position` among the visible rows.
     fn reveal(&mut self, at: usize, position: u64) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if position < doc.top {
             doc.top = position;
-        } else if position >= doc.top.saturating_add(VISIBLE_ROWS) {
-            doc.top = position.saturating_add(1).saturating_sub(VISIBLE_ROWS);
+        } else if position >= doc.top.saturating_add(visible) {
+            doc.top = position.saturating_add(1).saturating_sub(visible);
         }
         self.clamp_top(at);
     }
 
     fn clamp_top(&mut self, at: usize) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if let Some(total) = doc.total {
-            doc.top = doc.top.min(total.saturating_sub(VISIBLE_ROWS));
+            doc.top = doc.top.min(total.saturating_sub(visible));
         }
     }
 
     /// Asks for the first visible row that has not arrived and is not
     /// asked for, and lets go of rows far from the visible ones.
     fn fill(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let visible = self.visible_rows();
         let doc = &mut self.documents[at];
         if doc.summary().is_none() {
             return;
@@ -2285,7 +2415,7 @@ impl Analysis {
         doc.rows.retain(|position, _| keep.contains(position));
         let generation = doc.filter_generation;
         let end = doc.total.map_or(top.saturating_add(1), |t| {
-            t.min(top.saturating_add(VISIBLE_ROWS))
+            t.min(top.saturating_add(visible))
         });
         let asked = |p: u64| {
             doc.asked.iter().any(|&(g, f)| {

@@ -42,7 +42,7 @@ rfd = { workspace = true, features = ["xdg-portal", "wayland"] }
 # The per-user data folder that holds the queue journal and the instance lock.
 directories.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 velopack = { version = "=1.2.161", features = ["public-utils"] }
 ureq = "=3.6.0"

@@ -13,9 +13,10 @@ export struct HitRow {
 
 export global StatisticsUi {
     in property <bool> shown;
-    in property <bool> available;
     in property <bool> busy;
     in property <bool> can-cancel;
+    // The query stopped or failed, so the user can run it again.
+    in property <bool> can-run;
     in property <bool> picture;
     in property <string> first;
     in property <string> next;
@@ -78,11 +79,10 @@ export component StatisticsPane inherits PanelCard {
                 max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
-            if !StatisticsUi.can-cancel: ActionButton {
-                text: "Run";
+            if StatisticsUi.can-run: ActionButton {
+                text: "Run Again";
                 primary: true;
                 compact: true;
-                enabled: StatisticsUi.available && !StatisticsUi.busy;
                 description: "Read up to 32 coded frames. The filter selects matches only.";
                 clicked => { StatisticsUi.read(StatisticsUi.first, StatisticsUi.tool, StatisticsUi.budget); }
             }

@@ -322,9 +322,7 @@ impl Controller {
         };
         let outcome = ctl.session.borrow_mut().start_hello(client, Instant::now());
         ctl.handle(outcome);
-        if !files.is_empty() {
-            ctl.dispatch(Intent::FilesOpened(files));
-        }
+        ctl.open_files(files);
         ctl
     }
 
@@ -602,12 +600,32 @@ impl Controller {
                 FileDropOutcome::DropToEncode(path) => {
                     w.set_file_drag_active(false);
                     with(&weak_ctl, |ctl| {
-                        ctl.dispatch(Intent::FilesOpened(vec![path]));
+                        ctl.open_files(vec![path]);
                     });
                 }
             }
             EventResult::Propagate
         });
+    }
+
+    /// Opens each file in the workspace that reads it and shows that
+    /// workspace. AV2 streams go to Analyze, other files to Encode.
+    fn open_files(self: &Rc<Self>, files: Vec<PathBuf>) {
+        let (streams, videos): (Vec<_>, Vec<_>) = files
+            .into_iter()
+            .partition(|path| crate::open::is_av2_stream(path));
+        if !videos.is_empty() {
+            self.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
+            self.dispatch(Intent::FilesOpened(videos));
+        }
+        if !streams.is_empty() {
+            self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+            let outcome = self
+                .session
+                .borrow_mut()
+                .analysis_input(crate::analysis::Input::Open(streams));
+            self.handle(outcome);
+        }
     }
 
     fn wire_analysis(self: &Rc<Self>, window: &AppWindow) {
@@ -849,6 +867,7 @@ impl Controller {
             }
         });
         playback.on_play_pause(on(Input::PlayPause));
+        playback.on_retry(on(Input::Retry));
         playback.on_toggle_native(on(Input::ToggleNative));
         self.wire_viewer(&playback);
         playback.on_compare({
@@ -1077,6 +1096,7 @@ impl Controller {
                 session.analysis(),
                 session.preview(),
             );
+            crate::render::render_picture(&window, session.analysis(), session.preview());
         }
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());

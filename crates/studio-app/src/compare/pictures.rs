@@ -837,6 +837,15 @@ impl Pictures {
         Some(self.pane_pixels()?.for_zoom(zoom))
     }
 
+    /// The zoom that one step in the direction of `delta` gives. Sides
+    /// without one shared size have no zoom.
+    fn next_zoom(&self, delta: i32) -> u8 {
+        match (self.shared_size(), self.pane_pixels()) {
+            (Some(frame), Some(pane)) => step_zoom(self.zoom, delta, Some(frame), pane),
+            _ => self.zoom,
+        }
+    }
+
     /// The size of the shared surface, when the sides share one.
     fn shared_size(&self) -> Option<(u32, u32)> {
         surface_size(self.plan.as_ref()?.common()?, self.surface)
@@ -1510,7 +1519,7 @@ impl Pictures {
             }
             Input::ZoomStep(delta) => {
                 if self.shared_size().is_some() {
-                    let next = step_zoom(self.zoom, delta);
+                    let next = self.next_zoom(delta);
                     if next != self.zoom {
                         let anchor = self.current_zoom_anchor();
                         self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
@@ -1525,7 +1534,7 @@ impl Pictures {
                 height,
             } => {
                 if self.shared_size().is_some() {
-                    let next = step_zoom(self.zoom, step);
+                    let next = self.next_zoom(step);
                     if next != self.zoom {
                         let hit = self.shown_plane_geometry().and_then(|geom| {
                             position_in_view(geom.view, geom.frame, x, y, width, height)

@@ -17,7 +17,7 @@ pub(super) fn render(window: &AppWindow, overlay: &Overlay) {
     let view = window.global::<CoefficientView>();
     let selected = overlay.transform_selection().is_some();
     view.set_has_transform(selected);
-    view.set_can_read(selected && !overlay.busy());
+    view.set_can_read(selected && overlay.can_read_coefficients());
     let Some((capture, values)) = overlay.coefficients() else {
         view.set_active(false);
         view.set_report("".into());

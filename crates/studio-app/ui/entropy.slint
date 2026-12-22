@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Icons, NumericText, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Icons, NumericText, PanelHeadline, ScrollContainer, SectionTitle, SelectField, Share, ShareGroup, TextField, VirtualScrollContainer } from "controls.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -11,7 +11,6 @@ export struct EntropyTableRow {
     value: string,
     cost: string,
     accessible: string,
-    selected: bool,
 }
 
 export struct EntropyStateRow {
@@ -21,6 +20,13 @@ export struct EntropyStateRow {
 }
 
 export global EntropyView {
+    // The answer in plain words, above the exact symbols.
+    in property <string> title;
+    in property <string> summary;
+    in property <[Share]> shares;
+    in-out property <bool> symbol-open: true;
+    in-out property <bool> trace-open;
+    in-out property <bool> details-open;
     in property <[EntropyStateRow]> transition;
     in property <string> provenance;
     in property <string> status;
@@ -28,7 +34,8 @@ export global EntropyView {
     in property <string> accounting;
     in property <string> statistics;
     in property <string> detail;
-    in property <string> copied-capture;
+    in property <bool> has-capture;
+    pure callback capture-text() -> string;
     in property <string> copied-symbol;
     in property <bool> can-read;
     in property <string> read-label;
@@ -40,9 +47,14 @@ export global EntropyView {
     in-out property <string> query;
     in-out property <int> kind;
     in property <[EntropyTableRow]> rows;
-    in property <int> first;
-    in property <int> count;
-    in property <int> page-size;
+    in property <int> selected;
+    // A change makes the list show the selected row.
+    in property <int> reveal;
+    in property <string> matches;
+    // The longest text of each fixed column.
+    in property <string> widest-ordinal;
+    in property <string> widest-value;
+    in property <string> widest-cost;
     in property <bool> can-trace;
     in property <bool> trace-busy;
     in property <string> comparison;
@@ -69,78 +81,140 @@ component Cell inherits Caption {
     accessible-role: none;
 }
 
-component SymbolTable inherits PressFocus {
+component HeadCell inherits Cell {
+    font-weight: Tokens.weight-semibold;
+}
+
+component NumberCell inherits Cell {
+    font-family: Tokens.font-mono;
+}
+
+component SymbolTable inherits VerticalLayout {
     callback copy(string);
-    height: EntropyView.rows.length * 24px;
-    accessible-role: list;
-    accessible-label: "Captured entropy symbols";
-    accessible-description: "Use the arrow keys to select a symbol. Use Page Up or Page Down to change pages.";
-    key-pressed(event) => {
-        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EntropyView.copied-symbol != "" {
-            root.copy(EntropyView.copied-symbol);
-            return accept;
-        }
-        let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-            : event.text == Key.PageUp ? -EntropyView.page-size : event.text == Key.PageDown ? EntropyView.page-size
-            : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
-        if step == 0 {
-            return reject;
-        }
-        root.keyboard-used();
-        EntropyView.move(step);
-        accept
-    }
+    // Whole rows in view.
+    in property <int> page: 5;
+    property <length> row-height: Tokens.dense-row-height;
+    // The widest text sets the width, so no font cuts a number.
+    property <length> ordinal-width: max(ordinal-head.preferred-width, ordinal-text.preferred-width);
+    property <length> value-width: max(value-head.preferred-width, value-text.preferred-width);
+    property <length> cost-width: max(cost-head.preferred-width, cost-text.preferred-width);
+    spacing: Tokens.space-1;
 
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-small;
-    }
-
-    for row[index] in EntropyView.rows: Rectangle {
-        y: index * 24px;
-        width: root.width;
-        height: 24px;
+    Rectangle {
+        height: 20px;
         border-radius: 3px;
-        background: row.selected ? Tokens.row-selected
-            : hit.has-hover ? Tokens.row-hover
-            : Math.mod(index, 2) == 1 ? Tokens.zebra
-            : transparent;
-        accessible-role: list-item;
-        accessible-label: row.accessible;
-        accessible-item-selectable: true;
-        accessible-item-selected: row.selected;
-        accessible-item-index: EntropyView.first + index;
-        accessible-item-count: EntropyView.count;
-        accessible-action-default => { EntropyView.pick(EntropyView.first + index); }
+        background: Tokens.raised;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
 
-        if row.selected: Rectangle {
-            x: 0;
-            width: 3px;
-            height: parent.height;
-            background: Tokens.accent;
-        }
+        ordinal-text := NumberCell { visible: false; text: EntropyView.widest-ordinal; }
+        value-text := NumberCell { visible: false; text: EntropyView.widest-value; }
+        cost-text := NumberCell { visible: false; text: EntropyView.widest-cost; }
 
         HorizontalLayout {
             padding-left: Tokens.space-2;
-            padding-right: Tokens.space-1;
+            padding-right: Tokens.space-3;
             spacing: Tokens.space-2;
-            Cell { width: 48px; text: row.ordinal; font-family: Tokens.font-mono; }
-            Cell { horizontal-stretch: 1; text: row.operation; color: Tokens.text; }
-            Cell { width: 54px; text: row.value; font-family: Tokens.font-mono; }
-            Cell { width: 70px; text: row.cost; font-family: Tokens.font-mono; }
+            ordinal-head := HeadCell { width: root.ordinal-width; text: "#"; }
+            HeadCell { horizontal-stretch: 1; min-width: 0px; text: "Operation"; }
+            value-head := HeadCell { width: root.value-width; text: "Value"; }
+            cost-head := HeadCell { width: root.cost-width; text: "Est. bits"; }
+        }
+    }
+
+    symbols := PressFocus {
+        property <int> count: EntropyView.rows.length;
+        property <int> first: max(0, floor(-scroll.content-y / root.row-height));
+        property <int> reveal: EntropyView.reveal;
+        height: min(self.count, root.page) * root.row-height;
+        accessible-role: list;
+        accessible-label: "Captured entropy symbols";
+        accessible-description: "Use the arrow keys to select a symbol. Use Page Up or Page Down to move by a page. Use Home or End to select the first or the last symbol.";
+        changed reveal => { self.show-selected(); }
+        init => { self.show-selected(); }
+
+        function show-selected() {
+            let top = EntropyView.selected * root.row-height;
+            scroll.content-y = clamp(scroll.content-y, -top, self.height - top - root.row-height);
         }
 
-        hit := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.pointer-used();
-                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                EntropyView.pick(EntropyView.first + index);
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EntropyView.copied-symbol != "" {
+                root.copy(EntropyView.copied-symbol);
+                return accept;
             }
+            let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
+                : event.text == Key.PageUp ? -root.page : event.text == Key.PageDown ? root.page
+                : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
+            if step == 0 {
+                return reject;
+            }
+            self.keyboard-used();
+            EntropyView.move(step);
+            accept
+        }
+
+        scroll := VirtualScrollContainer {
+            width: 100%;
+            height: 100%;
+            content-height: symbols.count * root.row-height;
+
+            // Only the rows in view exist, so a block can have any number of symbols.
+            for slot in min(root.page + 1, max(0, symbols.count - symbols.first)): Rectangle {
+                property <int> index: symbols.first + slot;
+                property <EntropyTableRow> symbol: EntropyView.rows[self.index];
+                property <bool> selected: self.index == EntropyView.selected;
+                y: self.index * root.row-height;
+                width: scroll.visible-width;
+                height: root.row-height;
+                border-radius: 3px;
+                background: self.selected ? Tokens.row-selected
+                    : hit.has-hover ? Tokens.row-hover
+                    : Math.mod(self.index, 2) == 1 ? Tokens.zebra
+                    : transparent;
+                accessible-role: list-item;
+                accessible-label: self.symbol.accessible;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.selected;
+                accessible-item-index: self.index;
+                accessible-item-count: symbols.count;
+                accessible-action-default => { EntropyView.pick(self.index); }
+
+                if self.selected: Rectangle {
+                    x: 0;
+                    width: 3px;
+                    height: parent.height;
+                    background: Tokens.accent;
+                }
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-3;
+                    spacing: Tokens.space-2;
+                    NumberCell { width: root.ordinal-width; text: symbol.ordinal; }
+                    Cell { horizontal-stretch: 1; min-width: 0px; text: symbol.operation; color: Tokens.text; }
+                    NumberCell { width: root.value-width; text: symbol.value; }
+                    NumberCell { width: root.cost-width; text: symbol.cost; }
+                }
+
+                hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        symbols.pointer-used();
+                        symbols.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        EntropyView.pick(index);
+                    }
+                }
+            }
+        }
+
+        FocusRing {
+            shown: symbols.ring;
+            x: -3px;
+            y: -3px;
+            width: symbols.width + 6px;
+            height: symbols.height + 6px;
+            radius: Tokens.radius-small;
         }
     }
 }
@@ -190,18 +264,19 @@ export component EntropyPane inherits ScrollContainer {
         padding-right: Tokens.space-3;
         padding-bottom: Tokens.space-4;
 
-        VerticalLayout {
-            spacing: 2px;
+        PanelHeadline {
+            title: EntropyView.title;
+            detail: EntropyView.summary;
+        }
 
-            if EntropyView.scope != "": Caption {
-                text: EntropyView.scope;
-                wrap: word-wrap;
-            }
-
-            Caption {
-                text: EntropyView.status;
-                wrap: word-wrap;
-                accessible-live-region: polite;
+        if EntropyView.shares.length > 0: VerticalLayout {
+            padding-top: Tokens.space-1;
+            padding-bottom: Tokens.space-1;
+            spacing: Tokens.space-2;
+            SectionTitle { text: "Where the bits go"; }
+            ShareGroup {
+                label: "Estimated bits by syntax element";
+                shares: EntropyView.shares;
             }
         }
 
@@ -236,7 +311,7 @@ export component EntropyPane inherits ScrollContainer {
                 description: "Stop entropy capture.";
                 clicked => { EntropyView.stop(); }
             }
-            if EntropyView.copied-capture != "": TextField {
+            if EntropyView.has-capture: TextField {
                 compact: true;
                 horizontal-stretch: 1;
                 min-width: 96px;
@@ -247,45 +322,13 @@ export component EntropyPane inherits ScrollContainer {
                 description: "Search by syntax name, ordinal or decoded value.";
                 edited(value) => { EntropyView.search(value); }
             }
-            if EntropyView.copied-capture != "": SelectField {
+            if EntropyView.has-capture: SelectField {
                 compact: true;
                 width: 116px;
                 model: ["All kinds", "CDF-coded", "Bypass", "Unary"];
                 current-index <=> EntropyView.kind;
                 label: "Symbol coding kind";
                 selected => { EntropyView.filter(self.current-index); }
-            }
-        }
-
-        if EntropyView.copied-capture != "": FlexboxLayout {
-            alignment: start;
-            spacing-horizontal: Tokens.space-2;
-            spacing-vertical: Tokens.space-1;
-            ActionButton {
-                enabled: EntropyView.can-trace;
-                compact: true;
-                text: "Save Trace";
-                description: "Save this capture page as a new JSON file without media paths.";
-                clicked => { EntropyView.save-trace(); }
-            }
-            ActionButton {
-                enabled: EntropyView.can-trace;
-                compact: true;
-                text: "Compare Trace";
-                description: "Check a saved trace against this page and select the first observed difference.";
-                clicked => { EntropyView.compare-trace(); }
-            }
-            if EntropyView.trace-busy: ActionButton {
-                compact: true;
-                text: "Stop Check";
-                description: "Stop verification of the trace source.";
-                clicked => { EntropyView.cancel-trace(); }
-            }
-            if EntropyView.has-difference: ActionButton {
-                compact: true;
-                text: "Show Difference";
-                description: "Clear the filters and select the first differing operation on this page.";
-                clicked => { EntropyView.show-difference(); }
             }
         }
 
@@ -300,50 +343,22 @@ export component EntropyPane inherits ScrollContainer {
             accessible-live-region: polite;
         }
 
-        if EntropyView.rows.length > 0: Rectangle {
-            height: 20px;
-            border-radius: 3px;
-            background: Tokens.raised;
-            border-width: 1px;
-            border-color: Tokens.border-subtle;
-
-            HorizontalLayout {
-                padding-left: Tokens.space-2;
-                padding-right: Tokens.space-1;
-                spacing: Tokens.space-2;
-                Cell { width: 48px; text: "Ordinal"; font-weight: Tokens.weight-semibold; }
-                Cell { horizontal-stretch: 1; text: "Operation"; font-weight: Tokens.weight-semibold; }
-                Cell { width: 54px; text: "Value"; font-weight: Tokens.weight-semibold; }
-                Cell { width: 70px; text: "Est. bits"; font-weight: Tokens.weight-semibold; }
-            }
+        if EntropyView.matches != "": Caption {
+            text: EntropyView.matches;
+            accessible-live-region: polite;
         }
 
         if EntropyView.rows.length > 0: SymbolTable {
+            page: max(5, floor(root.visible-height / 2 / Tokens.dense-row-height));
             copy(text) => { root.copy(text); }
         }
 
-        if EntropyView.count > EntropyView.page-size: HorizontalLayout {
-            spacing: Tokens.space-2;
-            SegmentedStepper {
-                label: "Entropy symbol pages";
-                prev-label: "Prev Page";
-                next-label: "Next Page";
-                prev-description: "Show the previous page of captured entropy symbols.";
-                next-description: "Show the next page of captured entropy symbols.";
-                prev-enabled: EntropyView.first > 0;
-                next-enabled: EntropyView.first + EntropyView.page-size < EntropyView.count;
-                prev => { EntropyView.move(-EntropyView.page-size); }
-                next => { EntropyView.move(EntropyView.page-size); }
-            }
-            NumericText {
-                horizontal-stretch: 1;
-                horizontal-alignment: right;
-                color: Tokens.text-secondary;
-                text: (EntropyView.first + 1) + "–" + (EntropyView.first + EntropyView.rows.length) + " of " + EntropyView.count;
-            }
+        if EntropyView.detail != "": Disclosure {
+            text: "Selected symbol";
+            open <=> EntropyView.symbol-open;
         }
 
-        if EntropyView.detail != "": details := KeyboardFocus {
+        if EntropyView.detail != "" && EntropyView.symbol-open: details := KeyboardFocus {
             height: readout.preferred-height;
             accessible-role: groupbox;
             accessible-label: "Entropy operation state";
@@ -403,7 +418,7 @@ export component EntropyPane inherits ScrollContainer {
             }
         }
 
-        if EntropyView.copied-capture != "": FlexboxLayout {
+        if EntropyView.has-capture: FlexboxLayout {
             alignment: start;
             cross-axis-alignment: center;
             spacing-horizontal: Tokens.space-2;
@@ -428,18 +443,61 @@ export component EntropyPane inherits ScrollContainer {
                 icon-stroked: true;
                 text: "Copy Capture";
                 description: "Copy all captured symbols with scope and coverage.";
-                clicked => { root.copy(EntropyView.copied-capture); }
+                clicked => { root.copy(EntropyView.capture-text()); }
             }
         }
 
-        if EntropyView.accounting != "": Caption {
-            text: EntropyView.accounting;
-            wrap: word-wrap;
+        if EntropyView.has-capture: Disclosure {
+            text: "Trace files";
+            summary: "Save or compare";
+            open <=> EntropyView.trace-open;
+        }
+        if EntropyView.has-capture && EntropyView.trace-open: FlexboxLayout {
+            alignment: start;
+            spacing-horizontal: Tokens.space-2;
+            spacing-vertical: Tokens.space-1;
+            ActionButton {
+                enabled: EntropyView.can-trace;
+                compact: true;
+                text: "Save Trace";
+                description: "Save this capture page as a new JSON file without media paths.";
+                clicked => { EntropyView.save-trace(); }
+            }
+            ActionButton {
+                enabled: EntropyView.can-trace;
+                compact: true;
+                text: "Compare Trace";
+                description: "Check a saved trace against this page and select the first observed difference.";
+                clicked => { EntropyView.compare-trace(); }
+            }
+            if EntropyView.trace-busy: ActionButton {
+                compact: true;
+                text: "Stop Check";
+                description: "Stop verification of the trace source.";
+                clicked => { EntropyView.cancel-trace(); }
+            }
+            if EntropyView.has-difference: ActionButton {
+                compact: true;
+                text: "Show Difference";
+                description: "Clear the filters and select the first differing operation on this page.";
+                clicked => { EntropyView.show-difference(); }
+            }
         }
 
-        if EntropyView.statistics != "": Caption {
-            text: EntropyView.statistics;
-            wrap: word-wrap;
+        if EntropyView.scope != "": Disclosure {
+            text: "Technical details";
+            open <=> EntropyView.details-open;
+        }
+
+        if EntropyView.scope != "" && EntropyView.details-open: VerticalLayout {
+            padding-left: Tokens.space-3 + Tokens.space-1;
+            spacing: Tokens.space-1;
+            for line in [EntropyView.status, EntropyView.scope, EntropyView.accounting, EntropyView.statistics]: Caption {
+                visible: line != "";
+                height: self.visible ? self.preferred-height : 0px;
+                text: line;
+                wrap: word-wrap;
+            }
         }
     }
 }

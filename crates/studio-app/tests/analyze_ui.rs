@@ -445,7 +445,6 @@ fn check_cmd_c_copy_across_analyze_tables(
             value: "DC".into(),
             cost: "1.25 b".into(),
             accessible: "Symbol 0 intra_mode DC".into(),
-            selected: true,
         }]))
         .into(),
     );

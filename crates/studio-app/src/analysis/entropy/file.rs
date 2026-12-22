@@ -7,13 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use studio_domain::blocks::{EntropyComparison, EntropyTrace};
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use studio_domain::analysis::SourceDigest;
+use studio_domain::blocks::{EntropyComparison, EntropyTrace, MAX_ENTROPY_TRACE_BYTES};
 
-use super::{Analysis, Entropy, operation};
+use super::{Analysis, Entropy, EntropyCapture, operation};
 use crate::investigation::{file, offline, verify_source};
 use crate::journal::Staging;
 
-const MAX_TRACE_BYTES: u64 = 128 * 1024;
+const LIMIT_MIB: u64 = MAX_ENTROPY_TRACE_BYTES >> 20;
 
 #[derive(Debug)]
 pub(super) struct Pending {
@@ -34,7 +37,8 @@ pub struct EntropyFile {
     id: u64,
     save: bool,
     source: PathBuf,
-    trace: EntropyTrace,
+    digest: SourceDigest,
+    capture: Arc<EntropyCapture>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -81,13 +85,9 @@ impl Analysis {
         }) && self
             .entropy_selection()
             .and_then(|selection| self.entropy_for(selection))
-            .and_then(|state| state.evidence.as_deref())
-            .is_some_and(|report| {
-                report.frame.is_some()
-                    && report
-                        .entropy
-                        .as_ref()
-                        .is_some_and(|page| !page.symbols.is_empty())
+            .and_then(|state| state.capture.as_deref())
+            .is_some_and(|capture| {
+                capture.evidence().frame.is_some() && !capture.symbols().is_empty()
             })
     }
 
@@ -129,19 +129,12 @@ impl Analysis {
             return None;
         }
         let doc = self.shown()?;
-        let report = self.entropy.evidence.as_deref()?;
         Some(EntropyFile {
             id,
             save: pending.save,
             source: doc.path().to_owned(),
-            trace: EntropyTrace {
-                version: 1,
-                source: doc.digest()?.clone(),
-                selection: report.query.selection,
-                frame: report.frame?,
-                coverage: report.coverage,
-                page: report.entropy.clone()?,
-            },
+            digest: doc.digest()?.clone(),
+            capture: self.entropy.capture.clone()?,
             cancel: pending.cancel.clone(),
         })
     }
@@ -201,7 +194,8 @@ impl Entropy {
         if let Some(index) = self.difference {
             self.search.clear();
             self.kind = 0;
-            self.selected = index;
+            self.filter();
+            self.select(index);
         }
     }
 }
@@ -221,20 +215,21 @@ impl EntropyFile {
         if !file::plain_local(path) {
             return Err("Select a local trace file.".into());
         }
-        if !self.trace.is_valid() {
-            return Err("Read the symbols again to obtain a valid capture.".into());
-        }
+        let trace = self
+            .trace()
+            .filter(EntropyTrace::is_valid)
+            .ok_or("Read the symbols again to obtain a valid capture.")?;
         if cancelled() {
             return Err("Studio stopped the trace check.".into());
         }
         let compared = if self.save {
             None
         } else {
-            let bytes = file::read_bounded(path, MAX_TRACE_BYTES)
-                .map_err(|_| "Select a readable trace of at most 128 KiB.")?;
-            Some(self.compare(&bytes)?)
+            let bytes = file::read_bounded(path, MAX_ENTROPY_TRACE_BYTES)
+                .map_err(|_| format!("Select a readable trace of at most {LIMIT_MIB} MiB."))?;
+            Some(compare(&trace, &bytes)?)
         };
-        verify_source(&self.source, &self.trace.source, &cancelled)
+        verify_source(&self.source, &trace.source, &cancelled)
             .map_err(|error| error.to_string())?;
         if cancelled() {
             return Err("Studio stopped the trace check.".into());
@@ -242,9 +237,9 @@ impl EntropyFile {
         if let Some(result) = compared {
             return Ok(Completed::Compared(result));
         }
-        let bytes = serde_json::to_vec(&self.trace).map_err(|_| "Cannot encode this trace.")?;
-        if bytes.len() as u64 > MAX_TRACE_BYTES {
-            return Err("The trace exceeds 128 KiB.".into());
+        let bytes = serde_json::to_vec(&trace).map_err(|_| "Cannot encode this trace.")?;
+        if bytes.len() as u64 > MAX_ENTROPY_TRACE_BYTES {
+            return Err(format!("The trace exceeds {LIMIT_MIB} MiB."));
         }
         if self.cancel.swap(true, Ordering::Relaxed) {
             return Err("Studio stopped the trace check.".into());
@@ -256,65 +251,106 @@ impl EntropyFile {
         Ok(Completed::Publication(message))
     }
 
-    fn compare(&self, bytes: &[u8]) -> Result<Comparison, String> {
-        let invalid = "Select a valid entropy trace JSON file.";
-        let other: EntropyTrace = serde_json::from_slice(bytes).map_err(|_| invalid)?;
-        // Reject unrecognized nested fields, including implementation registers.
-        if serde_json::from_slice::<serde_json::Value>(bytes).map_err(|_| invalid)?
-            != serde_json::to_value(&other).map_err(|_| invalid)?
-        {
-            return Err(invalid.into());
-        }
-        let outcome = self.trace.compare(&other)?;
-        let page = &self.trace.page;
-        let (message, difference) = match outcome {
-            EntropyComparison::Equal {
-                matched,
-                complete: true,
-            } => (
-                format!("All {matched} operations match in this scope."),
-                None,
-            ),
-            EntropyComparison::Equal {
-                matched,
-                complete: false,
-            } => (
-                format!(
-                    "Partial comparison. {matched} operations match in the common part. Other operations remain unverified."
-                ),
-                None,
-            ),
-            EntropyComparison::Unaligned { matched } => (
-                format!(
-                    "Alignment uncertain after {matched} matching operations. The paths or lengths differ. Studio stopped the comparison."
-                ),
-                None,
-            ),
-            EntropyComparison::Different {
-                matched,
-                difference,
-            } => {
-                let read = page.symbols.get(matched).ok_or(invalid)?;
-                let text = format!(
-                    "First observed difference on this page at ordinal {} ({}). {matched} preceding operations match.\n{}. Current {}. Imported {}.\nThe cause is unknown.",
-                    read.ordinal,
-                    operation(read),
-                    difference.field,
-                    difference.current,
-                    difference.imported,
-                );
-                (text, Some(matched))
-            }
-        };
-        let text = format!(
-            "{message}\nStart ordinal {}. Current {:?} ({} operations). Imported {:?} ({} operations).\nTrace SHA-256 {}",
-            page.start,
-            self.trace.coverage,
-            page.symbols.len(),
-            other.coverage,
-            other.page.symbols.len(),
-            offline::sha256(bytes)
-        );
-        Ok(Comparison { text, difference })
+    fn trace(&self) -> Option<EntropyTrace> {
+        let evidence = self.capture.evidence();
+        Some(EntropyTrace {
+            version: 1,
+            source: self.digest.clone(),
+            selection: evidence.query.selection,
+            frame: evidence.frame?,
+            coverage: evidence.coverage,
+            page: evidence.entropy.clone()?,
+        })
     }
+}
+
+/// The parts of a trace file that are always short. A file can put any amount
+/// of JSON there, so their length is checked before a parser copies them.
+#[derive(Deserialize)]
+struct Short<'a> {
+    #[serde(borrow)]
+    source: &'a RawValue,
+    #[serde(borrow)]
+    selection: &'a RawValue,
+    #[serde(borrow)]
+    page: ShortPage<'a>,
+}
+
+#[derive(Deserialize)]
+struct ShortPage<'a> {
+    #[serde(borrow)]
+    scope: &'a RawValue,
+}
+
+const MAX_SHORT_BYTES: usize = 4096;
+
+fn compare(trace: &EntropyTrace, bytes: &[u8]) -> Result<Comparison, String> {
+    let invalid = "Select a valid entropy trace JSON file.";
+    let short: Short<'_> = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    if [short.source, short.selection, short.page.scope]
+        .iter()
+        .any(|part| part.get().len() > MAX_SHORT_BYTES)
+    {
+        return Err(invalid.into());
+    }
+    let other: EntropyTrace = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+    // The decoder types refuse unrecognized fields, including implementation
+    // registers. Saved work shares these two types, which ignore them.
+    let written = |part: &RawValue| serde_json::from_str::<serde_json::Value>(part.get());
+    if written(short.source).ok() != serde_json::to_value(&other.source).ok()
+        || written(short.selection).ok() != serde_json::to_value(other.selection).ok()
+    {
+        return Err(invalid.into());
+    }
+    let outcome = trace.compare(&other)?;
+    let page = &trace.page;
+    let (message, difference) = match outcome {
+        EntropyComparison::Equal {
+            matched,
+            complete: true,
+        } => (
+            format!("All {matched} operations match in this scope."),
+            None,
+        ),
+        EntropyComparison::Equal {
+            matched,
+            complete: false,
+        } => (
+            format!(
+                "Partial comparison. {matched} operations match in the common part. Other operations remain unverified."
+            ),
+            None,
+        ),
+        EntropyComparison::Unaligned { matched } => (
+            format!(
+                "Alignment uncertain after {matched} matching operations. The paths or lengths differ. Studio stopped the comparison."
+            ),
+            None,
+        ),
+        EntropyComparison::Different {
+            matched,
+            difference,
+        } => {
+            let read = page.symbols.get(matched).ok_or(invalid)?;
+            let text = format!(
+                "First observed difference on this page at ordinal {} ({}). {matched} preceding operations match.\n{}. Current {}. Imported {}.\nThe cause is unknown.",
+                read.ordinal,
+                operation(read),
+                difference.field,
+                difference.current,
+                difference.imported,
+            );
+            (text, Some(matched))
+        }
+    };
+    let text = format!(
+        "{message}\nStart ordinal {}. Current {:?} ({} operations). Imported {:?} ({} operations).\nTrace SHA-256 {}",
+        page.start,
+        trace.coverage,
+        page.symbols.len(),
+        other.coverage,
+        other.page.symbols.len(),
+        offline::sha256(bytes)
+    );
+    Ok(Comparison { text, difference })
 }

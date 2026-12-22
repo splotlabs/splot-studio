@@ -547,13 +547,14 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
     let other = scratch.0.join("SDR beside HDR.ivf");
     fs::write(&other, CONTENT).unwrap_or_else(|error| unreachable!("{error}"));
     rig.session.analysis_input(Input::Open(vec![other]));
-    rig.idle("the second document without layer inspection");
+    rig.idle("the layers of the second document");
     let panel = rig.window.global::<Layers>();
-    assert_eq!(rig.global().get_inspect_detail(), 0);
-    assert!(!panel.get_shown());
+    assert_eq!(rig.global().get_inspect_detail(), 3);
+    assert!(panel.get_shown());
     assert!(!panel.get_has_hdr());
-    assert_eq!(panel.get_rows().row_count(), 0);
-    assert!(panel.get_status().is_empty() && panel.get_page().is_empty());
+    assert!(panel.get_rows().iter().all(|row| {
+        !row.label.contains("Mastering display") && !row.context.contains("embedded layer 1")
+    }));
     rig.session.analysis_input(Input::Close);
     rig.idle("the first document with HDR metadata");
     let panel = rig.window.global::<Layers>();
@@ -637,6 +638,10 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     rig.press(Key::Return);
     rig.idle("native scope inspector");
     assert_eq!(rig.global().get_inspect_detail(), 8);
+    wait_picture(rig);
+    let whole = rig.window.global::<Scopes>();
+    assert_eq!(whole.get_bins().row_count(), 1024, "read without a click");
+    assert_eq!((whole.get_columns(), whole.get_rows()), (64, 64));
     let request = PreviewInput::MeasureScope(SampleRect {
         x: 3,
         y: 5,
@@ -666,7 +671,8 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
         .preview_input(PreviewInput::Surface(PictureSurface::U));
     wait_picture(rig);
     let ui = rig.window.global::<Scopes>();
-    assert_eq!(ui.get_bins().row_count(), 0);
+    assert_eq!(ui.get_bins().row_count(), 1024);
+    assert_eq!(ui.get_columns(), 32, "the whole chroma plane");
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));

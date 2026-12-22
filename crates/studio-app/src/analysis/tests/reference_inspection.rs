@@ -34,12 +34,8 @@ fn reference_inspection_keeps_coded_identity_without_a_range_page() {
     assert!(doc(&analysis).timeline().page().is_none());
     assert_eq!(doc(&analysis).bytes().cursor, 37);
 
-    let inspection = analysis.input(Input::InspectReferences);
-    assert!(matches!(
-        commands(&inspection)[..],
-        [Command::AnalysisReferences { query, .. }] if query.coded_offset == 19
-    ));
-    let request = inspection[0].request_id;
+    let (request, _, query) = inspect_reference(&mut analysis);
+    assert_eq!(query.coded_offset, 19);
     let rebuild = analysis.input(Input::TimelineBuild);
     assert!(matches!(
         commands(&rebuild)[..],
@@ -191,23 +187,28 @@ fn opening_a_different_document_cancels_the_outgoing_reference_replay() {
             analysis.event(request, reference_reply(document, query)),
             []
         );
-        assert!(analysis.documents.iter().all(|doc| !doc.references.busy()));
+        assert!(
+            analysis
+                .documents
+                .iter()
+                .all(|doc| doc.references.pending.is_none_or(|(id, _)| id != request)),
+            "the late answer finds no read"
+        );
     }
 }
 
+/// The reference read in progress. The tab starts one on its own, and the
+/// button starts one after a stop or a failure.
 fn inspect_reference(
     analysis: &mut Analysis,
 ) -> (u64, u64, studio_domain::references::ReferenceQuery) {
-    analysis
-        .input(Input::InspectReferences)
-        .iter()
-        .find_map(|effect| match effect.command {
-            Command::AnalysisReferences { document, query } => {
-                Some((effect.request_id, document, query))
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| unreachable!("expected a reference query"))
+    analysis.input(Input::InspectReferences);
+    let doc = doc(analysis);
+    let (request, query) = doc
+        .references
+        .pending
+        .unwrap_or_else(|| unreachable!("expected a reference query"));
+    (request, doc.id, query)
 }
 
 fn reference_reply(document: u64, query: studio_domain::references::ReferenceQuery) -> Event {
@@ -413,6 +414,9 @@ fn extraction_tracks_the_picture_without_replacing_a_navigator_selection() {
     let picture = held_pick::picture(&analysis, 2, 64);
     analysis.sync_shown_picture(Some(picture));
     assert_eq!(doc(&analysis).selected_coded_offset(), Some(10));
+    let (id, document, query) = inspect_reference(&mut analysis);
+    assert_eq!(query.coded_offset, 10, "the tab reads the selected frame");
+    analysis.event(id, reference_reply(document, query));
     let effects = analysis.input(Input::PreviewExtraction);
     assert!(
         matches!(commands(&effects)[..],[Command::AnalysisExtraction{query,..}] if query.coded_offset==18)
@@ -420,7 +424,7 @@ fn extraction_tracks_the_picture_without_replacing_a_navigator_selection() {
     let changed = held_pick::picture(&analysis, 3, 64);
     let cancel = analysis.sync_shown_picture(Some(changed));
     assert!(
-        matches!(commands(&cancel)[..],[Command::AnalysisCancelReferences{reference,..}] if *reference==effects[0].request_id)
+        matches!(commands(&cancel)[..],[Command::AnalysisCancelReferences{reference,..}, Command::AnalysisReferences{query,..}] if *reference==effects[0].request_id && query.coded_offset==10)
     );
     assert_eq!(doc(&analysis).extraction_offset(), Some(27));
 }

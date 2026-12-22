@@ -366,6 +366,10 @@ fn an_output_byte_link_moves_keyboard_focus(window: &AppWindow) {
         if link.borrow().is_some() {
             break;
         }
+        // Return also closes the group that holds the link.
+        window
+            .global::<studio_app::PictureFacts>()
+            .set_file_open(true);
     }
     assert_eq!(*link.borrow(), Some(0));
     assert!(analysis.get_bytes_shown());

@@ -43,7 +43,7 @@ impl Thumbnails {
     fn new(cache: Cache, digest: &SourceDigest, selection: LayerDecodeSelection) -> Option<Self> {
         let mut hash = Sha256::new();
         hash.update(cache.compatibility);
-        hash.update(b"filmstrip-rgb-v1");
+        hash.update(b"filmstrip-rgb-v2");
         hash.update(SIZE.width.to_le_bytes());
         hash.update(SIZE.height.to_le_bytes());
         hash.update(serde_json::to_vec(&(digest, selection)).ok()?);

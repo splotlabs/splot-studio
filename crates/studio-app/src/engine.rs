@@ -36,6 +36,8 @@ use studio_domain::protocol::{
 };
 use studio_domain::settings::OutputKind;
 
+use crate::analysis::BlockList;
+
 /// The engine executable's file name stem.
 pub const ENGINE_NAME: &str = "splot-studio-engine";
 
@@ -353,6 +355,15 @@ impl<T> Slot<T> {
 pub enum Delivery {
     /// One event from the engine, other than a picture.
     Event(Envelope<Event>),
+    /// The block records or the entropy symbols of a request, ready to show.
+    Blocks {
+        /// The request that the list answers.
+        request_id: u64,
+        /// The document of the frame.
+        document: u64,
+        /// The records or the symbols.
+        list: BlockList,
+    },
     /// A picture arrived: take the newest from this slot. Sent once for
     /// each run of pictures nobody took, so the consumer must always take
     /// it, or no further `Pictures` is delivered.
@@ -810,6 +821,26 @@ pub enum EngineStatus {
     Failed(String),
 }
 
+impl Delivery {
+    /// Makes the map of a whole frame of block records, or the capture of the
+    /// entropy symbols, on the thread that calls this. Other deliveries stay
+    /// as they are.
+    pub(crate) fn with_block_map(self) -> Self {
+        match self {
+            Self::Event(Envelope {
+                request_id,
+                body: Event::AnalysisBlocksReady { document, evidence },
+                ..
+            }) if evidence.query.kind.has_list() => Self::Blocks {
+                request_id,
+                document,
+                list: BlockList::new(evidence),
+            },
+            other => other,
+        }
+    }
+}
+
 impl EngineStatus {
     /// Interprets the first delivery after a `Hello`.
     #[must_use]
@@ -838,6 +869,7 @@ impl EngineStatus {
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }
+            Delivery::Blocks { .. } => Self::Failed("answered Hello with block records".to_owned()),
             Delivery::Ended(Ending {
                 error: Some(ProtocolError::IncompatibleVersion { theirs }),
                 ..

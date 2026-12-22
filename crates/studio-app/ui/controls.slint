@@ -16,6 +16,7 @@ export global Icons {
     out property <string> layout-reset: "M 13 6.5 A 5.2 5.2 0 1 0 13.5 9.8 M 13 3 V 6.5 H 9.5";
     out property <string> chevron-left: "M 10 3.5 L 5.5 8 L 10 12.5";
     out property <string> chevron-right: "M 6 3.5 L 10.5 8 L 6 12.5";
+    out property <string> chevron-down: "M 3.5 6 L 8 10.5 L 12.5 6";
     out property <string> chevron-up-down: "M 5 6 L 8 3 L 11 6 M 5 10 L 8 13 L 11 10";
     out property <string> minus: "M 3.5 8 H 12.5";
     out property <string> plus: "M 3.5 8 H 12.5 M 8 3.5 V 12.5";
@@ -1635,6 +1636,7 @@ export component FactRow inherits Rectangle {
     in property <bool> exact: false;
     in property <bool> zebra: false;
     in property <bool> divided: false;
+    in property <bool> padded: root.divided || root.zebra;
     in property <length> label-width: 100px;
 
     min-height: content.preferred-height;
@@ -1651,10 +1653,10 @@ export component FactRow inherits Rectangle {
     }
 
     content := HorizontalLayout {
-        padding-left: root.divided || root.zebra ? Tokens.space-2 : 0px;
-        padding-right: root.divided || root.zebra ? Tokens.space-2 : 0px;
-        padding-top: root.divided || root.zebra ? 5px : 0px;
-        padding-bottom: root.divided || root.zebra ? 5px : 0px;
+        padding-left: root.padded ? Tokens.space-2 : 0px;
+        padding-right: root.padded ? Tokens.space-2 : 0px;
+        padding-top: root.padded ? 5px : 0px;
+        padding-bottom: root.padded ? 5px : 0px;
         spacing: Tokens.space-2;
 
         Text {
@@ -1685,6 +1687,226 @@ export component FactRow inherits Rectangle {
                 wrap: word-wrap;
                 accessible-role: none;
             }
+        }
+    }
+}
+
+// One label and its value.
+export struct Fact {
+    label: string,
+    value: string,
+}
+
+// One part of a whole: `fraction` is 0 to 1.
+export struct Share {
+    label: string,
+    value: string,
+    fraction: float,
+}
+
+// The plain answer that opens an inspector panel: one line to read at a
+// glance, and its context below.
+export component PanelHeadline inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> secondary: false;
+    vertical-stretch: 0;
+    spacing: 2px;
+
+    Text {
+        text: root.title;
+        color: Tokens.text;
+        font-size: (root.secondary ? Tokens.type-subtitle : Tokens.type-title) * 1rem;
+        font-weight: Tokens.weight-semibold;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: root.title;
+        accessible-live-region: polite;
+    }
+
+    if root.detail != "": Text {
+        text: root.detail;
+        color: Tokens.text-secondary;
+        font-size: Tokens.type-body * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: root.detail;
+        accessible-live-region: polite;
+    }
+}
+
+// Facts in one rounded group with hairline dividers.
+export component FactGroup inherits Rectangle {
+    in property <[Fact]> facts;
+    in property <string> label;
+    in property <length> label-width: 92px;
+    vertical-stretch: 0;
+    border-radius: Tokens.radius-medium;
+    background: Tokens.raised;
+    border-width: 1px;
+    border-color: Tokens.border-subtle;
+    clip: true;
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-item-count: root.facts.length;
+
+    VerticalLayout {
+        for fact[index] in root.facts: FactRow {
+            label: fact.label;
+            value: fact.value;
+            label-width: root.label-width;
+            divided: index + 1 < root.facts.length;
+            padded: true;
+        }
+    }
+}
+
+// Parts of a whole as labelled bars, the largest first.
+export component ShareGroup inherits Rectangle {
+    in property <[Share]> shares;
+    in property <string> label;
+    vertical-stretch: 0;
+    accessible-role: list;
+    accessible-label: root.label;
+    accessible-item-count: root.shares.length;
+
+    VerticalLayout {
+        spacing: Tokens.space-2;
+        for share[index] in root.shares: VerticalLayout {
+            spacing: 3px;
+            accessible-role: list-item;
+            accessible-label: share.label + ": " + share.value;
+            accessible-item-index: index;
+            accessible-item-count: root.shares.length;
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Text {
+                    horizontal-stretch: 1;
+                    text: share.label;
+                    color: Tokens.text;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+                Text {
+                    text: share.value;
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    horizontal-alignment: right;
+                    accessible-role: none;
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Tokens.track;
+                clip: true;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(share.fraction, 0, 1);
+                    border-radius: 2px;
+                    background: Tokens.accent;
+                }
+            }
+        }
+    }
+}
+
+// The header of a section that opens and closes. The owner keeps `open` and
+// shows the section below it: `if state.open: …`.
+export component Disclosure inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> summary;
+    in-out property <bool> open;
+
+    function toggle() {
+        root.open = !root.open;
+    }
+
+    min-height: Tokens.row-height;
+    vertical-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.summary;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.toggle(); }
+    accessible-action-expand => { root.toggle(); }
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == " "
+            || (event.text == Key.RightArrow && !root.open)
+            || (event.text == Key.LeftArrow && root.open)
+        {
+            root.keyboard-used();
+            root.toggle();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-small;
+        background: touch.pressed ? Tokens.control-pressed : touch.has-hover ? Tokens.row-hover : transparent;
+        animate background { duration: Tokens.motion-short; easing: ease-out; }
+    }
+
+    HorizontalLayout {
+        padding-right: Tokens.space-1;
+        spacing: Tokens.space-1;
+
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 12px;
+                height: 12px;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.open ? Icons.chevron-down : Icons.chevron-right;
+                fill: transparent;
+                stroke: Tokens.text-secondary;
+                stroke-width: 1.5px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                accessible-role: none;
+            }
+        }
+        Text {
+            text: root.text;
+            color: Tokens.text;
+            font-size: Tokens.type-body * 1rem;
+            font-weight: Tokens.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.summary;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.pointer-used();
+            root.focus();
+            root.toggle();
         }
     }
 }

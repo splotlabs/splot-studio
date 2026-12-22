@@ -105,6 +105,8 @@ pub enum Input {
     End,
     /// Play, or pause.
     PlayPause,
+    /// Start the preview process again and ask again for what it did not show.
+    Retry,
     /// Select the RGB presentation or a decoded plane in Analyze.
     Surface(PictureSurface),
     /// Set the active pointer tool (`Select` or `Pan`) in Analyze.
@@ -309,8 +311,11 @@ pub struct Preview {
     inflight: Option<Sent>,
     /// Deaths of the process without an answer in between.
     deaths: u32,
-    /// The preview gave up for this session, with why.
+    /// The preview gave up on this subject, with why. Another subject or
+    /// [`Input::Retry`] tries again.
     broken: Option<String>,
+    /// The process, not the file, is why the stage has no picture.
+    process_failed: bool,
     cache: Cache,
     thumb_failures: Vec<Key>,
     filmstrip: FilmstripState,
@@ -372,6 +377,7 @@ impl Preview {
             inflight: None,
             deaths: 0,
             broken: None,
+            process_failed: false,
             cache: Cache::default(),
             thumb_failures: Vec::new(),
             filmstrip: FilmstripState::default(),
@@ -469,6 +475,7 @@ impl Preview {
             }
             self.stage_failure = None;
             self.failed = None;
+            self.revive();
             self.live = None;
             self.live_note = None;
             if !keep {
@@ -543,7 +550,13 @@ impl Preview {
             Input::Seek(frame) => self.seek(frame),
             Input::SeekOutput(output) => self.seek_output(output),
             Input::CancelScope if !self.scope_running() => return Vec::new(),
-            Input::CancelDecode | Input::CancelScope => return self.cancel_document_work(),
+            Input::CancelDecode | Input::CancelScope => {
+                if self.scope_running() {
+                    self.viewer.scope_cancelled = self.scope_query();
+                }
+                return self.cancel_document_work();
+            }
+            Input::Retry => self.retry(),
             Input::Surface(surface) => {
                 self.choose_surface(surface);
                 self.clear_filmstrip_failures();
@@ -788,6 +801,7 @@ impl Preview {
         self.follow_filmstrip();
         self.stage_failure = None;
         self.failed = None;
+        self.process_failed = false;
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;

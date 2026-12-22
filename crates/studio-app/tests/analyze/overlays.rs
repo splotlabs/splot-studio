@@ -108,6 +108,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     settle(rig, "history returns to the lower coding block");
     assert!(view(rig).get_picked().contains("Coded luma (0, 32) 64×32"));
 
+    view(rig).set_list_open(true);
     for _ in 0..35 {
         rig.press(Key::Tab);
         rig.press(Key::DownArrow);
@@ -193,10 +194,9 @@ fn inspect_coefficients(
     view(rig).invoke_choose(2);
     settle(rig, "the transform overlay");
     view(rig).invoke_pick(110, 20, 200, 100);
-    settle(rig, "the second tile transform");
-    assert!(!rig.window.global::<CoefficientView>().get_active());
-    rig.window.global::<CoefficientView>().invoke_read();
-    settle(rig, "exact coefficients");
+    settle(rig, "the second tile transform with its coefficients");
+    assert!(view(rig).get_picked().contains("PlaneTxType DCT_DCT"));
+    assert!(!rig.window.global::<CoefficientView>().get_can_read());
     let coefficients = rig.window.global::<CoefficientView>();
     assert!(coefficients.get_active());
     assert!(coefficients.get_geometry().contains("Y plane"));
@@ -234,7 +234,7 @@ fn inspect_coefficients(
     assert_eq!(first.scan, "0");
     navigate_coefficient_table(rig, settle, actions, clipboard);
 
-    rig.window.global::<CoefficientView>().invoke_read();
+    view(rig).invoke_pick(20, 20, 200, 100);
     view(rig).invoke_choose_plane(2);
     settle(rig, "change plane during coefficient capture");
     assert!(!rig.window.global::<CoefficientView>().get_active());
@@ -248,7 +248,21 @@ fn inspect_coefficients(
     settle(rig, "return to luma");
     view(rig).invoke_pick(110, 20, 200, 100);
     settle(rig, "return to transform selection");
-    assert!(!rig.window.global::<CoefficientView>().get_active());
+    assert!(rig.window.global::<CoefficientView>().get_active());
+
+    // After a stop only the user reads the coefficients again.
+    rig.session
+        .block_overlay_input(BlockOverlayInput::Select(0));
+    rig.session.block_overlay_input(BlockOverlayInput::Stop);
+    settle(rig, "the stopped coefficient capture");
+    let coefficients = rig.window.global::<CoefficientView>();
+    assert!(!coefficients.get_active());
+    assert!(coefficients.get_can_read());
+    coefficients.invoke_read();
+    settle(rig, "the coefficients again");
+    let coefficients = rig.window.global::<CoefficientView>();
+    assert!(coefficients.get_active());
+    assert!(!coefficients.get_can_read());
 }
 
 fn navigate_coefficient_table(
@@ -395,14 +409,12 @@ fn inspect_chroma(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &
 }
 
 fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &str)) {
-    use studio_domain::blocks::MAX_BLOCK_RECORDS;
-
     open(rig, scratch, "dense multi-tile blocks.ivf", DENSE);
     settle(rig, "the dense picture without an overlay");
     let redraw_without_evidence = redraw_time(rig);
     let capture = Instant::now();
     view(rig).invoke_choose(3);
-    settle(rig, "bounded spatial refinement quantizer map");
+    settle(rig, "the quantizer map of the frame");
     let capture_elapsed = capture.elapsed();
     assert!(
         view(rig)
@@ -411,11 +423,19 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
             .any(|row| row.label.starts_with("Q "))
     );
     let outlined = view(rig).get_outlines().row_count();
-    let max_records = MAX_BLOCK_RECORDS as usize;
-    assert!(
-        outlined > max_records,
-        "expected spatial refinement to exceed single-query limit {max_records}, got {outlined}"
-    );
+    assert!(outlined > 64, "{outlined}");
+    assert!(view(rig).get_status().starts_with("Complete frame"));
+    // The coding blocks tile the picture, so no part of it has no outline.
+    let (width, height) = (view(rig).get_sample_width(), view(rig).get_sample_height());
+    let covered: i32 = view(rig)
+        .get_outlines()
+        .iter()
+        .map(|item| {
+            let span = |at: i32, size: i32, end: i32| (at + size).min(end) - at.max(0);
+            span(item.x, item.width, width) * span(item.y, item.height, height)
+        })
+        .sum();
+    assert_eq!(covered, width * height);
     let redraw_with_evidence = redraw_time(rig);
     eprintln!(
         "Dense overlay. {outlined} outlines. Capture {capture_elapsed:?}. Median software redraw off {redraw_without_evidence:?}, on {redraw_with_evidence:?}."

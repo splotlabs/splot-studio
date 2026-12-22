@@ -107,18 +107,14 @@ fn locate(decisions: &Decisions, coded_offset: u64, block: BlockId) -> TestResul
 
 /// The decoder's block identities in the frame at `coded_offset`.
 fn decoded_blocks(path: &Path, coded_offset: u64) -> TestResult<Vec<BlockId>> {
-    let mut blocks = Vec::new();
-    for y in (0..SIZE).step_by(16) {
-        for x in (0..SIZE).step_by(16) {
-            let evidence = decoder_evidence(path, coded_offset, BlockEvidenceKind::Coding, (x, y))?;
-            for record in evidence.records {
-                if matches!(record.data, BlockData::Coding { .. }) && !blocks.contains(&record.id) {
-                    blocks.push(record.id);
-                }
-            }
-        }
-    }
-    Ok(blocks)
+    let evidence = decoder_evidence(path, coded_offset, BlockEvidenceKind::Coding)?;
+    assert_eq!(evidence.coverage, BlockCoverage::Complete);
+    Ok(evidence
+        .records
+        .into_iter()
+        .filter(|record| matches!(record.data, BlockData::Coding { .. }))
+        .map(|record| record.id)
+        .collect())
 }
 
 #[test]

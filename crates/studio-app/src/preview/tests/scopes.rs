@@ -237,3 +237,54 @@ fn thumbnails_resume_after_both_cancel_controls_and_invalid_input() {
         assert!(preview.thumbnail(1).is_some());
     }
 }
+
+#[test]
+fn the_shown_panel_measures_until_the_user_cancels() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let loaded = preview.load_scope();
+    assert!(matches!(
+        only(&loaded).command,
+        Command::PictureScope { .. }
+    ));
+    assert!(preview.load_scope().is_empty(), "one measurement runs");
+    // The new size asks for the picture again, which stops the measurement.
+    let resized = preview.input(Input::Resized {
+        stage: PictureBox::clamped(320, 200),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    let picture = resized
+        .iter()
+        .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        .unwrap_or_else(|| unreachable!("no picture request: {resized:?}"));
+    preview.picture(output_picture(picture.request_id, 0, None));
+    assert!(!preview.load_scope().is_empty(), "it starts again");
+    preview.input(Input::CancelScope);
+    assert!(
+        preview.load_scope().is_empty(),
+        "a cancelled measurement waits for the user"
+    );
+
+    // Measure starts it again, and a resize keeps the region of the user.
+    let region = SampleRect {
+        x: 0,
+        y: 0,
+        width: 2,
+        height: 2,
+    };
+    let _ = preview.measure_scope(region);
+    let resized = preview.input(Input::Resized {
+        stage: PictureBox::clamped(300, 200),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    let picture = resized
+        .iter()
+        .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        .unwrap_or_else(|| unreachable!("no picture request: {resized:?}"));
+    preview.picture(output_picture(picture.request_id, 0, None));
+    let again = preview.load_scope();
+    assert!(matches!(
+        &only(&again).command,
+        Command::PictureScope { query, .. } if query.region == region
+    ));
+}

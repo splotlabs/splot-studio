@@ -9,12 +9,12 @@ use studio_domain::stages::{DecodeStage, StageRegion};
 
 mod filtering;
 
-use super::{Document, SharedString, StageInspector, StageValue, label, model};
+use super::{Document, Fact, SharedString, StageInspector, fact, label, model};
 use std::fmt::Write as _;
 
 #[derive(Default)]
 struct Details {
-    operands: Vec<StageValue>,
+    operands: Vec<Fact>,
     dct_rows: Vec<SharedString>,
     arithmetic: String,
     provenance: String,
@@ -228,14 +228,14 @@ fn prediction(
         .operands
         .iter()
         .enumerate()
-        .map(|(i, o)| StageValue {
-            label: format!("{} · ({}, {})", i + 1, o.x, o.y).into(),
-            value: weights
-                .map_or_else(
+        .map(|(i, o)| {
+            fact(
+                &format!("{} · ({}, {})", i + 1, o.x, o.y),
+                weights.map_or_else(
                     || o.value.to_string(),
                     |w| format!("{} × {}", o.value, w[i]),
-                )
-                .into(),
+                ),
+            )
         })
         .collect();
     view.operands = rows;
@@ -275,20 +275,17 @@ fn transform(view: &mut Details, dct: &DctEvidence, row: usize) -> String {
         .enumerate()
         .map(|(x, weight)| {
             let [level, dq] = dct.coefficients[row * width + x];
-            StageValue {
-                label: format!("{} · ({x}, {row})", scans[x]).into(),
-                value: format!("{level} → {dq} · {weight}").into(),
-            }
+            fact(
+                &format!("{} · ({x}, {row})", scans[x]),
+                format!("{level} → {dq} · {weight}"),
+            )
         })
         .collect();
     terms.extend(
         dct.vertical
             .iter()
             .enumerate()
-            .map(|(y, [value, weight])| StageValue {
-                label: format!("Row {y}").into(),
-                value: format!("{value} × {weight}").into(),
-            }),
+            .map(|(y, [value, weight])| fact(&format!("Row {y}"), format!("{value} × {weight}"))),
     );
     view.operands = terms;
     view.arithmetic = format!(

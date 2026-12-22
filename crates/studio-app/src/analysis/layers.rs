@@ -5,7 +5,7 @@
 
 use studio_domain::analysis::{Element, ScanOutcome};
 use studio_domain::layers::{
-    LayerDecodeSelection, LayerDecodeStatus, LayerEvidence, LayerFact, LayerRow,
+    LayerDecodeSelection, LayerDecodeStatus, LayerEvidence, LayerFact, LayerRow, LayerScope,
 };
 
 use super::{Analysis, Asked, Command, Document, Effect, Event, Input};
@@ -64,6 +64,8 @@ pub(crate) struct Inspection {
     pub count: u64,
     pub rows: Vec<Detail>,
     pub has_hdr: bool,
+    /// The picture layers in the stream, when the first page lists them all.
+    pub present: Option<usize>,
     pub previous: Vec<u64>,
 }
 
@@ -387,6 +389,7 @@ impl Analysis {
                     count: 0,
                     rows: Vec::new(),
                     has_hdr: false,
+                    present: None,
                     previous: Vec::new(),
                 });
                 if total != 0 {
@@ -419,6 +422,20 @@ impl Analysis {
                     page.has_hdr = rows
                         .iter()
                         .any(|row| matches!(row.fact, LayerFact::Hdr { .. }));
+                    if first == 0 {
+                        page.present = (page.count == total
+                            || rows.last().is_some_and(|row| {
+                                !matches!(row.fact, LayerFact::Presence { .. })
+                            }))
+                        .then(|| {
+                            rows.iter()
+                                .filter(|row| {
+                                    row.scope != LayerScope::Global
+                                        && matches!(row.fact, LayerFact::Presence { .. })
+                                })
+                                .count()
+                        });
+                    }
                     // Put the effective state first when its records are on this page.
                     rows.sort_by_key(|row| {
                         !matches!(

@@ -47,6 +47,7 @@ pub enum IdentityKind {
 
 /// Layer IDs reported by the decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DecodeLayers {
     /// Extended layer ID.
     pub extended: u8,

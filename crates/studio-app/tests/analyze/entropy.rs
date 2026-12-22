@@ -4,7 +4,8 @@
 use std::cell::RefCell;
 
 use slint::platform::Key;
-use slint::{ComponentHandle, Model};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::{ComponentHandle, Model, SharedString};
 use studio_app::EntropyView;
 use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input};
 
@@ -12,13 +13,22 @@ use super::{Rig, Scratch, overlays};
 
 const RECTANGLE: &[u8] =
     include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-hrect-intra-64x64-q120.ivf");
-// Lossless 64 × 64 luma and chroma blocks: each parses more than `MAX_ENTROPY_EVENTS` symbols.
+// Lossless 64 × 64 luma and chroma blocks. Each has more symbols than the list shows at once.
 const LOSSLESS: &[u8] = include_bytes!(
     "../../../studio-engine/tests/inspect/fixtures/syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf"
 );
 
+/// The end of the status of a capture that holds the whole scope.
+const WHOLE: &str = " captured symbols in this scope.";
+
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>) {
     overlays::open(rig, scratch, "entropy symbols.ivf", RECTANGLE);
+    // The tab needs a block. It shows the one in the middle of the picture.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
+    rig.session.analysis_input(Input::EvidenceView(7));
+    rig.idle("the symbols of the middle block");
+    assert!(rig.session.analysis().selected_block().is_some());
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
     rig.session.block_overlay_input(BlockOverlayInput::Mode(1));
     rig.idle("the coding block map");
     let pick = |rig: &mut Rig, y| {
@@ -31,22 +41,19 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     };
     pick(rig, 42);
     rig.session.analysis_input(Input::EvidenceView(7));
-    rig.idle("the entropy scope");
-    assert!(view(rig).get_can_read());
-    assert_eq!(view(rig).get_rows().row_count(), 0, "capture is opt-in");
-
-    view(rig).invoke_read();
     rig.idle("the entropy symbols of the upper block");
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
+    assert!(!view(rig).get_can_read());
     assert!(view(rig).get_scope().contains("Coding block (0, 0)"));
     assert!(view(rig).get_accounting().contains("estimated bits"));
     assert!(view(rig).get_accounting().contains("Tile payload"));
     assert!(view(rig).get_statistics().contains("captured blocks"));
     assert!(
         view(rig)
-            .get_copied_capture()
+            .invoke_capture_text()
             .starts_with("Entropy capture TSV 3\n")
     );
-    assert!(view(rig).get_copied_capture().contains("Coverage\t"));
+    assert!(view(rig).invoke_capture_text().contains("Coverage\t"));
 
     view(rig).invoke_search("all_zero".into());
     rig.idle("the filtered transform start symbols");
@@ -73,19 +80,20 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     pick(rig, 118);
     rig.idle("the new coding block");
     assert!(view(rig).get_scope().contains("Coding block (0, 32)"));
-    assert_eq!(view(rig).get_rows().row_count(), 0);
-    assert!(view(rig).get_copied_capture().is_empty());
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
+    assert!(
+        view(rig)
+            .invoke_capture_text()
+            .starts_with("Entropy capture TSV 3\n")
+    );
 
-    partial_capture(rig, scratch);
-    read_next_part(rig);
-    page_with_keys(rig, clipboard);
+    whole_capture(rig, scratch);
+    scroll_with_keys(rig, clipboard);
     stop_and_read_again(rig);
 }
 
-/// A capture that the event limit stopped says so in every view of it.
-fn partial_capture(rig: &mut Rig, scratch: &Scratch) {
-    use studio_domain::blocks::MAX_ENTROPY_EVENTS;
-
+/// One read gets every symbol of the block, and each view counts them all.
+fn whole_capture(rig: &mut Rig, scratch: &Scratch) {
     rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
     super::a_byte_only_finding_keeps_both_offsets(rig, scratch);
     rig.session.investigation_input(
@@ -102,48 +110,44 @@ fn partial_capture(rig: &mut Rig, scratch: &Scratch) {
         height: 160,
     });
     rig.session.analysis_input(Input::EvidenceView(7));
-    rig.idle("the lossless entropy scope");
-    view(rig).invoke_read();
-    rig.idle("the partial entropy capture");
+    rig.idle("the lossless entropy capture");
 
-    let limit = MAX_ENTROPY_EVENTS as usize;
+    let count = view(rig).get_rows().row_count();
+    assert!(count > 200, "{count}");
     assert_eq!(
         view(rig).get_status(),
-        format!("Partial capture. A limit stopped capture after {limit} symbols.")
+        format!("{count} captured symbols in this scope.")
     );
-    assert_eq!(usize::try_from(view(rig).get_count()).ok(), Some(limit));
+    assert!(
+        view(rig)
+            .get_title()
+            .starts_with(&format!("{count} symbols"))
+    );
+    assert!(!view(rig).get_can_read_next() && !view(rig).get_can_read());
     let accounting = view(rig).get_accounting();
     assert!(
-        accounting.contains(&format!(
-            "of {limit} captured symbols. The capture is partial, so this sum is a lower bound for this owner."
-        )),
+        accounting.contains(&format!("of {count} symbols for this owner.")),
         "{accounting}"
     );
-    assert!(accounting.contains("Captured syntax counts. The capture is partial."));
-    let copied = view(rig).get_copied_capture();
-    assert!(
-        copied.contains(&format!(
-            "\nCoverage\tPartial capture. A limit stopped capture after {limit} symbols.\n"
-        )),
-        "{copied}"
-    );
+    assert!(!accounting.contains("partial"));
     // One TSV line for each captured symbol, after the column header.
+    let copied = view(rig).invoke_capture_text();
     let symbols = copied
         .lines()
         .skip_while(|line| !line.starts_with("Ordinal\t"))
         .skip(1)
         .take_while(|line| !line.is_empty())
         .count();
-    assert_eq!(symbols, limit);
-    evidence_report(rig, scratch, limit).unwrap_or_else(|error| unreachable!("{error}"));
+    assert_eq!(symbols, count);
+    evidence_report(rig, scratch, count).unwrap_or_else(|error| unreachable!("{error}"));
 }
 
-/// c06-evidence-report. Keep the selected partial capture while measuring
+/// c06-evidence-report. Keep the selected capture while measuring
 /// two copies of the lossless fixture and reading one native Y sample.
 fn evidence_report(
     rig: &mut Rig,
     scratch: &Scratch,
-    limit: usize,
+    count: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, time::Instant};
     use studio_app::{
@@ -189,7 +193,7 @@ fn evidence_report(
         "File byte 1. Stream byte 1.",
         "1. delimiter layer 5.obu, byte",
         &format!("Y (0, 0) = {sample}"),
-        &format!("Partial capture. A limit stopped capture after {limit} symbols."),
+        &format!("{count} captured symbols in this scope."),
         "Tile payload bytes",
         "CDF Q15 cutoffs after",
         "Tile cursor bits before",
@@ -209,7 +213,9 @@ fn evidence_report(
     report.save_with_crop(&illustrated, None)?;
     let crop = fs::read_to_string(&illustrated)?;
     assert!(crop.contains("Rendered RGB8 crop") && crop.contains("32 × 32 px at (0, 0)"));
-    assert!(crop.contains("Native 10-bit sample.") && crop.contains("Partial capture."));
+    assert!(
+        crop.contains("Native 10-bit sample.") && crop.contains("captured symbols in this scope.")
+    );
     assert!(!crop.contains("<script") && !crop.contains("/private"));
     let imported = offline::load(&path)?;
     let codec = rig.session.investigation_snapshot().codec_revision;
@@ -246,93 +252,74 @@ fn evidence_report(
     Ok(())
 }
 
-/// Read Next Symbols continues a partial capture after its last symbol. Every
-/// view names the start, and Read reads the first part again.
-fn read_next_part(rig: &mut Rig) {
-    let first_status = view(rig).get_status();
-    let copied = view(rig).get_copied_capture();
-    assert!(copied.contains("\nStart ordinal\t0\n"));
-    // The last TSV symbol line ends the part: a bypass read covers its bit count.
-    let last = copied
-        .lines()
-        .skip_while(|line| !line.starts_with("Ordinal\t"))
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .last()
-        .unwrap_or_else(|| unreachable!("symbol line"));
-    let fields: Vec<&str> = last.split('\t').collect();
-    let ordinal: u64 = fields[0]
-        .parse()
-        .unwrap_or_else(|_| unreachable!("ordinal"));
-    let next = ordinal + fields[7].parse::<u64>().unwrap_or(1);
-    assert!(view(rig).get_can_read_next());
-
-    view(rig).invoke_read_next();
-    rig.idle("the next entropy part");
-    let row = view(rig)
-        .get_rows()
-        .row_data(0)
-        .unwrap_or_else(|| unreachable!("symbol"));
-    assert_eq!(row.ordinal, next.to_string());
-    let transition = view(rig).get_transition();
-    for (state, previous) in transition.iter().take(4).zip([11, 13, 15, 17]) {
-        assert_eq!(state.before, fields[previous], "{}", state.label);
-    }
-    let status = view(rig).get_status();
+/// Arrow, Page and Home/End keys on the focused list move the selection, and
+/// the list scrolls to it.
+fn scroll_with_keys(rig: &mut Rig, clipboard: &RefCell<String>) {
+    let count = view(rig).get_rows().row_count();
+    // Copy Capture copies every line of every symbol.
+    let capture = view(rig).invoke_capture_text();
+    assert!(capture.lines().count() > count);
+    assert!((0..96).any(|_| {
+        rig.press(Key::Tab);
+        super::accessibility::focused(&rig.window, "Copy Capture")
+    }));
+    clipboard.borrow_mut().clear();
+    rig.press(Key::Return);
     assert!(
-        status.starts_with(&format!("Symbols from ordinal {next}. ")),
-        "{status}"
+        *clipboard.borrow() == capture.as_str(),
+        "the copied capture"
     );
-    let accounting = view(rig).get_accounting();
-    assert!(
-        accounting.contains("this sum is a lower bound for this owner"),
-        "{accounting}"
-    );
-    assert!(accounting.contains(&format!("Captured scope ordinals [{next}, ")));
-    assert!(
-        view(rig)
-            .get_copied_capture()
-            .contains(&format!("\nStart ordinal\t{next}\n"))
-    );
-    assert!(view(rig).get_can_read());
-
-    view(rig).invoke_read();
-    rig.idle("the first entropy part again");
-    assert_eq!(view(rig).get_status(), first_status);
-    assert_eq!(view(rig).get_copied_capture(), copied);
-}
-
-/// Arrow, Page and Home/End keys on the focused symbol table move the
-/// selection and the visible page together.
-fn page_with_keys(rig: &mut Rig, clipboard: &RefCell<String>) {
-    let count = usize::try_from(view(rig).get_count()).unwrap_or_default();
-    let page = usize::try_from(view(rig).get_page_size()).unwrap_or_default();
-    assert!(count > 2 * page, "{count} symbols do not fill three pages");
-    assert_selected(rig, 0);
+    // The focus scrolls the pane to the list.
     copy_with_keyboard(rig, clipboard);
+    assert_selected(rig, 0);
+    rig.press(Key::PageDown);
+    rig.idle("the next page of symbols");
+    let page = usize::try_from(view(rig).get_selected()).unwrap_or_default();
+    assert!(page >= 5 && count > 3 * page, "{page} rows of {count}");
     for (key, expected) in [
+        (Key::Home, 0),
         (Key::UpArrow, 0),
         (Key::DownArrow, 1),
         (Key::PageDown, 1 + page),
         (Key::PageDown, 1 + 2 * page),
         (Key::PageUp, 1 + page),
         (Key::UpArrow, page),
-        (Key::UpArrow, page - 1),
         (Key::End, count - 1),
         (Key::DownArrow, count - 1),
         (Key::PageDown, count - 1),
         (Key::PageUp, count - 1 - page),
-        (Key::Home, 0),
-        (Key::PageUp, 0),
     ] {
         rig.press(key);
         rig.idle("the moved symbol selection");
         assert_selected(rig, expected);
     }
-    // A click on the first row, with the rows after it below the window,
-    // focuses the table and does not scroll the page (#222). Its keys work.
+    // A filter goes back to the first row, and its removal lists all symbols.
+    let last = view(rig).get_rows().row_data(count - 1);
+    let operation = last.map_or_default(|row| row.operation);
+    let listed = view(rig)
+        .get_rows()
+        .iter()
+        .filter(|row| row.operation == operation)
+        .count();
+    assert!((2..count).contains(&listed), "{listed} {operation}");
+    view(rig).invoke_search(operation);
+    rig.idle("the found symbols");
+    assert_eq!(view(rig).get_rows().row_count(), listed);
     assert_eq!(
-        rig.click_cut_control(false, 60, Key::UpArrow),
+        view(rig).get_matches(),
+        format!("{listed} symbols match the filters.")
+    );
+    assert_selected(rig, 0);
+    view(rig).invoke_search(SharedString::new());
+    rig.idle("all symbols");
+    assert!(view(rig).get_matches().is_empty());
+    assert_eq!(view(rig).get_rows().row_count(), count);
+    copy_with_keyboard(rig, clipboard);
+    // A click on the first row, with the rows after it below the pane,
+    // focuses the table and does not scroll the pane (#222). Its keys work.
+    super::click_cut_in_pane(rig, false, -14, (60, 12), Key::UpArrow);
+    assert_eq!(
+        rig.inputs.take(),
         [
             Input::Entropy(EntropyInput::Pick(0)),
             Input::Entropy(EntropyInput::Move(-1))
@@ -341,21 +328,47 @@ fn page_with_keys(rig: &mut Rig, clipboard: &RefCell<String>) {
     assert_selected(rig, 0);
 }
 
-/// The table shows the page of `index`, marks only that row, and the detail
+/// The list shows the selected row whole, marks only that row, and the detail
 /// describes that symbol.
-fn assert_selected(rig: &Rig, index: usize) {
-    let page = usize::try_from(view(rig).get_page_size()).unwrap_or_default();
-    let count = usize::try_from(view(rig).get_count()).unwrap_or_default();
-    let first = index / page * page;
-    assert_eq!(usize::try_from(view(rig).get_first()).ok(), Some(first));
-    let rows: Vec<_> = view(rig).get_rows().iter().collect();
-    assert_eq!(rows.len(), page.min(count - first), "page of {index}");
-    let marked: Vec<_> = rows.iter().map(|row| row.selected).collect();
-    let expected: Vec<_> = (first..first + rows.len()).map(|at| at == index).collect();
-    assert_eq!(marked, expected, "selection of {index}");
-    let ordinal = &rows[index - first].ordinal;
+fn assert_selected(rig: &mut Rig, index: usize) {
+    rig.animate();
+    assert_eq!(usize::try_from(view(rig).get_selected()).ok(), Some(index));
+    let row = view(rig)
+        .get_rows()
+        .row_data(index)
+        .unwrap_or_else(|| unreachable!("symbol {index}"));
     let detail = view(rig).get_detail();
-    assert!(detail.contains(&format!(" symbol {ordinal}. ")), "{detail}");
+    assert!(
+        detail.contains(&format!(" symbol {}. ", row.ordinal)),
+        "{detail}"
+    );
+
+    let inner = WindowInner::from_pub(rig.window.window());
+    let root = ItemRc::new_root(inner.component());
+    let find = |label: &str| {
+        super::accessibility::find_accessible_item(&root, &|_, name| name == label)
+            .unwrap_or_else(|| unreachable!("{label} is not in view"))
+    };
+    let span = |item: &ItemRc| {
+        let top = item.map_to_window(item.geometry().origin).y;
+        (top, top + item.geometry().height())
+    };
+    let list = find("Captured entropy symbols");
+    let item = find(&row.accessible);
+    let ((above, below), (top, bottom)) = (span(&list), span(&item));
+    assert!(
+        above <= top && bottom <= below,
+        "{top}..{bottom} in {above}..{below}"
+    );
+    let selected = |item: &ItemRc| {
+        item.accessible_string_property(AccessibleStringProperty::ItemSelected)
+            .is_some_and(|value| value == "true")
+    };
+    assert!(selected(&item));
+    let other = super::accessibility::find_accessible_item(&list, &|other, name| {
+        row.accessible != name && selected(other)
+    });
+    assert!(other.is_none(), "two selected rows");
 }
 
 /// Stop shows a stopping state at once, then a stopped result, and the
@@ -369,7 +382,7 @@ fn stop_and_read_again(rig: &mut Rig) {
 
     view(rig).invoke_read();
     rig.idle("the entropy capture after a stop");
-    assert!(view(rig).get_status().starts_with("Partial capture."));
+    assert!(view(rig).get_status().ends_with(WHOLE));
     assert!(view(rig).get_rows().row_count() > 0);
     assert_selected(rig, 0);
 }
@@ -388,7 +401,7 @@ fn read_and_stop(rig: &mut Rig) -> bool {
     assert!(view(rig).get_busy(), "Stop is shown during a capture");
     assert!(view(rig).get_stopping(), "Stop is disabled while stopping");
     assert!(!view(rig).get_can_read());
-    assert_eq!(view(rig).get_count(), 0);
+    assert_eq!(view(rig).get_rows().row_count(), 0);
     assert_eq!(view(rig).get_status(), "Stopping entropy capture…");
 
     rig.idle("the stopped entropy capture");
@@ -397,10 +410,7 @@ fn read_and_stop(rig: &mut Rig) -> bool {
     assert!(view(rig).get_can_read());
     let status = view(rig).get_status();
     let stopped = status == "Entropy capture stopped." || status.starts_with("Capture stopped. ");
-    assert!(
-        stopped || status.starts_with("Partial capture."),
-        "{status}"
-    );
+    assert!(stopped || status.ends_with(WHOLE), "{status}");
     stopped
 }
 
@@ -413,6 +423,12 @@ fn copy_with_keyboard(rig: &mut Rig, clipboard: &RefCell<String>) {
         rig.press(Key::Tab);
         super::accessibility::focused(&rig.window, "Captured entropy symbols")
     }));
+    // The smooth scroll of an earlier focus can end after the last focus.
+    rig.animate();
+    rig.press(Key::Backtab);
+    rig.animate();
+    rig.press(Key::Tab);
+    rig.animate();
     clipboard.borrow_mut().clear();
     rig.chord(Key::Control, "c");
     assert_eq!(clipboard.borrow().as_str(), expected.as_str());

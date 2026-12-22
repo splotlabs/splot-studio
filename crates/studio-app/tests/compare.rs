@@ -918,8 +918,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::Return),
         [PictureInput::Show(Side::A)]
     );
-    // Focus Viewer toggle chip, 1:1 and Fit chips, zoom-in (+), Zoom combo (− is
-    // disabled at Fit), Viewer tool Segmented (single Tab stop: Right selects
+    // Focus Viewer toggle chip, 1:1 and Fit chips, zoom-in (+), Zoom combo,
+    // zoom-out (−, because Fit enlarges this small picture), Viewer tool Segmented (single Tab stop: Right selects
     // Pan, Left returns to Select), Surface combo, Mode combo.
     assert_eq!(rig.back_to_pictures(Key::UpArrow), []);
     assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::Zoom(1)]);
@@ -931,6 +931,10 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(
         rig.back_to_pictures(Key::DownArrow),
         [PictureInput::Zoom(1)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::ZoomStep(-1)]
     );
     assert_eq!(
         rig.back_to_pictures(Key::RightArrow),
@@ -956,6 +960,11 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     let a = rig.global().get_a_actions();
     assert!(!a.can_analyze && !a.can_reuse && !a.reason.is_empty());
     rig.inputs.borrow_mut().clear();
+    rig.area().invoke_align_by_order();
+    assert!(matches!(
+        rig.inputs.borrow_mut().drain(..).as_slice(),
+        [Input::Offset(0)]
+    ));
     rig.inputs
         .borrow_mut()
         .extend([Input::Basis(1), Input::Grain(false)]);
@@ -1225,16 +1234,9 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         }],
     );
     assert_eq!(tail.magnification, 0);
-    assert_eq!(
-        zoomed.zoom, 1,
-        "expected 1x zoom index, got {}",
-        zoomed.zoom
-    );
-    assert_eq!(
-        zoomed.magnification, 1,
-        "expected Native (1x) magnification from Side B geometry, got {}",
-        zoomed.magnification
-    );
+    // Fit already enlarges side B, so the next step is above that size.
+    let zoom = zoomed.magnification;
+    assert!(zoom > 1, "expected more than Fit from side B, got {zoom}");
     assert!(zoomed.panes[0].pixels.is_none());
     assert!(zoomed.panes[1].pixels.is_some());
     assert_eq!(zoomed.panes[1].label, "Side B · output 6");
@@ -1244,7 +1246,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         &[PictureInput::Surface(2)],
     );
     assert_eq!(chroma.surface, 2);
-    assert_eq!(chroma.magnification, 1);
+    assert_eq!(chroma.magnification, zoom);
     assert!(chroma.panes[0].pixels.is_none() && chroma.panes[1].pixels.is_some());
     rig.pictured(
         "back to Y luma Fit",

@@ -21,7 +21,7 @@ use studio_domain::blocks::{
     BlockCoefficientDomain, BlockCoefficientMatrix, BlockCoefficientQuantization,
     BlockCoefficients, BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame,
     BlockId, BlockQuery, BlockRecord, BlockRect, BlockSecondaryTransform, BlockTransform,
-    BlockTransformDetails, BlockTransformId, BlockTree,
+    BlockTransformDetails, BlockTransformId, BlockTree, MAX_BLOCK_RECORD_BYTES,
 };
 use studio_domain::identity::DecodeLayers;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
@@ -36,6 +36,9 @@ mod stages;
 use super::Cancellation;
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
 use crate::stream::{operating_point_selection, preview_decoder_settings};
+
+// The byte budget of a query must hold all records of the largest frame.
+const _: () = assert!(size_of::<BlockEvidenceRecord>() <= MAX_BLOCK_RECORD_BYTES as usize);
 
 pub(crate) fn replay_tile(
     input: impl Read,

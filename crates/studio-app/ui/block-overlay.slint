@@ -3,7 +3,7 @@
 
 import { BlockMotionPane, BlockMotionView, MotionDrawing } from "block-motion.slint";
 import { CoefficientsPane, CoefficientView } from "coefficients.slint";
-import { ActionButton, Caption, SelectField } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Fact, FactGroup, PanelHeadline, SelectField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
@@ -13,9 +13,6 @@ export struct BlockOutline {
     y: int,
     width: int,
     height: int,
-    tint: color,
-    line: color,
-    strong: bool,
     selected: bool,
     label: string,
 }
@@ -24,13 +21,6 @@ export struct OverlayRow {
     label: string,
     detail: string,
     selected: bool,
-}
-
-export struct UncoveredBox {
-    x: int,
-    y: int,
-    width: int,
-    height: int,
 }
 
 export global BlockOverlay {
@@ -43,14 +33,27 @@ export global BlockOverlay {
     in property <bool> can-select-parent;
     in property <int> sample-width: 1;
     in property <int> sample-height: 1;
+    // All outlines in painter's order. Do not repeat over them: a frame can
+    // have more than a hundred thousand.
     in property <[BlockOutline]> outlines;
-    in property <[UncoveredBox]> uncovered;
     in property <[OverlayRow]> rows;
     in property <int> first-row;
     in property <int> row-count;
     in property <string> status;
+    // The status when it is more than a complete capture.
+    in property <string> notice;
     in property <string> legend;
+    // The selected block in plain words, its facts, and every exact detail.
+    in property <string> title;
+    in property <string> summary;
+    in property <[Fact]> facts;
     in property <string> picked;
+    in-out property <bool> list-open;
+    in-out property <bool> details-open;
+    // The outlines drawn at the painted size and scale factor.
+    pure callback paint([BlockOutline], length, length, float) -> image;
+    // The outlines with a label or the selection ring at the painted size.
+    pure callback labels([BlockOutline], length, length) -> [BlockOutline];
     callback choose(int);
     callback choose-plane(int);
     callback choose-tool(int);
@@ -72,7 +75,7 @@ export component BlockOverlayMenu inherits SelectField {
     selected => { BlockOverlay.choose(self.current-index); }
 }
 
-export component BlockOverlayToolbar inherits HorizontalLayout {
+component BlockOverlayToolbar inherits HorizontalLayout {
     spacing: Tokens.space-2;
 
     SelectField {
@@ -114,21 +117,102 @@ export component BlockOverlayPanel inherits VerticalLayout {
     callback followed(int, string, bool);
     callback consume-restore();
     callback copy(string);
+    callback zoom();
     spacing: Tokens.space-2;
 
-    if BlockOverlay.status != "": Caption {
-        text: BlockOverlay.status;
+    BlockOverlayToolbar { }
+
+    PanelHeadline {
+        secondary: true;
+        title: BlockOverlay.title;
+        detail: BlockOverlay.summary;
+    }
+
+    if BlockOverlay.notice != "": Caption {
+        text: BlockOverlay.notice;
         wrap: word-wrap;
         accessible-live-region: polite;
     }
 
-    Caption {
-        text: BlockOverlay.legend;
+    if BlockOverlay.facts.length > 0: FactGroup {
+        label: "Selected block facts";
+        facts: BlockOverlay.facts;
+    }
+
+    if BlockOverlay.has-selected || BlockOverlay.can-select-parent || EncoderDecisions.block-selected: FlexboxLayout {
+        alignment: start;
+        cross-axis-alignment: center;
+        spacing-horizontal: Tokens.space-1;
+        spacing-vertical: Tokens.space-1;
+
+        if BlockOverlay.has-selected: ActionButton {
+            compact: true;
+            text: "Zoom to Block";
+            description: "Center and zoom the selected block in the viewer.";
+            clicked => { root.zoom(); }
+        }
+
+        if BlockOverlay.can-select-parent: ActionButton {
+            compact: true;
+            text: "Parent Partition";
+            description: "Select the enclosing coding partition for this sub-block.";
+            clicked => { BlockOverlay.select-parent(); }
+        }
+
+        if EncoderDecisions.block-selected: ActionButton {
+            property <int> restore-seq: EncoderDecisions.restore-seq;
+            changed restore-seq => {
+                if EncoderDecisions.invoker-kind == 2 {
+                    EncoderDecisions.invoker-kind = 0;
+                    if EncoderDecisions.invoker-ring {
+                        self.focus-visible();
+                    } else {
+                        self.focus();
+                    }
+                }
+            }
+            compact: true;
+            text: "Encoder Decisions";
+            description: EncoderDecisions.can-explain
+                ? "Show what the encoder recorded for this block in its verified decision trace"
+                : EncoderDecisions.explain-hint;
+            enabled: EncoderDecisions.can-explain;
+            clicked => {
+                EncoderDecisions.invoker-kind = 2;
+                EncoderDecisions.invoker-ring = self.ring;
+                EncoderDecisions.explain();
+            }
+        }
+    }
+
+    if EncoderDecisions.block-selected && !EncoderDecisions.can-explain: Caption {
+        text: EncoderDecisions.explain-hint;
         wrap: word-wrap;
     }
 
-    if BlockOverlay.rows.length > 0: VerticalLayout {
-        spacing: Tokens.space-2;
+    if BlockOverlay.mode == 2 && CoefficientView.has-transform: CoefficientsPane {
+        copy(text) => { root.copy(text); }
+    }
+
+    if BlockMotionView.active: BlockMotionPane {
+        current-scope: root.current-scope;
+        restore-pending: root.restore-pending;
+        restore-index: root.restore-index;
+        restore-scope: root.restore-scope;
+        restore-ring: root.restore-ring;
+        followed(idx, scope, from-key) => { root.followed(idx, scope, from-key); }
+        consume-restore => { root.consume-restore(); }
+    }
+
+    if BlockOverlay.rows.length > 0: Disclosure {
+        text: "Blocks in view";
+        summary: BlockOverlay.row-count;
+        open <=> BlockOverlay.list-open;
+    }
+
+    if BlockOverlay.rows.length > 0 && BlockOverlay.list-open: VerticalLayout {
+        padding-left: 3px;
+        padding-right: 3px;
 
         records := PressFocus {
             horizontal-stretch: 1;
@@ -213,66 +297,31 @@ export component BlockOverlayPanel inherits VerticalLayout {
                 }
             }
         }
+    }
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: Tokens.space-1;
-            alignment: start;
+    Disclosure {
+        text: "Technical details";
+        open <=> BlockOverlay.details-open;
+    }
 
-            Caption {
-                text: BlockOverlay.picked;
-                wrap: word-wrap;
-                accessible-live-region: polite;
-            }
+    if BlockOverlay.details-open: VerticalLayout {
+        padding-left: Tokens.space-3 + Tokens.space-1;
+        spacing: Tokens.space-1;
 
-            if EncoderDecisions.block-selected: HorizontalLayout {
-                alignment: start;
-
-                ActionButton {
-                    property <int> restore-seq: EncoderDecisions.restore-seq;
-                    changed restore-seq => {
-                        if EncoderDecisions.invoker-kind == 2 {
-                            EncoderDecisions.invoker-kind = 0;
-                            if EncoderDecisions.invoker-ring {
-                                self.focus-visible();
-                            } else {
-                                self.focus();
-                            }
-                        }
-                    }
-                    compact: true;
-                    text: "Encoder Decisions";
-                    description: EncoderDecisions.can-explain
-                        ? "Show what the encoder recorded for this block in its verified decision trace"
-                        : EncoderDecisions.explain-hint;
-                    enabled: EncoderDecisions.can-explain;
-                    clicked => {
-                        EncoderDecisions.invoker-kind = 2;
-                        EncoderDecisions.invoker-ring = self.ring;
-                        EncoderDecisions.explain();
-                    }
-                }
-            }
-
-            if EncoderDecisions.block-selected && !EncoderDecisions.can-explain: Caption {
-                text: EncoderDecisions.explain-hint;
-                wrap: word-wrap;
-            }
+        Caption {
+            text: BlockOverlay.picked;
+            wrap: word-wrap;
         }
-    }
 
-    if BlockOverlay.mode == 2 && CoefficientView.has-transform: CoefficientsPane {
-        copy(text) => { root.copy(text); }
-    }
+        Caption {
+            text: BlockOverlay.status;
+            wrap: word-wrap;
+        }
 
-    if BlockMotionView.active: BlockMotionPane {
-        current-scope: root.current-scope;
-        restore-pending: root.restore-pending;
-        restore-index: root.restore-index;
-        restore-scope: root.restore-scope;
-        restore-ring: root.restore-ring;
-        followed(idx, scope, from-key) => { root.followed(idx, scope, from-key); }
-        consume-restore => { root.consume-restore(); }
+        Caption {
+            text: BlockOverlay.legend;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -281,49 +330,20 @@ export component BlockDrawing inherits Rectangle {
     clip: true;
     accessible-role: none;
 
-    // Distinct visual indicator for regions still unrefined beyond the capture budget,
-    // drawn beneath block outlines so selected blocks and labels stay unobstructed.
-    for gap in BlockOverlay.uncovered: Rectangle {
-        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
-        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
-        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
-        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
-        background: #10101578;
-        border-width: 1phx;
-        border-color: #f5b94a88;
-        clip: true;
+    Image {
+        width: root.width;
+        height: root.height;
+        source: BlockOverlay.paint(BlockOverlay.outlines, root.width, root.height, 1px / 1phx);
+        image-fit: fill;
+        image-rendering: pixelated;
         accessible-role: none;
-
-        if parent.width >= 72px && parent.height >= 24px: Rectangle {
-            x: 4px;
-            y: 4px;
-            width: min(parent.width - 8px, gap-tag.preferred-width + 8px);
-            height: gap-tag.preferred-height + 2px;
-            border-radius: 3px;
-            background: #101015cc;
-            accessible-role: none;
-
-            gap-tag := Text {
-                x: 4px;
-                y: 1px;
-                text: "Uncaptured";
-                color: #f5b94a;
-                font-size: Tokens.type-micro * 1rem;
-                font-weight: Tokens.weight-semibold;
-                accessible-role: none;
-            }
-        }
     }
 
-    // Rust supplies only records in the bounded query that meet this crop.
-    for outline in BlockOverlay.outlines: Rectangle {
+    for outline in BlockOverlay.labels(BlockOverlay.outlines, root.width, root.height): Rectangle {
         x: root.width * outline.x / max(1, BlockOverlay.sample-width);
         y: root.height * outline.y / max(1, BlockOverlay.sample-height);
         width: root.width * outline.width / max(1, BlockOverlay.sample-width);
         height: root.height * outline.height / max(1, BlockOverlay.sample-height);
-        background: outline.tint;
-        border-width: outline.strong ? 2phx : 1phx;
-        border-color: outline.line;
         accessible-role: none;
 
         if outline.selected: Rectangle {
@@ -346,7 +366,7 @@ export component BlockDrawing inherits Rectangle {
             }
         }
 
-        if outline.label != "" && parent.width >= 30px && parent.height >= 18px: Rectangle {
+        if outline.label != "": Rectangle {
             x: 2phx;
             y: 2phx;
             width: label.preferred-width + 6px;

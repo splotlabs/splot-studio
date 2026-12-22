@@ -6,15 +6,17 @@ use std::fs;
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockId, BlockMotion,
-    BlockPrediction, BlockQuery, BlockRect, BlockReference, BlockVector, IntraAngleDelta,
-    IntraPredictor, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockPrediction, BlockQuery, BlockRect, BlockReference, BlockTree, BlockVector,
+    IntraAngleDelta, IntraPredictor, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
 use studio_domain::protocol::{Command, Event};
+use studio_domain::settings::OutputKind;
 use studio_domain::timeline::TimelineTarget;
 
-use super::{Inspect, TestResult, failure};
+use super::compare::encoded;
+use super::{Clip, Inspect, TestResult, failure};
 
 const MULTI_TILE: &[u8] = include_bytes!("fixtures/syn-2tile-zone1-edge-128x64-q192.ivf");
 const PADDED: &[u8] = include_bytes!("../preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf");
@@ -109,6 +111,51 @@ fn block_query_preserves_tile_intra_and_budget_coverage() -> TestResult {
         ..query
     }))?;
     assert_eq!(failure(&invalid), Some(AnalysisFailure::InvalidRequest));
+    Ok(())
+}
+
+/// One query for the frame returns all of it, however many blocks it has.
+#[test]
+fn a_frame_query_returns_every_block_of_a_dense_frame() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    for (name, colorspace) in [("dense8", "420"), ("dense10", "420p10")] {
+        let clip = Clip::new(640, 480, colorspace, 1);
+        let (job, _) = encoded(dir.path(), &clip, name, OutputKind::Ivf)?;
+        let mut inspect = Inspect::spawn()?;
+        inspect.open(1, &job.destination.to_path_buf()?)?;
+        let offset = coded_offsets(&mut inspect, 1)?[0];
+        for kind in [BlockEvidenceKind::Structure, BlockEvidenceKind::Transforms] {
+            let query = BlockQuery {
+                region: None,
+                kind,
+                ..query(offset, 0, 0)
+            };
+            let evidence = capture(&mut inspect, query)?;
+            assert_eq!(
+                evidence.coverage,
+                BlockCoverage::Complete,
+                "{name} {kind:?}"
+            );
+            assert!(
+                evidence.records.len() > 1024,
+                "{name} {kind:?}: {}",
+                evidence.records.len()
+            );
+            // The luma blocks and the luma transforms tile the frame.
+            let area: u64 = evidence
+                .records
+                .iter()
+                .filter(|record| match &record.data {
+                    BlockData::Coding { .. } => record.id.tree != BlockTree::Chroma,
+                    BlockData::Transform { transform } => transform.id.plane == SamplePlane::Y,
+                    _ => false,
+                })
+                .filter_map(|record| record.visible)
+                .map(|rect| u64::from(rect.width) * u64::from(rect.height))
+                .sum();
+            assert_eq!(area, 640 * 480, "{name} {kind:?}");
+        }
+    }
     Ok(())
 }
 
@@ -650,12 +697,12 @@ fn entropy_capture(
 }
 
 #[test]
-fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
+fn one_reply_holds_every_symbol_that_the_parts_hold() -> TestResult {
     use studio_domain::blocks::{EntropyScope, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS};
 
-    // Each lossless 64 × 64 coding block parses more than `MAX_ENTROPY_EVENTS` symbols.
     const LOSSLESS: &[u8] =
         include_bytes!("fixtures/syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf");
+    const PART: u32 = 96;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("lossless.ivf");
     fs::write(&path, LOSSLESS)?;
@@ -665,13 +712,13 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         return Err("Expected one coded frame.".into());
     };
     let scope = EntropyScope::Block(top_left_block(&mut inspect, offset)?);
-    let mut part = |start| {
+    let mut read = |start, max_events| {
         let evidence = capture(
             &mut inspect,
             BlockQuery {
                 kind: BlockEvidenceKind::Entropy { scope, start },
                 region: None,
-                max_events: MAX_ENTROPY_EVENTS,
+                max_events,
                 max_bytes: MAX_ENTROPY_BYTES,
                 ..query(offset, 0, 0)
             },
@@ -681,45 +728,39 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         Ok::<_, Box<dyn std::error::Error>>((evidence.coverage, entropy))
     };
 
-    let (coverage, first) = part(0)?;
+    let (coverage, whole) = read(0, MAX_ENTROPY_EVENTS)?;
+    assert_eq!(coverage, BlockCoverage::Complete);
+    assert!(whole.symbols.len() > 2 * PART as usize);
+
+    let (coverage, first) = read(0, PART)?;
     assert_eq!(coverage, BlockCoverage::Truncated);
-    assert_eq!(first.symbols.len(), MAX_ENTROPY_EVENTS as usize);
-    let mut start = first
-        .symbols
-        .last()
-        .and_then(studio_domain::blocks::EntropySymbol::end_ordinal)
-        .ok_or("Expected the end of the first part.")?;
-    assert!(start < first.end_ordinal);
-    let mut parts = 1;
     let mut boundary = first.boundary().ok_or("Missing initial boundary.")?;
+    let mut joined = first.symbols;
+    assert_eq!(joined.len(), PART as usize);
     loop {
-        let (coverage, next) = part(start)?;
-        assert_eq!(next.end_ordinal, first.end_ordinal);
-        let Some(last) = next.symbols.last() else {
-            assert_eq!(coverage, BlockCoverage::Complete);
-            assert!(start >= first.end_ordinal);
+        let start = joined
+            .last()
+            .and_then(studio_domain::blocks::EntropySymbol::end_ordinal)
+            .ok_or("Expected the end of a part.")?;
+        if start == whole.end_ordinal {
             break;
-        };
+        }
+        let (coverage, next) = read(start, PART)?;
+        assert_eq!(next.end_ordinal, whole.end_ordinal);
         // Parts continue each other without a gap or an overlap.
-        assert_eq!(next.symbols[0].ordinal, start);
         assert!(boundary.accepts(&next));
         boundary = next.boundary().ok_or("Missing next boundary.")?;
-        assert!(
-            next.symbols
-                .windows(2)
-                .all(|pair| pair[0].end_ordinal() == Some(pair[1].ordinal))
-        );
-        start = last.end_ordinal().ok_or("Expected the end of a part.")?;
-        parts += 1;
-        if start == first.end_ordinal {
+        let part = next.symbols.len();
+        joined.extend(next.symbols);
+        if part < PART as usize {
             assert_eq!(coverage, BlockCoverage::Complete);
-        } else {
-            assert_eq!(coverage, BlockCoverage::Truncated);
-            assert_eq!(next.symbols.len(), MAX_ENTROPY_EVENTS as usize);
         }
-        assert!(parts < 1000, "the parts do not reach the end ordinal");
     }
-    assert!(parts > 1);
+    assert_eq!(joined, whole.symbols);
+
+    let (coverage, past) = read(whole.end_ordinal, PART)?;
+    assert_eq!(coverage, BlockCoverage::Complete);
+    assert_eq!(past.symbols, []);
     Ok(())
 }
 

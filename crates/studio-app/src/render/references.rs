@@ -20,6 +20,8 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
         view.set_can_inspect(false);
         extraction(view, None);
         render(view, None, "", false, "");
+        view.set_title("".into());
+        view.set_summary("".into());
         return;
     };
     let ready = document.coded_offset().is_some()
@@ -29,7 +31,7 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
     let references = &document.references;
     let busy = references.busy();
     let evidence = document.reference_evidence().filter(|_| ready);
-    view.set_can_inspect(ready && !busy && evidence.is_none());
+    view.set_can_inspect(ready && !busy && evidence.is_none() && references.notice().is_some());
     let status = references.notice().unwrap_or_else(|| {
         if references.extracting() {
             "Checking the independent start…"
@@ -37,8 +39,6 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
             "Reading reference state…"
         } else if !ready {
             "Select a coded-frame OBU to inspect its references."
-        } else if evidence.is_none() && document.extraction().is_none() {
-            "Inspect the selected frame’s reference state."
         } else {
             ""
         }
@@ -47,6 +47,64 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
         output_text(document, evidence.frame.coded_offset)
     });
     render(view, evidence, status, busy, &output);
+    let (title, summary) = headline(
+        document,
+        evidence,
+        busy || document.timeline().resolving(),
+        ready,
+    );
+    view.set_title(title.into());
+    view.set_summary(summary.into());
+    if let Some(evidence) = evidence {
+        view.set_links(model(links(document, evidence)));
+    }
+}
+
+/// `Picture 12` for the coded frame at `offset`, when the loaded timeline
+/// knows its output.
+fn picture_name(document: &Document, offset: u64) -> Option<String> {
+    let output = super::picture::entry(document, offset)?.output_ordinal?;
+    Some(format!("Picture {}", output.saturating_add(1)))
+}
+
+/// The answer in plain words: what this frame needs, and what it leaves for
+/// later frames.
+fn headline(
+    document: &Document,
+    evidence: Option<&ReferenceEvidence>,
+    busy: bool,
+    ready: bool,
+) -> (String, String) {
+    let Some(evidence) = evidence else {
+        let title = if busy && !document.references.extracting() {
+            "Reading references…"
+        } else if ready {
+            "The references are not read"
+        } else {
+            "No picture selected"
+        };
+        return (title.to_owned(), String::new());
+    };
+    let mut sources: Vec<_> = (0..evidence.dependencies.len())
+        .map(|index| follow_offset(evidence, index).ok_or(index))
+        .collect();
+    sources.sort_unstable();
+    sources.dedup();
+    let title = match sources.len() {
+        0 => "Uses no other picture".to_owned(),
+        1 => "Predicts from 1 picture".to_owned(),
+        count => format!("Predicts from {count} pictures"),
+    };
+    let kept = match evidence.refresh_mask.count_ones() {
+        0 => "Later pictures cannot use it.",
+        _ => "It is kept so that later pictures can use it.",
+    };
+    let summary = if sources.is_empty() {
+        kept.to_owned()
+    } else {
+        format!("{kept} Single blocks can use fewer references.")
+    };
+    (title, summary)
 }
 
 pub(super) fn output_text(document: &Document, coded_offset: u64) -> String {
@@ -100,45 +158,6 @@ fn render(
     };
     view.set_frame(format!("Coded frame at byte {}", evidence.frame.coded_offset).into());
     view.set_context(context(evidence).into());
-    view.set_links(model(
-        evidence
-            .dependencies
-            .iter()
-            .enumerate()
-            .map(|(index, link)| {
-                let kind = match link.origin {
-                    ReferenceOrigin::Signaled => "Signaled",
-                    ReferenceOrigin::Derived => "Derived",
-                    ReferenceOrigin::Bridge => "Bridge source",
-                };
-                let label = link.index.map_or_else(
-                    || format!("{kind} · slot {}", link.slot),
-                    |index| format!("{kind} reference {index} · slot {}", link.slot),
-                );
-                let available = follow_offset(evidence, index).is_some();
-                let scale = if !available {
-                    "Scale unavailable"
-                } else if link.scaled {
-                    "Scaled"
-                } else {
-                    "Unit scale"
-                };
-                let detail = evidence
-                    .slots
-                    .iter()
-                    .find(|slot| slot.slot == link.slot)
-                    .map_or_else(
-                        || "Source slot unavailable".to_owned(),
-                        |slot| slot_text(slot.before),
-                    );
-                ReferenceLinkRow {
-                    label: label.into(),
-                    detail: format!("{detail}. {scale}.").into(),
-                    available,
-                }
-            })
-            .collect(),
-    ));
     view.set_slots(model(
         evidence
             .slots
@@ -151,6 +170,48 @@ fn render(
             })
             .collect(),
     ));
+}
+
+fn links(document: &Document, evidence: &ReferenceEvidence) -> Vec<ReferenceLinkRow> {
+    evidence
+        .dependencies
+        .iter()
+        .enumerate()
+        .map(|(index, link)| {
+            let kind = match link.origin {
+                ReferenceOrigin::Signaled => "Signaled",
+                ReferenceOrigin::Derived => "Derived",
+                ReferenceOrigin::Bridge => "Bridge source",
+            };
+            let role = link.index.map_or_else(
+                || format!("{kind} · slot {}", link.slot),
+                |index| format!("{kind} reference {index} · slot {}", link.slot),
+            );
+            let source = follow_offset(evidence, index);
+            let slot = evidence.slots.iter().find(|slot| slot.slot == link.slot);
+            let (label, detail) = match (source, slot.map(|slot| slot.before)) {
+                (Some(offset), Some(ReferenceSlotState::Retained { frame, .. })) => {
+                    let scale = if link.scaled { ", scaled" } else { "" };
+                    let place = format!("Coded frame at byte {offset}");
+                    let size = format!("{} × {} luma samples{scale}", frame.width, frame.height);
+                    picture_name(document, offset).map_or_else(
+                        || (place.clone(), format!("{size}\n{role}")),
+                        |name| (name, format!("{size}\n{place} · {role}")),
+                    )
+                }
+                (_, slot) => {
+                    let state =
+                        slot.map_or_else(|| "Source slot unavailable".to_owned(), slot_text);
+                    (role.clone(), format!("{state}. Scale unavailable."))
+                }
+            };
+            ReferenceLinkRow {
+                label: label.into(),
+                detail: detail.into(),
+                available: source.is_some(),
+            }
+        })
+        .collect()
 }
 
 fn context(evidence: &ReferenceEvidence) -> String {

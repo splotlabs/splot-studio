@@ -6,7 +6,7 @@
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 use studio_domain::blocks::BlockRect;
 use studio_domain::compare::{
-    PairClockSource, PairContent, PairPlaybackState, Position, Side, WaitingSide,
+    AlignmentBasis, PairClockSource, PairContent, PairPlaybackState, Position, Side, WaitingSide,
 };
 use studio_domain::job::Rational;
 use studio_domain::preview::{PictureSurface, PictureView, SamplePlane};
@@ -142,6 +142,9 @@ pub struct PicturesView {
     /// The engine could not read one side of the row. The user can ask
     /// for the row again.
     pub can_retry: bool,
+    /// The timestamps cannot pair the pictures. The user can choose their
+    /// order as an assumed alignment.
+    pub can_assume: bool,
 }
 
 pub(super) const fn mode_label(mode: Mode) -> &'static str {
@@ -516,10 +519,8 @@ impl Pictures {
                 .position(|zoom| *zoom == self.zoom)
                 .unwrap_or(0),
             tool: self.tool.as_index(),
-            can_zoom_out: self.shared_size().is_some()
-                && ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(0) > 0,
-            can_zoom_in: self.shared_size().is_some()
-                && ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(0) + 1 < ZOOMS.len(),
+            can_zoom_out: self.next_zoom(-1) != self.zoom,
+            can_zoom_in: self.next_zoom(1) != self.zoom,
             shared: self.shared_size().is_some(),
             signed: self.display.signed,
             gains: GAINS.iter().map(|gain| format!("×{gain}")).collect(),
@@ -540,6 +541,13 @@ impl Pictures {
             sample_problem,
             marker: self.marker(),
             can_retry: self.can_retry(),
+            can_assume: self.plan.as_ref().is_some_and(|plan| {
+                plan.mapping.is_err()
+                    && plan.targets.is_ok()
+                    && plan.basis == AlignmentBasis::Timestamps
+                    && !plan.changed
+                    && self.broken.is_none()
+            }),
             ..PicturesView::default()
         };
         if let Some(sample) = &self.sample {

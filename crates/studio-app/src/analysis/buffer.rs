@@ -120,6 +120,14 @@ impl Document {
 }
 
 impl Analysis {
+    /// Runs the shown check once. A stopped or failed check waits for the user.
+    pub(super) fn load_buffer(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let view = &self.documents[at].timeline.buffer;
+        if view.visible && view.report.is_none() && view.notice.is_empty() {
+            self.buffer_input(at, BufferInput::Read, None, out);
+        }
+    }
+
     pub(super) fn buffer_input(
         &mut self,
         at: usize,

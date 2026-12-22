@@ -10,11 +10,14 @@
 //! it) and at scene cuts, and nothing after it refers to anything before it. Every temporal unit of this encoder outputs exactly
 //! one frame, so a unit's index is its frame's display index.
 
+use splot_core::span::ByteOffset;
+use splot_core::types::ObuType;
 use splot_decode::{
     BitDepth, DecodeError, DecodeLimitThreshold, DecodeLimits, Decoder, DecoderSettings,
     ExtendedLayerId, FrameDelay, OperatingPointSelection, Picture, PictureSamples, PlaneId,
     PlaneRef, ReconSample, ThreadCount,
 };
+use splot_parser::Obus;
 
 use studio_domain::layers::{LayerDecodeSelection, LayerScope};
 use studio_domain::preview::GrainPolicy;
@@ -51,7 +54,58 @@ pub const DECODE_STORE_BYTES: u64 = 1 << 30;
 
 /// Keep the original luma limit (8 GiB / 224 planes / 2 bytes per sample).
 /// Encoder lookahead does not affect the streams that Studio can decode.
-pub(crate) const MAX_DECODE_LUMA_SAMPLES: u64 = 19_173_961;
+pub(crate) const MAX_DECODE_LUMA_SAMPLES: u64 =
+    studio_domain::blocks::MAX_FRAME_LUMA_SAMPLES as u64;
+
+/// The IVF record or raw unit that holds the bytes of one decoder submission.
+/// The decoder returns it with each picture, in the duration property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Enclosing {
+    /// The bytes of the record before the submission.
+    pub(crate) before: u64,
+    /// The length of the whole record.
+    pub(crate) len: u64,
+    /// The record holds more than one temporal unit, so its timestamp is not
+    /// the time of each picture.
+    pub(crate) shared: bool,
+}
+
+impl Enclosing {
+    const SHARED: u64 = 1 << 31;
+    const LEN: u64 = Self::SHARED - 1;
+
+    /// `None` when the submission does not start inside a record of a
+    /// supported length. An IVF record can be empty.
+    pub(crate) fn to_duration(self) -> Option<i64> {
+        if self.before >= self.len.max(1) || self.len > MAX_UNIT_BYTES as u64 {
+            return None;
+        }
+        let shared = if self.shared { Self::SHARED } else { 0 };
+        i64::try_from((self.before << 32) | shared | self.len).ok()
+    }
+
+    pub(crate) const fn from_duration(duration: i64) -> Self {
+        let bits = duration.unsigned_abs();
+        Self {
+            before: bits >> 32,
+            len: bits & Self::LEN,
+            shared: bits & Self::SHARED != 0,
+        }
+    }
+}
+
+const _: () = assert!(MAX_UNIT_BYTES as u64 <= Enclosing::LEN);
+
+/// Whether these length-delimited OBUs hold more than one temporal unit.
+pub(crate) fn holds_more_units(bytes: &[u8], offset: ByteOffset) -> bool {
+    Obus::new(bytes, offset)
+        .filter(|obu| {
+            obu.as_ref()
+                .is_ok_and(|obu| obu.header.obu_type == ObuType::TemporalDelimiter)
+        })
+        .nth(1)
+        .is_some()
+}
 
 /// A streaming decoder for pictures: `threads` workers, one frame in
 /// flight, and limits on picture size and reference storage.

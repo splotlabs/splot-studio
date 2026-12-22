@@ -124,6 +124,12 @@ impl Preview {
         });
     }
 
+    pub(super) fn retry_reference(&mut self) {
+        if let Some(reference) = &mut self.reference {
+            reference.result.take_if(|result| result.is_err());
+        }
+    }
+
     pub(super) fn set_reference_error(&mut self, message: String) {
         if let Some(reference) = &mut self.reference
             && reference.result.is_none()

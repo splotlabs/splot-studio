@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Fact, FactGroup, Label, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
-
-export struct PredictionFact {
-    label: string,
-    value: string,
-}
 
 export struct PredictorRow {
     position: int,
@@ -33,7 +28,7 @@ export struct MotionGlyph {
 
 export global BlockMotionView {
     in property <bool> active;
-    in property <[PredictionFact]> facts;
+    in property <[Fact]> facts;
     in property <[PredictorRow]> predictors;
     in property <bool> can-inspect-references;
     in property <string> reference-status;
@@ -156,26 +151,9 @@ export component BlockMotionPane inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    VerticalLayout {
-        spacing: Tokens.space-1;
-        accessible-role: list;
-        accessible-label: "Prediction facts";
-
-        for fact[index] in BlockMotionView.facts: Rectangle {
-            accessible-role: list-item;
-            accessible-label: fact.label + ". " + fact.value;
-            accessible-item-index: index;
-            accessible-item-count: BlockMotionView.facts.length;
-            background: Tokens.surface;
-
-            HorizontalLayout {
-                padding: Tokens.space-2;
-                spacing: Tokens.space-2;
-
-                Caption { width: 108px; text: fact.label; wrap: word-wrap; accessible-role: none; }
-                Label { horizontal-stretch: 1; text: fact.value; wrap: word-wrap; accessible-role: none; }
-            }
-        }
+    FactGroup {
+        label: "Prediction facts";
+        facts: BlockMotionView.facts;
     }
 
     if BlockMotionView.reference-status != "" || BlockMotionView.can-inspect-references: HorizontalLayout {
@@ -189,7 +167,7 @@ export component BlockMotionPane inherits VerticalLayout {
         }
         if BlockMotionView.can-inspect-references: ActionButton {
             compact: true;
-            text: "Read references";
+            text: "Read Again";
             description: "Read the selected coded frame's input buffer slots.";
             clicked => { BlockMotionView.inspect-references(); }
         }

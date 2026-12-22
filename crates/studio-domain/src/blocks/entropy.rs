@@ -5,18 +5,23 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BlockId, BlockTransformId};
+use super::{BlockId, BlockTransformId, MAX_LABEL_BYTES};
 
 mod trace;
-pub use trace::{EntropyComparison, EntropyTrace, TraceDifference};
+pub use trace::{EntropyComparison, EntropyTrace, MAX_ENTROPY_TRACE_BYTES, TraceDifference};
 
 /// Supported Splot operation boundaries and syntax keys.
 pub const ENTROPY_SCHEMA: u16 = 2;
 
 /// Maximum number of entropy events in one replay and protocol reply.
-pub const MAX_ENTROPY_EVENTS: u32 = 96;
+/// A 128 × 128 block of 10-bit 4:4:4 noise at the finest quantizer has 65,403.
+pub const MAX_ENTROPY_EVENTS: u32 = 64 * 1024;
+/// Upper bound of the native size of one entropy event.
+pub const MAX_ENTROPY_EVENT_BYTES: u32 = 192;
 /// Maximum native capture bytes in one replay.
-pub const MAX_ENTROPY_BYTES: u32 = 32 * 1024;
+pub const MAX_ENTROPY_BYTES: u32 = MAX_ENTROPY_EVENTS * MAX_ENTROPY_EVENT_BYTES;
+/// A CDF of eight symbols, the largest in AV2, has seven cutoffs.
+pub(super) const MAX_CDF_CUTOFFS: usize = 7;
 /// Number of units in one estimated bit.
 pub const MICROBITS_PER_BIT: u32 = 1_000_000;
 
@@ -63,6 +68,7 @@ pub enum EntropyCoding {
 
 /// Probability state at an operation boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntropyCdf {
     /// Ascending cumulative cutoffs in Q15 units.
     #[serde(rename = "q15")]
@@ -79,6 +85,7 @@ pub struct EntropyCdf {
 
 /// Logical decoder state. The cursor excludes implementation lookahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntropyState {
     /// Normalized range.
     pub range: u16,
@@ -103,6 +110,7 @@ impl EntropyState {
 
 /// One ordered entropy observation from the selected owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntropySymbol {
     /// Zero-based ordinal in the scope. A bypass read advances by its bit count.
     pub ordinal: u64,
@@ -179,7 +187,7 @@ impl EntropySymbol {
             && self.syntax.as_deref().is_none_or(valid_identifier)
             && self.context.as_ref().is_none_or(|context| {
                 self.syntax.is_some()
-                    && context.names.len() <= 48
+                    && context.names.len() <= MAX_LABEL_BYTES
                     && context.names.split(',').count() <= 3
                     && context.names.split(',').all(valid_identifier)
             })
@@ -223,7 +231,7 @@ impl EntropySymbol {
                 before == after
             })
             && [before, after].iter().all(|cdf| {
-                (1..=7).contains(&cdf.cutoffs_q15.len())
+                (1..=MAX_CDF_CUTOFFS).contains(&cdf.cutoffs_q15.len())
                     && cdf.cutoffs_q15.iter().all(|&cutoff| cutoff <= 32768)
                     && cdf.cutoffs_q15.windows(2).all(|pair| pair[0] <= pair[1])
                     && cdf.adaptation_count <= 32
@@ -242,7 +250,7 @@ impl EntropySymbol {
 
 fn valid_identifier(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 48
+        && name.len() <= MAX_LABEL_BYTES
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
@@ -250,6 +258,7 @@ fn valid_identifier(name: &str) -> bool {
 
 /// Context for a named syntax observation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntropyContext {
     /// Selector argument names in schema order.
     pub names: String,
@@ -259,6 +268,7 @@ pub struct EntropyContext {
 
 /// Bounded entropy observations from one scope within a frame.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EntropyEvidence {
     /// Entropy schema supplied by the codec.
     pub schema: u16,
@@ -308,6 +318,20 @@ impl EntropyBoundary {
 }
 
 impl EntropyEvidence {
+    /// The envelope part of a capture. Its symbols follow in binary.
+    pub(crate) fn without_symbols(&self) -> Self {
+        Self {
+            schema: self.schema,
+            spec: self.spec.clone(),
+            codec_revision: self.codec_revision.clone(),
+            scope: self.scope,
+            start: self.start,
+            tile_payload_bytes: self.tile_payload_bytes,
+            end_ordinal: self.end_ordinal,
+            symbols: Vec::new(),
+        }
+    }
+
     /// Retains only the last operation's boundary for a continuation request.
     #[must_use]
     pub fn boundary(&self) -> Option<EntropyBoundary> {
@@ -386,13 +410,16 @@ mod tests {
     use crate::layers::LayerDecodeSelection;
     use crate::preview::SamplePlane;
     use crate::protocol::{
-        Envelope, Event, ProtocolError, read_message, write_inspect_event, write_message,
+        Envelope, Event, MAX_MESSAGE_BYTES, ProtocolError, read_event, write_inspect_event,
+        write_message,
     };
 
     // The longest ordinals that leave room for a full capture before `u64::MAX`.
     const START: u64 = u64::MAX - 2 * MAX_ENTROPY_EVENTS as u64;
+    const TILE_BYTES: u64 = 2 + MAX_ENTROPY_EVENTS as u64 / 4;
 
-    fn largest_case() -> (BlockQuery, EntropyScope, BlockEvidence) {
+    /// A capture of `count` symbols, each with the longest names and numbers.
+    fn capture(count: u32) -> (BlockQuery, EntropyScope, BlockEvidence) {
         let coded = BlockRect {
             x: u32::MAX - 1,
             y: u32::MAX - 1,
@@ -429,7 +456,7 @@ mod tests {
         let state = |index: u32| EntropyState {
             range: 32768,
             value: 32767,
-            max_bits: 984 - 15 - 2 * i64::from(index),
+            max_bits: 8 * TILE_BYTES.cast_signed() - 15 - 2 * i64::from(index),
             consumed_bits: 15 + 2 * u64::from(index),
         };
         let evidence = BlockEvidence {
@@ -455,9 +482,9 @@ mod tests {
                 codec_revision: "f".repeat(40),
                 scope,
                 start: START,
-                tile_payload_bytes: 123,
+                tile_payload_bytes: TILE_BYTES,
                 end_ordinal: u64::MAX,
-                symbols: (0..MAX_ENTROPY_EVENTS)
+                symbols: (0..count)
                     .map(|index| EntropySymbol {
                         ordinal: START + u64::from(index),
                         transform: match scope {
@@ -487,72 +514,66 @@ mod tests {
         (query, scope, evidence)
     }
 
+    fn wire(evidence: &BlockEvidence) -> Result<Vec<u8>, ProtocolError> {
+        let mut bytes = Vec::new();
+        write_inspect_event(&mut bytes, &ready(evidence))?;
+        Ok(bytes)
+    }
+
+    fn ready(evidence: &BlockEvidence) -> Envelope<Event> {
+        Envelope::new(
+            u64::MAX,
+            Event::AnalysisBlocksReady {
+                document: u64::MAX,
+                evidence: Box::new(evidence.clone()),
+            },
+        )
+    }
+
     #[test]
-    fn maximum_entropy_reply_fits_and_rejects_wrong_scope_or_order() -> Result<(), ProtocolError> {
-        let (query, scope, mut evidence) = largest_case();
+    fn the_largest_capture_travels_whole_and_fits_a_trace_file() -> Result<(), ProtocolError> {
+        let (_, _, evidence) = capture(MAX_ENTROPY_EVENTS);
+        let bytes = wire(&evidence)?;
+        assert_eq!(
+            read_event(&mut bytes.as_slice())?,
+            Some((ready(&evidence), None))
+        );
+        let page = serde_json::to_vec(&evidence.entropy)?;
+        // The digest, frame and operating point need far less than 4 KiB.
+        assert!(page.len() as u64 + 4096 < MAX_ENTROPY_TRACE_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    fn a_capture_must_agree_with_its_scope_and_order() {
+        let (query, scope, mut evidence) = capture(3);
         assert!(evidence.matches(query));
         let mut wrong_owner = evidence.clone();
         if let Some(payload) = &mut wrong_owner.entropy {
             payload.symbols[0].transform = None;
         }
         assert!(!wrong_owner.matches(query));
+        assert!(matches!(
+            wire(&wrong_owner),
+            Err(ProtocolError::InvalidBlockRecords)
+        ));
         if let Some(payload) = &mut wrong_owner.entropy {
             payload.symbols[0].syntax = Some("cctx_type".to_owned());
         }
         assert!(wrong_owner.matches(query));
         evidence.coverage = BlockCoverage::Complete;
+        assert!(!evidence.matches(query));
         if let Some(page) = &mut evidence.entropy {
-            page.end_ordinal = START + u64::from(MAX_ENTROPY_EVENTS);
+            page.end_ordinal = START + 3;
         }
         assert!(evidence.matches(query));
-        let mut wire = Vec::new();
-        let full = Envelope::new(
-            u64::MAX,
-            Event::AnalysisBlocksReady {
-                document: u64::MAX,
-                evidence: Box::new(evidence.clone()),
-            },
-        );
-        assert!(matches!(
-            write_message(&mut wire, &full),
-            Err(ProtocolError::InvalidLength { .. })
-        ));
-        assert_eq!(wire, [] as [u8; 0]);
-        write_inspect_event(&mut wire, &full)?;
-        let Some(Envelope {
-            body: Event::AnalysisBlocksReady {
-                evidence: actual, ..
-            },
-            ..
-        }) = read_message::<Event>(&mut wire.as_slice())?
-        else {
-            unreachable!()
+        let short = BlockQuery {
+            max_events: 2,
+            ..query
         };
-        assert!(actual.matches(query));
-        assert_eq!(actual.coverage, BlockCoverage::Truncated);
-        let count = actual.entropy.as_ref().map_or(0, |e| e.symbols.len());
-        assert!((1..MAX_ENTROPY_EVENTS as usize).contains(&count));
-        let mut prefix = evidence.clone();
-        prefix.coverage = BlockCoverage::Truncated;
-        if let Some(kept) = &mut prefix.entropy {
-            kept.symbols.truncate(count);
-        }
-        assert_eq!(*actual, prefix);
-        let mut rest = evidence.clone();
-        let start = START + count as u64;
-        rest.query.kind = BlockEvidenceKind::Entropy { scope, start };
-        if let Some(suffix) = &mut rest.entropy {
-            suffix.start = start;
-            suffix.symbols.drain(..count);
-            assert!(
-                actual
-                    .entropy
-                    .as_ref()
-                    .and_then(EntropyEvidence::boundary)
-                    .is_some_and(|boundary| boundary.accepts(suffix))
-            );
-        }
-        assert!(rest.matches(rest.query));
+        evidence.query = short;
+        assert!(!evidence.matches(short));
+        evidence.query = query;
         if let Some(kept) = &mut evidence.entropy {
             kept.scope = EntropyScope::Block(scope.block());
         }
@@ -562,12 +583,73 @@ mod tests {
             kept.symbols[1].ordinal = START;
         }
         assert!(!evidence.matches(query));
+    }
+
+    /// Fails the test when the reader asks for more bytes than one message.
+    struct Bounded<'a>(&'a [u8]);
+
+    impl std::io::Read for Bounded<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            assert!(buffer.len() <= MAX_MESSAGE_BYTES as usize);
+            self.0.read(buffer)
+        }
+    }
+
+    #[test]
+    fn corrupt_symbol_lengths_and_values_are_refused() -> Result<(), ProtocolError> {
+        let (_, _, evidence) = capture(200);
+        let bytes = wire(&evidence)?;
+        let header = 4 + u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        let read = |bytes: &[u8]| read_event(&mut Bounded(bytes));
+        let refused = |bytes: &[u8]| matches!(read(bytes), Err(ProtocolError::InvalidBlockRecords));
+        assert_eq!(read(&bytes)?, Some((ready(&evidence), None)));
+
+        for len in [MAX_MESSAGE_BYTES + 1, u32::MAX] {
+            let mut oversized = bytes.clone();
+            oversized[header..header + 4].copy_from_slice(&len.to_le_bytes());
+            assert!(matches!(
+                read(&oversized),
+                Err(ProtocolError::InvalidLength { len: found }) if found == len
+            ));
+        }
+        for end in [header, header + 4, bytes.len() - 5, bytes.len() - 1] {
+            assert!(matches!(read(&bytes[..end]), Err(ProtocolError::Truncated)));
+        }
+        // The first symbol: the ordinal, the transform with its flag, the flag
+        // of the syntax name, then the length of the name.
+        let name = header + 4 + 8 + 1 + (4 + 1 + 16 + 1 + 16) + 1;
+        assert_eq!(bytes[name], 48);
+        // The name, the context with its flag, the coding, the value, the flag
+        // of the bypass width, two states, the shift, then the flag of the CDF.
+        let cutoffs = name + 1 + 48 + (1 + 1 + 48 + 6) + 1 + 4 + 1 + 2 * 20 + 1 + 1;
+        assert_eq!(bytes[cutoffs], 7);
+        for (at, value) in [(name, 49), (name - 1, 2), (cutoffs, 8), (cutoffs, u8::MAX)] {
+            let mut corrupt = bytes.clone();
+            corrupt[at] = value;
+            assert!(refused(&corrupt), "byte {at} = {value}");
+        }
+        // More symbols than the budget of the query.
+        let text = String::from_utf8_lossy(&bytes[4..header]).replace(
+            &format!("\"max_events\":{MAX_ENTROPY_EVENTS}"),
+            "\"max_events\":199",
+        );
+        let mut flood = u32::try_from(text.len())
+            .unwrap_or_default()
+            .to_le_bytes()
+            .to_vec();
+        flood.extend(text.as_bytes());
+        flood.extend(&bytes[header..]);
+        assert!(refused(&flood));
+        // Symbols never travel in the envelope.
+        let mut inline = Vec::new();
+        write_message(&mut inline, &ready(&capture(3).2))?;
+        assert!(refused(&inline));
         Ok(())
     }
 
     #[test]
     fn invalid_operation_states_and_replay_boundaries_are_rejected() {
-        let (query, _, evidence) = largest_case();
+        let (query, _, evidence) = capture(3);
         let rejected = |change: fn(&mut EntropyEvidence)| {
             let mut bad = evidence.clone();
             if let Some(page) = &mut bad.entropy {
@@ -611,7 +693,7 @@ mod tests {
 
     #[test]
     fn entropy_reply_must_echo_the_start_and_begin_at_or_after_it() {
-        let (query, scope, evidence) = largest_case();
+        let (query, scope, evidence) = capture(3);
         let with = |start: u64, first: u64, end: u64, count: u64| {
             let mut reply = evidence.clone();
             reply.query.kind = BlockEvidenceKind::Entropy { scope, start };

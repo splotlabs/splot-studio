@@ -110,7 +110,7 @@ pub fn badge(header: &PictureHeader, frames: Option<u64>, waiting: bool) -> Stri
         PictureOrigin::Result => "AV2 result".to_owned(),
         PictureOrigin::Canvas(key) => format!("Atlas {} · Canvas", key.id),
         PictureOrigin::Document => "Decoded AV2".to_owned(),
-        PictureOrigin::Live => format!("Live · frame {}", frame_of_words(header.frame, frames)),
+        PictureOrigin::Live => format!("Live · frame {}", number_of(header.frame, frames)),
     };
     if waiting {
         badge.push_str(" · converting");
@@ -124,7 +124,7 @@ pub fn badge(header: &PictureHeader, frames: Option<u64>, waiting: bool) -> Stri
     badge
 }
 
-const fn matrix(matrix: ColorMatrix) -> &'static str {
+pub(crate) const fn matrix(matrix: ColorMatrix) -> &'static str {
     match matrix {
         ColorMatrix::Bt601 => "BT.601",
         ColorMatrix::Bt709 => "BT.709",
@@ -134,7 +134,7 @@ const fn matrix(matrix: ColorMatrix) -> &'static str {
 }
 
 /// `117 of 300`, one-based; `117` when the count is unknown.
-fn frame_of_words(frame: u64, frames: Option<u64>) -> String {
+pub(crate) fn number_of(frame: u64, frames: Option<u64>) -> String {
     match frames {
         Some(n) => format!("{} of {n}", frame.saturating_add(1)),
         None => frame.saturating_add(1).to_string(),

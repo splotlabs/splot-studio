@@ -3,26 +3,26 @@
 
 //! Scoped block selection for the current Analyze picture.
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockCoefficients, BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame,
-    BlockId, BlockMotion, BlockPrediction, BlockQuery, BlockRecord, BlockRect,
-    BlockTransformDetails, BlockTransformId, BlockTree, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockId, BlockMotion, BlockQuery, BlockRecord, BlockRect, BlockTransformDetails,
+    BlockTransformId, BlockTree, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{SamplePlane, SamplePoint, SampleRect};
 use studio_domain::protocol::Command;
 
-use super::block_cache::{
-    CacheScope, FrameBlockCache, MAX_REFINEMENT_QUERIES_PER_VIEW, intersect_rect,
-    rect_contains_point, split_rect,
-};
+use super::block_map::{FrameMap, Scope, geometry};
 use super::coefficients::CoefficientCapture;
 use super::{Analysis, Asked, Effect};
-use crate::preview::{BlockPicture, HistoryView};
+use crate::preview::{BlockPicture, BlockViewport, HistoryView};
+
+const WRONG_REGION: &str = "The decoder returned evidence for a different region.";
 
 /// A viewer action for decoder evidence.
 #[derive(Debug, Clone, Copy)]
@@ -84,11 +84,12 @@ impl Mode {
         }
     }
 
+    /// The evidence for the map. The maps of the block structure share one
+    /// capture, which also has the parents and the motion of their blocks.
     pub(crate) const fn kind(self) -> BlockEvidenceKind {
         match self {
-            Self::Off | Self::Partitions => BlockEvidenceKind::Structure,
             Self::Transforms => BlockEvidenceKind::Transforms,
-            Self::Quantizer | Self::Segment | Self::Tools => BlockEvidenceKind::Coding,
+            _ => BlockEvidenceKind::Structure,
         }
     }
 }
@@ -201,12 +202,59 @@ impl SavedBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
-    Region(BlockRect),
-    /// A point pick. The flag is set for the pick of a mismatch jump.
-    Point(u32, u32, Option<HistoryView>, bool),
-    Details(BlockTransformId),
+    /// The records of the whole frame.
+    Frame(Scope),
+    /// The details and the coefficients of the selected transform.
     Coefficients(BlockTransformId),
-    Motion(BlockId, u32, u32),
+}
+
+/// A point pick that waits for the records of its frame.
+#[derive(Debug, Clone, Copy)]
+struct HeldPick {
+    picture: BlockPicture,
+    point: (u32, u32),
+    view: Option<HistoryView>,
+    /// The pick of a mismatch jump.
+    jump: bool,
+}
+
+/// What selects the records in view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListingKey {
+    mode: Mode,
+    plane: SamplePlane,
+    viewport: BlockViewport,
+    /// A selected record that the map does not show itself, such as the
+    /// parent partition of a block on the quantizer map.
+    extra: Option<usize>,
+}
+
+/// The records of the map that meet the painted crop, in list order.
+#[derive(Debug)]
+pub(crate) struct Listing {
+    key: ListingKey,
+    pub(crate) map: Arc<FrameMap>,
+    /// Indices of the records in the map, in ascending order.
+    pub(crate) rows: Vec<usize>,
+}
+
+impl Listing {
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(crate) fn record(&self, row: usize) -> Option<&BlockRecord> {
+        self.map.records().get(*self.rows.get(row)?)
+    }
+
+    /// The row of a record of the map.
+    pub(crate) fn row_of(&self, record: usize) -> Option<usize> {
+        self.rows.binary_search(&record).ok()
+    }
+
+    pub(crate) const fn viewport(&self) -> BlockViewport {
+        self.key.viewport
+    }
 }
 
 #[derive(Debug, Default)]
@@ -215,22 +263,28 @@ pub(crate) struct Overlay {
     pub(crate) plane: Option<SamplePlane>,
     pub(crate) tool: i32,
     pub(crate) picture: Option<BlockPicture>,
-    pub(crate) cache: FrameBlockCache,
-    refinement_queue: VecDeque<BlockRect>,
-    refinement_queries_used: usize,
-    pub(crate) details: Option<Box<BlockEvidence>>,
+    map: Option<(Scope, Arc<FrameMap>)>,
+    /// The last result of [`Self::listing`].
+    listing: RefCell<Option<Arc<Listing>>>,
+    /// The scope of a capture that stopped or failed. Only an action of the
+    /// user reads it again.
+    ended: Option<Scope>,
+    /// The details of the selected transform.
+    details: Option<BlockTransformDetails>,
     coefficient_reply: Option<Box<CoefficientCapture>>,
+    /// The coefficient capture of the selection ended without values.
+    coefficients_ended: bool,
     pub(crate) coefficient_index: usize,
     pub(crate) selected: Option<History>,
     pending: Option<(u64, Capture)>,
-    /// A point pick whose capture a picture change stopped, with the picture
-    /// of the pick. A stage resize replaces the picture of the same output,
-    /// with no inspectable picture in between.
-    held_pick: Option<(BlockPicture, u32, u32, Option<HistoryView>, bool)>,
+    held_pick: Option<HeldPick>,
     /// The block that the pick of a mismatch jump selected. A selection that
     /// the user made by hand never is.
     jump_block: Option<History>,
     pub(crate) notice: Option<String>,
+    /// The user turned the overlay off while Entropy was on screen, so that
+    /// panel does not turn it on again.
+    pub(super) off_for_entropy: bool,
 }
 
 impl Overlay {
@@ -238,8 +292,36 @@ impl Overlay {
         self.pending.is_some()
     }
 
-    pub(crate) fn has_evidence(&self) -> bool {
-        !self.cache.is_empty()
+    /// The records of the frame that the picture shows, after their capture.
+    pub(crate) fn map(&self) -> Option<&Arc<FrameMap>> {
+        self.map
+            .as_ref()
+            .filter(|(scope, _)| self.scope() == Some(*scope))
+            .map(|(_, map)| map)
+    }
+
+    /// The complete records that already answer `query`.
+    pub(super) fn frame_map_for(&self, document: u64, query: BlockQuery) -> Option<Arc<FrameMap>> {
+        self.map
+            .as_ref()
+            .filter(|(scope, map)| {
+                scope.document == document
+                    && map.coverage() == BlockCoverage::Complete
+                    && map.matches(query)
+            })
+            .map(|(_, map)| Arc::clone(map))
+    }
+
+    /// What a capture for the picture and the mode has to answer.
+    fn scope(&self) -> Option<Scope> {
+        let picture = self.picture?;
+        Some(Scope {
+            document: picture.document,
+            coded_offset: picture.output.coded_offset?,
+            sequence_offset: picture.output.sequence_offset?,
+            selection: picture.selection,
+            kind: self.mode.kind(),
+        })
     }
 
     pub(crate) fn active_plane(&self) -> Option<SamplePlane> {
@@ -247,36 +329,47 @@ impl Overlay {
             .or(self.picture.map(|picture| picture.viewport.plane()))
     }
 
-    pub(crate) fn uncovered_in_viewport(&self) -> Vec<BlockRect> {
-        let Some(region) = self.picture.and_then(|p| p.viewport.region()) else {
-            return Vec::new();
+    /// The records in view. The list is made again only when the map, the
+    /// view, the mode or the plane changes.
+    pub(crate) fn listing(&self) -> Option<Arc<Listing>> {
+        let map = self.map()?;
+        let plane = self.active_plane()?;
+        let extra = self.selected_index().filter(|&index| {
+            let record = &map.records()[index];
+            !eligible(self.mode, plane, record) && tree_visible(plane, record.id.tree)
+        });
+        let key = ListingKey {
+            mode: self.mode,
+            plane,
+            viewport: self.picture?.viewport,
+            extra,
         };
-        self.cache.uncovered_rects(block_rect(region))
-    }
-
-    pub(crate) fn records(&self) -> Vec<(&BlockRecord, Key)> {
-        let mut records = Vec::new();
-        let Some(plane) = self.active_plane() else {
-            return records;
-        };
-        let Some(picture) = self.picture else {
-            return records;
-        };
-        for record in self.cache.records() {
-            if let Some(key) = Key::of(record)
-                && (eligible(self.mode, plane, record)
-                    || self
-                        .selected
-                        .is_some_and(|s| s.key == key && tree_visible(plane, record.id.tree)))
-                && record
-                    .visible
-                    .and_then(|rect| picture.viewport.project(sample_rect(rect)))
-                    .is_some()
-            {
-                records.push((record, key));
-            }
+        let mut last = self.listing.borrow_mut();
+        if let Some(listing) = &*last
+            && listing.key == key
+            && Arc::ptr_eq(&listing.map, map)
+        {
+            return Some(Arc::clone(listing));
         }
-        records
+        let rows = map
+            .records()
+            .iter()
+            .enumerate()
+            .filter(|(index, record)| {
+                (eligible(self.mode, plane, record) || extra == Some(*index))
+                    && record
+                        .visible
+                        .is_some_and(|rect| key.viewport.project(sample_rect(rect)).is_some())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let listing = Arc::new(Listing {
+            key,
+            map: Arc::clone(map),
+            rows,
+        });
+        *last = Some(Arc::clone(&listing));
+        Some(listing)
     }
 
     pub(crate) fn can_select_parent(&self) -> bool {
@@ -284,77 +377,98 @@ impl Overlay {
     }
 
     fn parent_key(&self) -> Option<(Key, BlockRect)> {
-        let plane = self.active_plane()?;
-        let picture = self.picture?;
-        let record = self.selected_record()?;
-        let parent_id = record.parent?;
-        let candidate = Key::Partition(parent_id);
-        self.cache.records().find_map(|rec| {
-            let key = Key::of(rec)?;
-            if key == candidate
-                && tree_visible(plane, rec.id.tree)
-                && rec
-                    .visible
-                    .and_then(|rect| picture.viewport.project(sample_rect(rect)))
-                    .is_some()
-            {
-                Some((key, geometry(rec)))
-            } else {
-                None
-            }
-        })
+        let map = self.map()?;
+        let parent = &map.records()[map.partition(self.selected_record()?.parent?)?];
+        self.shows(parent)
+            .then(|| (Key::Partition(parent.id), geometry(parent)))
+    }
+
+    /// Whether a record is in the tree of the plane and in the painted crop.
+    fn shows(&self, record: &BlockRecord) -> bool {
+        self.active_plane()
+            .is_some_and(|plane| tree_visible(plane, record.id.tree))
+            && self
+                .picture
+                .zip(record.visible)
+                .is_some_and(|(picture, rect)| {
+                    picture.viewport.project(sample_rect(rect)).is_some()
+                })
     }
 
     fn hit(&self, x: u32, y: u32) -> Option<Key> {
-        self.records()
-            .into_iter()
-            .filter(|(record, _)| record.visible.is_some_and(|r| rect_contains_point(r, x, y)))
-            .min_by_key(|(record, key)| {
+        let listing = self.listing()?;
+        listing
+            .rows
+            .iter()
+            .map(|&index| &listing.map.records()[index])
+            .filter(|record| record.visible.is_some_and(|rect| contains(rect, x, y)))
+            .min_by_key(|record| {
                 let rect = geometry(record);
                 (
-                    matches!(key, Key::Partition(_)),
+                    matches!(record.data, BlockData::Partition { .. }),
                     u64::from(rect.width) * u64::from(rect.height),
                     record.id.tile,
                     rect.y,
                     rect.x,
                 )
             })
-            .map(|(_, key)| key)
+            .and_then(Key::of)
     }
 
-    pub(crate) fn selected_record(&self) -> Option<&BlockRecord> {
+    /// The selection of `key` at `point` in the shown frame.
+    fn selection(&self, key: Key, point: (u32, u32), view: Option<HistoryView>) -> Option<History> {
+        let picture = self.picture?;
+        Some(History {
+            document: picture.document,
+            frame: self.map()?.frame()?,
+            output: picture.output.ordinal,
+            policy: picture.selection,
+            key,
+            point,
+            mode: self.mode,
+            plane: self.plane,
+            view,
+        })
+    }
+
+    /// The selected record in the map, in view or not.
+    fn selected_index(&self) -> Option<usize> {
         let selected = self.selected?;
-        if self.picture.is_none_or(|picture| {
-            picture.document != selected.document
-                || picture.selection != selected.policy
-                || !matches_picture(picture, selected.frame)
-        }) {
+        let map = self.map()?;
+        if self.picture?.document != selected.document
+            || self.picture?.selection != selected.policy
+            || map.frame() != Some(selected.frame)
+        {
             return None;
         }
-        self.records()
-            .into_iter()
-            .find_map(|(record, key)| (key == selected.key).then_some(record))
+        match selected.key {
+            Key::Partition(id) => map.partition(id),
+            Key::Coding(id) => map.coding(id),
+            Key::Transform(id) => map.transform(id),
+        }
+    }
+
+    /// The selected record, when the painted crop shows it.
+    pub(crate) fn selected_record(&self) -> Option<&BlockRecord> {
+        let record = &self.map()?.records()[self.selected_index()?];
+        self.shows(record).then_some(record)
+    }
+
+    /// The row of the selected record in the list.
+    pub(crate) fn selected_row(&self, listing: &Listing) -> Option<usize> {
+        listing.row_of(self.selected_index()?)
     }
 
     pub(crate) fn selected_motion(&self) -> Option<BlockMotion> {
-        let selected = self.selected?;
-        let Key::Coding(block) = selected.key else {
+        let Key::Coding(block) = self.selected?.key else {
             return None;
         };
-        if let Some(motion) = self.cache.motion_for(block)
-            && self.cache.frame() == Some(selected.frame)
-        {
-            return Some(motion);
+        self.selected_index()?;
+        let map = self.map()?;
+        match map.records()[map.motion(block)?].data {
+            BlockData::Motion { motion } => Some(motion),
+            _ => None,
         }
-        self.details
-            .as_deref()
-            .filter(|evidence| evidence.frame == Some(selected.frame))
-            .into_iter()
-            .flat_map(|evidence| &evidence.records)
-            .find_map(|record| match record.data {
-                BlockData::Motion { motion } if record.id == block => Some(motion),
-                _ => None,
-            })
     }
 
     pub(crate) fn transform_selection(&self) -> Option<BlockTransformId> {
@@ -365,24 +479,8 @@ impl Overlay {
     }
 
     pub(crate) fn selected_transform_details(&self) -> Option<&BlockTransformDetails> {
-        let id = self.transform_selection()?;
-        let selected = self.selected?;
-        [
-            self.coefficient_reply
-                .as_ref()
-                .map(|capture| &capture.evidence),
-            self.details.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|reply| {
-            reply.frame == Some(selected.frame) && reply.query.selection == selected.policy
-        })
-        .filter_map(|reply| reply.records.first())
-        .find_map(|record| match &record.data {
-            BlockData::Transform { transform } if transform.id == id => transform.details.as_ref(),
-            _ => None,
-        })
+        self.transform_selection()?;
+        self.details.as_ref()
     }
 
     pub(crate) fn coefficients(&self) -> Option<(&CoefficientCapture, &BlockCoefficients)> {
@@ -396,17 +494,29 @@ impl Overlay {
         .then_some((capture, values))
     }
 
+    /// The capture for the selected transform ended without coefficients, so
+    /// only the user reads it again.
+    pub(crate) const fn can_read_coefficients(&self) -> bool {
+        self.coefficients_ended && self.pending.is_none()
+    }
+
     fn clear_coefficients(&mut self) {
+        self.details = None;
         self.coefficient_reply = None;
+        self.coefficients_ended = false;
         self.coefficient_index = 0;
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected = None;
+        self.clear_coefficients();
     }
 
     fn clear_picture(&mut self) {
         self.picture = None;
-        self.cache.clear();
-        self.refinement_queue.clear();
-        self.refinement_queries_used = 0;
-        self.details = None;
+        self.map = None;
+        self.listing.take();
+        self.ended = None;
         self.clear_coefficients();
         self.notice = None;
     }
@@ -417,6 +527,30 @@ impl Overlay {
         self.jump_block = None;
         self.selected = None;
         self.clear_picture();
+    }
+
+    /// The document of the map or of the capture that runs.
+    fn captured_document(&self) -> Option<u64> {
+        match self.pending {
+            Some((_, Capture::Frame(scope))) => Some(scope.document),
+            _ => self.map.as_ref().map(|(scope, _)| scope.document),
+        }
+    }
+
+    /// Records that a capture ended without its evidence, and why.
+    fn end_capture(&mut self, capture: Capture, notice: &str) {
+        let hint = match capture {
+            Capture::Frame(scope) => {
+                self.ended = Some(scope);
+                self.held_pick = None;
+                " Select a point in the picture to read the frame again."
+            }
+            Capture::Coefficients(_) => {
+                self.coefficients_ended = true;
+                ""
+            }
+        };
+        self.notice = Some(format!("{notice}{hint}"));
     }
 }
 
@@ -530,92 +664,103 @@ impl Analysis {
         if overlay.picture == picture {
             return out;
         }
-        // A pick with a selection is a restore. The region captures do it again.
-        if let (Some(old), Some((_, Capture::Point(x, y, view, jump))), None) =
-            (overlay.picture, overlay.pending, overlay.selected)
-        {
-            self.overlay.held_pick = Some((old, x, y, view, jump));
-        }
-        self.cancel_overlay(&mut out);
-        self.overlay.refinement_queue.clear();
-        self.overlay.refinement_queries_used = 0;
         self.overlay.picture = picture;
-        self.overlay.notice = None;
         self.dirty = true;
-        if let Some(picture) = picture {
-            if self.overlay.selected.is_some_and(|selected| {
-                picture.document != selected.document
-                    || picture.selection != selected.policy
-                    || !matches_picture(picture, selected.frame)
-            }) {
-                self.overlay.selected = None;
-                self.overlay.clear_coefficients();
+        let Some(picture) = picture else {
+            // The preview has no picture to inspect while it reads another
+            // size or view of the same output, so the map and its capture stay.
+            // They end with their document.
+            if self.shown().map(super::Document::id) != self.overlay.captured_document() {
+                self.cancel_overlay(&mut out);
+                self.overlay.map = None;
+                self.overlay.held_pick = None;
             }
-            if let (Some(coded_offset), Some(sequence_offset)) =
-                (picture.output.coded_offset, picture.output.sequence_offset)
-            {
-                self.overlay.cache.ensure_scope(CacheScope {
-                    document: picture.document,
-                    coded_offset,
-                    sequence_offset,
-                    selection: picture.selection,
-                    kind: self.overlay.mode.kind(),
-                });
-            } else {
-                self.overlay.cache.clear();
-            }
-            let uncovered = self.overlay.uncovered_in_viewport();
-            if !uncovered.is_empty() {
-                self.overlay.details = None;
-                self.enqueue_refinements(uncovered);
-                self.dispatch_next_refinement(&mut out);
-            } else if self.overlay.details.is_none()
-                && let Some(History {
-                    key: Key::Transform(id),
-                    ..
-                }) = self.overlay.selected
-                && self.overlay.selected_record().is_some()
-            {
-                self.request_overlay(Capture::Details(id), &mut out);
-            }
-            if let Some((old, x, y, view, jump)) = self.overlay.held_pick.take()
-                && old.document == picture.document
-                && old.output == picture.output
-                && old.selection == picture.selection
-            {
-                self.pick_overlay(Some(picture), Some((x, y)), view, jump, &mut out);
-            }
-        } else {
-            self.overlay.clear_coefficients();
+            return out;
+        };
+        if self.overlay.selected.is_some_and(|selected| {
+            picture.document != selected.document
+                || picture.selection != selected.policy
+                || !matches_picture(picture, selected.frame)
+        }) {
+            self.overlay.clear_selection();
         }
+        if self.overlay.held_pick.is_some_and(|held| {
+            held.picture.document != picture.document
+                || held.picture.output != picture.output
+                || held.picture.selection != picture.selection
+        }) {
+            self.overlay.held_pick = None;
+        }
+        let scope = self.overlay.scope();
+        if self.overlay.ended != scope {
+            self.overlay.ended = None;
+            self.overlay.notice = None;
+        }
+        if self.overlay.map().is_none() {
+            self.overlay.map = scope.and_then(|scope| Some((scope, self.read_frame(scope)?)));
+            if self.overlay.map.is_some() {
+                // A capture of an earlier picture must not replace the map.
+                self.cancel_overlay(&mut out);
+            }
+            if self.overlay.map.is_none() && self.overlay.ended.is_none() {
+                self.request_frame(&mut out);
+            }
+        }
+        self.settle_frame(&mut out);
         out
     }
 
-    /// The user moved to another output or document. A held pick, and a
-    /// point pick that still waits for its capture, are of the output that
-    /// the user left. The preview sync after the navigation must not hold
-    /// the pick again, so its capture stops now. A block that the pick
+    /// The user moved to another output or document. A held pick is of the
+    /// output that the user left. A block that the pick of a mismatch jump
     /// already selected goes too: the preview can return to that output
     /// before a picture of another output clears it. A block that the user
     /// selected by hand stays.
-    #[must_use]
-    pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
+    pub(crate) fn forget_held_pick(&mut self) {
         self.overlay.held_pick = None;
         let jump_block = self.overlay.jump_block.take();
         if jump_block.is_some() && jump_block == self.overlay.selected {
-            self.overlay.selected = None;
-            self.overlay.details = None;
-            self.overlay.clear_coefficients();
+            self.overlay.clear_selection();
             self.dirty = true;
         }
-        let mut out = Vec::new();
-        if matches!(self.overlay.pending, Some((_, Capture::Point(..)))) {
-            self.cancel_overlay(&mut out);
-        }
-        out
     }
 
-    #[allow(clippy::too_many_lines)]
+    fn set_overlay_mode(
+        &mut self,
+        mode: Mode,
+        picture: Option<BlockPicture>,
+        out: &mut Vec<Effect>,
+    ) {
+        if mode != Mode::Off {
+            self.workbench.task = super::AnalyzeTask::Inspect;
+            if self.workbench.inspect_detail != super::InspectDetail::Entropy {
+                self.workbench.inspect_detail = super::InspectDetail::Summary;
+            }
+            self.workbench.inspector_open = true;
+        }
+        if self.overlay.mode != mode {
+            // A change of the map also reads an incomplete frame again.
+            let kept = self.overlay.busy()
+                || self
+                    .overlay
+                    .map()
+                    .is_some_and(|map| map.coverage() == BlockCoverage::Complete);
+            let replace = self.overlay.mode == Mode::Off
+                || mode == Mode::Off
+                || self.overlay.mode.kind() != mode.kind()
+                || !kept;
+            self.overlay.mode = mode;
+            self.overlay.clear_selection();
+            self.overlay.notice = None;
+            if replace {
+                self.cancel_overlay(out);
+                self.overlay.clear_picture();
+            } else {
+                self.cancel_coefficients(out);
+            }
+            out.extend(self.sync_overlay(picture));
+        }
+    }
+
     pub(crate) fn change_overlay(
         &mut self,
         input: BlockOverlayInput,
@@ -629,29 +774,10 @@ impl Analysis {
         match input {
             BlockOverlayInput::Mode(index) => {
                 let mode = Mode::from_index(index);
-                if mode != Mode::Off {
-                    self.workbench.task = super::AnalyzeTask::Inspect;
-                    if self.workbench.inspect_detail != super::InspectDetail::Entropy {
-                        self.workbench.inspect_detail = super::InspectDetail::Summary;
-                    }
-                    self.workbench.inspector_open = true;
-                }
-                if self.overlay.mode != mode {
-                    let replace = self.overlay.mode == Mode::Off
-                        || mode == Mode::Off
-                        || self.overlay.mode.kind() != mode.kind()
-                        || (self.overlay.cache.is_empty() && !self.overlay.busy());
-                    self.overlay.mode = mode;
-                    self.overlay.selected = None;
-                    self.overlay.details = None;
-                    self.overlay.clear_coefficients();
-                    self.overlay.notice = None;
-                    if replace {
-                        self.cancel_overlay(&mut out);
-                        self.overlay.clear_picture();
-                    }
-                    out.extend(self.sync_overlay(picture));
-                }
+                self.overlay.off_for_entropy = mode == Mode::Off
+                    && self.workbench.task == super::AnalyzeTask::Inspect
+                    && self.workbench.inspect_detail == super::InspectDetail::Entropy;
+                self.set_overlay_mode(mode, picture, &mut out);
             }
             BlockOverlayInput::Plane(index) => {
                 self.overlay.plane = match index {
@@ -660,49 +786,33 @@ impl Analysis {
                     3 => Some(SamplePlane::V),
                     _ => None,
                 };
-                self.overlay.selected = None;
-                self.overlay.details = None;
-                self.overlay.clear_coefficients();
-                if self
-                    .overlay
-                    .pending
-                    .is_some_and(|(_, capture)| !matches!(capture, Capture::Region(_)))
-                {
-                    self.cancel_overlay(&mut out);
-                }
-                if self.overlay.pending.is_none() {
-                    self.dispatch_next_refinement(&mut out);
-                }
+                self.overlay.clear_selection();
+                self.cancel_coefficients(&mut out);
             }
             BlockOverlayInput::Tool(index) => self.overlay.tool = index.clamp(0, 3),
             BlockOverlayInput::Pick { .. } => {
                 self.pick_overlay(picture, point, view, false, &mut out);
             }
             BlockOverlayInput::Select(index) => {
-                if let Ok(index) = usize::try_from(index) {
-                    self.select_overlay_index(index, view, &mut out);
+                if let Ok(row) = usize::try_from(index) {
+                    self.select_overlay_row(row, view, &mut out);
                 }
             }
             BlockOverlayInput::Move(step) => {
-                let records = self.overlay.records();
-                if !records.is_empty() {
-                    let selected = self.overlay.selected.and_then(|selected| {
-                        records.iter().position(|(_, key)| *key == selected.key)
-                    });
-                    let index = selected.map_or(0, |selected| {
-                        selected
-                            .saturating_add_signed(step as isize)
-                            .min(records.len() - 1)
-                    });
-                    self.select_overlay_index(index, view, &mut out);
+                if let Some(listing) = self.overlay.listing()
+                    && let Some(last) = listing.len().checked_sub(1)
+                {
+                    let row = self
+                        .overlay
+                        .selected_row(&listing)
+                        .map_or(0, |row| row.saturating_add_signed(step as isize).min(last));
+                    self.select_overlay_row(row, view, &mut out);
                 }
             }
             BlockOverlayInput::ReadCoefficients => {
-                if !self.overlay.busy()
-                    && let Some(id) = self.overlay.transform_selection()
-                {
+                if self.overlay.can_read_coefficients() {
                     self.overlay.clear_coefficients();
-                    self.request_overlay(Capture::Coefficients(id), &mut out);
+                    self.settle_frame(&mut out);
                 }
             }
             BlockOverlayInput::SelectCoefficient(index) => {
@@ -734,13 +844,12 @@ impl Analysis {
                 }
             }
             BlockOverlayInput::Stop => {
-                self.cancel_overlay(&mut out);
-                self.overlay.refinement_queue.clear();
-                self.overlay.notice = Some("Block capture stopped.".to_owned());
+                if let Some((_, capture)) = self.overlay.pending {
+                    self.cancel_overlay(&mut out);
+                    self.overlay.end_capture(capture, "Block capture stopped.");
+                }
             }
         }
-        // The picture sync of the action can hold the pick that it replaces.
-        self.overlay.held_pick = None;
         self.dirty = true;
         out
     }
@@ -782,25 +891,33 @@ impl Analysis {
         // picture, or none after Analyze was hidden, when no mode change synced it.
         out.extend(self.sync_overlay(picture));
         let point = point.filter(|_| picture.is_some() && self.overlay.picture == picture);
-        let covered = point.is_some_and(|(x, y)| self.overlay.cache.is_point_covered(x, y));
-        let selected = point.and_then(|(x, y)| self.overlay.hit(x, y));
-        match (point, selected) {
-            (Some((x, y)), _) if !covered => {
-                self.overlay.selected = None;
-                self.overlay.details = None;
-                self.overlay.clear_coefficients();
-                self.request_overlay(Capture::Point(x, y, view, jump), out);
+        self.overlay.held_pick = None;
+        if let (Some(picture), Some(point)) = (picture, point)
+            && self.overlay.map().is_none()
+        {
+            // The pick waits for the records of the frame. It also reads them
+            // again after a stop or a failure.
+            self.overlay.clear_selection();
+            self.overlay.held_pick = Some(HeldPick {
+                picture,
+                point,
+                view,
+                jump,
+            });
+            if !self.overlay.busy() {
+                self.request_frame(out);
             }
-            (Some(point), Some(key)) => {
-                self.select_overlay(key, point, view, out);
-                self.note_jump_block(jump);
-            }
-            _ => {
-                self.overlay.selected = None;
-                self.overlay.details = None;
-                self.overlay.clear_coefficients();
-                self.overlay.notice = Some("No decoded region at this point.".to_owned());
-            }
+            return;
+        }
+        if let Some(point) = point
+            && let Some(key) = self.overlay.hit(point.0, point.1)
+        {
+            self.select_overlay(key, point, view, out);
+            self.note_jump_block(jump);
+        } else {
+            self.overlay.clear_selection();
+            self.cancel_coefficients(out);
+            self.overlay.notice = Some("No decoded region at this point.".to_owned());
         }
     }
 
@@ -812,18 +929,12 @@ impl Analysis {
         self.overlay.jump_block = if jump { self.overlay.selected } else { None };
     }
 
-    fn select_overlay_index(
-        &mut self,
-        index: usize,
-        view: Option<HistoryView>,
-        out: &mut Vec<Effect>,
-    ) {
-        if let Some(&(record, key)) = self.overlay.records().get(index)
+    fn select_overlay_row(&mut self, row: usize, view: Option<HistoryView>, out: &mut Vec<Effect>) {
+        if let Some(listing) = self.overlay.listing()
+            && let Some(record) = listing.record(row)
+            && let Some(key) = Key::of(record)
             && let Some(rect) = record.visible
-            && let Some(crop) = self
-                .overlay
-                .picture
-                .and_then(|picture| picture.viewport.region())
+            && let Some(crop) = listing.viewport().region()
         {
             self.select_overlay(key, (rect.x.max(crop.x), rect.y.max(crop.y)), view, out);
         }
@@ -836,157 +947,139 @@ impl Analysis {
         view: Option<HistoryView>,
         out: &mut Vec<Effect>,
     ) {
-        let Some(picture) = self.overlay.picture else {
-            return;
-        };
-        let Some(frame) = self.overlay.cache.frame() else {
+        let Some(selected) = self.overlay.selection(key, point, view) else {
             return;
         };
         if self
             .overlay
             .selected
-            .is_some_and(|s| s.key == key && s.frame == frame)
+            .is_some_and(|s| s.key == key && s.frame == selected.frame)
         {
             return;
         }
-        let selected = History {
-            document: picture.document,
-            frame,
-            output: picture.output.ordinal,
-            policy: picture.selection,
-            key,
-            point,
-            mode: self.overlay.mode,
-            plane: self.overlay.plane,
-            view,
-        };
         self.overlay.selected = Some(selected);
         if let Some(doc) = self.documents.get_mut(self.shown) {
             doc.remember_selection();
             doc.history[doc.at].block = Some(selected);
         }
         self.overlay.notice = None;
-        self.overlay.details = None;
         self.overlay.clear_coefficients();
-        self.request_selected_details(out);
+        self.cancel_coefficients(out);
+        self.settle_frame(out);
     }
 
-    fn enqueue_refinements(&mut self, rects: Vec<BlockRect>) {
-        let focus = self.overlay.selected.map(|s| s.point);
-        for rect in rects {
-            if focus.is_some_and(|(x, y)| rect_contains_point(rect, x, y)) {
-                self.overlay.refinement_queue.push_front(rect);
-            } else {
-                self.overlay.refinement_queue.push_back(rect);
+    /// Shows a block to a panel that needs one and has none: the block in the
+    /// middle of the view. The user did not choose it, so Back has no entry
+    /// for it.
+    pub(super) fn select_middle_block(&mut self) {
+        let overlay = &mut self.overlay;
+        if overlay.mode == Mode::Off {
+            if overlay.off_for_entropy {
+                return;
             }
+            // The records arrive after the next picture sync.
+            overlay.mode = Mode::Partitions;
+            self.dirty = true;
+            return;
         }
-    }
-
-    fn dispatch_next_refinement(&mut self, out: &mut Vec<Effect>) -> bool {
-        let viewport = self
-            .overlay
-            .picture
-            .and_then(|p| p.viewport.region())
-            .map(block_rect);
-        while let Some(next) = self.overlay.refinement_queue.pop_front() {
-            let Some(clipped) = viewport.and_then(|vp| intersect_rect(next, vp)) else {
-                continue;
-            };
-            if self.overlay.cache.is_rect_covered(clipped) {
-                continue;
-            }
-            if self.overlay.refinement_queries_used >= MAX_REFINEMENT_QUERIES_PER_VIEW {
-                self.overlay.refinement_queue.push_front(clipped);
-                return false;
-            }
-            self.overlay.refinement_queries_used += 1;
-            self.request_overlay(Capture::Region(clipped), out);
-            return true;
+        // A click that found no block has its own message.
+        if overlay.selected.is_some() || overlay.held_pick.is_some() || overlay.notice.is_some() {
+            return;
         }
-        false
-    }
-
-    fn request_selected_details(&mut self, out: &mut Vec<Effect>) {
-        let Some(selected) = self.overlay.selected else {
+        let Some(view) = overlay.picture.and_then(|p| p.viewport.region()) else {
             return;
         };
-        match selected.key {
-            Key::Transform(id) => self.request_overlay(Capture::Details(id), out),
-            Key::Coding(block)
-                if self.overlay.selected_motion().is_none()
-                    && self.overlay.selected_record().is_some_and(|record| {
-                        matches!(
-                            record.data,
-                            BlockData::Coding {
-                                prediction: Some(
-                                    BlockPrediction::Inter { .. } | BlockPrediction::IntraBlockCopy
-                                ),
-                                ..
-                            }
-                        )
-                    }) =>
-            {
-                let (x, y) = selected.point;
-                self.request_overlay(Capture::Motion(block, x, y), out);
-            }
-            _ => {}
+        let middle = (view.x + view.width / 2, view.y + view.height / 2);
+        if let Some(key) = overlay.hit(middle.0, middle.1) {
+            overlay.selected = overlay.selection(key, middle, None);
+            self.dirty = true;
+        }
+    }
+
+    /// The records of the frame that the Blocks panel already has.
+    fn read_frame(&self, scope: Scope) -> Option<Arc<FrameMap>> {
+        let map = self
+            .shown()
+            .filter(|doc| doc.id() == scope.document)?
+            .blocks
+            .map
+            .as_ref()?;
+        let query = map.evidence().query;
+        (map.coverage() == BlockCoverage::Complete
+            && (query.coded_offset, query.selection, query.kind)
+                == (scope.coded_offset, scope.selection, scope.kind)
+            && map
+                .frame()
+                .is_some_and(|frame| frame.sequence_offset == scope.sequence_offset))
+        .then(|| Arc::clone(map))
+    }
+
+    /// Asks for the records of the whole frame, unless that capture runs.
+    fn request_frame(&mut self, out: &mut Vec<Effect>) {
+        if let Some(scope) = self.overlay.scope()
+            && !matches!(self.overlay.pending, Some((_, Capture::Frame(asked))) if asked == scope)
+        {
+            self.request_overlay(Capture::Frame(scope), out);
+        }
+    }
+
+    /// Continues with the records of the frame when they are there: a pick
+    /// that waited for them selects its block, and a selected transform reads
+    /// its details and coefficients.
+    fn settle_frame(&mut self, out: &mut Vec<Effect>) {
+        if self.overlay.map().is_none() {
+            return;
+        }
+        if let Some(held) = self.overlay.held_pick.take() {
+            self.pick_overlay(
+                self.overlay.picture,
+                Some(held.point),
+                held.view,
+                held.jump,
+                out,
+            );
+        } else if let Some(id) = self.overlay.transform_selection()
+            && self.overlay.pending.is_none()
+            && self.overlay.details.is_none()
+            && !self.overlay.coefficients_ended
+        {
+            self.request_overlay(Capture::Coefficients(id), out);
         }
     }
 
     fn request_overlay(&mut self, capture: Capture, out: &mut Vec<Effect>) {
-        let Some(picture) = self.overlay.picture else {
+        let Some(scope) = self.overlay.scope() else {
             return;
         };
-        let Some(coded_offset) = picture.output.coded_offset else {
-            return;
-        };
-        let region = match capture {
-            Capture::Region(rect) => Some(rect),
-            Capture::Point(x, y, ..) | Capture::Motion(_, x, y) => Some(BlockRect {
-                x,
-                y,
-                width: 1,
-                height: 1,
-            }),
-            Capture::Details(_) | Capture::Coefficients(_) => None,
-        };
-        let detail = match capture {
-            Capture::Details(id) | Capture::Coefficients(id) => Some(id),
-            _ => None,
+        let (kind, detail, max_events) = match capture {
+            Capture::Frame(scope) => (scope.kind, None, MAX_BLOCK_RECORDS),
+            Capture::Coefficients(id) => (BlockEvidenceKind::Coefficients, Some(id), 1),
         };
         let query = BlockQuery {
-            coded_offset,
-            selection: picture.selection,
-            kind: match capture {
-                Capture::Motion(..) => BlockEvidenceKind::Coding,
-                Capture::Coefficients(_) => BlockEvidenceKind::Coefficients,
-                _ => self.overlay.mode.kind(),
-            },
-            region,
+            coded_offset: scope.coded_offset,
+            selection: scope.selection,
+            kind,
+            region: None,
             detail,
-            max_events: if detail.is_some() {
-                1
-            } else {
-                MAX_BLOCK_RECORDS
-            },
+            max_events,
             max_bytes: MAX_BLOCK_BYTES,
         };
-        self.preempt_overlay(out);
-        let request = self.send(picture.document, Asked::Overlay(query), out, |document| {
+        self.cancel_overlay(out);
+        let request = self.send(scope.document, Asked::Overlay(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
         self.overlay.pending = Some((request, capture));
+        self.overlay.ended = None;
         self.overlay.notice = None;
     }
 
-    fn preempt_overlay(&mut self, out: &mut Vec<Effect>) {
-        if let Some((_, Capture::Region(rect))) = self.overlay.pending {
-            self.overlay.refinement_queue.push_front(rect);
+    fn cancel_coefficients(&mut self, out: &mut Vec<Effect>) {
+        if matches!(self.overlay.pending, Some((_, Capture::Coefficients(_)))) {
+            self.cancel_overlay(out);
         }
-        self.cancel_overlay(out);
     }
 
-    pub(super) fn cancel_overlay(&mut self, out: &mut Vec<Effect>) {
+    pub(crate) fn cancel_overlay(&mut self, out: &mut Vec<Effect>) {
         let Some((request, _)) = self.overlay.pending.take() else {
             return;
         };
@@ -1000,140 +1093,92 @@ impl Analysis {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn accept_overlay(
+    /// The records of the whole frame.
+    pub(super) fn accept_frame(
+        &mut self,
+        request: u64,
+        query: BlockQuery,
+        map: Arc<FrameMap>,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some((_, capture)) = self
+            .overlay
+            .pending
+            .take_if(|(pending, _)| *pending == request)
+        else {
+            return;
+        };
+        match capture {
+            Capture::Frame(scope)
+                if map.matches(query)
+                    && map
+                        .frame()
+                        .is_none_or(|frame| frame.sequence_offset == scope.sequence_offset) =>
+            {
+                self.overlay.map = Some((scope, map));
+                self.settle_frame(out);
+            }
+            _ => self.overlay.end_capture(capture, WRONG_REGION),
+        }
+    }
+
+    /// The details and the coefficients of the selected transform.
+    pub(super) fn accept_coefficients(
         &mut self,
         request: u64,
         query: BlockQuery,
         evidence: Box<BlockEvidence>,
-        out: &mut Vec<Effect>,
     ) {
-        let Some((id, capture)) = self.overlay.pending else {
+        let Some((_, capture)) = self
+            .overlay
+            .pending
+            .take_if(|(pending, _)| *pending == request)
+        else {
             return;
         };
-        if id != request {
+        let Capture::Coefficients(id) = capture else {
+            self.overlay.end_capture(capture, WRONG_REGION);
+            return;
+        };
+        if !evidence.matches(query) {
+            self.overlay.end_capture(capture, WRONG_REGION);
             return;
         }
-        self.overlay.pending = None;
-        if !evidence.matches(query)
-            || evidence.frame.is_some_and(|actual| {
-                self.overlay
-                    .picture
-                    .is_none_or(|picture| !matches_picture(picture, actual))
-            })
+        if self
+            .overlay
+            .selected
+            .is_none_or(|selected| selected.key != Key::Transform(id))
         {
-            self.overlay.notice =
-                Some("The decoder returned evidence for a different region.".to_owned());
             return;
         }
-        match capture {
-            Capture::Region(rect) => {
-                let evicted = self.overlay.cache.insert(rect, &evidence);
-                let viewport = self
-                    .overlay
-                    .picture
-                    .and_then(|p| p.viewport.region())
-                    .map(block_rect);
-                if let Some(vp) = viewport {
-                    let lost: Vec<BlockRect> = evicted
-                        .into_iter()
-                        .filter_map(|old| intersect_rect(old, vp))
-                        .flat_map(|gap| self.overlay.cache.uncovered_rects(gap))
-                        .collect();
-                    if !lost.is_empty() {
-                        self.enqueue_refinements(lost);
+        self.overlay.details = evidence
+            .records
+            .first()
+            .and_then(|record| match &record.data {
+                BlockData::Transform { transform } => transform.details.clone(),
+                _ => None,
+            });
+        let coverage = evidence.coverage;
+        self.overlay.coefficient_reply = self
+            .documents
+            .get(self.shown)
+            .and_then(|document| CoefficientCapture::new(evidence, document))
+            .map(Box::new);
+        if self.overlay.coefficient_reply.is_none() {
+            self.overlay.end_capture(
+                capture,
+                match coverage {
+                    BlockCoverage::Truncated => {
+                        "The capture reached its limit before it returned a coefficient grid."
                     }
-                }
-                if evidence.coverage == BlockCoverage::Truncated {
-                    let min_split = viewport
-                        .filter(|vp| vp.width <= 64 && vp.height <= 64)
-                        .map_or(16, |_| 8);
-                    if let Some([first, second]) = split_rect(rect, min_split) {
-                        let pieces = [first, second]
-                            .into_iter()
-                            .filter_map(|piece| viewport.and_then(|vp| intersect_rect(piece, vp)))
-                            .collect();
-                        self.enqueue_refinements(pieces);
+                    BlockCoverage::Cancelled => "Coefficient capture stopped.",
+                    BlockCoverage::DecodeFailed => "The decoder failed during coefficient capture.",
+                    BlockCoverage::AllocationFailed => {
+                        "The decoder could not allocate the coefficient grid."
                     }
-                }
-                if !self.dispatch_next_refinement(out)
-                    && let Some(selected) = self.overlay.selected
-                {
-                    if self.overlay.selected_record().is_none() {
-                        let (x, y) = selected.point;
-                        if !self.overlay.cache.is_point_covered(x, y)
-                            && self
-                                .overlay
-                                .picture
-                                .and_then(|p| p.viewport.region())
-                                .is_some_and(|region| rect_contains_point(block_rect(region), x, y))
-                        {
-                            self.request_overlay(Capture::Point(x, y, selected.view, false), out);
-                        }
-                    } else {
-                        self.request_selected_details(out);
-                    }
-                }
-            }
-            Capture::Point(x, y, view, jump) => {
-                self.overlay.cache.insert(
-                    BlockRect {
-                        x,
-                        y,
-                        width: 1,
-                        height: 1,
-                    },
-                    &evidence,
-                );
-                if self.overlay.selected.is_some() {
-                    if self.overlay.selected_record().is_some() {
-                        self.request_selected_details(out);
-                    }
-                } else if let Some(key) = self.overlay.hit(x, y) {
-                    self.select_overlay(key, (x, y), view, out);
-                    self.note_jump_block(jump);
-                } else {
-                    self.overlay.notice =
-                        Some("This capture returned no decoder record for the point.".to_owned());
-                }
-            }
-            Capture::Details(id) => {
-                if self
-                    .overlay
-                    .selected
-                    .is_some_and(|s| s.key == Key::Transform(id))
-                {
-                    self.overlay.details = Some(evidence);
-                }
-            }
-            Capture::Coefficients(id) => {
-                if self.overlay.transform_selection() == Some(id) {
-                    if evidence.coefficients.is_none() {
-                        self.overlay.notice = Some(match evidence.coverage {
-                            BlockCoverage::Truncated => "The capture reached its limit before it returned a coefficient grid.",
-                            BlockCoverage::Cancelled => "Coefficient capture stopped.",
-                            BlockCoverage::DecodeFailed => "The decoder failed during coefficient capture.",
-                            BlockCoverage::AllocationFailed => "The decoder could not allocate the coefficient grid.",
-                            _ => "No coefficient grid is available for this transform.",
-                        }.to_owned());
-                    }
-                    self.overlay.coefficient_reply = self
-                        .documents
-                        .get(self.shown)
-                        .and_then(|document| CoefficientCapture::new(evidence, document))
-                        .map(Box::new);
-                }
-            }
-            Capture::Motion(block, _, _) => {
-                if self.overlay.selected.is_some_and(|selected| {
-                    selected.key == Key::Coding(block) && evidence.frame == Some(selected.frame)
-                }) {
-                    self.overlay.details = Some(evidence);
-                }
-            }
-        }
-        if self.overlay.pending.is_none() {
-            self.dispatch_next_refinement(out);
+                    _ => "No coefficient grid is available for this transform.",
+                },
+            );
         }
     }
 
@@ -1142,28 +1187,19 @@ impl Analysis {
         request: u64,
         code: Option<AnalysisFailure>,
         message: &str,
-        out: &mut Vec<Effect>,
     ) {
-        if let Some((pending, capture)) = self.overlay.pending
-            && pending == request
+        if let Some((_, capture)) = self
+            .overlay
+            .pending
+            .take_if(|(pending, _)| *pending == request)
         {
-            self.overlay.pending = None;
-            let stop_queue = code == Some(AnalysisFailure::Cancelled)
-                || matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                )
-                || matches!(capture, Capture::Region(_));
-            if stop_queue {
-                self.overlay.refinement_queue.clear();
-            }
-            self.overlay.notice = Some(if code == Some(AnalysisFailure::Cancelled) {
-                "Block capture stopped.".to_owned()
+            if code == Some(AnalysisFailure::Cancelled) {
+                self.overlay.end_capture(capture, "Block capture stopped.");
             } else {
-                format!("Studio could not read block evidence. {message}")
-            });
-            if !stop_queue {
-                self.dispatch_next_refinement(out);
+                self.overlay.end_capture(
+                    capture,
+                    &format!("Studio could not read block evidence. {message}"),
+                );
             }
         }
     }
@@ -1185,29 +1221,17 @@ impl Analysis {
     }
 }
 
+const fn contains(rect: BlockRect, x: u32, y: u32) -> bool {
+    x >= rect.x && y >= rect.y && x - rect.x < rect.width && y - rect.y < rect.height
+}
+
 fn matches_picture(picture: BlockPicture, frame: BlockFrame) -> bool {
     picture.output.coded_offset == Some(frame.coded_offset)
         && picture.output.sequence_offset == Some(frame.sequence_offset)
 }
 
-pub(crate) const fn geometry(record: &BlockRecord) -> BlockRect {
-    match &record.data {
-        BlockData::Transform { transform } => transform.luma_coded,
-        _ => record.id.coded,
-    }
-}
-
 pub(crate) const fn sample_rect(rect: BlockRect) -> SampleRect {
     SampleRect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-    }
-}
-
-const fn block_rect(rect: SampleRect) -> BlockRect {
-    BlockRect {
         x: rect.x,
         y: rect.y,
         width: rect.width,
@@ -1439,7 +1463,9 @@ mod tests {
             }),
             ..Overlay::default()
         };
-        let _ = overlay.cache.insert(parent_id.coded, &evidence);
+        overlay.map = overlay
+            .scope()
+            .map(|scope| (scope, Arc::new(FrameMap::new(Box::new(evidence)))));
         assert!(overlay.can_select_parent());
         assert_eq!(
             overlay.parent_key(),

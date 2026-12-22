@@ -13,9 +13,12 @@ use std::rc::Rc;
 
 use slint::platform::Key;
 use slint::{ComponentHandle, Model, PhysicalSize, Rgb8Pixel};
-use studio_app::analysis::{BlockOverlayInput, Input, WorkbenchLayout};
+use studio_app::analysis::{BlockOverlayInput, Input, InspectDetail, WorkbenchLayout};
 use studio_app::preview::{Dirty, FilmstripInput, Input as PreviewInput, StageState};
-use studio_app::{BlockOverlay, FilmstripCellState, FilmstripUi, TimelineUi};
+use studio_app::{
+    BlockOverlay, Blocks, EntropyView, FilmstripCellState, FilmstripUi, Layers, References,
+    StageInspector, TimelineUi,
+};
 use studio_domain::preview::{PictureBox, PictureView};
 
 use super::{Rig, SIZE, Scratch};
@@ -38,7 +41,79 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     explicit_selection_wins_over_auto(rig, scratch);
     dominant_stage_splitters_focus_and_tasks(rig);
     playback_toggle_multi_doc_bytes_and_compact_layouts(rig, scratch);
+    each_inspect_tab_answers_in_plain_words(rig, scratch);
     zoom_to_far_corner_selection(rig, scratch);
+}
+
+/// Each tab reads its data when it opens and starts with a sentence about the
+/// shown picture. Codec terms stay in Technical details.
+fn each_inspect_tab_answers_in_plain_words(rig: &mut Rig, scratch: &Scratch) {
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(Input::Close);
+    }
+    let path = scratch.0.join("workbench answers.ivf");
+    fs::write(&path, TIMED).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Open(vec![path]));
+    rig.settle("the first picture of the answers", |session| {
+        session.preview().view().state == StageState::Picture && !session.analysis().waiting()
+    });
+    let mut answers = Vec::new();
+    for detail in [
+        InspectDetail::Layers,
+        InspectDetail::References,
+        InspectDetail::Blocks,
+        InspectDetail::Stages,
+        InspectDetail::Entropy,
+    ] {
+        rig.session
+            .analysis_input(Input::ChooseInspectDetail(detail.as_index()));
+        rig.settle("the answer of an Inspect tab", |session| {
+            !session.analysis().waiting()
+        });
+        render_all(rig);
+        let window = &rig.window;
+        let (title, summary) = match detail {
+            InspectDetail::Layers => {
+                let ui = window.global::<Layers>();
+                (ui.get_title(), ui.get_summary())
+            }
+            InspectDetail::References => {
+                let ui = window.global::<References>();
+                (ui.get_title(), ui.get_summary())
+            }
+            InspectDetail::Blocks => {
+                let ui = window.global::<Blocks>();
+                (ui.get_title(), ui.get_summary())
+            }
+            InspectDetail::Stages => {
+                let ui = window.global::<StageInspector>();
+                (ui.get_title(), ui.get_summary())
+            }
+            _ => {
+                let ui = window.global::<EntropyView>();
+                (ui.get_title(), ui.get_summary())
+            }
+        };
+        for term in ["OBU", "byte", "admitted", "qindex", "CDF"] {
+            assert!(
+                !title.contains(term) && !summary.contains(term),
+                "{detail:?} answers with \"{term}\": {title} / {summary}"
+            );
+        }
+        answers.push(title.to_string());
+    }
+    assert_eq!(
+        answers,
+        [
+            "One picture layer",
+            "Uses no other picture",
+            "60 coding blocks",
+            "How this area was decoded",
+            "19 symbols, about 22 bits",
+        ]
+    );
+    rig.session.analysis_input(Input::ChooseInspectDetail(0));
 }
 
 fn render_all(rig: &Rig) {

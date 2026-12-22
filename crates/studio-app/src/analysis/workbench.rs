@@ -133,7 +133,7 @@ impl Default for WorkbenchLayout {
             inspector_open: true,
             dock_open: true,
             inspect_bytes_open: false,
-            navigator_width: 220,
+            navigator_width: 320,
             inspector_width: 320,
             dock_height: 188,
             focus_viewer: false,
@@ -225,6 +225,13 @@ impl Analysis {
                     delta,
                     WorkbenchLayout::NAV_RANGE,
                 );
+            }
+            Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
+            Input::EvidenceRows(rows) => {
+                let rows = u64::try_from(rows)
+                    .unwrap_or(1)
+                    .clamp(1, super::MAX_VISIBLE_ROWS);
+                self.fitting_evidence = usize::try_from(rows).unwrap_or(1);
             }
             Input::ResizeInspector(delta) => {
                 self.workbench.inspector_width = resize_pane(
@@ -372,11 +379,6 @@ impl Analysis {
                         false,
                         out,
                     );
-                    if self.workbench.inspect_detail == InspectDetail::References
-                        && self.documents[at].references.evidence().is_none()
-                    {
-                        self.request_references(at, out);
-                    }
                 }
                 self.fetch_bytes(at, out);
             }
@@ -385,23 +387,7 @@ impl Analysis {
                 if self.documents[at].evidence.tab > 1 {
                     self.documents[at].evidence.tab = 0;
                 }
-                if self.documents[at].selected.is_none()
-                    && let Some(offset) = self.documents[at].shown_picture_byte_offset()
-                    && self.documents[at].len().is_some_and(|len| offset < len)
-                {
-                    let doc = &mut self.documents[at];
-                    doc.bytes.cursor = offset;
-                    if !super::in_window(doc.bytes.offset, offset) {
-                        doc.bytes.offset = super::line_of(offset);
-                        doc.bytes.data = None;
-                    }
-                    self.locate(
-                        at,
-                        LocateTarget::Offset { offset },
-                        Purpose::Select { from_list: false },
-                        out,
-                    );
-                }
+                self.select_shown_picture(at, out);
                 self.fetch_bytes(at, out);
                 self.ensure_syntax(at, out);
             }
@@ -423,6 +409,27 @@ impl Analysis {
         }
     }
 
+    /// Selects the element of the shown picture when nothing is selected.
+    fn select_shown_picture(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.selected.is_none()
+            && let Some(offset) = doc.shown_picture_byte_offset()
+            && doc.len().is_some_and(|len| offset < len)
+        {
+            doc.bytes.cursor = offset;
+            if !super::in_window(doc.bytes.offset, offset) {
+                doc.bytes.offset = super::line_of(offset);
+                doc.bytes.data = None;
+            }
+            self.locate(
+                at,
+                LocateTarget::Offset { offset },
+                Purpose::Select { from_list: false },
+                out,
+            );
+        }
+    }
+
     pub(super) fn choose_inspect_detail(&mut self, detail: InspectDetail, out: &mut Vec<Effect>) {
         self.workbench.task = AnalyzeTask::Inspect;
         self.workbench.inspect_detail = detail;
@@ -431,6 +438,7 @@ impl Analysis {
         let Some(at) = self.open_index() else {
             return;
         };
+        self.overlay.off_for_entropy = false;
         match detail {
             InspectDetail::Summary | InspectDetail::Scopes => {
                 self.documents[at].layers.shown = false;
@@ -527,13 +535,81 @@ impl Analysis {
         let next_offset = self.documents[at].coded_offset();
         if prev_offset != next_offset {
             self.dirty = true;
-            match self.documents[at].evidence.tab {
-                references::TAB => self.request_references(at, &mut out),
-                blocks::TAB => self.request_blocks(at, &mut out),
-                _ => {}
-            }
+            self.clear_frame_evidence(at, &mut out);
         }
+        self.load_shown_detail(&mut out);
         out
+    }
+
+    /// Asks for what the shown panel displays and the engine has not sent.
+    /// A read that failed or that the user stopped waits for the user.
+    pub(crate) fn load_shown_detail(&mut self, out: &mut Vec<Effect>) {
+        self.sync_entropy(out);
+        let Some(at) = self.open_index() else {
+            return;
+        };
+        self.align_evidence_tab(at, out);
+        match self.workbench.task {
+            AnalyzeTask::Statistics => {
+                self.load_statistics(at, out);
+                self.load_buffer(at, out);
+            }
+            AnalyzeTask::Findings => self.load_findings(at, out),
+            AnalyzeTask::Inspect
+                if self.workbench.inspector_open
+                    && !self.workbench.focus_viewer
+                    && !self.documents[at].timeline.resolving() =>
+            {
+                match self.workbench.inspect_detail {
+                    // The cursor is at the picture once it was asked for.
+                    InspectDetail::Layers
+                        if self.documents[at].locating.is_none()
+                            && self.documents[at].shown_picture_byte_offset()
+                                != Some(self.documents[at].bytes.cursor) =>
+                    {
+                        self.select_shown_picture(at, out);
+                    }
+                    InspectDetail::References if self.documents[at].references.wanted() => {
+                        self.request_references(at, out);
+                    }
+                    InspectDetail::Blocks if self.documents[at].blocks.wanted() => {
+                        self.request_blocks(at, out);
+                    }
+                    InspectDetail::Stages => self.load_stages(at, out),
+                    InspectDetail::Entropy => self.load_entropy(out),
+                    InspectDetail::Summary => self.load_motion_references(at, out),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The Inspect panel is one for all documents, and each document has its
+    /// own tab. A document that comes on screen takes the tab of the panel.
+    fn align_evidence_tab(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let tab = if doc.layers.shown {
+            super::layers::TAB
+        } else {
+            doc.evidence.tab
+        };
+        let detail = self.workbench.inspect_detail;
+        if self.workbench.task == AnalyzeTask::Inspect
+            && !matches!(detail, InspectDetail::Summary | InspectDetail::Scopes)
+            && tab != detail.as_index()
+        {
+            self.apply_evidence_tab(at, detail.as_index(), false, out);
+        }
+    }
+
+    /// The Scopes panel is on screen.
+    pub(crate) fn shows_scopes(&self) -> bool {
+        self.workbench.task == AnalyzeTask::Inspect
+            && self.workbench.inspect_detail == InspectDetail::Scopes
+            && self.workbench.inspector_open
+            && !self.workbench.focus_viewer
+            && self.open_index().is_some()
     }
 
     /// Toggles playback open/closed on the currently shown Analyze document.

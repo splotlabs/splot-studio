@@ -10,16 +10,14 @@ use std::path::Path;
 use slint::{ComponentHandle, SharedString};
 use studio_domain::identity::IdentityCompletion;
 use studio_domain::timeline::{
-    ByteDistribution, TimelineBucket, TimelineClock, TimelineEntry, TimelinePage,
-    TimelineQuantizer, TimelineSelection, TimelineTarget, TimelineTime, TimelineView,
+    ByteDistribution, MAX_TIMELINE_BUCKETS, TimelineBucket, TimelineClock, TimelineEntry,
+    TimelinePage, TimelineQuantizer, TimelineSelection, TimelineTarget, TimelineTime, TimelineView,
 };
 
 use crate::analysis::layers::selection_name;
-use crate::analysis::{Analysis, Input, Phase};
+use crate::analysis::{Analysis, Input, Phase, TimelineRange};
 use crate::present::count;
-use crate::ui::{AppWindow, TimelineBar, TimelineUi};
-
-const BUCKETS: u32 = 64;
+use crate::ui::{AppWindow, TimelineBar, TimelineRow, TimelineUi};
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<TimelineUi>();
@@ -54,7 +52,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_scope(
         format!(
             "{} Operating-point request {}.",
-            scope(view),
+            scope(view, page.is_some_and(grouped)),
             selection_name(doc.layer_decode_selection())
         )
         .into(),
@@ -63,7 +61,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_selected(selection.is_some());
     ui.set_selected_index(
         selection
-            .and_then(|item| ordinal(item, view))
+            .and_then(|item| item.ordinal(view))
             .map_or_else(String::new, |index| index.to_string())
             .into(),
     );
@@ -105,10 +103,11 @@ fn render_page(
         ui.set_range_label(SharedString::new());
         ui.set_summary(SharedString::new());
         ui.set_bars(super::model(Vec::new()));
+        ui.set_rows(super::model(Vec::new()));
         ui.set_exact_statistics(SharedString::new());
         return;
     };
-    let selected = selection.and_then(|selection| ordinal(selection, page.view));
+    let selected = selection.and_then(|selection| selection.ordinal(page.view));
     let maximum = page.bytes.map_or(1, |bytes| bytes.max.max(1));
     let mut sequence = None;
     let bars = page
@@ -125,6 +124,22 @@ fn render_page(
     if let Some(bars) = super::refill(&ui.get_bars(), bars) {
         ui.set_bars(bars);
     }
+    let rows = page
+        .buckets
+        .iter()
+        .map(|bucket| row(bucket, selected))
+        .collect();
+    if let Some(rows) = super::refill(&ui.get_rows(), rows) {
+        ui.set_rows(rows);
+    }
+    ui.set_grouped(grouped(page));
+    ui.set_selected_row(
+        page.buckets
+            .iter()
+            .position(|bucket| holds(bucket, selected))
+            .and_then(|row| i32::try_from(row).ok())
+            .unwrap_or(-1),
+    );
     let label = range_label(page);
     ui.set_range_label(label.clone().into());
     let exact_entry = page
@@ -167,15 +182,23 @@ fn status(
     .into()
 }
 
-const fn scope(view: TimelineView) -> &'static str {
-    match view {
-        TimelineView::Coded => {
+const fn scope(view: TimelineView, grouped: bool) -> &'static str {
+    match (view, grouped) {
+        (TimelineView::Coded, false) => "Each bar is one coded frame, with its continuation OBUs.",
+        (TimelineView::Output, false) => {
+            "Each bar is one picture in output order. It counts its display OBU once."
+        }
+        (TimelineView::Coded, true) => {
             "Coded frame OBU bytes include continuation OBUs. Bars show maximum, with mean and minimum marks."
         }
-        TimelineView::Output => {
+        (TimelineView::Output, true) => {
             "Output order counts each display OBU once. Bars show maximum, with mean and minimum marks."
         }
     }
+}
+
+fn grouped(page: &TimelinePage) -> bool {
+    page.buckets.iter().any(|bucket| bucket.count > 1)
 }
 
 fn range_label(page: &TimelinePage) -> String {
@@ -216,7 +239,7 @@ fn rate_line(page: &TimelinePage) -> String {
     if let Some(rate) = page.rate {
         return format!(
             "Rate {} bit/s over the output timestamp window.",
-            fraction(rate)
+            count(u64::try_from(rate.num / u128::from(rate.den.max(1))).unwrap_or(u64::MAX))
         );
     }
     let reason = match (page.view, page.clock) {
@@ -243,13 +266,17 @@ fn distribution_line(distribution: Option<ByteDistribution>, rows: u64) -> Strin
             count(bytes.sum),
             count(bytes.min),
             count(bytes.max),
-            fraction(TimelineTime {
-                num: u128::from(bytes.sum),
-                den: rows
-            })
+            count(bytes.sum.saturating_add(rows / 2) / rows)
         ),
         _ => "Byte statistics unavailable".into(),
     }
+}
+
+/// The time for a list. The detail of the entry shows the exact fraction.
+fn seconds(time: TimelineTime) -> String {
+    let den = u128::from(time.den);
+    let millis = time.num.saturating_mul(1000).saturating_add(den / 2) / den.max(1);
+    format!("{}.{:03} s", millis / 1000, millis % 1000)
 }
 
 fn fraction(time: TimelineTime) -> String {
@@ -305,13 +332,6 @@ fn selection_line(selection: TimelineSelection) -> String {
     )
 }
 
-const fn ordinal(selection: TimelineSelection, view: TimelineView) -> Option<u64> {
-    match view {
-        TimelineView::Coded => Some(selection.coded_ordinal),
-        TimelineView::Output => selection.output_ordinal,
-    }
-}
-
 fn bucket_label(bucket: &TimelineBucket) -> String {
     if bucket.count == 1 {
         count(bucket.first)
@@ -347,20 +367,58 @@ fn bar(bucket: &TimelineBucket, scale: u64, selected: Option<u64>, boundary: boo
     TimelineBar {
         first: bucket.first.to_string().into(),
         count: bucket.count.to_string().into(),
+        minimum,
+        maximum,
+        mean,
+        known: bucket.bytes.is_some(),
+        selected: holds(bucket, selected),
+        marker: marker.into(),
+        ..TimelineBar::default()
+    }
+}
+
+fn holds(bucket: &TimelineBucket, selected: Option<u64>) -> bool {
+    selected.is_some_and(|i| i >= bucket.first && i - bucket.first < bucket.count)
+}
+
+/// One table row: exact facts for one picture, a range for a group.
+fn row(bucket: &TimelineBucket, selected: Option<u64>) -> TimelineRow {
+    let unknown = || "—".to_owned();
+    let entry = bucket.entry;
+    let bytes = match (entry, bucket.bytes) {
+        (Some(entry), _) => count(entry.bytes),
+        (None, Some(bytes)) => count(bytes.sum),
+        (None, None) => unknown(),
+    };
+    let quantizer = entry.map_or_else(unknown, |entry| match entry.quantizer {
+        TimelineQuantizer::HeaderBase { value } => value.to_string(),
+        TimelineQuantizer::DerivedBase { value } => format!("{value} (derived)"),
+        TimelineQuantizer::InheritedBase { value } => format!("{value} (inherited)"),
+        TimelineQuantizer::Unavailable => unknown(),
+    });
+    TimelineRow {
         label: bucket_label(bucket).into(),
-        detail: bucket
-            .entry
+        coded: entry
+            .map_or_else(unknown, |entry| count(entry.coded_ordinal))
+            .into(),
+        output: entry
+            .and_then(|entry| entry.output_ordinal)
+            .map_or_else(unknown, count)
+            .into(),
+        time: entry
+            .and_then(|entry| entry.time)
+            .map_or_else(unknown, seconds)
+            .into(),
+        bytes: bytes.into(),
+        quantizer: quantizer.into(),
+        keyframe: entry.is_some_and(|entry| entry.random_access),
+        selected: holds(bucket, selected),
+        detail: entry
             .map_or_else(
                 || distribution_line(bucket.bytes, bucket.count),
                 entry_detail,
             )
             .into(),
-        minimum,
-        maximum,
-        mean,
-        known: bucket.bytes.is_some(),
-        selected: selected.is_some_and(|i| i >= bucket.first && i - bucket.first < bucket.count),
-        marker: marker.into(),
     }
 }
 
@@ -377,7 +435,7 @@ fn report(
         source.display(),
         selection_name(page.decode_selection),
         status(Some(page), false, completion),
-        scope(page.view)
+        scope(page.view, grouped(page))
     );
     if let Some(selection) = selection {
         let _ = writeln!(report, "Selection\t{}", selection_line(selection));
@@ -417,7 +475,7 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     });
     ui.on_reorder({
         let send = send.clone();
-        move |order| send(range(view(order), 0, u64::MAX))
+        move |order| send(range(view(order), 0, TimelineRange::PICTURES))
     });
     ui.on_go_to({
         let send = send.clone();
@@ -477,8 +535,8 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
 fn pick(ui: &TimelineUi<'_>, slot: i32) -> Option<Input> {
     use slint::Model;
     let bucket = ui.get_bars().row_data(usize::try_from(slot).ok()?)?;
-    let first = bucket.first.parse().ok()?;
-    let count = bucket.count.parse().ok()?;
+    let first: u64 = bucket.first.parse().ok()?;
+    let count: u64 = bucket.count.parse().ok()?;
     let view = view(ui.get_order());
     if count == 1 {
         let target = match view {
@@ -487,7 +545,14 @@ fn pick(ui: &TimelineUi<'_>, slot: i32) -> Option<Input> {
         };
         Some(Input::TimelineSelect(target))
     } else {
-        Some(range(view, first, count))
+        // A group opens as single pictures around its middle.
+        let total: u64 = ui.get_total().parse().ok()?;
+        let limit = TimelineRange::PICTURES;
+        let middle = first.saturating_add(count / 2);
+        let first = middle
+            .saturating_sub(limit / 2)
+            .min(total.saturating_sub(limit));
+        Some(range(view, first, limit))
     }
 }
 
@@ -525,7 +590,7 @@ const fn range(view: TimelineView, first: u64, limit: u64) -> Input {
         view,
         first,
         limit,
-        buckets: BUCKETS,
+        buckets: MAX_TIMELINE_BUCKETS,
     }
 }
 

@@ -18,6 +18,7 @@ use super::{
     Context, Damage, DecodePosition, MAX_UNIT_BYTES, Outcome, READ_CHUNK_BYTES, decode_failure,
     empty_stream, framing_damage, ivf_damage, partial_message, unreadable,
 };
+use crate::stream::{Enclosing, holds_more_units};
 
 /// A reader confined to verified bytes, including when retrying one unit.
 struct DocumentReader {
@@ -112,8 +113,13 @@ impl DocumentInput {
                 } else {
                     // DataProps uses signed ticks. Preserve all IVF timestamp bits.
                     let pts = i64::from_ne_bytes(unit.pts.unwrap_or(0).to_ne_bytes());
-                    let duration = i64::try_from(len)
-                        .map_err(|_| unreadable("The temporal unit is too large."))?;
+                    let duration = Enclosing {
+                        before: 0,
+                        len,
+                        shared: unit.pts.is_some() && holds_more_units(unit.bytes, unit.offset),
+                    }
+                    .to_duration()
+                    .ok_or_else(|| unreadable("The temporal unit has an unsupported size."))?;
                     let props = DataProps::default()
                         .with_user_data(offset)
                         .with_pts(pts)
