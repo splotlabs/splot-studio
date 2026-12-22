@@ -1147,9 +1147,11 @@ impl Analysis {
             Input::EvidencePick(slot) => {
                 let evidence = &self.documents[at].evidence;
                 let start = evidence.page_start(self.evidence_rows());
-                if let Ok(slot) = usize::try_from(slot)
-                    && let Some(&index) = evidence.matching().get(start.saturating_add(slot))
-                {
+                let row = usize::try_from(slot).ok().and_then(|slot| {
+                    let rows = evidence.matching();
+                    rows.get(start.saturating_add(slot)).copied()
+                });
+                if let Some(index) = row {
                     self.pick_evidence(at, index, out);
                 }
             }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Display values for the bounded Analyze evidence list.
+//! Display values for the shown page of the Analyze evidence list.
 
 use std::fmt::Write as _;
 
@@ -34,11 +34,8 @@ pub(super) fn render(
     global.set_syntax_status(syntax_status(evidence).into());
     global.set_findings_status(findings_status(evidence).into());
 
-    let indices = if evidence.tab == 0 {
-        Vec::new()
-    } else {
-        evidence.matching()
-    };
+    let matching = (evidence.tab != 0).then(|| evidence.matching());
+    let indices = matching.as_deref().map_or(&[][..], Vec::as_slice);
     let selected = evidence.selected_index();
     let selected_position = selected.and_then(|index| indices.binary_search(&index).ok());
     let start = evidence.page_start(page_rows).min(indices.len());
@@ -162,7 +159,7 @@ fn syntax_status(evidence: &Evidence) -> String {
     status
 }
 
-fn findings_status(evidence: &Evidence) -> String {
+pub(crate) fn findings_status(evidence: &Evidence) -> String {
     if evidence.running.is_some() {
         return if evidence.cancelling {
             "Stopping validation…"
@@ -239,7 +236,11 @@ fn findings_status(evidence: &Evidence) -> String {
     }
     if report.omitted > 0 {
         let omitted = plural(report.omitted, "finding", "findings");
-        let _ = write!(text, " The report omits {omitted}.");
+        let _ = write!(
+            text,
+            " The list omits {omitted} to limit memory. Correct the findings in the list and check \
+             the stream again, or check a clip that starts later."
+        );
     }
     if evidence.findings_loading {
         text.push_str(" Reading more rows…");

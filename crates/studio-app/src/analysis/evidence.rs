@@ -3,10 +3,13 @@
 
 //! Per-document syntax and validation reports, read in bounded protocol pages.
 
+use std::cell::{Ref, RefCell};
+
 use studio_domain::analysis::{Element, LocateTarget, Row};
 use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxSpan, SyntaxSummary};
 use studio_domain::validation::{
-    Finding, Severity, VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
+    Finding, MAX_VALIDATION_FINDINGS, Severity, VALIDATION_SCHEMA, ValidationSettings,
+    ValidationSummary,
 };
 
 use super::document::{in_window, line_of};
@@ -16,7 +19,6 @@ use super::{Analysis, Asked, Command, Effect, Event, Position, Purpose, Step};
 pub(super) const DEFAULT_VIEW_ROWS: usize = 8;
 const WIRE_ROWS: u32 = 128;
 const MAX_SYNTAX_EVENTS: u64 = 32_768;
-const MAX_FINDINGS: u64 = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
@@ -31,6 +33,62 @@ pub(super) enum Request {
 pub(super) enum Pick {
     Syntax { element: u64, index: usize },
     Finding { report: u64, index: usize },
+}
+
+/// The rows that pass the filters. A change of the filters or of the report
+/// starts again, and rows that arrive later are added.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Matches {
+    filter: Filter,
+    /// Rows that were compared with the filters.
+    seen: usize,
+    rows: Vec<usize>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Filter {
+    report: Option<u64>,
+    tab: i32,
+    query: String,
+    rule: String,
+    severity: i32,
+    layer: i32,
+}
+
+impl Filter {
+    fn finding(&self, finding: &Finding) -> bool {
+        let severity = match finding.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Info => 3,
+        };
+        let layer = finding.extended_layer_id.map_or(33, |id| i32::from(id) + 1);
+        if (self.severity != 0 && self.severity != severity)
+            || (self.layer != 0 && self.layer != layer)
+        {
+            return false;
+        }
+        if self.rule.is_empty() && self.query.is_empty() {
+            return true;
+        }
+        let rule_id = finding.rule_id.to_lowercase();
+        rule_id.contains(&self.rule)
+            && (rule_id.contains(&self.query)
+                || finding.message.to_lowercase().contains(&self.query))
+    }
+
+    fn event(&self, event: &SyntaxEvent) -> bool {
+        let label = match event {
+            SyntaxEvent::Structure { name, .. }
+            | SyntaxEvent::LoopItem { name, .. }
+            | SyntaxEvent::Signaled { name, .. }
+            | SyntaxEvent::Absent { name, .. } => name.as_str(),
+            SyntaxEvent::Condition { condition, .. } => condition.as_str(),
+            SyntaxEvent::ExitScope => return false,
+            SyntaxEvent::UnknownScope | SyntaxEvent::UnknownEvent => "Unknown syntax",
+        };
+        self.query.is_empty() || label.to_lowercase().contains(&self.query)
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -58,6 +116,7 @@ pub(crate) struct Evidence {
     findings_total: u64,
     syntax_request: Option<(u64, u64)>,
     depth: i32,
+    matches: RefCell<Matches>,
 }
 
 impl Evidence {
@@ -111,47 +170,44 @@ impl Evidence {
         }
     }
 
-    pub(crate) fn matching(&self) -> Vec<usize> {
-        let query = self.query().to_lowercase();
-        if self.tab == 2 {
-            let rule = self.rule_query.to_lowercase();
-            self.findings
-                .iter()
-                .enumerate()
-                .filter_map(|(index, finding)| {
-                    let severity = match finding.severity {
-                        Severity::Error => 1,
-                        Severity::Warning => 2,
-                        Severity::Info => 3,
-                    };
-                    let layer = finding.extended_layer_id.map_or(33, |id| i32::from(id) + 1);
-                    let rule_id = finding.rule_id.to_lowercase();
-                    ((self.severity == 0 || self.severity == severity)
-                        && (self.layer == 0 || self.layer == layer)
-                        && rule_id.contains(&rule)
-                        && (rule_id.contains(&query)
-                            || finding.message.to_lowercase().contains(&query)))
-                    .then_some(index)
-                })
-                .collect()
+    /// The rows of the shown list that pass the filters, in order.
+    pub(crate) fn matching(&self) -> Ref<'_, Vec<usize>> {
+        let findings = self.tab == 2;
+        let filter = Filter {
+            report: if findings {
+                self.validation.as_ref().map(|(report, _)| *report)
+            } else {
+                self.trace
+            },
+            tab: self.tab,
+            query: self.query().to_lowercase(),
+            rule: self.rule_query.to_lowercase(),
+            severity: self.severity,
+            layer: self.layer,
+        };
+        let total = if findings {
+            self.findings.len()
         } else {
-            self.events
-                .iter()
-                .enumerate()
-                .filter_map(|(index, (_, event))| {
-                    let label = match event {
-                        SyntaxEvent::Structure { name, .. }
-                        | SyntaxEvent::LoopItem { name, .. }
-                        | SyntaxEvent::Signaled { name, .. }
-                        | SyntaxEvent::Absent { name, .. } => name.as_str(),
-                        SyntaxEvent::Condition { condition, .. } => condition.as_str(),
-                        SyntaxEvent::ExitScope => return None,
-                        SyntaxEvent::UnknownScope | SyntaxEvent::UnknownEvent => "Unknown syntax",
-                    };
-                    (query.is_empty() || label.to_lowercase().contains(&query)).then_some(index)
-                })
-                .collect()
+            self.events.len()
+        };
+        let mut matches = self.matches.borrow_mut();
+        if matches.filter != filter || matches.seen > total {
+            *matches = Matches {
+                filter,
+                ..Matches::default()
+            };
         }
+        let Matches { filter, seen, rows } = &mut *matches;
+        rows.extend((*seen..total).filter(|&row| {
+            if findings {
+                filter.finding(&self.findings[row])
+            } else {
+                filter.event(&self.events[row].1)
+            }
+        }));
+        *seen = total;
+        drop(matches);
+        Ref::map(self.matches.borrow(), |matches| &matches.rows)
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -205,9 +261,10 @@ impl Evidence {
     }
 
     pub(super) fn reveal_selection(&mut self) {
-        if let Some(index) = self.selected_index()
-            && let Ok(position) = self.matching().binary_search(&index)
-        {
+        let position = self
+            .selected_index()
+            .and_then(|index| self.matching().binary_search(&index).ok());
+        if let Some(position) = position {
             self.first = position;
         }
     }
@@ -472,7 +529,7 @@ impl Analysis {
         }
         evidence.validation = Some((id, summary));
         evidence.findings_total = total;
-        if total > MAX_FINDINGS {
+        if total > u64::from(MAX_VALIDATION_FINDINGS) {
             evidence.findings_error =
                 Some("The engine supplied an invalid finding count.".to_owned());
             return;
@@ -610,8 +667,10 @@ impl Analysis {
             (Step::PageUp, Some(i)) => i.saturating_sub(rows),
             (Step::PageDown, Some(i)) => (i + rows).min(last),
         };
+        let row = matches[index];
+        drop(matches);
         self.documents[at].evidence.first = index;
-        self.pick_evidence(at, matches[index], out);
+        self.pick_evidence(at, row, out);
     }
 
     pub(super) fn pick_evidence(&mut self, at: usize, index: usize, out: &mut Vec<Effect>) {
