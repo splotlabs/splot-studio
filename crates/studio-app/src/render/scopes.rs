@@ -17,12 +17,12 @@ const GROUPS: usize = 128;
 pub(super) fn render(window: &AppWindow, preview: &Preview) {
     let ui = window.global::<Scopes>();
     let query = preview.scope_query();
+    let result = preview.scope_result();
     ui.set_available(query.is_some());
     ui.set_running(preview.scope_running());
     if let Some(q) = query {
         let r = q.region;
-        let area = preview
-            .scope_result()
+        let area = result
             .and_then(|(_, query, data)| data.ok().map(|_| query.region))
             .unwrap_or(r);
         ui.set_columns(i32::try_from(area.width).unwrap_or_default());
@@ -33,35 +33,31 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         ui.set_partial(preview.scope_partial());
         ui.set_identity(identity(&q).into());
     }
-    let Some((id, query, result)) = preview.scope_result() else {
-        if !ui.get_result_id().is_empty() {
-            ui.set_result_id("".into());
-            ui.set_repeated(false);
-            ui.set_declarations("".into());
-            ui.set_showing_byte("".into());
-            ui.set_range_note("".into());
-            ui.set_title("".into());
-            ui.set_summary("".into());
-            ui.set_error("".into());
-            ui.set_bins(model(Vec::new()));
-            ui.set_extrema(model(Vec::new()));
-            ui.set_histogram(model(Vec::new()));
-            ui.set_waveform(model(Vec::new()));
-        }
-        return;
-    };
-    let key = id.to_string();
+    let key = result.map_or_default(|(id, _, _)| id.to_string());
     if ui.get_result_id() == key.as_str() {
         return;
     }
-    ui.set_title("".into());
-    ui.set_summary("".into());
-    ui.set_error("".into());
-    match result {
-        Ok(data) => show(&ui, query, data),
-        Err(error) => ui.set_error(error.into()),
-    }
     ui.set_repeated(preview.scope_repeated());
+    if let Some((_, query, Ok(data))) = result {
+        ui.set_error("".into());
+        show(&ui, query, data);
+    } else {
+        let error = result
+            .and_then(|(_, _, data)| data.err())
+            .unwrap_or_default();
+        ui.set_error(error.into());
+        ui.set_declarations("".into());
+        ui.set_showing_byte("".into());
+        ui.set_range_note("".into());
+        ui.set_title("".into());
+        ui.set_summary("".into());
+        ui.set_histogram_note("".into());
+        ui.set_waveform_note("".into());
+        ui.set_bins(model(Vec::new()));
+        ui.set_extrema(model(Vec::new()));
+        ui.set_histogram(model(Vec::new()));
+        ui.set_waveform(model(Vec::new()));
+    }
     ui.set_result_id(key.into());
 }
 

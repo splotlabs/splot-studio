@@ -77,6 +77,27 @@ pub struct SampleLocation {
 }
 
 impl Locator {
+    pub(crate) fn replayable_operation(&self) -> Option<&crate::analysis::SavedOperation> {
+        self.operation
+            .as_deref()
+            .filter(|op| op.compatible(Some(&self.codec)))
+    }
+
+    pub(crate) fn same_target(&self, other: &Self, action: Visit) -> bool {
+        self.source == other.source
+            && self.codec == other.codec
+            && match action {
+                Visit::Relink => true,
+                Visit::Finding => self.finding == other.finding,
+                Visit::Element => {
+                    self.offset == other.offset
+                        && self.replayable_operation() == other.replayable_operation()
+                }
+                Visit::Sample => self.sample == other.sample,
+                Visit::Scope => self.scope == other.scope,
+            }
+    }
+
     fn check(&self) -> Result<(), FileError> {
         if !file::valid_digest(&self.source)
             || !task_result::valid_revision(&self.codec)

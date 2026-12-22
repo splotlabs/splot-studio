@@ -722,6 +722,9 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     super::export_finding(rig, &file);
     let html = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
     check_scope_html(scratch, &html);
+    check_rejected_region(rig);
+    let rejected = scratch.0.join("rejected.html");
+    super::export_finding(rig, &rejected);
     rig.session.preview_input(PreviewInput::SeekOutput(8));
     wait_picture(rig);
     let reset = rig.window.global::<Scopes>();
@@ -739,7 +742,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     );
     let second = scratch.0.join("reset.html");
     let visit = super::export_finding(rig, &second);
-    check_replaced_report(rig, &file, &second);
+    check_replaced_report(rig, &file, &second, &rejected);
     rig.window.invoke_show_investigation();
     let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session
@@ -783,6 +786,28 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
 }
 
+fn check_rejected_region(rig: &mut Rig) {
+    use studio_app::{Scopes, preview::Input};
+    use studio_domain::preview::SampleRect;
+    rig.session.preview_input(Input::MeasureScope(SampleRect {
+        x: 38,
+        y: 4,
+        width: 0,
+        height: 5,
+    }));
+    wait_picture(rig);
+    let ui = rig.window.global::<Scopes>();
+    assert!(!ui.get_error().is_empty());
+    assert!(ui.get_summary().is_empty() && ui.get_title().is_empty());
+    assert!(ui.get_declarations().is_empty() && ui.get_showing_byte().is_empty());
+    assert!(ui.get_range_note().is_empty());
+    assert!(ui.get_histogram_note().is_empty() && ui.get_waveform_note().is_empty());
+    assert_eq!(ui.get_histogram().row_count(), 0);
+    assert_eq!(ui.get_waveform().row_count(), 0);
+    assert_eq!(ui.get_bins().row_count(), 0);
+    assert_eq!(ui.get_extrema().row_count(), 0);
+}
+
 fn check_scope_ring(rig: &Rig) {
     rig.animate();
     let (_, top, _, bottom) = rig.ring();
@@ -793,7 +818,12 @@ fn check_scope_ring(rig: &Rig) {
     );
 }
 
-fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::path::Path) {
+fn check_replaced_report(
+    rig: &mut Rig,
+    first: &std::path::Path,
+    second: &std::path::Path,
+    rejected: &std::path::Path,
+) {
     use std::time::Instant;
     use studio_app::investigation::{offline::Visit, read_open};
 
@@ -803,6 +833,8 @@ fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::p
             .investigation_file_opened(opened, Instant::now());
     };
     open(rig, first);
+    let element =
+        super::check_report(rig, Visit::Element, None).unwrap_or_else(|e| unreachable!("{e}"));
     let request = rig
         .session
         .prepare_report_visit(Visit::Scope, None)
@@ -832,6 +864,16 @@ fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::p
     let ui = rig.window.global::<studio_app::Scopes>();
     assert_eq!(ui.get_display(), "Output 8");
     assert!(!ui.get_repeated());
+
+    // A rejected region removes the measurement but keeps the selected element.
+    let html = fs::read_to_string(rejected).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(html.contains(r#""schema":1"#) && !html.contains("MaxCLL 900"));
+    open(rig, rejected);
+    rig.session.visit_report(element, Instant::now());
+    let status = rig.session.investigation().status();
+    assert!(status.is_some_and(|(_, problem)| !problem), "{status:?}");
+    rig.idle("the unchanged element in both reports");
+    assert_eq!(selected_header(rig), Some(1421));
 
     // Relink verifies the entire stream and does not apply the old coordinates.
     rig.session.visit_report(relink, Instant::now());

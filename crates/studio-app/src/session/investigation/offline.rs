@@ -89,9 +89,7 @@ impl Session {
                 return Outcome::nothing();
             }
         };
-        // Relink uses the verified stream and codec. Only navigation applies coordinates.
-        if active.codec != locator.codec || (action != Visit::Relink && active != locator.as_ref())
-        {
+        if !active.same_target(&locator, action) {
             self.investigation.say(
                 "The report selection changed. Select the evidence again.",
                 true,
@@ -182,9 +180,7 @@ impl Session {
                 Ok(self.analyze_output(path, doc.origin().clone(), target, Some(read), now))
             }
             Visit::Element => {
-                if let Some(op) = &locator.operation
-                    && op.compatible(self.codec_revision())
-                {
+                if let Some(op) = locator.replayable_operation() {
                     let replay = op.replay();
                     return Ok(self.show_in_analyze(at, now, |a| a.go_to_operation(replay)));
                 }
