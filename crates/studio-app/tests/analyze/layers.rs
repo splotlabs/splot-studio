@@ -612,6 +612,7 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::Close);
     rig.session.analysis_input(Input::Open(vec![path]));
     rig.idle("PQ header");
+    rig.session.analysis_input(Input::ChooseInspectDetail(0));
     let size = PictureBox::clamped(320, 180);
     rig.session.preview_input(PreviewInput::Resized {
         stage: size,
@@ -619,7 +620,13 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     });
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Y));
+    rig.settle("native sample access", |s| {
+        s.preview().view().viewer.can_sample
+    });
     wait_picture(rig);
+    assert_eq!(rig.global().get_inspect_detail(), 0);
+    assert!(rig.window.global::<Scopes>().get_available());
+    rig.animate();
     assert!(
         (0..120).any(|_| {
             rig.press(Key::Tab);

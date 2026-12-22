@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use studio_domain::job::ChromaLayout;
+use studio_domain::preview::scopes::ScopeQuery;
 use studio_domain::preview::{
     CanvasInputs, CanvasKey, GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame,
     PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureTarget, PictureView,
@@ -45,6 +46,16 @@ impl Viewer {
         let (answer, pixels) = self.worker.picture_answer(self.generation)?;
         assert_eq!(answer.request_id, self.generation);
         Ok((answer.body, pixels))
+    }
+
+    fn scope(&mut self, target: &PictureTarget, query: ScopeQuery) -> Fallible<Event> {
+        let (event, pixels) = self.ask(|generation| Command::PictureScope {
+            generation,
+            target: target.clone(),
+            query: Box::new(query),
+        })?;
+        assert!(pixels.is_none());
+        Ok(event)
     }
 
     fn sample(
@@ -451,7 +462,6 @@ fn pq_color_refuses_rgb_and_preserves_native_diagnostics() -> TestResult {
 
 #[test]
 fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
-    use studio_domain::preview::scopes::ScopeQuery;
     let dir = tempfile::tempdir()?;
     let pq = include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf");
     let mut hlg = [
@@ -490,21 +500,12 @@ fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
             plane: SamplePlane::Y,
             region: rect(3, 5, 1, 1),
         };
-        let mut ask = |query: ScopeQuery| -> Fallible<Event> {
-            let (event, pixels) = viewer.ask(|generation| Command::PictureScope {
-                generation,
-                target: target.clone(),
-                query: Box::new(query),
-            })?;
-            assert!(pixels.is_none());
-            Ok(event)
-        };
         let Event::PictureScope {
             page,
             query: actual,
             first,
             ..
-        } = ask(query)?
+        } = viewer.scope(&target, query)?
         else {
             return Err("missing scope".into());
         };
@@ -523,7 +524,7 @@ fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
             },
         ] {
             assert!(matches!(
-                ask(invalid)?,
+                viewer.scope(&target, invalid)?,
                 Event::PictureUnavailable {
                     code: PictureFailure::InvalidRequest,
                     ..
@@ -532,9 +533,24 @@ fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
         }
         let mut changed = bytes.to_vec();
         changed[70] ^= 1;
-        fs::write(dir.path().join(name), changed)?;
+        let path = dir.path().join(name);
+        if cfg!(windows) {
+            // The verified handle prevents writes until the worker releases it.
+            assert_eq!(
+                fs::write(&path, &changed)
+                    .err()
+                    .and_then(|e| e.raw_os_error()),
+                Some(32)
+            );
+            assert!(
+                matches!(viewer.scope(&target, query)?, Event::PictureScope { page, .. } if page.columns == [[433, 433]])
+            );
+            viewer.worker.finish()?;
+            viewer = Viewer::open()?;
+        }
+        fs::write(path, changed)?;
         assert!(matches!(
-            ask(query)?,
+            viewer.scope(&target, query)?,
             Event::PictureUnavailable {
                 code: PictureFailure::SourceChanged,
                 ..
