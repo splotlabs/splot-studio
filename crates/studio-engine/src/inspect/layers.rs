@@ -111,6 +111,8 @@ pub(crate) fn output_hdr(
         selection,
     };
     let state = replay(file, query, cancelled).ok()?;
+    // A show-existing output can retain the reference picture's temporal
+    // layer. In that case the display OBU's layer cannot establish its HDR status.
     if !state.unit_complete || state.anchor_temporal.get() != output.temporal_layer {
         return None;
     }
@@ -836,6 +838,30 @@ mod tests {
             "{rows:?}"
         );
         assert_eq!(rows.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn output_hdr_requires_the_display_temporal_layer() -> std::io::Result<()> {
+        let file = File::open("tests/inspect/fixtures/c19-hdr-metadata.obu")?;
+        let len = file.metadata()?.len();
+        let mut output = studio_domain::preview::OutputEvent {
+            ordinal: 3,
+            unit_offset: 814,
+            unit_len: 621,
+            extended_layer: 0,
+            embedded_layer: 1,
+            temporal_layer: 0,
+            coded_offset: Some(1421),
+            showing_offset: Some(1421),
+            sequence_offset: Some(9),
+            interval: None,
+        };
+        let selection = LayerDecodeSelection::Default;
+        assert!(output_hdr(file.try_clone()?, len, selection, output, &|| false).is_some());
+        // Keep the display location but simulate a different output layer.
+        output.temporal_layer = 1;
+        assert!(output_hdr(file, len, selection, output, &|| false).is_none());
         Ok(())
     }
 

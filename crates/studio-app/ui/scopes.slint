@@ -157,7 +157,7 @@ export component ScopePane inherits ScrollContainer {
             if Scopes.running: Caption { text: "Measuring native samples…"; }
             if root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
-                if Scopes.repeated: Caption { text: "The HDR record, histogram and column extrema match the report."; }
+                if Scopes.repeated: Caption { text: "The measurement matches the report. Check the HDR status below."; }
                 NumericText { text: Scopes.summary; wrap: word-wrap; }
                 Caption { text: Scopes.range-note; }
                 Label { text: "Histogram"; }

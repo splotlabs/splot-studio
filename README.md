@@ -123,8 +123,10 @@ Transfer codes identify declarations only. Scopes do not calculate luminance.
 Below the graphs, check the HDR declarations for the displayed layer at
 the end of its showing temporal unit. Use **Show Output … in Layers** to
 inspect the OBU that requested display. If Studio cannot verify the metadata,
-the declarations are unavailable. An absent declaration means that Studio
-checked the unit and found no applicable value.
+the declarations are unavailable. This includes a repeated picture whose
+temporal layer differs from the display OBU. You can still measure its
+native codes. An absent declaration means that Studio checked the unit
+and found no applicable value.
 
 ### Measure decoder time
 

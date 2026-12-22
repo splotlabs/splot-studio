@@ -548,12 +548,12 @@ pub enum Visit {
     Scope,
 }
 
-/// A navigation request with a local path and the expected source identity.
+/// A navigation request bound to the selected report evidence and the local path.
 #[derive(Debug)]
 pub struct Check {
     pub(crate) action: Visit,
     pub(crate) path: std::path::PathBuf,
-    pub(crate) source: SourceDigest,
+    pub(crate) locator: Box<Locator>,
 }
 
 /// A request whose local file matched the expected SHA-256.
@@ -566,7 +566,7 @@ impl Check {
     /// # Errors
     /// Returns the reason the source is unavailable or different.
     pub fn run(self, cancel: &dyn Fn() -> bool) -> Result<Checked, super::RelinkError> {
-        super::verify_source(&self.path, &self.source, cancel)?;
+        super::verify_source(&self.path, &self.locator.source, cancel)?;
         Ok(Checked(self))
     }
 }

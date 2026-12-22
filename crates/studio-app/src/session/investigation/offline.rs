@@ -64,7 +64,7 @@ impl Session {
         Ok(Check {
             action,
             path,
-            source: locator.source.clone(),
+            locator: Box::new(locator.clone()),
         })
     }
 
@@ -73,7 +73,7 @@ impl Session {
         let Check {
             action,
             path,
-            source,
+            locator,
         } = checked.request();
         if self.shut_down {
             return Outcome::nothing();
@@ -81,13 +81,20 @@ impl Session {
         let Some(report) = self.investigation.offline.as_deref() else {
             return Outcome::nothing();
         };
-        if let Err(why) = report.for_source(Some(&source), self.codec_revision()) {
-            self.investigation.say(why, true);
-            return Outcome::nothing();
+        let current = report.for_source(Some(&locator.source), self.codec_revision());
+        match current {
+            Ok(active) if active == locator.as_ref() => {}
+            other => {
+                let why = other
+                    .err()
+                    .unwrap_or("The report selection changed. Select the evidence again.");
+                self.investigation.say(why, true);
+                return Outcome::nothing();
+            }
         }
         if action == Visit::Relink {
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
-            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, source)));
+            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, locator.source)));
             if let Some(why) = self.analysis.notice() {
                 self.investigation.say(why.to_owned(), true);
             } else {

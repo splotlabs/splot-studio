@@ -712,7 +712,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     check_hdr_scope(rig, false);
 
     let file = scratch.0.join("scope.html");
-    let visit = super::export_finding(rig, &file);
+    super::export_finding(rig, &file);
     let html = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
     check_scope_html(scratch, &html);
     rig.session.preview_input(PreviewInput::SeekOutput(8));
@@ -726,6 +726,9 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
             && !declarations.contains("900"),
         "{declarations}"
     );
+    let second = scratch.0.join("reset.html");
+    let visit = super::export_finding(rig, &second);
+    check_replaced_report(rig, &file, &second);
     rig.window.invoke_show_investigation();
     let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session
@@ -766,6 +769,38 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
+}
+
+fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::path::Path) {
+    use std::time::Instant;
+    use studio_app::investigation::{offline::Visit, read_open};
+
+    let open = |rig: &mut Rig, path| {
+        let opened = read_open(path).unwrap_or_else(|e| unreachable!("{e}"));
+        rig.session
+            .investigation_file_opened(opened, Instant::now());
+    };
+    open(rig, first);
+    let request = rig
+        .session
+        .prepare_report_visit(Visit::Scope, None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    // Both reports use the same local stream and codec but refer to different outputs.
+    open(rig, second);
+    let checked = request
+        .run(&|| false)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
+    assert!(
+        rig.session
+            .investigation()
+            .status()
+            .is_some_and(|(why, problem)| problem && why.contains("report selection changed"))
+    );
+    wait_picture(rig);
+    let ui = rig.window.global::<studio_app::Scopes>();
+    assert_eq!(ui.get_display(), "Output 8");
+    assert!(!ui.get_repeated());
 }
 
 fn check_scope_html(scratch: &Scratch, html: &str) {
@@ -809,6 +844,18 @@ fn check_hdr_scope(rig: &Rig, repeated: bool) {
         ui.get_identity()
     );
     assert_eq!(ui.get_repeated(), repeated);
+    if repeated {
+        rig.snapshot(
+            slint::language::ColorScheme::Light,
+            1.0,
+            "scope-match-light.ppm",
+        );
+        rig.snapshot(
+            slint::language::ColorScheme::Dark,
+            2.0,
+            "scope-match-dark.ppm",
+        );
+    }
     assert!(
         ui.get_summary()
             .contains("(38, 4) · 4 × 5 · All 20 samples"),
