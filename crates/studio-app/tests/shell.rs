@@ -470,7 +470,6 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
         "Studio saved the entropy trace.",
     ));
     closing_studio_requests_event_loop_exit(&exit_requests);
-    files_open_in_the_workspace_that_reads_them();
 }
 
 fn desktop_sizing(platform: &MinimalSoftwareWindow, window: &AppWindow) {
@@ -1174,6 +1173,7 @@ fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
         .dispatch_event(WindowEvent::CloseRequested);
     assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
     assert!(studio.window().window().is_visible());
+    files_open_in_the_workspace_that_reads_them();
 }
 
 /// Also where the text looks like markup.
