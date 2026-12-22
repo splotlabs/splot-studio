@@ -24,11 +24,23 @@ fn open(rig: &mut Rig, scratch: &Scratch, name: &str, data: &[u8]) {
     rig.idle("the coding tools");
 }
 
+/// The JSON file that Save would write.
+fn saved(rig: &Rig) -> serde_json::Value {
+    let report = rig
+        .session
+        .analysis()
+        .shown()
+        .and_then(studio_app::analysis::Document::coding_report)
+        .and_then(|report| report.json().ok())
+        .unwrap_or_else(|| unreachable!("no report to save"));
+    serde_json::from_slice(&report).unwrap_or_else(|e| unreachable!("{e}"))
+}
+
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     open(rig, scratch, "coding eight.ivf", EIGHT);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 0, 1);
+        .invoke_configure(0, 1, 0);
     rig.idle("partial cost coverage");
     assert!(
         rig.window
@@ -38,7 +50,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     );
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 0, 2);
+        .invoke_configure(0, 2, 0);
     rig.idle("all eight-bit costs");
     let ui = rig.window.global::<StatisticsUi>();
     assert!(
@@ -49,9 +61,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(ui.get_hits().row_count(), 3);
     ui.invoke_select_hit(2);
     rig.idle("the third matched leaf");
-    let json: serde_json::Value =
-        serde_json::from_str(&rig.window.global::<StatisticsUi>().get_report())
-            .unwrap_or_else(|e| unreachable!("{e}"));
+    let json = saved(rig);
     assert_eq!(json["selected"], 2);
     assert_eq!(json["page"]["hits"][2]["ordinal"], 1);
     assert_eq!(json["statistics"]["bytes"]["timeline"]["file"], 118);
@@ -116,7 +126,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     open(rig, scratch, "first query.ivf", TEN);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 6, 2);
+        .invoke_configure(6, 2, 0);
     rig.idle("the first query before any navigation");
     assert!(
         !rig.session
@@ -281,10 +291,12 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("the second timeline");
     rig.window.global::<StatisticsUi>().invoke_toggle();
     rig.idle("the second coding query");
-    rig.window.global::<StatisticsUi>().invoke_configure(6, 2);
+    rig.window
+        .global::<StatisticsUi>()
+        .invoke_configure(6, 2, 0);
     rig.idle("the second document's draft");
     let ui = rig.window.global::<StatisticsUi>();
-    assert_eq!((ui.get_tool(), ui.get_budget()), (6, 2));
+    assert_eq!((ui.get_tool(), ui.get_costs_choice()), (6, 2));
     rig.session.analysis_input(Input::Show(0));
     rig.idle("the first document after the cancelled jump");
     assert_eq!(rig.selected(), before);
@@ -293,26 +305,26 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     let ui = rig.window.global::<StatisticsUi>();
     assert!(ui.get_shown());
     assert_eq!(ui.get_selected(), 0);
-    assert_eq!((ui.get_tool(), ui.get_budget()), (0, 0));
-    ui.invoke_configure(1, 1);
+    assert_eq!((ui.get_tool(), ui.get_costs_choice()), (0, 0));
+    ui.invoke_configure(1, 1, 0);
     rig.idle("the first document's draft");
     for (index, settings) in [(1, (6, 2)), (0, (1, 1))] {
         rig.session.analysis_input(Input::Show(index));
         rig.idle("the requested document's own settings");
         let ui = rig.window.global::<StatisticsUi>();
         assert!(ui.get_shown());
-        assert_eq!((ui.get_tool(), ui.get_budget()), settings);
+        assert_eq!((ui.get_tool(), ui.get_costs_choice()), settings);
     }
     // The result is for the settings that the controls show.
     assert!(
         rig.window
             .global::<StatisticsUi>()
-            .get_status()
+            .get_result()
             .contains("Intra")
     );
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 0, 0);
+        .invoke_configure(0, 0, 0);
     rig.idle("the query of all blocks");
 
     rig.session
@@ -422,7 +434,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     open(rig, scratch, "coding ten.ivf", TEN);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 6, 2);
+        .invoke_configure(6, 2, 0);
     rig.idle("the adaptive MVD match");
     let ui = rig.window.global::<StatisticsUi>();
     assert_eq!(ui.get_retained(), 1);
@@ -520,7 +532,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
 
 fn replace_pending_inspect(rig: &mut Rig) {
     use studio_app::analysis::InspectDetail;
-    use studio_domain::statistics::{BlockFilter, CapturePolicy, MAX_COST_PAGES, Tool};
+    use studio_domain::statistics::{BlockFilter, CapturePolicy, Tool};
 
     let cursor = |rig: &Rig| rig.session.analysis().shown().map(|doc| doc.bytes().cursor);
     let before = (rig.selected(), cursor(rig));
@@ -536,7 +548,7 @@ fn replace_pending_inspect(rig: &mut Rig) {
         rig.session
             .analysis_input(Input::Statistics(StatisticsInput::Read(
                 CapturePolicy {
-                    cost_pages: MAX_COST_PAGES,
+                    cost_pages: None,
                     ..CapturePolicy::default()
                 },
                 BlockFilter {
@@ -562,21 +574,25 @@ fn replace_pending_inspect(rig: &mut Rig) {
 
 fn repeated(rig: &mut Rig, scratch: &Scratch) {
     let mut bytes = TEN[..32].to_vec();
-    bytes[24..28].copy_from_slice(&128_u32.to_le_bytes());
-    bytes.extend_from_slice(&TEN[32..].repeat(64));
+    bytes[24..28].copy_from_slice(&160_u32.to_le_bytes());
+    bytes.extend_from_slice(&TEN[32..].repeat(80));
     open(rig, scratch, "coding long.ivf", &bytes);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_read("0".into(), 0, 0);
-    rig.idle("first bounded range");
+        .invoke_configure(0, 0, 0);
+    rig.idle("the whole stream");
     let ui = rig.window.global::<StatisticsUi>();
-    assert_eq!(ui.get_next(), "32");
-    assert_eq!(ui.get_retained(), 128);
+    assert_eq!(ui.get_retained(), 640);
     assert_eq!(ui.get_hits().row_count(), 16);
-    assert!(ui.get_status().contains("Partial"));
-    assert!(ui.get_usage().contains("32–127 outside this capture"));
+    assert!(
+        ui.get_result()
+            .contains("Read 160 of 160 coded frames. Stream default · Complete"),
+        "{}",
+        ui.get_result()
+    );
+    assert!(!ui.get_can_resume() && !ui.get_can_run());
     let mut times = Vec::new();
-    for index in [16, 32, 48, 64, 80, 96, 127] {
+    for index in [16, 128, 511, 639] {
         let start = std::time::Instant::now();
         rig.window.global::<StatisticsUi>().invoke_select_hit(index);
         rig.idle("next hit page");
@@ -589,39 +605,57 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
         rig.window
             .global::<StatisticsUi>()
             .get_frame()
-            .contains("Coded 31")
+            .contains("Coded 159")
     );
-    let ui = rig.window.global::<StatisticsUi>();
-    ui.invoke_read(ui.get_next(), 0, 2);
-    ui.invoke_cancel();
-    rig.idle("cancelled statistics");
-    let ui = rig.window.global::<StatisticsUi>();
-    assert!(!ui.get_busy());
-    let saved: serde_json::Value =
-        serde_json::from_str(&ui.get_report()).unwrap_or_else(|e| unreachable!("{e}"));
-    let report = &saved["statistics"];
-    assert_eq!(report["key"]["policy"]["first"], 32);
-    assert_eq!(saved["coverage"], "partial");
-    if report["end"] == "cancelled" {
-        assert!(ui.get_status().contains("cancelled"));
-        assert_eq!(ui.get_hits().row_count(), 0);
-        assert!(saved["page"].is_null());
-    } else {
-        // The worker can publish the complete range before Cancel arrives.
-        assert_eq!(report["end"], "frame_limit");
-        assert_eq!(report["frames"].as_array().map(Vec::len), Some(32));
-        assert_eq!(report["hits"]["matched"], 128);
-        if report["hits"]["indexed"] == true {
-            assert_eq!(ui.get_retained(), 128);
-            assert_eq!(ui.get_hits().row_count(), 16);
-        } else {
-            // Cancel during publication keeps the previous index.
-            assert_eq!(ui.get_retained(), 0);
-            assert_eq!(ui.get_hits().row_count(), 0);
-        }
-    }
+    stop_and_continue(rig);
     sampled_and_short(rig);
     rig.session.analysis_input(Input::ChooseTask(0));
+}
+
+/// A stop keeps the frames read so far, and Continue adds to them.
+fn stop_and_continue(rig: &mut Rig) {
+    let ui = rig.window.global::<StatisticsUi>();
+    ui.invoke_configure(0, 2, 0);
+    rig.settle("the first costs", |session| {
+        session
+            .analysis()
+            .shown()
+            .is_some_and(|doc| doc.coding_progress().0 > 0)
+    });
+    let mut before = 0;
+    for step in 0..2 {
+        rig.window.global::<StatisticsUi>().invoke_cancel();
+        rig.idle("the stopped statistics");
+        let ui = rig.window.global::<StatisticsUi>();
+        assert!(!ui.get_busy() && ui.get_can_resume());
+        assert!(ui.get_result().contains("Stopped after"));
+        assert!(ui.get_costs().contains("microbits"));
+        let report = saved(rig);
+        assert_eq!(report["statistics"]["end"], "cancelled");
+        assert_eq!(report["coverage"], "partial");
+        let frames = report["statistics"]["frames"]
+            .as_array()
+            .map_or(0, Vec::len);
+        assert!(frames > before, "{frames} after {before}");
+        let ui = rig.window.global::<StatisticsUi>();
+        assert!(ui.get_retained() > 0 && ui.get_hits().row_count() > 0);
+        before = frames;
+        if step == 0 {
+            rig.window.global::<StatisticsUi>().invoke_resume();
+            assert!(
+                rig.window
+                    .global::<StatisticsUi>()
+                    .get_result()
+                    .contains("Stopped after")
+            );
+            rig.settle("the next costs", |session| {
+                session
+                    .analysis()
+                    .shown()
+                    .is_some_and(|doc| doc.coding_progress().0 > before as u64)
+            });
+        }
+    }
 }
 
 fn sampled_and_short(rig: &mut Rig) {
@@ -633,7 +667,7 @@ fn sampled_and_short(rig: &mut Rig) {
     }));
     rig.idle("the sampled range");
     let ui = rig.window.global::<StatisticsUi>();
-    assert_eq!(ui.get_retained(), 192);
+    assert_eq!(ui.get_retained(), 480);
     ui.invoke_select_hit(191);
     rig.idle("sampled ordinal 62");
     rig.window.global::<StatisticsUi>().invoke_timeline();
@@ -651,7 +685,6 @@ fn sampled_and_short(rig: &mut Rig) {
         view: studio_domain::timeline::TimelineView::Coded,
         first: 64,
         limit: 32,
-        buckets: 32,
     });
     rig.idle("the range after the selected frame");
     assert!(
@@ -685,14 +718,25 @@ fn sampled_and_short(rig: &mut Rig) {
     );
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Toggle));
-    rig.session.analysis_input(read(CapturePolicy {
-        records: 1,
-        ..CapturePolicy::default()
-    }));
-    rig.idle("the structural record limit");
+    // Frame 62 is selected, and the query still reads each second frame.
     let ui = rig.window.global::<StatisticsUi>();
-    assert_eq!(ui.get_next(), "1");
-    assert!(ui.get_usage().contains("1–127 outside this capture"));
+    ui.invoke_configure(0, 0, 1);
+    rig.idle("the selected frame and the rest");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert!(
+        ui.get_result()
+            .contains("Read 49 of 160 coded frames, from coded frame 62."),
+        "{}",
+        ui.get_result()
+    );
+    ui.invoke_configure(0, 0, 2);
+    rig.idle("only the selected frame");
+    let ui = rig.window.global::<StatisticsUi>();
+    assert!(
+        ui.get_result()
+            .contains("Read 1 of 160 coded frames, from coded frame 62.")
+    );
+    assert!(ui.get_can_run() && !ui.get_can_resume());
     rig.session.analysis_input(Input::Back);
     rig.idle("Back to an expired query");
     assert!(

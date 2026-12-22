@@ -110,7 +110,7 @@ fn a_cancelled_open_that_finds_a_changed_file_keeps_its_file() {
     assert_eq!(doc(&analysis).file(), Some(&file));
 }
 
-fn pending_statistics() -> (Analysis, u64) {
+pub(super) fn pending_statistics() -> (Analysis, u64) {
     use studio_domain::layers::{LayerDecodeSelection, LayerScope};
     let (mut analysis, _) = opened(40);
     let policy = LayerDecodeSelection::OperatingPoint {
@@ -177,7 +177,7 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
     assert!(changed(&analysis));
 }
 
-fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
+pub(super) fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
     use studio_domain::statistics::{
         Costs, FileAccounting, HitCounts, Statistics, StatisticsEnd, ToolCounts,
     };
@@ -193,7 +193,6 @@ fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
             examined: 1,
             matched: 1,
             retained: 1,
-            indexed: true,
             unknown: 0,
         }
     };

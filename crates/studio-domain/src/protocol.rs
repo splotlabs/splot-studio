@@ -60,8 +60,11 @@ use crate::validation::{
     BatchOutcome, Finding, ReportFormat, ValidationSettings, ValidationSummary,
 };
 
+mod lists;
+pub use lists::{read_command_lists, write_command};
+
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 79;
+pub const PROTOCOL_VERSION: u32 = 81;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -103,6 +106,9 @@ pub enum ProtocolError {
     /// The block records disagree with their query or are not well formed.
     #[error("invalid decoder block records")]
     InvalidBlockRecords,
+    /// The list after an event disagrees with that event.
+    #[error("the list of a message disagrees with the message")]
+    InvalidList,
     /// The body is not a message this build understands.
     #[error("malformed or unknown message: {0}")]
     Malformed(#[from] serde_json::Error),
@@ -786,8 +792,11 @@ pub enum Command {
     /// Inspect process only. Aggregate a range in a verified coded index.
     /// Use a strictly increasing request ID for each statistics job in this process.
     Statistics {
-        /// Selection and budgets.
+        /// Selection and range.
         query: Box<crate::statistics::StatisticsQuery>,
+        /// Continue this stopped or failed job of the same query. The answer
+        /// holds the frames of both.
+        resume: Option<u64>,
     },
     /// Read a bounded page of matching coding leaves without decoder replay.
     StatisticsPage {
@@ -1449,11 +1458,11 @@ pub enum Event {
     /// Interim counts only. The final file check can still invalidate the job.
     StatisticsProgress {
         /// Coded frames visited.
-        frames: u32,
+        frames: u64,
         /// Selected frames in this range.
-        selected: u32,
+        selected: u64,
         /// Entropy pages read.
-        pages: u32,
+        pages: u64,
     },
     /// Locators and coverage of a filtered statistics request.
     StatisticsPage {
@@ -1683,7 +1692,8 @@ fn write_header<T: Serialize>(
 }
 
 /// Writes an inspect event, followed by the records of a block map, by the
-/// symbols of an entropy capture or by any exact stage samples.
+/// symbols of an entropy capture, by the list of another event or by any exact
+/// stage samples.
 ///
 /// # Errors
 /// Returns an error for invalid records or stage data, an oversized header, or
@@ -1692,6 +1702,9 @@ pub fn write_inspect_event(
     writer: &mut impl Write,
     envelope: &Envelope<Event>,
 ) -> Result<(), ProtocolError> {
+    if lists::write(writer, envelope)? {
+        return Ok(());
+    }
     if let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
         && evidence.query.kind.has_list()
     {
@@ -1950,26 +1963,29 @@ pub type EventFrame = (Envelope<Event>, Option<Vec<u8>>);
 
 /// Reads one event and its binary payload, if any.
 /// Read engine output with this function to consume pictures, block records,
-/// entropy symbols and stage samples. `Ok(None)` is a clean end of stream.
+/// entropy symbols, other lists and stage samples. `Ok(None)` is a clean
+/// end of stream.
 ///
 /// # Errors
 /// Returns [`ProtocolError::InvalidPicture`] before allocating for a picture
 /// whose size is out of range, [`ProtocolError::InvalidStageSamples`] for
 /// invalid stage data, [`ProtocolError::InvalidBlockRecords`] for records that
-/// their query cannot return, or [`ProtocolError::Truncated`] for an
+/// their query cannot return, [`ProtocolError::InvalidList`] for another list
+/// that disagrees with its event, or [`ProtocolError::Truncated`] for an
 /// incomplete payload.
 /// For other errors see [`read_message`].
 pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, ProtocolError> {
     let Some(mut envelope) = read_message::<Event>(reader)? else {
         return Ok(None);
     };
+    lists::read(reader, &mut envelope.body)?;
     if let Event::AnalysisBlocksReady { evidence, .. } = &mut envelope.body {
         let lengths = evidence
             .stage_lengths()
             .ok_or(ProtocolError::InvalidStageSamples)?;
         if evidence.query.kind.has_list() {
             // `stage_lengths` checked the query and thus its budget.
-            let limit = evidence.query.max_events;
+            let limit = u64::from(evidence.query.max_events);
             match &mut evidence.entropy {
                 Some(capture) if capture.symbols.is_empty() => {
                     capture.symbols = read_records(reader, limit)?;
@@ -2036,7 +2052,7 @@ pub(crate) fn read_payload(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(
 mod paths;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn hello() -> Envelope<Command> {
@@ -2204,13 +2220,36 @@ mod tests {
         ));
     }
 
+    /// Reads a command as each engine process does.
+    pub(crate) fn read_command(reader: &mut impl Read) -> Result<Envelope<Command>, ProtocolError> {
+        let frame = read_frame(reader)?.ok_or(ProtocolError::Truncated)?;
+        let mut envelope = decode::<Command>(&frame)?;
+        read_command_lists(reader, &mut envelope.body)?;
+        Ok(envelope)
+    }
+
     #[test]
     fn compare_play_messages_round_trip_with_row_tag() {
         use crate::compare::{
-            ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, PairPlaybackPolicy, WaitingSide,
-            align_by_offset,
+            ASSUMED_PLAYBACK_RATE, AlignmentBasis, ClockBuilder, PairPlaybackPolicy, Track,
+            WaitingSide, align_by_timestamps,
         };
-        use crate::job::SourceFingerprint;
+        use crate::job::{Rational, SourceFingerprint};
+
+        // Milliseconds of 30 and of 25 frames a second. The mapping and
+        // clock A are longer than the limits of a JSON message.
+        let clock = |ticks: fn(u64) -> u64| {
+            let mut clock = ClockBuilder::new(Rational { num: 1, den: 1_000 });
+            (0..9_000).for_each(|n| clock.push(ticks(n)));
+            clock.finish()
+        };
+        let (clock_a, clock_b) = (clock(|n| (n * 1_000 + 15) / 30), clock(|n| n * 40));
+        let track = |clock| Track {
+            outputs: 9_000,
+            clock,
+        };
+        let mapping = align_by_timestamps(track(&clock_a), track(&clock_b)).unwrap_or_default();
+        assert!(mapping.segments().len() > 9_000);
 
         let target = PictureTarget::Source {
             source: crate::preview::SourceRef {
@@ -2229,10 +2268,10 @@ mod tests {
                     generation: 11,
                     a: target.clone(),
                     b: target,
-                    mapping: align_by_offset(10, 8, 0),
-                    clock_a: Clock::constant(ASSUMED_PLAYBACK_RATE),
-                    clock_b: Clock::Absent,
-                    basis: AlignmentBasis::AssumedOffset { offset: 0 },
+                    mapping,
+                    clock_a,
+                    clock_b,
+                    basis: AlignmentBasis::Timestamps,
                     assumed_rate: ASSUMED_PLAYBACK_RATE,
                     policy: PairPlaybackPolicy::default(),
                     from: 2,
@@ -2244,12 +2283,10 @@ mod tests {
                 }),
             },
         );
-        let bytes = framed(&command);
-        let decoded = read_frame(&mut bytes.as_slice())
-            .ok()
-            .flatten()
-            .and_then(|frame| decode::<Command>(&frame).ok());
-        assert_eq!(decoded, Some(command));
+        let mut bytes = Vec::new();
+        assert!(write_command(&mut bytes, 11, command.body.clone()).is_ok());
+        assert_eq!(read_command(&mut bytes.as_slice()).ok(), Some(command));
+        assert!(read_command(&mut &bytes[..bytes.len() - 1]).is_err());
 
         let header = PairHeader {
             row: Some(4),

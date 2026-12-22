@@ -5,6 +5,7 @@
 
 use std::error::Error;
 use std::fs;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::AnalysisFailure;
@@ -15,8 +16,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::statistics::{
-    CapturePolicy, MAX_COST_PAGES, MAX_STATISTICS_FRAMES, MAX_STATISTICS_RECORDS,
-    STATISTICS_SCHEMA, Statistics, StatisticsCoverage, StatisticsEnd, StatisticsKey,
+    CapturePolicy, STATISTICS_SCHEMA, Statistics, StatisticsCoverage, StatisticsEnd, StatisticsKey,
     StatisticsQuery,
 };
 
@@ -58,11 +58,8 @@ fn open(engine: &mut Inspect, path: &Path) -> Result<StatisticsQuery, Box<dyn Er
             grain,
             filter: None,
             policy: CapturePolicy {
-                first: 0,
-                stride: 1,
-                frames: MAX_STATISTICS_FRAMES,
-                records: MAX_STATISTICS_RECORDS,
-                cost_pages: MAX_COST_PAGES,
+                cost_pages: None,
+                ..CapturePolicy::default()
             },
         },
     })
@@ -71,6 +68,7 @@ fn open(engine: &mut Inspect, path: &Path) -> Result<StatisticsQuery, Box<dyn Er
 fn command(query: &StatisticsQuery) -> Command {
     Command::Statistics {
         query: Box::new(query.clone()),
+        resume: None,
     }
 }
 
@@ -86,7 +84,7 @@ fn read(engine: &mut Inspect, query: &StatisticsQuery) -> Result<Statistics, Box
                 selected,
                 pages,
             } => {
-                assert!(frames <= selected && selected <= query.key.policy.frames);
+                assert!(frames <= selected);
                 assert!(previous.is_none_or(|(f, p)| f <= frames && p <= pages));
                 previous = Some((frames, pages));
             }
@@ -161,7 +159,7 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
                 }
             );
             assert_eq!(row.enabled.cfl, Some(name == EIGHT));
-            assert_eq!(row.shared.inter, u32::from(i == 1));
+            assert_eq!(row.shared.inter, u64::from(i == 1));
             assert_eq!(row.enabled.bawp, Some(name == EIGHT));
             assert_eq!(row.enabled.adaptive_mvd, Some(true));
         }
@@ -171,7 +169,7 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
         assert_eq!(stats.shared.inter, 1);
         assert_eq!(stats.shared.bawp, 0);
         assert_eq!(stats.chroma.cfl, 0);
-        assert_eq!(stats.shared.adaptive_mvd, u32::from(name == TEN));
+        assert_eq!(stats.shared.adaptive_mvd, u64::from(name == TEN));
         let c = stats.costs;
         assert_eq!(
             (c.y.observed, c.u.observed, c.v.observed, c.block.observed),
@@ -194,16 +192,16 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
 fn range_and_cost_limits_leave_uncaptured_evidence_explicit() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture(TEN))?;
-    q.key.policy.frames = 1;
-    q.key.policy.cost_pages = 1;
+    q.key.policy.frames = NonZeroU64::new(1);
+    q.key.policy.cost_pages = Some(1);
     let first = read(&mut engine, &q)?;
-    assert_eq!(first.end, StatisticsEnd::FrameLimit);
+    assert_eq!(first.end, StatisticsEnd::EndOfRange);
     assert_eq!(first.pages, 1);
     assert_eq!(first.cost_coverage(), StatisticsCoverage::Partial);
     assert!(first.frames[0].cost.observed > 0);
     assert!(first.frames[0].complete_costs < 6);
     q.key.policy.first = 1;
-    q.key.policy.cost_pages = 0;
+    q.key.policy.cost_pages = Some(0);
     let second = read(&mut engine, &q)?;
     assert_eq!(second.frames[0].frame.coded_offset, 207);
     assert_eq!(second.frames[0].complete_costs, 0);
@@ -216,20 +214,14 @@ fn range_and_cost_limits_leave_uncaptured_evidence_explicit() -> TestResult {
     assert_eq!(sampled.coverage(), StatisticsCoverage::Sampled);
     assert_eq!(sampled.cost_coverage(), StatisticsCoverage::NotRequested);
     assert_eq!(sampled.frames[0].ordinal, 0);
-    q.key.policy.records = 1;
-    let stopped = read(&mut engine, &q)?;
-    assert_eq!(stopped.end, StatisticsEnd::CaptureStopped);
-    assert_eq!(stopped.frames[0].coverage, BlockCoverage::Truncated);
-    assert_eq!(stopped.frames[0].blocks, 1);
-    assert_eq!(stopped.bytes, first.bytes);
     Ok(())
 }
 
 #[test]
-fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
+fn reject_stale_scopes_and_empty_ranges() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let q = open(&mut engine, &fixture(EIGHT))?;
-    for case in 0..11 {
+    for case in 0..8 {
         let mut bad = q.clone();
         match case {
             0 => bad.key.scan += 1,
@@ -237,11 +229,8 @@ fn reject_stale_scopes_and_invalid_budgets() -> TestResult {
             2 => bad.key.schema += 1,
             3 => bad.key.codec_revision.clear(),
             4 => bad.key.policy.stride = 0,
-            5 => bad.key.policy.frames = u32::MAX,
-            6 => bad.key.policy.first = u64::MAX,
-            7 => bad.key.grain = GrainPolicy::Apply,
-            8 => bad.key.policy.cost_pages += 1,
-            9 => bad.key.policy.records = 0,
+            5 => bad.key.policy.first = u64::MAX,
+            6 => bad.key.grain = GrainPolicy::Apply,
             _ => {
                 bad.key.selection = LayerDecodeSelection::OperatingPoint {
                     scope: studio_domain::layers::LayerScope::Global,
@@ -298,8 +287,8 @@ fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
                     assert!(acknowledged);
                     assert_eq!(report.coverage(), StatisticsCoverage::Partial);
                 } else {
-                    assert_eq!(report.end, StatisticsEnd::FrameLimit);
-                    assert_eq!(report.frames.len(), MAX_STATISTICS_FRAMES as usize);
+                    assert_eq!(report.end, StatisticsEnd::EndOfStream);
+                    assert_eq!(report.frames.len() as u64, report.coded);
                 }
                 if !acknowledged {
                     let late = engine.next()?;
@@ -312,7 +301,6 @@ fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
                         }
                     ));
                 }
-                assert!(report.frames.len() <= MAX_STATISTICS_FRAMES as usize);
                 break;
             }
             other => return Err(format!("Unexpected cancellation reply {other:?}").into()),
@@ -335,18 +323,25 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &path)?;
     cancel_range(&mut engine, &q)?;
-    q.key.policy.cost_pages = 0;
-    for first in [0, 32, 64, 96] {
+    q.key.policy.cost_pages = Some(0);
+    // One job reads the whole range, also past the 32 frames of a former page.
+    for (first, frames, end) in [
+        (0, None, StatisticsEnd::EndOfStream),
+        (32, NonZeroU64::new(64), StatisticsEnd::EndOfRange),
+    ] {
         q.key.policy.first = first;
+        q.key.policy.frames = frames;
         let result = read(&mut engine, &q)?;
-        assert_eq!(result.frames.len(), 32);
+        let count = frames.map_or(128, NonZeroU64::get);
+        assert_eq!(result.end, end);
+        assert_eq!(result.frames.len() as u64, count);
         assert_eq!(result.frames[0].ordinal, first);
         assert_eq!(
             result.frames[2].frame.sequence_offset - result.frames[0].frame.sequence_offset,
             266
         );
-        assert_eq!(result.shared.inter, 16);
-        assert_eq!(result.chroma.intra, 48);
+        assert_eq!(result.shared.inter, count / 2);
+        assert_eq!(result.chroma.intra, count * 3 / 2);
         assert_eq!(result.bytes.timeline.file, 32 + 64 * 266);
     }
     #[cfg(unix)]
@@ -374,7 +369,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
 fn separate_layers_and_unavailable_bridge_keep_their_own_scope() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
-    q.key.policy.cost_pages = 0;
+    q.key.policy.cost_pages = Some(0);
     let stats = read(&mut engine, &q)?;
     let bytes = stats.bytes;
     assert_eq!(

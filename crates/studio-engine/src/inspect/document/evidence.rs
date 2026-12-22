@@ -11,6 +11,7 @@ use studio_domain::analysis::{LocateTarget, RowFilter};
 use studio_domain::identity::{IdentityKind, IdentityPage, IdentitySummary};
 use studio_domain::layers::{LayerDecodeSelection, LayerEvidence, LayerRow};
 use studio_domain::preview::GrainPolicy;
+use studio_domain::statistics::StatisticsQuery;
 use studio_domain::syntax::{SyntaxEvent, SyntaxSummary};
 use studio_domain::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
 use studio_domain::validation::{
@@ -32,7 +33,7 @@ pub(super) struct Evidence {
     trace: Option<(u64, u64, Vec<SyntaxEvent>)>,
     report: Option<(u64, Vec<Finding>)>,
     identity: Option<(u64, IdentityIndex)>,
-    hits: Option<crate::inspect::statistics::Index>,
+    statistics: Option<crate::inspect::statistics::Index>,
 }
 
 pub(in crate::inspect) struct EvidencePage<T> {
@@ -285,7 +286,7 @@ impl Document {
             ));
         }
         let index = IdentityIndex::new(grain, self.summary.fingerprint, selection)?;
-        self.evidence.hits = None;
+        self.evidence.statistics = None;
         self.evidence.identity = Some((request, index.clone()));
         Ok(index)
     }
@@ -301,22 +302,27 @@ impl Document {
         }
     }
 
-    pub(in crate::inspect) fn keep_hits(&mut self, index: crate::inspect::statistics::Index) {
-        self.evidence.hits = Some(index);
+    pub(in crate::inspect) fn keep_statistics(&mut self, index: crate::inspect::statistics::Index) {
+        self.evidence.statistics = Some(index);
     }
 
-    pub(in crate::inspect) fn hit_page(
+    pub(in crate::inspect) fn take_statistics(
+        &mut self,
+    ) -> Option<crate::inspect::statistics::Index> {
+        self.evidence.statistics.take()
+    }
+
+    /// The last statistics job, if it has this ID and query.
+    pub(in crate::inspect) fn statistics(
         &self,
         job: u64,
-        first: u64,
-        count: u32,
-    ) -> Result<studio_domain::statistics::HitPage, Refusal> {
+        query: Option<&StatisticsQuery>,
+    ) -> Result<&crate::inspect::statistics::Index, Refusal> {
         self.evidence
-            .hits
+            .statistics
             .as_ref()
-            .filter(|index| index.job == job)
-            .ok_or_else(|| invalid("The statistics results are no longer available."))?
-            .read(self, first, count)
+            .filter(|index| index.job == job && query.is_none_or(|query| *index.query == *query))
+            .ok_or_else(|| invalid("The statistics results are no longer available."))
     }
 
     pub(in crate::inspect) fn identity_index(

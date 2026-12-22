@@ -29,7 +29,6 @@ fn reference_inspection_keeps_coded_identity_without_a_range_page() {
         view: TimelineView::Output,
         first: 1,
         limit: 2,
-        buckets: 1,
     });
     assert!(doc(&analysis).timeline().page().is_none());
     assert_eq!(doc(&analysis).bytes().cursor, 37);
@@ -142,7 +141,6 @@ fn following_a_reference_keeps_the_verified_index_while_its_page_loads() {
         view: TimelineView::Output,
         first: 1,
         limit: 2,
-        buckets: 1,
     });
 
     assert!(doc(&analysis).timeline().page().is_none());

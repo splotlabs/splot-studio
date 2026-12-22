@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, ScrollContainer, SegmentedStepper, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, SegmentedStepper, SelectField, TextField, VirtualScrollContainer } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -53,6 +53,8 @@ export global TimelineUi {
     in property <string> selection-detail;
     in property <string> selected-index;
     in property <string> exact-statistics;
+    // The page and selection that the bars, the rows and the statistics show.
+    in property <string> page-id;
     in property <string> first;
     in property <string> count;
     in property <string> total;
@@ -72,6 +74,8 @@ export global TimelineUi {
     callback reorder(int);
     callback pan(int);
     callback zoom(int);
+    // The graph has room for this many bars.
+    callback fit(int);
     callback step(int);
     callback pick(int);
     callback go-to(int, string);
@@ -81,6 +85,8 @@ export global TimelineUi {
 
 export component EventGraph inherits PressFocus {
     in property <[TimelineBar]> bars;
+    // A bar of 3 pixels and a gap of 1 pixel are the smallest that stay apart.
+    out property <int> fitting: max(1, floor((root.width - 2 * Tokens.space-2 + 1px) / 4px));
     callback step(int);
     callback pan(int);
     callback pick(int);
@@ -134,7 +140,7 @@ export component EventGraph inherits PressFocus {
 
         HorizontalLayout {
             padding: Tokens.space-2;
-            spacing: 2px;
+            spacing: root.bars.length <= 96 ? 2px : 1px;
             for bucket[index] in root.bars: Rectangle {
                 horizontal-stretch: 1;
                 border-radius: 2px;
@@ -168,7 +174,9 @@ export component EventGraph inherits PressFocus {
                 Text {
                     y: parent.height - 15px;
                     height: 15px;
-                    width: parent.width;
+                    // A mark is wider than a thin bar.
+                    width: max(parent.width, 12px);
+                    x: (parent.width - self.width) / 2;
                     text: bucket.marker;
                     font-size: Tokens.type-micro * 1rem;
                     horizontal-alignment: center;
@@ -204,6 +212,8 @@ export component TimelineGraph inherits EventGraph {
     step(delta) => { TimelineUi.step(delta); }
     pan(delta) => { TimelineUi.pan(delta); }
     pick(index) => { TimelineUi.pick(index); }
+    changed fitting => { TimelineUi.fit(self.fitting); }
+    init => { TimelineUi.fit(self.fitting); }
     accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
     accessible-description: TimelineUi.scope;
 }
@@ -242,6 +252,8 @@ component TimelineTable inherits PressFocus {
     private property <int> selected: TimelineUi.selected-row;
     private property <length> row-height: Tokens.dense-row-height;
     private property <bool> narrow: root.width < 680px;
+    private property <int> first: max(0, floor(-table-scroll.content-y / root.row-height));
+    private property <int> fitting: ceil(table-scroll.visible-height / root.row-height) + 1;
     accessible-role: list;
     accessible-label: "Pictures in this range";
     accessible-description: "Up and Down select a picture. Page Up and Page Down change the range.";
@@ -294,35 +306,36 @@ component TimelineTable inherits PressFocus {
             }
         }
 
-        table-scroll := ScrollContainer {
+        table-scroll := VirtualScrollContainer {
             vertical-stretch: 1;
             min-height: 0px;
             horizontal-scrollbar-policy: always-off;
-            pad-top: 0px;
-            pad-left: 0px;
-            pad-right: 0px;
-            pad-bottom: 0px;
-            content-spacing: 0px;
+            content-height: TimelineUi.rows.length * root.row-height;
 
-            VerticalLayout {
+            // Only the rows in view exist, so a range can have any number.
+            Rectangle {
                 width: table-scroll.visible-width;
-                height: self.preferred-height;
+                height: table-scroll.content-height;
 
-                for row[index] in TimelineUi.rows: Rectangle {
+                for slot in min(root.fitting, max(0, TimelineUi.rows.length - root.first)): Rectangle {
+                    property <int> index: root.first + slot;
+                    property <TimelineRow> facts: TimelineUi.rows[self.index];
+                    y: self.index * root.row-height;
+                    width: parent.width;
                     height: root.row-height;
-                    background: row.selected ? Tokens.row-selected
+                    background: self.facts.selected ? Tokens.row-selected
                         : hit.has-hover ? Tokens.row-hover
-                        : Math.mod(index, 2) == 1 ? Tokens.zebra
+                        : Math.mod(self.index, 2) == 1 ? Tokens.zebra
                         : transparent;
                     accessible-role: list-item;
-                    accessible-label: row.label + ". " + row.detail;
+                    accessible-label: self.facts.label + ". " + self.facts.detail;
                     accessible-item-selectable: true;
-                    accessible-item-selected: row.selected;
-                    accessible-item-index: index;
+                    accessible-item-selected: self.facts.selected;
+                    accessible-item-index: self.index;
                     accessible-item-count: TimelineUi.rows.length;
-                    accessible-action-default => { TimelineUi.pick(index); }
+                    accessible-action-default => { TimelineUi.pick(self.index); }
 
-                    if row.selected: Rectangle {
+                    if self.facts.selected: Rectangle {
                         x: 0;
                         width: 3px;
                         height: parent.height;
@@ -334,14 +347,14 @@ component TimelineTable inherits PressFocus {
                         clicked => {
                             root.pointer-used();
                             root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            TimelineUi.pick(index);
+                            TimelineUi.pick(parent.index);
                         }
                     }
 
                     TableColumns {
                         narrow: root.narrow;
-                        facts: row;
-                        strong: row.selected;
+                        facts: parent.facts;
+                        strong: parent.facts.selected;
                     }
                 }
             }

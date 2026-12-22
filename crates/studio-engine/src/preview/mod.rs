@@ -62,8 +62,8 @@ use studio_domain::preview::{
     PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{
-    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_compare_pictures,
-    write_message, write_picture,
+    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_command_lists, read_frame,
+    write_compare_pictures, write_message, write_picture,
 };
 
 pub(crate) use self::document::picture_info;
@@ -131,9 +131,10 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 
 fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
     while let Some(frame) = read_frame(input)? {
-        let Some(envelope) = command(&frame, shared) else {
+        let Some(mut envelope) = command(&frame, shared) else {
             continue;
         };
+        read_command_lists(input, &mut envelope.body)?;
         let id = envelope.request_id;
         let request = match envelope.body {
             Command::Hello { .. } => {

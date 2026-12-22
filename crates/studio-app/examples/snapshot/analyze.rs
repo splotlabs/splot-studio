@@ -56,7 +56,9 @@
 //! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
 //! `analyze-buffer` shows the first removal in the coded-data buffer.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
-//! (and with `long` exercises active range buttons and long wrapping match rows).
+//! (and with `long` a stopped read and long wrapping match rows).
+//! `analyze-long-timeline` shows a bar for each of 300 pictures
+//! (and with `long` the coding tools of the stream while Studio reads them).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -192,10 +194,21 @@ impl Scenario {
                 .global::<studio_app::EncoderDecisions>()
                 .set_back_to_pair(true);
         }
+        if name == "analyze-long-timeline" && long {
+            let ui = window.global::<studio_app::StatisticsUi>();
+            ui.set_shown(true);
+            ui.set_busy(true);
+            ui.set_can_cancel(true);
+            ui.set_progress(0.25);
+            ui.set_status("Read 150 of 600 coded frames · 420 block costs".into());
+        }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();
-            ui.set_previous("0".into());
-            ui.set_next("32".into());
+            ui.set_can_resume(true);
+            ui.set_result(
+                "Stopped after 1,250 of 5,000 coded frames. Select Continue to read the rest."
+                    .into(),
+            );
             ui.set_retained(2);
             ui.set_selected(0);
             ui.set_bytes(slint::SharedString::new());
@@ -1002,6 +1015,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             scenario.input(Input::Buffer(BufferInput::Select(6)));
         }
         "analyze-coding-tools" => coding_tools(&mut scenario)?,
+        "analyze-long-timeline" => long_timeline(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
         "analyze-opening" => {
             // Asked for, and never answered here.
@@ -1279,7 +1293,7 @@ fn scroll_inspector(window: &studio_app::AppWindow, x: f32, y: f32, distance: f3
 
 fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
     use studio_app::analysis::StatisticsInput;
-    use studio_domain::statistics::{BlockFilter, CapturePolicy, MAX_COST_PAGES, Tool};
+    use studio_domain::statistics::{BlockFilter, CapturePolicy, Tool};
 
     let bytes = include_bytes!(
         "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
@@ -1291,7 +1305,7 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()?;
     scenario.input(Input::Statistics(StatisticsInput::Read(
         CapturePolicy {
-            cost_pages: MAX_COST_PAGES,
+            cost_pages: None,
             ..CapturePolicy::default()
         },
         BlockFilter {
@@ -1299,6 +1313,29 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
             ..BlockFilter::default()
         },
     )));
+    scenario.settle()
+}
+
+fn long_timeline(scenario: &mut Scenario) -> Result<(), String> {
+    use studio_domain::timeline::TimelineView;
+
+    let clip = include_bytes!(
+        "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
+    );
+    let mut bytes = clip[..32].to_vec();
+    bytes[24..28].copy_from_slice(&600_u32.to_le_bytes());
+    bytes.extend(clip[32..].repeat(300));
+    let path = scenario.file("long.ivf", &bytes)?;
+    scenario.input(Input::Open(vec![path]));
+    scenario.settle()?;
+    scenario.input(Input::ChooseTask(2));
+    scenario.settle()?;
+    scenario.input(Input::TimelineBars(320));
+    scenario.input(Input::TimelineRange {
+        view: TimelineView::Coded,
+        first: 0,
+        limit: 300,
+    });
     scenario.settle()
 }
 

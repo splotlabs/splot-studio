@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Drain one native bounded capture as temporal units complete.
+//! Drain one native capture as temporal units complete.
 
 use std::num::NonZeroUsize;
 
 use studio_domain::statistics::StatisticsKey;
 
 use super::{
-    BlockCoverage, BlockEvidenceRecord, BlockEvidenceRequest, BlockFrame, BlockRecord,
-    Cancellation, DecodeLimits, Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress,
-    absolute, decode_failed, feed, metadata, operating_point_selection, preview_decoder_settings,
-    record,
+    BlockCoverage, BlockEvidenceRequest, BlockFrame, BlockRecord, Cancellation, DecodeLimits,
+    Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress, absolute, decode_failed, feed,
+    metadata, operating_point_selection, preview_decoder_settings, record,
 };
 
+/// Reads the coded frames at `targets`, which are in file order.
 pub(in crate::inspect) fn walk(
     input: impl Read,
     key: &StatisticsKey,
@@ -25,11 +25,11 @@ pub(in crate::inspect) fn walk(
         &mut dyn Iterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
-    let Some(count) = NonZeroUsize::new(targets.len()) else {
+    let (Some(count), Some(&target)) = (NonZeroUsize::new(targets.len()), targets.last()) else {
         return Ok(());
     };
     let mut progress = ReplayProgress {
-        target: targets.iter().max().copied().unwrap_or_default(),
+        target,
         limit: key.digest.bytes,
         partial: false,
         replayed_through: 0,
@@ -42,12 +42,15 @@ pub(in crate::inspect) fn walk(
     let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
         .with_operating_point_selection(selection);
     let stopped = cancel.clone();
-    let records = key.policy.records as usize;
+    // The native budget counts the whole session. Only the records of one
+    // temporal unit are in memory, and the decode limits bound its pictures.
     let request = BlockEvidenceRequest::new(
-        move |location| absolute(location).is_some_and(|offset| targets.contains(&offset)),
+        move |location| {
+            absolute(location).is_some_and(|offset| targets.binary_search(&offset).is_ok())
+        },
         None,
-        records,
-        records * size_of::<BlockEvidenceRecord>(),
+        usize::MAX,
+        usize::MAX,
     )
     .with_frame_limit(count)
     .with_kind(NativeKind::Blocks)

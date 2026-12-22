@@ -227,6 +227,7 @@ impl Analysis {
                 );
             }
             Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
+            Input::TimelineBars(bars) => self.set_timeline_bars(bars),
             Input::EvidenceRows(rows) => {
                 let rows = u64::try_from(rows)
                     .unwrap_or(1)
@@ -549,6 +550,7 @@ impl Analysis {
             return;
         };
         self.align_evidence_tab(at, out);
+        self.fit_timeline(at, out);
         match self.workbench.task {
             AnalyzeTask::Statistics => {
                 self.load_statistics(at, out);

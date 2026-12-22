@@ -80,6 +80,56 @@ pub enum PairClockSource {
 }
 
 impl PairClockSource {
+    /// The clock that owns the playback of `mapping`.
+    ///
+    /// # Errors
+    /// A human-readable reason when the mapping has no rows, or timestamp
+    /// alignment lacks exact clocks for its outputs.
+    pub fn of(
+        mapping: &Mapping,
+        clock_a: &Clock,
+        clock_b: &Clock,
+        basis: AlignmentBasis,
+        assumed_rate: Rational,
+    ) -> Result<Self, &'static str> {
+        if mapping.rows() == 0 {
+            return Err("The comparison has no rows to play.");
+        }
+        let outputs_a = mapping.outputs(Side::A);
+        let outputs_b = mapping.outputs(Side::B);
+        let a_covers = outputs_a > 0 && clock_a.covers_outputs(outputs_a);
+        let b_covers = outputs_b > 0 && clock_b.covers_outputs(outputs_b);
+        match basis {
+            AlignmentBasis::Timestamps => {
+                let a_ok = outputs_a == 0 || a_covers;
+                let b_ok = outputs_b == 0 || b_covers;
+                if !a_ok || !b_ok {
+                    return Err(
+                        "Timestamp alignment requires valid exact clocks covering every mapped output.",
+                    );
+                }
+                Ok(Self::AlignedTimestamps)
+            }
+            AlignmentBasis::Provenance | AlignmentBasis::AssumedOffset { .. } => {
+                if a_covers {
+                    let fallback_rate = (mapping.unmatched(Side::B) > 0).then_some(assumed_rate);
+                    Ok(Self::SideClock {
+                        side: Side::A,
+                        fallback_rate,
+                    })
+                } else if b_covers {
+                    let fallback_rate = (mapping.unmatched(Side::A) > 0).then_some(assumed_rate);
+                    Ok(Self::SideClock {
+                        side: Side::B,
+                        fallback_rate,
+                    })
+                } else {
+                    Ok(Self::AssumedRate { rate: assumed_rate })
+                }
+            }
+        }
+    }
+
     /// Whether any played row relies on an assumed playback rate.
     #[must_use]
     pub const fn uses_assumption(self) -> bool {
@@ -391,7 +441,7 @@ impl PairSchedule {
     /// Builds a validated paired playback schedule.
     ///
     /// # Errors
-    /// Returns a human-readable reason when the mapping is invalid or empty,
+    /// Returns a human-readable reason when the mapping is empty,
     /// the assumed playback rate or policy is invalid, or timestamp alignment
     /// lacks valid exact clocks.
     pub fn new(
@@ -402,19 +452,13 @@ impl PairSchedule {
         assumed_rate: Rational,
         policy: PairPlaybackPolicy,
     ) -> Result<Self, &'static str> {
-        if !mapping.is_valid() {
-            return Err("The alignment mapping is invalid.");
-        }
-        if mapping.rows() == 0 {
-            return Err("The comparison has no rows to play.");
-        }
         if assumed_rate.num == 0 || assumed_rate.den == 0 {
             return Err("The assumed playback rate must be positive.");
         }
         if !policy.is_valid() {
             return Err("The playback policy is outside its allowed range.");
         }
-        let clock_source = resolve_clock_source(&mapping, &clock_a, &clock_b, basis, assumed_rate)?;
+        let clock_source = PairClockSource::of(&mapping, &clock_a, &clock_b, basis, assumed_rate)?;
         Ok(Self {
             mapping,
             clock_a,
@@ -527,8 +571,8 @@ impl PairSchedule {
         let mut prev_had_row = false;
         let mut prev_side_ordinal: Option<u64> = None;
 
-        for segment in &self.mapping.segments {
-            let count = segment_rows(*segment);
+        for segment in self.mapping.segments() {
+            let count = segment.rows();
             let seg_end = seg_start.saturating_add(count);
             if seg_end <= from_row {
                 seg_start = seg_end;
@@ -577,80 +621,11 @@ impl PairSchedule {
     }
 }
 
-const fn segment_rows(segment: Segment) -> u64 {
-    match segment {
-        Segment::Matched { count, .. }
-        | Segment::OnlyA { count, .. }
-        | Segment::OnlyB { count, .. } => count,
-    }
-}
-
 const fn segment_side_ordinal(segment: Segment, side: Side, offset: u64) -> Option<u64> {
     match (segment, side) {
         (Segment::Matched { a, .. } | Segment::OnlyA { first: a, .. }, Side::A) => Some(a + offset),
         (Segment::Matched { b, .. } | Segment::OnlyB { first: b, .. }, Side::B) => Some(b + offset),
         (Segment::OnlyA { .. }, Side::B) | (Segment::OnlyB { .. }, Side::A) => None,
-    }
-}
-
-fn mapping_side_outputs(mapping: &Mapping, side: Side) -> u64 {
-    mapping
-        .segments
-        .iter()
-        .map(|segment| match (*segment, side) {
-            (Segment::Matched { count, .. } | Segment::OnlyA { count, .. }, Side::A)
-            | (Segment::Matched { count, .. } | Segment::OnlyB { count, .. }, Side::B) => count,
-            (Segment::OnlyA { .. }, Side::B) | (Segment::OnlyB { .. }, Side::A) => 0,
-        })
-        .sum()
-}
-
-fn mapping_has_gaps_for(mapping: &Mapping, side: Side) -> bool {
-    mapping
-        .segments
-        .iter()
-        .any(|segment| segment_side_ordinal(*segment, side, 0).is_none())
-}
-
-fn resolve_clock_source(
-    mapping: &Mapping,
-    clock_a: &Clock,
-    clock_b: &Clock,
-    basis: AlignmentBasis,
-    assumed_rate: Rational,
-) -> Result<PairClockSource, &'static str> {
-    let outputs_a = mapping_side_outputs(mapping, Side::A);
-    let outputs_b = mapping_side_outputs(mapping, Side::B);
-    let a_covers = outputs_a > 0 && clock_a.covers_outputs(outputs_a);
-    let b_covers = outputs_b > 0 && clock_b.covers_outputs(outputs_b);
-    match basis {
-        AlignmentBasis::Timestamps => {
-            let a_ok = outputs_a == 0 || a_covers;
-            let b_ok = outputs_b == 0 || b_covers;
-            if !a_ok || !b_ok {
-                return Err(
-                    "Timestamp alignment requires valid exact clocks covering every mapped output.",
-                );
-            }
-            Ok(PairClockSource::AlignedTimestamps)
-        }
-        AlignmentBasis::Provenance | AlignmentBasis::AssumedOffset { .. } => {
-            if a_covers {
-                let fallback_rate = mapping_has_gaps_for(mapping, Side::A).then_some(assumed_rate);
-                Ok(PairClockSource::SideClock {
-                    side: Side::A,
-                    fallback_rate,
-                })
-            } else if b_covers {
-                let fallback_rate = mapping_has_gaps_for(mapping, Side::B).then_some(assumed_rate);
-                Ok(PairClockSource::SideClock {
-                    side: Side::B,
-                    fallback_rate,
-                })
-            } else {
-                Ok(PairClockSource::AssumedRate { rate: assumed_rate })
-            }
-        }
     }
 }
 

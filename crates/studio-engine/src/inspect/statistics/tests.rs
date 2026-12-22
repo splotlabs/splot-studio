@@ -9,7 +9,7 @@ use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::read_event;
-use studio_domain::statistics::{CapturePolicy, MAX_COST_INPUT_BYTES, StatisticsCoverage};
+use studio_domain::statistics::{BlockFilter, CapturePolicy, StatisticsCoverage};
 
 use super::*;
 use crate::inspect::{
@@ -47,11 +47,8 @@ pub(super) fn fixture() -> Result<(OpeningDocument<'static>, Box<StatisticsQuery
         grain,
         filter: None,
         policy: CapturePolicy {
-            first: 0,
-            stride: 1,
-            frames: 2,
-            records: 64,
-            cost_pages: 16,
+            cost_pages: None,
+            ..CapturePolicy::default()
         },
     };
     Ok((opened, Box::new(StatisticsQuery { path, key })))
@@ -64,16 +61,110 @@ pub(super) fn running() -> Cancellation {
     }
 }
 
+/// Reads costs until `stop` pages are counted, and then cancels.
+fn read_until(task: Box<Task>, stop: u64) -> Outcome {
+    let cancel = running();
+    let requested = std::sync::Arc::clone(&cancel.requested);
+    let mut task = task;
+    let mut update = |_, pages| {
+        if pages >= stop {
+            requested.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    let mut reducer = collect::Reducer::new(
+        task.entropy.as_mut(),
+        &mut task.reading,
+        &cancel,
+        &mut update,
+    );
+    let mut frames = task.frames.iter().copied();
+    let result = blocks::walk(
+        &task.input,
+        &task.query.key,
+        task.frames.iter().map(|(_, f, _)| f.coded_offset).collect(),
+        &cancel,
+        |frame, coverage, records| {
+            let (ordinal, _, enabled) = frames.next().ok_or_else(|| invalid("Extra frame."))?;
+            reducer.frame(ordinal, frame, enabled, coverage, records)
+        },
+    );
+    assert!(result.is_ok());
+    task.reading.report.end = StatisticsEnd::Cancelled;
+    Outcome {
+        query: task.query,
+        reading: task.reading,
+    }
+}
+
 #[test]
-fn aggregate_input_limit_stops_before_an_incomplete_unit() -> Result<(), Refusal> {
+fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
+    let (mut doc, mut query) = fixture()?;
+    query.key.filter = Some(BlockFilter::default());
+    let doc = doc.document_mut();
+    let whole = prepare(doc, query.clone(), None)?.run(&running(), |_| {});
+    let (Event::StatisticsReady { report: whole }, index) = whole.finish(doc, 3)? else {
+        return Err(invalid("Missing the whole report."));
+    };
+    let page = |index: &Index, doc: &Document| index.read(doc, 0, 16).map(|page| page.hits);
+    let hits = page(&index, doc)?;
+    assert_eq!(whole.end, StatisticsEnd::EndOfStream);
+
+    // The stop is inside the first frame, after one of its two blocks.
+    let stopped = read_until(prepare(doc, query.clone(), None)?, 1);
+    let (Event::StatisticsReady { report }, index) = stopped.finish(doc, 4)? else {
+        return Err(invalid("Missing the stopped report."));
+    };
+    assert_eq!(report.frames.len(), 1);
+    assert!(report.frames[0].is_interrupted());
+    assert_eq!(report.resumes_at(), Some(0));
+    assert_eq!(report.coverage(), StatisticsCoverage::Partial);
+    assert_eq!(page(&index, doc)?.len(), 1);
+    doc.keep_statistics(index);
+
+    let mut other = query.clone();
+    other.key.policy.cost_pages = Some(1);
+    for (job, query) in [(9, query.clone()), (4, other)] {
+        assert!(prepare(doc, query, Some(job)).is_err());
+    }
+    let resumed = prepare(doc, query, Some(4))?.run(&running(), |_| {});
+    let (Event::StatisticsReady { report }, index) = resumed.finish(doc, 5)? else {
+        return Err(invalid("Missing the resumed report."));
+    };
+    assert_eq!(report.frames, whole.frames);
+    assert_eq!(report.costs, whole.costs);
+    assert_eq!(report.hits, whole.hits);
+    assert_eq!((report.shared, report.luma), (whole.shared, whole.luma));
+    assert_eq!(report.end, StatisticsEnd::EndOfStream);
+    assert_eq!(report.resumes_at(), None);
+    assert_eq!(page(&index, doc)?, hits);
+    Ok(())
+}
+
+#[test]
+fn a_failed_job_keeps_the_frames_before_the_failure() -> Result<(), Refusal> {
     let (mut doc, query) = fixture()?;
-    let mut task = prepare(doc.document_mut(), query)?;
-    task.report.replay_bytes = MAX_COST_INPUT_BYTES - 84;
-    let report = task.run(&running(), |_| {}).result?;
-    assert_eq!(report.replay_bytes, MAX_COST_INPUT_BYTES);
-    assert_eq!(report.coverage(), StatisticsCoverage::Complete);
-    assert_eq!(report.cost_coverage(), StatisticsCoverage::Partial);
-    assert_eq!(report.frames[0].cost.observed, 0);
+    let doc = doc.document_mut();
+    let mut task = prepare(doc, query.clone(), None)?;
+    // The second frame is not the one that the decoder will return.
+    task.frames[1].1.sequence_offset += 1;
+    let (Event::StatisticsReady { report }, index) = task.run(&running(), |_| {}).finish(doc, 3)?
+    else {
+        return Err(invalid("Missing the failed report."));
+    };
+    assert_eq!(report.frames.len(), 1);
+    assert_eq!(report.resumes_at(), Some(1));
+    assert!(
+        matches!(&report.end, StatisticsEnd::Failed { message } if message.contains("does not match"))
+    );
+    doc.keep_statistics(index);
+    let (Event::StatisticsReady { report }, _) = prepare(doc, query, Some(3))?
+        .run(&running(), |_| {})
+        .finish(doc, 4)?
+    else {
+        return Err(invalid("Missing the resumed report."));
+    };
+    assert_eq!(report.end, StatisticsEnd::EndOfStream);
+    assert_eq!(report.frames.len(), 2);
     Ok(())
 }
 
@@ -105,7 +196,14 @@ fn close_precedes_settlement_even_when_the_evidence_thread_finishes() -> Result<
             waiting: std::collections::VecDeque::new(),
             active: None,
         };
-        scheduler.handle((3, 1, Request::Evidence(EvidenceRequest::Statistics(query))));
+        scheduler.handle((
+            3,
+            1,
+            Request::Evidence(EvidenceRequest::Statistics {
+                query,
+                resume: None,
+            }),
+        ));
         assert!(scheduler.active.is_some());
         // Hold the worker's result in the channel until the read and close settle.
         scheduler.handle((4, 1, Request::Inspect(Query::Bytes { offset: 0, len: 1 })));
@@ -157,7 +255,7 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
                 .cloned()
                 .ok_or_else(|| invalid("Missing job."))?,
         };
-        let task = prepare(doc.document_mut(), query)?;
+        let task = prepare(doc.document_mut(), query, None)?;
         if early {
             shared.cancel(4, operation);
         }
@@ -165,8 +263,7 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
         if !early {
             shared.cancel(4, operation);
         }
-        let (answer, pending) = outcome.finish(doc.document_mut(), 3)?;
-        assert!(pending.is_none());
+        let (answer, _) = outcome.finish(doc.document_mut(), 3)?;
         crate::inspect::settle_evidence(&shared, 3, operation, answer, None);
         let output = shared.out();
         let mut bytes = output.writer.as_slice();
@@ -189,59 +286,6 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
             assert_eq!(report.frames.len(), 2);
             assert_eq!(report.coverage(), StatisticsCoverage::Complete);
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn cancelled_replacement_preserves_the_previous_hit_index() -> Result<(), Refusal> {
-    let (mut doc, mut query) = fixture()?;
-    query.key.filter = Some(studio_domain::statistics::BlockFilter::default());
-    let doc = doc.document_mut();
-    let first = prepare(doc, query.clone())?.run(&running(), |_| {});
-    let (_, index) = first.finish(doc, 3)?;
-    doc.keep_hits(index.ok_or_else(|| invalid("Missing test index."))?);
-    let selected = doc.hit_page(3, 1, 1)?;
-    for (job, early) in [(4, true), (5, false)] {
-        let shared = Shared::new(Vec::new());
-        let operation = Pending::Statistics { document: 1, job };
-        shared.ledger().queue(operation);
-        let cancel = running();
-        cancel
-            .requested
-            .store(early, std::sync::atomic::Ordering::SeqCst);
-        let next = prepare(doc, query.clone())?.run(&cancel, |_| {});
-        let (answer, index) = next.finish(doc, job)?;
-        assert_eq!(index.is_some(), !early);
-        shared.cancel(6, operation);
-        crate::inspect::settle_evidence(
-            &shared,
-            job,
-            operation,
-            answer,
-            index.map(|v| (&mut *doc, crate::inspect::EvidenceIndex::Hits(v))),
-        );
-        let output = shared.out();
-        let mut bytes = output.writer.as_slice();
-        let mut next = || {
-            read_event(&mut bytes)
-                .ok()
-                .flatten()
-                .map(|(event, _)| event.body)
-        };
-        assert!(matches!(next(), Some(Event::CancelRequested)));
-        let Some(Event::StatisticsReady { report }) = next() else {
-            return Err(invalid("Missing cancelled result."));
-        };
-        assert_eq!(report.hit_coverage(), StatisticsCoverage::Partial);
-        assert!(
-            !report
-                .hits
-                .ok_or_else(|| invalid("Missing counts."))?
-                .indexed
-        );
-        assert_eq!(doc.hit_page(3, 1, 1)?, selected);
-        assert!(doc.hit_page(job, 0, 1).is_err());
     }
     Ok(())
 }

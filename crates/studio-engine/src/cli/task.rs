@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use studio_domain::protocol::{
-    Command, Envelope, Event, ProtocolError, read_message, write_message,
+    Command, Envelope, Event, ProtocolError, read_event, write_command, write_message,
 };
 use studio_domain::task::{
     MAX_TASK_REPORT_BYTES, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport, TaskStatus,
@@ -165,7 +165,7 @@ impl Worker {
         self.request = request.checked_add(1).ok_or(WorkerError::RequestLimit)?;
         let mut control = self.control.lock().unwrap_or_else(PoisonError::into_inner);
         let input = control.input.as_mut().ok_or(WorkerError::Ended)?;
-        write_message(input, &Envelope::new(request, command))?;
+        write_command(input, request, command)?;
         control.cancel = cancel(request);
         control.active = true;
         control.delivered = false;
@@ -181,8 +181,7 @@ impl Worker {
     /// Returns an error if the worker ends or sends an invalid reply.
     pub fn next(&mut self, request: u64) -> Result<Event, WorkerError> {
         loop {
-            let reply: Envelope<Event> =
-                read_message(&mut self.replies)?.ok_or(WorkerError::Ended)?;
+            let (reply, _) = read_event(&mut self.replies)?.ok_or(WorkerError::Ended)?;
             if reply.request_id == request {
                 return Ok(reply.body);
             }

@@ -3,29 +3,51 @@
 
 //! One statistics range and one verified page per timeline generation.
 
+use std::fmt::Write;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
 use studio_domain::analysis::{AnalysisFailure, Element, LocateTarget, Row};
 use studio_domain::blocks::BlockTree;
 use studio_domain::job::WirePath;
 use studio_domain::preview::SamplePlane;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::statistics::{
-    BlockFilter, BlockHit, CapturePolicy, HIT_PAGE_SIZE, HitPage, MAX_STATISTICS_FRAMES,
-    Statistics, StatisticsKey, StatisticsQuery, Tool,
+    BlockFilter, BlockHit, CapturePolicy, HIT_PAGE_SIZE, HitPage, Statistics, StatisticsKey,
+    StatisticsQuery, Tool,
 };
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 use super::block_overlay::{self, Key, Mode};
 use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose, TimelineRange};
+use crate::present::count;
+
+/// Pictures of the timeline around a match.
+const HIT_PICTURES: u64 = 32;
+
+/// The coded frames that the next capture reads.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum FrameRange {
+    /// Each frame of the stream.
+    #[default]
+    All,
+    /// The selected frame and each frame after it.
+    FromSelected,
+    /// Only the selected frame.
+    Selected,
+}
 
 /// Actions on the coding statistics of the shown timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatisticsInput {
     /// Switch between coding tools and the file timeline.
     Toggle,
-    /// Change the tool and cost limit for the next capture in this document.
-    Configure(Option<Tool>, u32),
+    /// Change the tool, the cost pages and the frames, and read them.
+    Configure(Option<Tool>, Option<u64>, FrameRange),
     /// Capture one range of coding decisions.
     Read(CapturePolicy, BlockFilter),
+    /// Read the frames that a stopped or failed capture left out.
+    Continue,
     /// Stop the active capture.
     Cancel,
     /// Select a zero-based retained match.
@@ -66,16 +88,59 @@ pub(super) struct Jump {
 pub(crate) struct View {
     pub(crate) visible: bool,
     pub(super) jump: Option<Box<Jump>>,
-    pub(crate) draft: Option<(Option<Tool>, u32)>,
+    pub(crate) draft: Option<(Option<Tool>, Option<u64>)>,
+    pub(crate) frames: FrameRange,
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
-    pub(crate) report: Option<Box<Statistics>>,
+    pub(crate) report: Option<Arc<Statistics>>,
     pub(crate) page: Option<Box<HitPage>>,
     pub(crate) selected: u64,
     pub(crate) notice: String,
     pub(crate) pending: Option<u64>,
     pub(crate) stopping: bool,
+    /// The last capture, which can still run.
+    pub(crate) capture: Option<u64>,
+    /// Counted and selected frames of the running capture.
+    pub(crate) progress: (u64, u64),
+    /// The capture of the report.
     pub(crate) job: Option<u64>,
+}
+
+/// The result on screen, for a JSON file.
+#[derive(Debug, Clone)]
+pub struct CodingReport {
+    report: Arc<Statistics>,
+    page: Option<Box<HitPage>>,
+    selected: u64,
+}
+
+impl CodingReport {
+    /// The report with its coverage and the shown page of matches.
+    ///
+    /// # Errors
+    /// Returns an error when a value has no JSON form.
+    pub fn json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&self.report.export(self.page.as_deref(), self.selected))
+    }
+}
+
+impl super::Document {
+    /// Counted and selected frames of the last capture.
+    #[must_use]
+    pub fn coding_progress(&self) -> (u64, u64) {
+        self.timeline().statistics.progress
+    }
+
+    /// The coding statistics that the user can save.
+    #[must_use]
+    pub fn coding_report(&self) -> Option<CodingReport> {
+        let view = &self.timeline().statistics;
+        Some(CodingReport {
+            report: view.report.clone().filter(|_| view.pending.is_none())?,
+            page: view.page.clone(),
+            selected: view.selected,
+        })
+    }
 }
 
 impl View {
@@ -94,17 +159,25 @@ impl View {
     }
 
     pub(crate) fn running(&self) -> bool {
-        self.pending.is_some() && self.job == self.pending
+        self.pending.is_some() && self.capture == self.pending
     }
 
     pub(super) fn fail(&mut self, request: u64, code: Option<AnalysisFailure>, message: String) {
         if self.pending == Some(request) {
+            let capture = self.running();
             self.pending = None;
             self.stopping = false;
             self.notice = message;
-            if code == Some(AnalysisFailure::LimitReached) && self.report.is_some() {
-                self.notice.push_str(". Select Retry to read the matches.");
-                return;
+            if self.report.is_some() {
+                if capture {
+                    self.notice
+                        .push_str(" The results of the earlier frames are still here.");
+                    return;
+                }
+                if code == Some(AnalysisFailure::LimitReached) {
+                    self.notice.push_str(". Select Retry to read the matches.");
+                    return;
+                }
             }
             self.report = None;
             self.page = None;
@@ -130,7 +203,24 @@ impl Analysis {
             key.filter.and_then(|filter| filter.tool),
             key.policy.cost_pages,
         ));
+        let selected = self.documents[at]
+            .timeline
+            .selection()
+            .map(|selection| selection.coded_ordinal);
+        let (first, frames) = match (view.frames, selected) {
+            (FrameRange::All, _) => (0, None),
+            (FrameRange::FromSelected, Some(first)) => (first, None),
+            (FrameRange::Selected, Some(first)) => (first, Some(NonZeroU64::MIN)),
+            (_, None) => {
+                self.documents[at].timeline.statistics.notice =
+                    "No frame is selected. Select one in the frame timeline, then select Run Again."
+                        .into();
+                return;
+            }
+        };
         let policy = CapturePolicy {
+            first,
+            frames,
             cost_pages,
             ..key.policy
         };
@@ -157,17 +247,17 @@ impl Analysis {
             }
             StatisticsInput::Cancel => self.stop_statistics(at, out),
             _ if view.pending.is_some() => {}
-            StatisticsInput::Configure(tool, pages) => {
+            StatisticsInput::Configure(tool, pages, frames) => {
                 view.draft = Some((tool, pages));
+                view.frames = frames;
                 view.report = None;
                 view.page = None;
                 view.notice.clear();
             }
             StatisticsInput::Read(policy, filter) => {
                 let Some(key) = &mut view.key else { return };
-                if !policy.is_valid() || policy.first >= view.coded {
-                    view.notice =
-                        "Choose a coded frame in this stream and valid capture limits.".into();
+                if policy.selected(view.coded).is_none() {
+                    view.notice = "Choose a coded frame in this stream.".into();
                     return;
                 }
                 key.policy = policy;
@@ -184,18 +274,22 @@ impl Analysis {
                 }
                 let id = self.send(document, Asked::Statistics, out, |_| Command::Statistics {
                     query,
+                    resume: None,
                 });
                 let view = &mut self.documents[at].timeline.statistics;
                 *view = View {
                     visible: true,
+                    frames: view.frames,
                     coded: view.coded,
+                    progress: (0, policy.selected(view.coded).unwrap_or_default()),
                     key: Some(key),
                     pending: Some(id),
-                    job: Some(id),
+                    capture: Some(id),
                     notice: "Reading coding decisions…".into(),
                     ..View::default()
                 };
             }
+            StatisticsInput::Continue => self.continue_statistics(at, out),
             StatisticsInput::Select(index) => self.select_hit(at, index, out),
             StatisticsInput::Timeline | StatisticsInput::Inspect(_) => {
                 self.follow_hit(at, input, picture, out);
@@ -203,10 +297,36 @@ impl Analysis {
         }
     }
 
+    fn continue_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let view = &doc.timeline.statistics;
+        let (Some(key), Some(report)) = (&view.key, &view.report) else {
+            return;
+        };
+        if report.resumes_at().is_none() {
+            return;
+        }
+        let progress = (report.frames.len() as u64, view.progress.1);
+        let query = Box::new(StatisticsQuery {
+            key: key.clone(),
+            path: WirePath::from_path(doc.path()),
+        });
+        let (document, resume) = (doc.id, view.job);
+        let id = self.send(document, Asked::Statistics, out, |_| Command::Statistics {
+            query,
+            resume,
+        });
+        let view = &mut self.documents[at].timeline.statistics;
+        view.pending = Some(id);
+        view.capture = Some(id);
+        view.progress = progress;
+        view.notice = "Reading the remaining frames…".into();
+    }
+
     fn stop_statistics(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         let view = &mut doc.timeline.statistics;
-        if let Some(job) = view.job
+        if let Some(job) = view.capture
             && view.running()
             && !view.stopping
         {
@@ -243,9 +363,13 @@ impl Analysis {
                 selected,
                 pages,
             } if view.running() => {
+                view.progress = (frames, selected);
                 if !view.stopping {
                     view.notice =
-                        format!("Read {frames} of {selected} coded frames · {pages} cost pages");
+                        format!("Read {} of {} coded frames", count(frames), count(selected));
+                    if pages > 0 {
+                        let _ = write!(view.notice, " · {} block costs", count(pages));
+                    }
                 }
             }
             Event::StatisticsReady { report }
@@ -258,8 +382,11 @@ impl Analysis {
                 view.pending = None;
                 view.stopping = false;
                 view.notice.clear();
-                view.report = Some(report);
-                self.select_hit(at, 0, out);
+                view.job = view.capture;
+                view.report = Some(Arc::from(report));
+                view.page = None;
+                let selected = view.selected;
+                self.select_hit(at, selected, out);
             }
             Event::StatisticsPage { page }
                 if !view.running()
@@ -290,7 +417,7 @@ impl Analysis {
             .report
             .as_ref()
             .and_then(|r| r.hits)
-            .is_none_or(|h| !h.indexed || index >= u64::from(h.retained))
+            .is_none_or(|h| index >= h.retained)
         {
             return;
         }
@@ -335,13 +462,12 @@ impl Analysis {
             return;
         };
         let selected = view.selected;
-        let width = u64::from(MAX_STATISTICS_FRAMES);
+        let width = HIT_PICTURES;
         let first = hit.ordinal.saturating_sub(width - 1).max(key.policy.first);
         let range = TimelineRange {
             view: TimelineView::Coded,
             first,
             limit: width,
-            buckets: MAX_STATISTICS_FRAMES,
         };
         let inspect = match input {
             StatisticsInput::Inspect(

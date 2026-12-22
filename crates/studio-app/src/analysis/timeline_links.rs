@@ -14,6 +14,9 @@ use super::{
     Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent, in_window, line_of,
 };
 
+/// Bars of the timeline graph until it reports its room.
+const DEFAULT_BARS: u32 = 96;
+
 /// The window the user wants in coded or output order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimelineRange {
@@ -23,8 +26,6 @@ pub struct TimelineRange {
     pub first: u64,
     /// The number of rows to include.
     pub limit: u64,
-    /// The requested number of aggregation buckets.
-    pub buckets: u32,
 }
 
 impl Default for TimelineRange {
@@ -33,14 +34,13 @@ impl Default for TimelineRange {
             view: TimelineView::Coded,
             first: 0,
             limit: Self::PICTURES,
-            buckets: MAX_TIMELINE_BUCKETS,
         }
     }
 }
 
 impl TimelineRange {
-    /// The most rows that each have a bar of their own.
-    pub(crate) const PICTURES: u64 = MAX_TIMELINE_BUCKETS as u64;
+    /// The rows before the user zooms.
+    pub(crate) const PICTURES: u64 = DEFAULT_BARS as u64;
 
     /// This range, moved by whole ranges when it does not hold `ordinal`.
     fn holding(mut self, ordinal: u64) -> Self {
@@ -56,8 +56,15 @@ impl TimelineRange {
 pub(super) enum Request {
     Build(LayerDecodeSelection),
     Cancel,
-    Range { scan: u64, range: TimelineRange },
-    Locate { scan: u64, target: TimelineTarget },
+    Range {
+        scan: u64,
+        range: TimelineRange,
+        bars: u32,
+    },
+    Locate {
+        scan: u64,
+        target: TimelineTarget,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +85,8 @@ pub struct Timeline {
     cancelling: bool,
     outcome: Option<ScanOutcome>,
     range: TimelineRange,
+    /// Bars that the page can have.
+    page_bars: u32,
     reading: Option<u64>,
     refresh_after_finish: bool,
     locating: Option<u64>,
@@ -85,6 +94,8 @@ pub struct Timeline {
     pending_sync_output: Option<u64>,
     next_selection: Option<(TimelineSelection, u64, bool)>,
     page: Option<Box<TimelinePage>>,
+    /// Changes with each page.
+    revision: u64,
     selection: Option<TimelineSelection>,
     notice: Option<String>,
 }
@@ -167,6 +178,20 @@ impl Timeline {
     #[must_use]
     pub fn page(&self) -> Option<&TimelinePage> {
         self.page.as_deref()
+    }
+
+    /// Tells one page from the next.
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether the page has another number of bars than a graph with room
+    /// for `bars` shows.
+    fn refits(&self, bars: u32) -> bool {
+        self.page.as_ref().is_some_and(|page| {
+            let rows = page.total.saturating_sub(page.first).min(self.range.limit);
+            rows.min(u64::from(bars)) != rows.min(u64::from(self.page_bars))
+        })
     }
 
     /// Total decoded outputs indexed so far across the entire stream.
@@ -391,18 +416,8 @@ impl Analysis {
             Input::TimelineRefresh if doc.timeline.can_refresh() => {
                 self.request_timeline_range(at, out);
             }
-            Input::TimelineRange {
-                view,
-                first,
-                limit,
-                buckets,
-            } => {
-                let mut range = TimelineRange {
-                    view,
-                    first,
-                    limit,
-                    buckets,
-                };
+            Input::TimelineRange { view, first, limit } => {
+                let mut range = TimelineRange { view, first, limit };
                 // The other order keeps the selected picture in view.
                 if view != doc.timeline.range.view
                     && let Some(ordinal) = doc
@@ -511,6 +526,29 @@ impl Analysis {
         }
     }
 
+    /// The timeline graph has room for `bars`.
+    pub(super) fn set_timeline_bars(&mut self, bars: i32) {
+        // The first range has a bar for each picture in the smallest graph too.
+        self.timeline_bars = u32::try_from(bars)
+            .unwrap_or_default()
+            .clamp(DEFAULT_BARS, MAX_TIMELINE_BUCKETS);
+    }
+
+    /// Bars that fit in the timeline graph.
+    const fn graph_bars(&self) -> u32 {
+        match self.timeline_bars {
+            0 => DEFAULT_BARS,
+            bars => bars,
+        }
+    }
+
+    /// Reads the page again when the graph changed its room for bars.
+    pub(super) fn fit_timeline(&mut self, at: usize, out: &mut Vec<Effect>) {
+        if self.documents[at].timeline.refits(self.graph_bars()) {
+            self.request_timeline_range(at, out);
+        }
+    }
+
     fn request_timeline_range(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &self.documents[at];
         let timeline = &doc.timeline;
@@ -519,9 +557,10 @@ impl Analysis {
             return;
         }
         let range = timeline.range;
+        let bars = self.graph_bars();
         let id = self.send(
             doc.id,
-            Asked::Timeline(Request::Range { scan, range }),
+            Asked::Timeline(Request::Range { scan, range, bars }),
             out,
             |document| Command::AnalysisTimeline {
                 document,
@@ -529,7 +568,7 @@ impl Analysis {
                 view: range.view,
                 first: range.first,
                 limit: range.limit,
-                buckets: range.buckets,
+                buckets: bars,
             },
         );
         self.documents[at].timeline.reading = Some(id);
@@ -605,7 +644,7 @@ impl Analysis {
                 self.finish_timeline_scan(at, id, *summary, out);
             }
             (
-                Request::Range { scan, range },
+                Request::Range { scan, range, bars },
                 Event::AnalysisTimeline {
                     scan: answered,
                     page,
@@ -624,20 +663,8 @@ impl Analysis {
                     && page.decode_selection == selection
                 {
                     timeline.page = Some(page);
-                    timeline.notice = None;
-                    if let Some(index) = timeline.pending_sync_output
-                        && timeline.has_indexed_target(TimelineTarget::Output { index })
-                    {
-                        timeline.pending_sync_output = None;
-                        self.request_timeline_target(
-                            at,
-                            TimelineTarget::Output { index },
-                            true,
-                            out,
-                        );
-                    } else {
-                        self.maybe_sync_deferred_selection(at, out);
-                    }
+                    timeline.page_bars = bars;
+                    self.show_timeline_page(at, out);
                 } else {
                     timeline.notice =
                         Some("The engine returned a different timeline range.".into());
@@ -692,6 +719,20 @@ impl Analysis {
                 );
                 self.retry_timeline_after_failure(at, Asked::Timeline(request), out);
             }
+        }
+    }
+
+    fn show_timeline_page(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let timeline = &mut self.documents[at].timeline;
+        timeline.revision += 1;
+        timeline.notice = None;
+        if let Some(index) = timeline.pending_sync_output
+            && timeline.has_indexed_target(TimelineTarget::Output { index })
+        {
+            timeline.pending_sync_output = None;
+            self.request_timeline_target(at, TimelineTarget::Output { index }, true, out);
+        } else {
+            self.maybe_sync_deferred_selection(at, out);
         }
     }
 
@@ -792,7 +833,7 @@ impl Analysis {
     ) {
         let timeline = &mut self.documents[at].timeline;
         match request {
-            Asked::Timeline(Request::Range { scan, range }) if timeline.scan == Some(scan) => {
+            Asked::Timeline(Request::Range { scan, range, .. }) if timeline.scan == Some(scan) => {
                 let refresh = std::mem::take(&mut timeline.refresh_after_finish);
                 if timeline.range != range || refresh {
                     self.request_timeline_range(at, out);

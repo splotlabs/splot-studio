@@ -11,8 +11,10 @@ use super::{StatisticsCoverage, StatisticsKey};
 use crate::blocks::{BlockFrame, BlockId, BlockPrediction, BlockTree, IntraPredictor};
 use crate::preview::SamplePlane;
 
-/// Maximum locators retained per document. Counting continues past this limit.
-pub const MAX_STATISTICS_HITS: u32 = 512;
+/// Memory budget of the engine for the locators of one query, at most 192 MiB.
+/// Counting continues past it.
+pub const MAX_STATISTICS_HITS: u64 = 1 << 20;
+const _: () = assert!(size_of::<BlockHit>() <= 192);
 
 /// One observed prediction decision. The sequence flag alone cannot match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,18 +135,16 @@ pub struct BlockHit {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HitCounts {
     /// Captured coding leaves evaluated.
-    pub examined: u32,
+    pub examined: u64,
     /// Leaves that meet all predicates, including matches beyond the retention limit.
-    pub matched: u32,
+    pub matched: u64,
     /// Examined leaves with an indeterminate result.
-    pub unknown: u32,
-    /// Whether this result replaced the page index, including an empty result.
-    pub indexed: bool,
-    /// Locators available to page. Cancelled jobs keep the previous index.
-    pub retained: u32,
+    pub unknown: u64,
+    /// Locators available to page, at most [`MAX_STATISTICS_HITS`].
+    pub retained: u64,
 }
 
-/// Read-only page from the last completed filtered request in this document.
+/// Read-only page from the last filtered request in this document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HitPage {
     /// Statistics request ID.

@@ -3,11 +3,11 @@
 
 //! c08-query uses the independent per-leaf manifest in fixtures/README.md.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use studio_domain::blocks::BlockTree;
 use studio_domain::preview::SamplePlane;
-use studio_domain::statistics::{BlockFilter, HitPage, MAX_STATISTICS_HITS, Tool};
+use studio_domain::statistics::{BlockFilter, HitPage, Tool};
 
 use super::*;
 
@@ -89,7 +89,7 @@ fn real_costs_match_each_leaf_and_pages_are_stable() -> TestResult {
         let job = engine.next_id;
         let result = read(&mut engine, &q)?;
         let counts = result.hits.ok_or("Missing denominators")?;
-        assert_eq!(counts.examined as usize, costs.len());
+        assert_eq!(counts.examined, costs.len() as u64);
         assert_eq!(counts.matched, counts.examined);
         assert_eq!(counts.unknown, 0);
         let first = page(&mut engine, job, 0, 2)?;
@@ -142,11 +142,11 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
             ..BlockFilter::default()
         };
         q.key.filter = Some(tool);
-        q.key.policy.cost_pages = 0;
+        q.key.policy.cost_pages = Some(0);
         let job = engine.next_id;
         let stats = read(&mut engine, &q)?;
         let found = page(&mut engine, job, 0, 4)?;
-        assert_eq!(found.counts.matched, u32::from(name == TEN));
+        assert_eq!(found.counts.matched, u64::from(name == TEN));
         assert_eq!(stats.hit_coverage(), StatisticsCoverage::Complete);
         if name == TEN {
             let hit = found.hits[0];
@@ -169,7 +169,7 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
             missing.hits.ok_or("Missing counts")?.unknown,
             if name == TEN { 5 } else { 3 }
         );
-        q.key.policy.cost_pages = MAX_COST_PAGES;
+        q.key.policy.cost_pages = None;
         let job = engine.next_id;
         let stats = read(&mut engine, &q)?;
         assert_eq!(stats.hit_coverage(), StatisticsCoverage::Complete);
@@ -185,17 +185,17 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
         let result = read(&mut engine, &q)?;
         assert_eq!(
             result.hits.ok_or("Missing counts")?.matched,
-            u32::from(name == TEN)
+            u64::from(name == TEN)
         );
     }
     Ok(())
 }
 
 #[test]
-fn layer_boundary_retention_limit_and_expired_result_ids() -> TestResult {
+fn layer_boundary_all_hits_and_expired_result_ids() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
-    q.key.policy.cost_pages = 0;
+    q.key.policy.cost_pages = Some(0);
     q.key.filter = Some(BlockFilter::default());
     let job = engine.next_id;
     let report = read(&mut engine, &q)?;
@@ -204,15 +204,16 @@ fn layer_boundary_retention_limit_and_expired_result_ids() -> TestResult {
         (counts.examined, counts.matched, counts.unknown),
         (710, 710, 0)
     );
-    assert_eq!(counts.retained, MAX_STATISTICS_HITS);
+    // More than the 512 locators of the former limit.
+    assert_eq!(counts.retained, 710);
     assert_eq!(report.coverage(), StatisticsCoverage::Complete);
-    assert_eq!(report.hit_coverage(), StatisticsCoverage::Partial);
+    assert_eq!(report.hit_coverage(), StatisticsCoverage::Complete);
     let boundary = page(&mut engine, job, 156, 2)?;
     assert_eq!(boundary.hits[0].frame.layers.extended, 3);
     assert_eq!(boundary.hits[1].frame.layers.extended, 7);
     verify_locators(&mut engine, &boundary)?;
-    verify_retained_order(&mut engine, job)?;
-    let first = u64::from(counts.retained);
+    verify_retained_order(&mut engine, job, counts.retained)?;
+    let first = counts.retained;
     for (offset, limit) in [(0, 0), (0, u32::MAX), (first, 1), (u64::MAX, 1)] {
         assert!(matches!(
             engine.ask(request(job, offset, limit))?,
@@ -223,11 +224,11 @@ fn layer_boundary_retention_limit_and_expired_result_ids() -> TestResult {
         ));
     }
     assert_eq!(page(&mut engine, job, 156, 2)?, boundary);
-    q.key.policy.records = 1;
+    q.key.policy.frames = NonZeroU64::new(1);
     let next = engine.next_id;
     let partial = read(&mut engine, &q)?;
     assert_eq!(partial.hit_coverage(), StatisticsCoverage::Partial);
-    assert_eq!(partial.hits.ok_or("Missing counts")?.examined, 1);
+    assert_eq!(partial.hits.ok_or("Missing counts")?.examined, 157);
     assert!(matches!(
         engine.ask(request(job, 0, 1))?,
         Event::AnalysisFailed {
@@ -272,12 +273,12 @@ fn replacing_a_source_invalidates_paged_hits() -> TestResult {
     Ok(())
 }
 
-fn verify_retained_order(engine: &mut Inspect, job: u64) -> TestResult {
+fn verify_retained_order(engine: &mut Inspect, job: u64, retained: u64) -> TestResult {
     let mut hits = Vec::new();
     let mut unique = std::collections::BTreeSet::new();
     for size in [studio_domain::analysis::MAX_PAGE_ELEMENTS, 37] {
         let mut first = 0;
-        while first < u64::from(MAX_STATISTICS_HITS) {
+        while first < retained {
             let next = page(engine, job, first, size)?;
             assert_ne!(next.hits.len(), 0);
             for hit in next.hits {
@@ -298,7 +299,9 @@ fn verify_retained_order(engine: &mut Inspect, job: u64) -> TestResult {
                         0..=156 => (0, 40),
                         157..=387 => (1, 2505),
                         388..=448 => (2, 5491),
-                        _ => (3, 6226),
+                        449..=525 => (3, 6226),
+                        526..=605 => (4, 7123),
+                        _ => (5, 7799),
                     };
                     assert_eq!((hit.ordinal, hit.frame.coded_offset), expected);
                     hits.push(hit);
@@ -306,7 +309,7 @@ fn verify_retained_order(engine: &mut Inspect, job: u64) -> TestResult {
                 first += 1;
             }
         }
-        assert_eq!(first, u64::from(MAX_STATISTICS_HITS));
+        assert_eq!(first, retained);
     }
     for (at, x) in [(255, 16), (256, 24)] {
         let id = hits[at].id;

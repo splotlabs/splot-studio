@@ -55,7 +55,7 @@ use studio_domain::preview::{
     PictureView,
 };
 use studio_domain::protocol::{
-    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_message,
+    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_command, write_message,
 };
 use studio_domain::settings::OutputKind;
 use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxValue};
@@ -129,7 +129,7 @@ impl Inspect {
         let mut bytes = Vec::new();
         let mut ids = Vec::new();
         for command in commands {
-            write_message(&mut bytes, &Envelope::new(self.next_id, command))?;
+            write_command(&mut bytes, self.next_id, command)?;
             ids.push(self.next_id);
             self.next_id += 1;
         }

@@ -73,7 +73,7 @@ mod bytes;
 mod coefficients;
 mod document;
 pub(crate) mod statistics;
-pub use statistics::StatisticsInput;
+pub use statistics::{CodingReport, FrameRange, StatisticsInput};
 mod timeline_links;
 mod workbench;
 
@@ -327,9 +327,9 @@ pub enum Input {
         first: u64,
         /// The number of rows to include.
         limit: u64,
-        /// The maximum number of graph buckets.
-        buckets: u32,
     },
+    /// The timeline graph has room for this many bars.
+    TimelineBars(i32),
     /// Select an exact target in the current timeline.
     TimelineSelect(TimelineTarget),
     /// Synchronize timeline and navigator selection from a preview/filmstrip output step
@@ -427,6 +427,8 @@ pub struct Analysis {
     stopped: HashMap<u64, u64>,
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
+    /// Bars that fit in the timeline graph; zero until it reports them.
+    timeline_bars: u32,
     layout: Layout,
     /// Rows that fit in the navigator; zero until the view reports it.
     fitting_rows: u64,
@@ -1040,6 +1042,7 @@ impl Analysis {
             | Input::TogglePlayback
             | Input::PlaybackByte { .. }
             | Input::NavigatorRows(_)
+            | Input::TimelineBars(_)
             | Input::EvidenceRows(_)
             | Input::ClearCache => {}
         }

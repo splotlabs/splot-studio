@@ -552,7 +552,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     assert_eq!((session.outputs(Side::A), session.outputs(Side::B)), (5, 5));
     assert_eq!(session.setup.basis, AlignmentBasis::Provenance);
-    assert_eq!(session.alignment().map(|m| m.matched()), Ok(5));
+    assert_eq!(
+        session
+            .alignment()
+            .map(studio_domain::compare::Mapping::matched),
+        Ok(5)
+    );
     assert_eq!(session.timestamps_agree(), Some(true));
     assert!(matches!(
         session.compatibility(),
@@ -971,7 +976,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     rig.settle("the policy edits", ANSWER_TIMEOUT, |_| true);
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
     assert_eq!(rig.session().setup.grain, GrainPolicy::Skip);
-    assert_eq!(rig.session().alignment().map(|m| m.matched()), Ok(5));
+    assert_eq!(
+        rig.session()
+            .alignment()
+            .map(studio_domain::compare::Mapping::matched),
+        Ok(5)
+    );
     assert!(!rig.global().get_grain());
     assert_eq!(rig.global().get_basis_index(), 1);
     // The jobs are what they were: the policy belongs to the session.

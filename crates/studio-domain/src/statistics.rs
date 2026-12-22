@@ -7,6 +7,8 @@
 mod query;
 pub use query::*;
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::SourceDigest;
@@ -17,17 +19,9 @@ use crate::preview::GrainPolicy;
 use crate::timeline::TimelineFileBytes;
 
 /// Version of the accounting rules.
-pub const STATISTICS_SCHEMA: u16 = 2;
-/// Frame summaries per answer. Continue with the next coded ordinal.
-pub const MAX_STATISTICS_FRAMES: u32 = 32;
-/// Structural records per range, across all its tiles and frames.
-pub const MAX_STATISTICS_RECORDS: u32 = 16_384;
-/// Per-block entropy replays per range.
-pub const MAX_COST_PAGES: u32 = 256;
-/// Cumulative decoder input for entropy replays, including buffered reads.
-pub const MAX_COST_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const STATISTICS_SCHEMA: u16 = 3;
 
-/// Scope and independent capture budgets for one range.
+/// The part of the stream to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapturePolicy {
@@ -35,22 +29,29 @@ pub struct CapturePolicy {
     pub first: u64,
     /// Distance between selected coded ordinals. One includes every frame.
     pub stride: u32,
-    /// Maximum selected frames in this answer.
-    pub frames: u32,
-    /// Total budget for native structural records.
-    pub records: u32,
-    /// Maximum number of entropy pages. Zero requests structure only.
-    pub cost_pages: u32,
+    /// Selected frames. `None` reads to the end of the stream.
+    pub frames: Option<NonZeroU64>,
+    /// Entropy pages to read, one or more for each block. Zero requests
+    /// structure only and `None` reads the cost of every block.
+    pub cost_pages: Option<u64>,
 }
 
 impl CapturePolicy {
-    /// Checks limits before the engine builds a selection.
+    /// The number of selected frames in a stream of `coded` frames. `None`
+    /// refuses an empty selection.
     #[must_use]
-    pub fn is_valid(self) -> bool {
-        self.stride > 0
-            && (1..=MAX_STATISTICS_FRAMES).contains(&self.frames)
-            && (1..=MAX_STATISTICS_RECORDS).contains(&self.records)
-            && self.cost_pages <= MAX_COST_PAGES
+    pub fn selected(self, coded: u64) -> Option<u64> {
+        let rest = coded.checked_sub(self.first).filter(|rest| *rest > 0)?;
+        (self.stride > 0).then(|| {
+            rest.div_ceil(u64::from(self.stride))
+                .min(self.frames.map_or(u64::MAX, NonZeroU64::get))
+        })
+    }
+
+    /// True when the caller asked for estimated costs.
+    #[must_use]
+    pub fn reads_costs(self) -> bool {
+        self.cost_pages != Some(0)
     }
 }
 
@@ -82,7 +83,7 @@ pub struct StatisticsKey {
     pub selection: LayerDecodeSelection,
     /// Film grain policy of the identity scan. Coding evidence precedes grain.
     pub grain: GrainPolicy,
-    /// Requested coded range and limits.
+    /// Requested coded range.
     pub policy: CapturePolicy,
     /// Optional locator search. Aggregate counts always cover the entire range.
     pub filter: Option<BlockFilter>,
@@ -125,25 +126,25 @@ impl FileAccounting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCounts {
     /// Captured coding leaves.
-    pub blocks: u32,
+    pub blocks: u64,
     /// Leaves with chroma samples.
-    pub with_chroma: u32,
+    pub with_chroma: u64,
     /// Intra leaves.
-    pub intra: u32,
+    pub intra: u64,
     /// Inter leaves. Denominator for BAWP, skip mode and adaptive MVD.
-    pub inter: u32,
+    pub inter: u64,
     /// Intra block copy leaves.
-    pub intra_copy: u32,
+    pub intra_copy: u64,
     /// Intra leaves with an observed chroma predictor.
-    pub chroma_predictors: u32,
+    pub chroma_predictors: u64,
     /// Observed chroma from luma predictors.
-    pub cfl: u32,
+    pub cfl: u64,
     /// Observed block-adaptive weighted prediction.
-    pub bawp: u32,
+    pub bawp: u64,
     /// Observed adaptive motion vector difference coding.
-    pub adaptive_mvd: u32,
+    pub adaptive_mvd: u64,
     /// Observed inter skip mode.
-    pub skip_mode: u32,
+    pub skip_mode: u64,
 }
 
 /// A signaled sequence flag. Unknown includes absent and ambiguous observations.
@@ -161,9 +162,9 @@ pub struct SequenceFlags {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cost {
     /// Captured operations including those without an estimate.
-    pub observed: u32,
+    pub observed: u64,
     /// Operations with estimates.
-    pub priced: u32,
+    pub priced: u64,
     /// Sum over priced operations in millionths of a bit.
     pub microbits: u64,
     /// Bypass and unary widths within the operations, in bits. Non-additive.
@@ -205,28 +206,45 @@ pub struct FrameStatistics {
     /// Entropy observations by plane and shared scope in this frame.
     pub costs: Costs,
     /// Coding leaves captured in this frame.
-    pub blocks: u32,
+    pub blocks: u64,
     /// Leaves with complete entropy capture.
-    pub complete_costs: u32,
+    pub complete_costs: u64,
     /// Observed operation costs for this frame.
     pub cost: Cost,
 }
 
+impl FrameStatistics {
+    /// The read stopped inside this frame. A resumed read counts it again.
+    #[must_use]
+    pub fn is_interrupted(&self) -> bool {
+        !matches!(
+            self.coverage,
+            BlockCoverage::Complete | BlockCoverage::Unavailable
+        )
+    }
+}
+
 /// Why this range ended. Individual captures also report their own coverage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatisticsEnd {
     /// All selected ordinals up to end of stream were visited.
     EndOfStream,
-    /// The frame limit left another range to read.
-    FrameLimit,
+    /// The selected frames end before the stream.
+    EndOfRange,
     /// A native structure capture stopped early.
     CaptureStopped,
-    /// The caller stopped the request.
+    /// The caller stopped the request. A resumed request reads the rest.
     Cancelled,
+    /// The read failed after the counted frames. A resumed request tries the
+    /// rest again.
+    Failed {
+        /// What failed and why.
+        message: String,
+    },
 }
 
-/// Aggregate for one bounded range. A stride above one always means sampled.
+/// Aggregate for one range. A stride above one always means sampled.
 /// No per-block or per-symbol history is retained.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Statistics {
@@ -238,7 +256,8 @@ pub struct Statistics {
     pub coded: u64,
     /// Display events in that index.
     pub outputs: u64,
-    /// Per-frame scopes and denominators.
+    /// Per-frame scopes and denominators in coded order. They follow the
+    /// envelope of an answer as binary records.
     pub frames: Vec<FrameStatistics>,
     /// Shared-tree coding decisions.
     pub shared: ToolCounts,
@@ -247,9 +266,9 @@ pub struct Statistics {
     /// Separate chroma-tree coding decisions.
     pub chroma: ToolCounts,
     /// Structural records consumed, including motion.
-    pub records: u32,
+    pub records: u64,
     /// Entropy pages read.
-    pub pages: u32,
+    pub pages: u64,
     /// Cumulative entropy input consumed. This includes repeated reads.
     pub replay_bytes: u64,
     /// Disjoint estimated cost groups. Compare complete costs to captured leaves.
@@ -276,6 +295,31 @@ pub enum StatisticsCoverage {
 }
 
 impl Statistics {
+    /// The report without its frames, as the envelope of an answer has it.
+    #[must_use]
+    pub fn without_frames(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            frames: Vec::new(),
+            end: self.end.clone(),
+            ..*self
+        }
+    }
+
+    /// The frames are the first selected ones, in coded order and without gaps.
+    #[must_use]
+    pub fn frames_match(&self) -> bool {
+        let policy = self.key.policy;
+        policy
+            .selected(self.coded)
+            .is_some_and(|selected| self.frames.len() as u64 <= selected)
+            && self
+                .frames
+                .iter()
+                .zip((policy.first..).step_by(policy.stride as usize))
+                .all(|(frame, ordinal)| frame.ordinal == ordinal)
+    }
+
     /// Structural coverage, including unavailable bridge frames.
     #[must_use]
     pub fn coverage(&self) -> StatisticsCoverage {
@@ -293,14 +337,33 @@ impl Statistics {
         }
     }
 
+    /// The next selected ordinal that a stopped or failed read has not
+    /// counted. `None` when a resumed request has nothing to add.
+    #[must_use]
+    pub fn resumes_at(&self) -> Option<u64> {
+        if matches!(
+            self.end,
+            StatisticsEnd::EndOfStream | StatisticsEnd::EndOfRange
+        ) {
+            return None;
+        }
+        Some(self.frames.last().map_or(self.key.policy.first, |frame| {
+            if frame.is_interrupted() {
+                frame.ordinal
+            } else {
+                frame
+                    .ordinal
+                    .saturating_add(u64::from(self.key.policy.stride))
+            }
+        }))
+    }
+
     /// Coverage of the retained results for the current filter.
     #[must_use]
     pub fn hit_coverage(&self) -> StatisticsCoverage {
         match self.hits {
             None => StatisticsCoverage::NotRequested,
-            Some(counts)
-                if !counts.indexed || counts.unknown > 0 || counts.retained < counts.matched =>
-            {
+            Some(counts) if counts.unknown > 0 || counts.retained < counts.matched => {
                 StatisticsCoverage::Partial
             }
             Some(_) => self.coverage(),
@@ -311,7 +374,7 @@ impl Statistics {
     /// attribute termination, padding or other non-block overhead to blocks.
     #[must_use]
     pub fn cost_coverage(&self) -> StatisticsCoverage {
-        if self.key.policy.cost_pages == 0 {
+        if !self.key.policy.reads_costs() {
             StatisticsCoverage::NotRequested
         } else if self
             .frames
@@ -330,9 +393,8 @@ impl Default for CapturePolicy {
         Self {
             first: 0,
             stride: 1,
-            frames: MAX_STATISTICS_FRAMES,
-            records: MAX_STATISTICS_RECORDS,
-            cost_pages: 0,
+            frames: None,
+            cost_pages: Some(0),
         }
     }
 }
@@ -379,15 +441,13 @@ impl HitPage {
             && self.first == first
             && self.coverage == report.hit_coverage()
             && Some(self.counts) == report.hits
-            && self.counts.indexed
-            && first < u64::from(self.counts.retained)
-            && self.hits.len() as u64
-                == (u64::from(self.counts.retained) - first).min(u64::from(count))
+            && first < self.counts.retained
+            && self.hits.len() as u64 == (self.counts.retained - first).min(u64::from(count))
             && self.hits.iter().all(|hit| {
                 report
                     .frames
-                    .iter()
-                    .any(|frame| frame.ordinal == hit.ordinal && frame.frame == hit.frame)
+                    .binary_search_by_key(&hit.ordinal, |frame| frame.ordinal)
+                    .is_ok_and(|at| report.frames[at].frame == hit.frame)
                     && hit.output.is_none_or(|output| output < report.outputs)
                     && hit
                         .transform
@@ -396,7 +456,7 @@ impl HitPage {
     }
 }
 
-/// Path-free evidence for a bounded range. The page contains only the displayed
+/// Path-free evidence for a range. The page contains only the displayed
 /// locators. The hit counts cover all examined leaves in the range.
 #[derive(Debug, Serialize)]
 pub struct StatisticsExport<'a> {

@@ -1079,7 +1079,6 @@ fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
             view: TimelineView::Output,
             first: 1,
             limit: 16,
-            buckets: 0,
         });
         let _ = analysis.event(
             range[0].request_id,

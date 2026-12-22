@@ -58,40 +58,25 @@ fn exact_rational_offsets_have_zero_cumulative_drift() {
 
 #[test]
 fn mapping_rejects_gaps_and_nonzero_starts() {
-    let gapped = Mapping {
-        segments: vec![
-            Segment::Matched {
-                a: 0,
-                b: 0,
-                count: 2,
-            },
-            Segment::Matched {
-                a: 3,
-                b: 2,
-                count: 2,
-            },
-        ],
-    };
-    assert!(!gapped.is_valid());
-    let nonzero = Mapping {
-        segments: vec![Segment::Matched {
-            a: 1,
+    let gapped = Mapping::new(vec![
+        Segment::Matched {
+            a: 0,
             b: 0,
             count: 2,
-        }],
-    };
-    assert!(!nonzero.is_valid());
-    assert!(
-        PairSchedule::new(
-            gapped,
-            Clock::Absent,
-            Clock::Absent,
-            AlignmentBasis::AssumedOffset { offset: 0 },
-            FPS_30,
-            PairPlaybackPolicy::default(),
-        )
-        .is_err()
-    );
+        },
+        Segment::Matched {
+            a: 3,
+            b: 2,
+            count: 2,
+        },
+    ]);
+    assert_eq!(gapped, None);
+    let nonzero = Mapping::new(vec![Segment::Matched {
+        a: 1,
+        b: 0,
+        count: 2,
+    }]);
+    assert_eq!(nonzero, None);
 }
 
 #[test]

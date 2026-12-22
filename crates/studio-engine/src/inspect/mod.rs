@@ -57,7 +57,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
     AnalysisEvidenceIdentity, Command, Envelope, ErrorCode, Event, ProtocolError, decode,
-    read_frame, write_inspect_event, write_message,
+    read_command_lists, read_frame, write_inspect_event, write_message,
 };
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
 use studio_domain::stages::StageTile;
@@ -230,7 +230,10 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 #[derive(Debug)]
 enum EvidenceRequest {
     Buffer(Box<BufferKey>),
-    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
+    Statistics {
+        query: Box<studio_domain::statistics::StatisticsQuery>,
+        resume: Option<u64>,
+    },
     References(ReferenceQuery),
     Extraction(ReferenceQuery),
     Blocks(BlockQuery),
@@ -250,7 +253,7 @@ impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
             Self::Buffer(_) => Pending::Buffer { document, pass: id },
-            Self::Statistics(_) => Pending::Statistics { document, job: id },
+            Self::Statistics { .. } => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -276,7 +279,9 @@ impl EvidenceRequest {
             Self::Buffer(key) => {
                 EvidenceTask::Buffer(Box::new(buffer::Task::prepare(doc, key, id)?))
             }
-            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
+            Self::Statistics { query, resume } => {
+                EvidenceTask::Statistics(statistics::prepare(doc, query, resume)?)
+            }
             Self::Validate(settings) => {
                 if settings.buffer {
                     return Err(Refusal::new(
@@ -472,7 +477,7 @@ enum EvidenceResult {
 
 enum EvidenceIndex {
     Buffer(Box<buffer::Index>),
-    Hits(statistics::Index),
+    Statistics(statistics::Index),
 }
 
 impl EvidenceResult {
@@ -491,7 +496,7 @@ impl EvidenceResult {
             }
             Self::Statistics(outcome) => {
                 let (event, index) = outcome.finish(doc, id)?;
-                return Ok((event, index.map(EvidenceIndex::Hits)));
+                return Ok((event, Some(EvidenceIndex::Statistics(index))));
             }
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
@@ -867,7 +872,10 @@ fn serve<W: Write>(
             return Ok(());
         };
         let envelope = match decode::<Command>(&frame) {
-            Ok(envelope) => envelope,
+            Ok(mut envelope) => {
+                read_command_lists(input, &mut envelope.body)?;
+                envelope
+            }
             Err(error) => {
                 let code = match error {
                     ProtocolError::IncompatibleVersion { .. } => ErrorCode::IncompatibleVersion,
@@ -1081,13 +1089,13 @@ fn queue_query<W: Write>(
     id: u64,
     command: Command,
 ) {
-    if let Command::Statistics { query } = command {
+    if let Command::Statistics { query, resume } = command {
         queue_evidence(
             shared,
             requests,
             id,
             query.key.document,
-            EvidenceRequest::Statistics(query),
+            EvidenceRequest::Statistics { query, resume },
         );
     } else if let Command::ReadBenchmark { job } = command {
         queue_comparison(shared, requests, id, Request::Benchmark(job), None);
@@ -1803,22 +1811,16 @@ fn settle_evidence<W: Write>(
 ) {
     let mut ledger = shared.ledger();
     // Publish the index and settle the job under the same lock as cancellation.
-    // Only statistics retain partial observations after a late stop.
+    // Only statistics keep what they read before a stop.
     if let Some((doc, index)) = pending {
-        if ledger.is_cancelled(operation) {
-            if let Pending::Buffer { document, .. } = operation {
-                answer = failed(document, buffer::cancelled(), None);
-            } else if let Event::StatisticsReady { report } = &mut answer
-                && let Some(hits) = &mut report.hits
-            {
-                hits.retained = 0;
-                hits.indexed = false;
+        match index {
+            EvidenceIndex::Buffer(_) if ledger.is_cancelled(operation) => {
+                if let Pending::Buffer { document, .. } = operation {
+                    answer = failed(document, buffer::cancelled(), None);
+                }
             }
-        } else {
-            match index {
-                EvidenceIndex::Buffer(buffer) => doc.keep_buffer(buffer),
-                EvidenceIndex::Hits(hits) => doc.keep_hits(hits),
-            }
+            EvidenceIndex::Buffer(buffer) => doc.keep_buffer(buffer),
+            EvidenceIndex::Statistics(index) => doc.keep_statistics(index),
         }
     }
     ledger.settle(operation);
@@ -1835,7 +1837,7 @@ fn serve_document(
     Ok(match query {
         Query::Buffer { pass, first } => doc.buffer_page(pass, first)?,
         Query::Hits { job, first, count } => Event::StatisticsPage {
-            page: Box::new(doc.hit_page(job, first, count)?),
+            page: Box::new(doc.statistics(job, None)?.read(doc, first, count)?),
         },
         Query::Page {
             filter,

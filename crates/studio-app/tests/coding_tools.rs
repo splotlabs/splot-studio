@@ -4,7 +4,7 @@
 //! Keyboard navigation, compact `460×540` layout bounds, long match detail
 //! wrapping, and accessible descriptions in the compiled Coding Tools pane.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -15,7 +15,7 @@ use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel, VecModel};
 use studio_app::analysis::{Input, InspectDetail, StatisticsInput};
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, HitRow, StatisticsUi};
+use studio_app::{AppWindow, HitRow, StatisticsUi, TimelineBar, TimelineRow, TimelineUi};
 
 mod window;
 use window::press;
@@ -146,11 +146,9 @@ fn check_compact_busy_cancel_state(
 
     ui.set_busy(true);
     ui.set_can_cancel(true);
-    ui.set_first("32".into());
-    ui.set_previous("0".into());
-    ui.set_next("64".into());
-    ui.set_report("{}".into());
-    ui.set_status("Read 8 of 32 coded frames".into());
+    ui.set_can_save(true);
+    ui.set_progress(0.25);
+    ui.set_status("Read 1,250 of 5,000 coded frames".into());
     ui.set_retained(0);
     ui.set_frame("".into());
     ui.set_bytes("".into());
@@ -161,10 +159,15 @@ fn check_compact_busy_cancel_state(
     let _ = render_pixels(platform, window);
     let _ = render_pixels(platform, window);
 
-    for label in ["Match coding tool", "Entropy replay limit"] {
+    for label in [
+        "Match coding tool",
+        "Coded frames",
+        "Block costs",
+        "Coded frames read",
+    ] {
         let _ = assert_within_compact(window, label);
     }
-    let cancel = assert_within_compact(window, "Cancel");
+    let cancel = assert_within_compact(window, "Stop");
     assert!(
         !cancel.description.trim().is_empty(),
         "Cancel button must expose a non-empty accessible description"
@@ -203,12 +206,15 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
     ui.set_busy(false);
     ui.set_can_cancel(false);
     ui.set_can_run(true);
+    ui.set_can_resume(true);
     ui.set_retained(3);
     ui.set_selected(1);
     ui.set_picture(true);
     ui.set_frame("Hit 1 · Coded 32 · output 32 · byte 207 · Shared 64×16 at 0, 0".into());
-    ui.set_status(
-        "Stream default · coded start 32 · 32 of 96 frames · Complete · Adaptive MVD.".into(),
+    ui.set_status("".into());
+    ui.set_result(
+        "Stopped after 1,250 of 5,000 coded frames. Select Continue to read the rest. Default · Partial · Adaptive MVD."
+            .into(),
     );
     ui.set_hits(
         Rc::new(VecModel::from(vec![
@@ -230,10 +236,10 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
 
     for label in [
         "Match coding tool",
-        "Entropy replay limit",
+        "Coded frames",
+        "Block costs",
+        "Continue",
         "Run Again",
-        "Previous Range",
-        "Next Range",
         "Save JSON…",
         "Previous",
         "Next",
@@ -244,7 +250,7 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
         "Hit 1",
     ] {
         let info = assert_within_compact(window, label);
-        if !matches!(label, "Match coding tool" | "Entropy replay limit") {
+        if !matches!(label, "Match coding tool" | "Coded frames" | "Block costs") {
             assert!(
                 !info.description.trim().is_empty(),
                 "button {label:?} must expose a non-empty accessible description"
@@ -292,11 +298,10 @@ fn check_compact_keyboard_reachability(
     actions.borrow_mut().clear();
     *saves.borrow_mut() = 0;
 
-    let mut reached = [false; 10];
+    let mut reached = [false; 9];
     let names = [
+        "Continue",
         "Run Again",
-        "Previous Range",
-        "Next Range",
         "Save JSON…",
         "Previous",
         "Next",
@@ -313,18 +318,17 @@ fn check_compact_keyboard_reachability(
         let before_saves = *saves.borrow();
         press(window, Key::Return);
         let slot = if *saves.borrow() > before_saves {
-            Some(3)
+            Some(2)
         } else if actions.borrow().len() > before_actions {
             match actions.borrow().last().copied() {
-                Some(StatisticsInput::Read(policy, _)) if policy.first == 32 => Some(0),
-                Some(StatisticsInput::Read(policy, _)) if policy.first == 0 => Some(1),
-                Some(StatisticsInput::Read(policy, _)) if policy.first == 64 => Some(2),
-                Some(StatisticsInput::Select(0)) => Some(4),
-                Some(StatisticsInput::Select(2)) => Some(5),
-                Some(StatisticsInput::Timeline) => Some(6),
-                Some(StatisticsInput::Inspect(InspectDetail::Summary)) => Some(7),
-                Some(StatisticsInput::Inspect(InspectDetail::Entropy)) => Some(8),
-                Some(StatisticsInput::Select(5)) => Some(9),
+                Some(StatisticsInput::Continue) => Some(0),
+                Some(StatisticsInput::Configure(..)) => Some(1),
+                Some(StatisticsInput::Select(0)) => Some(3),
+                Some(StatisticsInput::Select(2)) => Some(4),
+                Some(StatisticsInput::Timeline) => Some(5),
+                Some(StatisticsInput::Inspect(InspectDetail::Summary)) => Some(6),
+                Some(StatisticsInput::Inspect(InspectDetail::Entropy)) => Some(7),
+                Some(StatisticsInput::Select(5)) => Some(8),
                 _ => None,
             }
         } else {
@@ -359,6 +363,66 @@ fn check_compact_layout_wrapping_keyboard_and_descriptions(
     check_compact_busy_cancel_state(platform, window, actions);
     check_compact_results_and_wrapping(platform, window);
     check_compact_keyboard_reachability(platform, window, actions, saves);
+}
+
+/// The indexes of the table rows that exist.
+fn rows_made(window: &AppWindow) -> Vec<i32> {
+    fn visit(item: &ItemRc, rows: &mut Vec<i32>) {
+        let label = item.accessible_string_property(AccessibleStringProperty::Label);
+        let index = label.as_deref().and_then(|label| {
+            let (index, _) = label.strip_prefix("Picture ")?.split_once('.')?;
+            index.parse::<i32>().ok()
+        });
+        rows.extend(index);
+        let mut child = item.first_child();
+        while let Some(node) = child {
+            visit(&node, rows);
+            child = node.next_sibling();
+        }
+    }
+    let mut rows = Vec::new();
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    visit(&root, &mut rows);
+    rows
+}
+
+/// The graph asks for a bar for each picture that fits, and the table makes
+/// only the rows in view.
+fn check_long_timeline(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let room = Rc::new(Cell::new(0));
+    studio_app::bind_analysis(window, {
+        let room = room.clone();
+        move |input| {
+            if let Input::TimelineBars(bars) = input {
+                room.set(bars);
+            }
+        }
+    });
+    window.global::<StatisticsUi>().set_shown(false);
+    window.window().set_size(PhysicalSize::new(1600, 1000));
+    let ui = window.global::<TimelineUi>();
+    ui.set_built(true);
+    ui.set_show_table(true);
+    ui.set_page_id("long".into());
+    ui.set_bars(Rc::new(VecModel::from(vec![TimelineBar::default(); 300])).into());
+    ui.set_rows(
+        Rc::new(VecModel::from_iter((0..5_000).map(|index| TimelineRow {
+            label: format!("Picture {index}").into(),
+            ..TimelineRow::default()
+        })))
+        .into(),
+    );
+    let _ = render_pixels(platform, window);
+    let _ = render_pixels(platform, window);
+    assert!(room.get() > 300, "the graph has room for {}", room.get());
+
+    let rows = rows_made(window);
+    assert!(rows.starts_with(&[0, 1]) && rows.len() < 100, "{rows:?}");
+    ui.set_selected_row(4_321);
+    let _ = render_pixels(platform, window);
+    let _ = render_pixels(platform, window);
+    let rows = rows_made(window);
+    assert!(rows.contains(&4_321) && rows.len() < 100, "{rows:?}");
 }
 
 #[test]
@@ -400,8 +464,7 @@ fn coding_tools_accept_keyboard_cancellation() {
     ui.set_shown(true);
     ui.set_busy(true);
     ui.set_can_cancel(true);
-    ui.set_first("0".into());
-    ui.set_status("Read 1 of 32 coded frames".into());
+    ui.set_status("Read 1 of 5,000 coded frames".into());
     for _ in 0..40 {
         press(&window, Key::Tab);
         press(&window, Key::Return);
@@ -434,4 +497,5 @@ fn coding_tools_accept_keyboard_cancellation() {
     assert!(actions.borrow().contains(&StatisticsInput::Select(0)));
 
     check_compact_layout_wrapping_keyboard_and_descriptions(&platform, &window, &actions, &saves);
+    check_long_timeline(&platform, &window);
 }

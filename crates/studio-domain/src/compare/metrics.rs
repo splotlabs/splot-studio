@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use super::{
     AlignmentRefusal, COMPARE_SCHEMA, ComparisonSession, Compatibility, DescribeInput,
-    EvidenceIdentity, MAX_ALIGNMENT_SEGMENTS, SampleDomain, Segment,
+    EvidenceIdentity, SampleDomain, Segment,
 };
 use crate::analysis::AnalysisFailure;
 use crate::job::ChromaLayout;
@@ -268,6 +268,7 @@ pub struct MetricRequest {
     /// The rows of the mapping to measure.
     pub range: MetricRange,
     /// The matched pairs in the range. The ordinals of each side increase.
+    /// They follow a protocol message as records.
     pub runs: Vec<PairRun>,
     /// What the range holds.
     pub coverage: Coverage,
@@ -363,10 +364,8 @@ impl MetricRequest {
         let mut runs = Vec::new();
         // The row of the first output of the segment.
         let mut row = 0_u64;
-        for segment in &mapping.segments {
-            let (Segment::Matched { count, .. }
-            | Segment::OnlyA { count, .. }
-            | Segment::OnlyB { count, .. }) = *segment;
+        for segment in mapping.segments() {
+            let count = segment.rows();
             // The part of the segment in the range: `skip` rows in, `taken` rows long.
             let start = row.max(first);
             let stop = (row + count).min(last.saturating_add(1));
@@ -545,9 +544,6 @@ fn validate_mapping_shape(
 ) -> Result<(), &'static str> {
     if !format.is_supported() {
         return Err("The picture format is not valid.");
-    }
-    if runs.len() > MAX_ALIGNMENT_SEGMENTS {
-        return Err("The number of pair runs is not valid.");
     }
     let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);
     for run in runs {

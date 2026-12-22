@@ -141,9 +141,13 @@ fn collect(
         path: WirePath::from_path(source),
         key: key.clone(),
     });
-    let job = worker.send(Command::Statistics { query }, |job| {
-        Some(Command::StatisticsCancel { document, job })
-    })?;
+    let job = worker.send(
+        Command::Statistics {
+            query,
+            resume: None,
+        },
+        |job| Some(Command::StatisticsCancel { document, job }),
+    )?;
     let report = loop {
         match worker.next(job)? {
             Event::StatisticsProgress { .. } => {}
@@ -173,7 +177,7 @@ fn fetch_page(
     {
         return Ok(Ok((report, None)));
     }
-    if report.hits.is_none_or(|h| hit >= u64::from(h.retained)) {
+    if report.hits.is_none_or(|h| hit >= h.retained) {
         return Ok(Err(failure(AnalysisFailure::InvalidRequest)));
     }
     let count = HIT_PAGE_SIZE;
@@ -228,6 +232,9 @@ fn write_text(
         report.coded,
         export.coverage
     )?;
+    if let StatisticsEnd::Failed { message } = &report.end {
+        writeln!(writer, "The read stopped. {message}")?;
+    }
     writeln!(
         writer,
         "File {} bytes. Wrapper {}, prefixes {}, headers {}, payloads {}, unclassified {}.",

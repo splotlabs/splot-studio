@@ -1457,6 +1457,7 @@ mod entropy;
 mod held_pick;
 mod layers;
 mod lifecycle;
+mod limits;
 mod stopped;
 
 #[test]
@@ -1547,13 +1548,19 @@ fn incompatible_syntax_schema_preserves_byte_inspection() {
 }
 
 fn load_fixture_findings(analysis: &mut Analysis) {
+    load_findings(analysis, 2);
+}
+
+/// Validates the document and reads `total` findings. Only the first one has
+/// no location.
+fn load_findings(analysis: &mut Analysis, total: u32) {
     use studio_domain::validation::{
         Finding, Severity, VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary,
     };
 
     let validate = analysis.input(Input::Validate);
     let report = validate[0].request_id;
-    let page = analysis.event(
+    let mut page = analysis.event(
         report,
         Event::AnalysisValidated {
             document: 1,
@@ -1571,38 +1578,44 @@ fn load_fixture_findings(analysis: &mut Analysis) {
                 last_checked_obu_end: Some(36),
                 malformed_units: 0,
                 finalized: true,
-                errors: 2,
+                errors: u64::from(total),
                 warnings: 0,
                 info: 0,
-                finding_limit: 2,
+                finding_limit: total,
                 omitted: 0,
             }),
-            total: 2,
+            total: u64::from(total),
         },
     );
-    let findings = [None, Some(10)]
-        .into_iter()
-        .map(|file_offset| Finding {
-            rule_id: "fixture/rule".into(),
-            severity: Severity::Error,
-            message: "Fixture finding".into(),
-            spec_section: None,
-            file_offset,
-            stream_offset: file_offset,
-            bit_offset: None,
-            extended_layer_id: None,
-        })
-        .collect();
-    analysis.event(
-        page[0].request_id,
-        Event::AnalysisFindings {
-            document: 1,
-            validation: report,
-            first: 0,
-            total: 2,
-            findings,
-        },
-    );
+    while let Some(request) = page.first() {
+        let Command::AnalysisFindings { first, count, .. } = request.command else {
+            unreachable!("{request:?}")
+        };
+        let findings = (first..u64::from(total))
+            .take(count as usize)
+            .map(|index| index.checked_mul(10).filter(|offset| *offset > 0))
+            .map(|file_offset| Finding {
+                rule_id: "fixture/rule".into(),
+                severity: Severity::Error,
+                message: "Fixture finding".into(),
+                spec_section: None,
+                file_offset,
+                stream_offset: file_offset,
+                bit_offset: None,
+                extended_layer_id: None,
+            })
+            .collect();
+        page = analysis.event(
+            request.request_id,
+            Event::AnalysisFindings {
+                document: 1,
+                validation: report,
+                first,
+                total: u64::from(total),
+                findings,
+            },
+        );
+    }
 }
 
 #[test]
@@ -2132,7 +2145,6 @@ fn explicit_timeline_select_clears_pending_sync_output() {
         view: TimelineView::Output,
         first: 0,
         limit: 16,
-        buckets: 0,
     });
     let page_req = range[0].request_id;
     let _ = analysis.event(
