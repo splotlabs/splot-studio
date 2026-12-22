@@ -448,6 +448,8 @@ pub struct Startup {
     pub recovered: Option<Recovered>,
     /// A problem to tell the user about.
     pub problem: Option<JournalProblem>,
+    /// Why Studio started again, when it lost the graphics device.
+    pub graphics: Option<String>,
 }
 
 /// What the restored-queue notice says.
@@ -522,6 +524,7 @@ pub struct AppState {
     dialog: Option<Dialog>,
     restored: Option<Restored>,
     journal_problem: Option<JournalProblem>,
+    graphics_lost: Option<String>,
     /// The temporary report files that startup recovery left alone.
     kept_staged: Vec<PartialFate>,
     save_error: Option<String>,
@@ -577,6 +580,7 @@ impl AppState {
             dialog: None,
             restored: None,
             journal_problem: startup.problem,
+            graphics_lost: startup.graphics,
             kept_staged: Vec::new(),
             save_error: None,
             next_request: 1,
@@ -1140,6 +1144,12 @@ impl AppState {
     #[must_use]
     pub fn kept_staged(&self) -> &[PartialFate] {
         &self.kept_staged
+    }
+
+    /// Why Studio started again, when it lost the graphics device.
+    #[must_use]
+    pub fn graphics_lost(&self) -> Option<&str> {
+        self.graphics_lost.as_deref()
     }
 
     /// What happened to the journal at startup.

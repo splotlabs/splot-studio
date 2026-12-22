@@ -73,6 +73,12 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
     use studio_app::instance::{self, DATA_DIR_VAR};
 
     studio_app::update_install::bootstrap(&args);
+    let restarted = studio_app::graphics::restarted(&args);
+    let args = if restarted.is_some() {
+        Vec::new()
+    } else {
+        args
+    };
     // Absolute, so the default destinations and the display name the same
     // files the user meant; no filesystem access is involved.
     let files: Result<Vec<PathBuf>, _> = args
@@ -87,7 +93,7 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
         }
     };
     let dir = instance::data_dir(std::env::var_os(DATA_DIR_VAR));
-    let prepared = match studio_app::prepare(dir) {
+    let mut prepared = match studio_app::prepare(dir) {
         Opening::Owner(prepared) => *prepared,
         Opening::AlreadyOpen(dir) => {
             eprintln!(
@@ -102,7 +108,15 @@ fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    match select_renderer(true)
+    let renderer = if restarted.as_ref().is_some_and(|now| now.processor) {
+        slint::BackendSelector::new()
+            .renderer_name("software".into())
+            .select()
+    } else {
+        select_renderer(true)
+    };
+    prepared.startup.graphics = restarted.map(|now| now.notice);
+    match renderer
         .and_then(|()| studio_app::build(prepared, files))
         .and_then(studio_app::Studio::run)
     {

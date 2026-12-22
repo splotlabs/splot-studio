@@ -539,6 +539,7 @@ fn restored_scenario(now: Instant) -> AppState {
     let mut state = AppState::new(Startup {
         recovered: Some(recovered),
         problem: None,
+        graphics: None,
     });
     state.apply(Intent::EngineAnswered(Ok(capabilities(true))), now);
     state

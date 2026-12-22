@@ -1490,6 +1490,7 @@ fn a_restored_queue_waits_for_continue() {
     let mut state = AppState::new(Startup {
         recovered: Some(recovered),
         problem: None,
+        graphics: None,
     });
     assert_eq!(
         state.items().iter().map(Item::state).collect::<Vec<_>>(),
@@ -1576,6 +1577,7 @@ fn the_journal_round_trips_every_settled_state() {
     let restored = AppState::new(Startup {
         recovered: Some(recovered),
         problem: None,
+        graphics: None,
     });
     for (before, after) in app.state.items().iter().zip(restored.items()) {
         assert_eq!(after.state(), before.state());
