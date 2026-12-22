@@ -190,10 +190,10 @@ fn the_table_has_the_rows_in_view_only() {
         let frames = view(&compare, &metrics).frames;
         (frames.first().map(|row| row.a.clone()), frames.len())
     };
-    // Two more rows fill the cut rows at the edges.
-    assert_eq!(shown(0, 8), (Some("0".into()), 10));
-    assert_eq!(shown(9, 5), (Some("9".into()), 7));
-    assert_eq!(shown(17, 5), (Some("17".into()), 3));
+    // Two more rows fill the cut rows at the edges. Pictures count from 1.
+    assert_eq!(shown(0, 8), (Some("1".into()), 10));
+    assert_eq!(shown(9, 5), (Some("10".into()), 7));
+    assert_eq!(shown(17, 5), (Some("18".into()), 3));
 }
 
 fn path_points(commands: &str) -> Vec<(f32, f32)> {
