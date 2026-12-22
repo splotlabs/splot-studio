@@ -28,17 +28,6 @@ pub fn restrict() -> io::Result<()> {
     sys::restrict()
 }
 
-/// Load both optional DirectX validation modules from the system directory
-/// before the graphics runtime can request them with its own search flags.
-///
-/// # Errors
-/// Returns the Windows error if either module is unavailable.
-#[cfg(windows)]
-pub fn load_graphics_diagnostics() -> io::Result<()> {
-    sys::load("dxgidebug.dll")?;
-    sys::load("d3d12sdklayers.dll")
-}
-
 #[cfg(not(windows))]
 mod sys {
     use std::io;
@@ -80,7 +69,7 @@ mod sys {
         Ok(())
     }
 
-    pub(super) fn load(name: &'static str) -> io::Result<()> {
+    fn load(name: &'static str) -> io::Result<()> {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         // SAFETY: name is a live NUL-terminated UTF-16 string. The file
         // handle is null. The flag limits the search for the module and
