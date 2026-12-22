@@ -2045,9 +2045,8 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
 
     // The tab reads the frame. No button starts it.
     let (request, document, query) = block_query(&analysis.input(Input::EvidenceView(blocks::TAB)));
-    let reply = |query, coverage| Event::AnalysisBlocksReady {
-        document,
-        evidence: Box::new(BlockEvidence {
+    let reply = |query, coverage| {
+        Arc::new(FrameMap::new(Box::new(BlockEvidence {
             stages: Vec::new(),
             query,
             frame: None,
@@ -2057,7 +2056,7 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
             coefficients: None,
             operation: None,
             entropy: None,
-        }),
+        })))
     };
 
     let stopping = analysis.input(Input::StopBlocks);
@@ -2065,7 +2064,7 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
         matches!(commands(&stopping)[..], [Command::AnalysisCancelBlocks { blocks, .. }] if *blocks == request)
     );
     assert!(doc(&analysis).blocks.stopping());
-    let after = analysis.event(request, reply(query, BlockCoverage::Cancelled));
+    let after = analysis.frame_map(request, document, reply(query, BlockCoverage::Cancelled));
     assert_eq!(after, [], "a stopped read waits for the user");
     assert_eq!(
         doc(&analysis).block_map().map(|map| map.coverage()),
@@ -2079,11 +2078,11 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
     assert!(doc(&analysis).blocks.busy());
     assert_ne!(earlier, current);
     assert_ne!(query.coded_offset, next.coded_offset);
-    analysis.event(earlier, reply(query, BlockCoverage::Cancelled));
+    analysis.frame_map(earlier, document, reply(query, BlockCoverage::Cancelled));
     assert!(doc(&analysis).block_map().is_none());
     assert!(doc(&analysis).blocks.busy());
 
-    analysis.event(current, reply(query, BlockCoverage::Cancelled));
+    analysis.frame_map(current, document, reply(query, BlockCoverage::Cancelled));
     assert!(doc(&analysis).block_map().is_none());
     assert!(!doc(&analysis).blocks.busy());
 }

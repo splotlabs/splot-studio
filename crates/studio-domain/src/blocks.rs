@@ -38,8 +38,10 @@ const MAX_FRAME_UNITS: u32 =
 pub const MAX_BLOCK_RECORDS: u32 = 2 * 4 * MAX_FRAME_UNITS;
 /// Largest native size of one record.
 pub const MAX_BLOCK_RECORD_BYTES: u32 = 400;
-/// Largest byte budget for native records.
-pub const MAX_BLOCK_BYTES: u32 = MAX_BLOCK_RECORDS * MAX_BLOCK_RECORD_BYTES;
+/// Largest byte budget for native records. It holds more than a million of
+/// them, more than a 4K frame of 8 × 8 blocks has. A frame above it gives a
+/// truncated result, which the panels report.
+pub const MAX_BLOCK_BYTES: u32 = 512 << 20;
 
 /// Evidence requested from the decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

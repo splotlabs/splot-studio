@@ -20,7 +20,7 @@ pub(crate) const TAB: i32 = 5;
 pub(crate) struct Blocks {
     pending: Option<u64>,
     stopping: bool,
-    map: Option<Arc<FrameMap>>,
+    pub(super) map: Option<Arc<FrameMap>>,
     notice: Option<String>,
 }
 
@@ -145,6 +145,14 @@ impl Analysis {
             max_events: MAX_BLOCK_RECORDS,
             max_bytes: MAX_BLOCK_BYTES,
         };
+        if let Some(map) = self.overlay.frame_map_for(doc.id, query) {
+            self.documents[at].blocks = Blocks {
+                map: Some(map),
+                ..Blocks::default()
+            };
+            self.dirty = true;
+            return;
+        }
         let request = self.send(doc.id, Asked::Blocks(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });

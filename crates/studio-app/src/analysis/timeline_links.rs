@@ -52,13 +52,6 @@ impl TimelineRange {
     }
 }
 
-const fn ordinal(selection: &TimelineSelection, view: TimelineView) -> Option<u64> {
-    match view {
-        TimelineView::Coded => Some(selection.coded_ordinal),
-        TimelineView::Output => selection.output_ordinal,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
     Build(LayerDecodeSelection),
@@ -415,7 +408,7 @@ impl Analysis {
                     && let Some(ordinal) = doc
                         .timeline
                         .selection
-                        .and_then(|selection| ordinal(&selection, view))
+                        .and_then(|selection| selection.ordinal(view))
                 {
                     range = range.holding(ordinal);
                 }
@@ -427,7 +420,7 @@ impl Analysis {
                 let t = &doc.timeline;
                 let index = t
                     .selection
-                    .and_then(|selection| ordinal(&selection, t.range.view));
+                    .and_then(|selection| selection.ordinal(t.range.view));
                 let index = index.map_or(t.range.first, |index| {
                     index.saturating_add_signed(i64::from(delta))
                 });
@@ -507,7 +500,7 @@ impl Analysis {
         let range = timeline.range;
         let Some(ordinal) = timeline
             .selection
-            .and_then(|selection| ordinal(&selection, range.view))
+            .and_then(|selection| selection.ordinal(range.view))
         else {
             return;
         };

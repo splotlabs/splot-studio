@@ -437,6 +437,7 @@ impl Analysis {
         let Some(at) = self.open_index() else {
             return;
         };
+        self.overlay.off_for_entropy = false;
         match detail {
             InspectDetail::Summary | InspectDetail::Scopes => {
                 self.documents[at].layers.shown = false;
@@ -533,7 +534,10 @@ impl Analysis {
         let next_offset = self.documents[at].coded_offset();
         if prev_offset != next_offset {
             self.dirty = true;
+            // The same area of the next picture shows with the same settings.
+            let settings = self.documents[at].stages.settings();
             self.clear_frame_evidence(at, &mut out);
+            self.documents[at].stages = settings;
         }
         self.load_shown_detail(&mut out);
         out
@@ -546,6 +550,7 @@ impl Analysis {
         let Some(at) = self.open_index() else {
             return;
         };
+        self.align_evidence_tab(at, out);
         match self.workbench.task {
             AnalyzeTask::Statistics => {
                 self.load_statistics(at, out);
@@ -579,6 +584,24 @@ impl Analysis {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The Inspect panel is one for all documents, and each document has its
+    /// own tab. A document that comes on screen takes the tab of the panel.
+    fn align_evidence_tab(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let tab = if doc.layers.shown {
+            super::layers::TAB
+        } else {
+            doc.evidence.tab
+        };
+        let detail = self.workbench.inspect_detail;
+        if self.workbench.task == AnalyzeTask::Inspect
+            && !matches!(detail, InspectDetail::Summary | InspectDetail::Scopes)
+            && tab != detail.as_index()
+        {
+            self.apply_evidence_tab(at, detail.as_index(), false, out);
         }
     }
 

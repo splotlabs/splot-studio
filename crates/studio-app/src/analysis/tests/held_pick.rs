@@ -17,6 +17,8 @@ use studio_domain::preview::{
 };
 
 use super::*;
+use crate::analysis::InspectDetail;
+use crate::analysis::block_overlay::Mode;
 use crate::preview::{BlockPicture, BlockViewport};
 
 const POINT: SamplePoint = SamplePoint {
@@ -82,12 +84,10 @@ fn answer(analysis: &mut Analysis, (request, query): (u64, BlockQuery), document
         operation: None,
         entropy: None,
     };
-    let _ = analysis.event(
+    let _ = analysis.frame_map(
         request,
-        Event::AnalysisBlocksReady {
-            document,
-            evidence: Box::new(evidence),
-        },
+        document,
+        Arc::new(FrameMap::new(Box::new(evidence))),
     );
 }
 
@@ -374,8 +374,10 @@ fn navigation_before_the_sync_discards_a_pending_pick() {
 fn playback_stops_the_capture_and_a_pause_reads_the_frame() {
     let (mut analysis, wide, capture) = picked();
     let _ = analysis.sync_overlay(None);
+    let mut stopped = Vec::new();
+    analysis.cancel_overlay(&mut stopped);
     assert!(matches!(
-        commands(&analysis.play_overlay())[..],
+        commands(&stopped)[..],
         [Command::AnalysisCancelBlocks { blocks, .. }] if *blocks == capture.0
     ));
     let [again] = captures(&analysis.sync_overlay(Some(wide)))[..] else {
@@ -473,4 +475,89 @@ fn layers_of_the_shown_picture_load_without_a_selection() {
     let mut again = Vec::new();
     analysis.load_shown_detail(&mut again);
     assert_eq!(located(&again), 0);
+}
+
+#[test]
+fn another_document_shows_the_open_inspect_tab() {
+    let mut analysis = verified();
+    let second = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
+    Engine { rows: stream(6) }.settle(&mut analysis, second);
+    if let Phase::Open(summary) = &mut analysis.documents[1].phase {
+        summary.digest = Some(Box::new(SourceDigest {
+            sha256: String::new(),
+            bytes: summary.fingerprint.len,
+        }));
+    }
+    for (first, detail) in [
+        (0, InspectDetail::Blocks),
+        (1, InspectDetail::Stages),
+        (0, InspectDetail::References),
+        (1, InspectDetail::Entropy),
+        (0, InspectDetail::Layers),
+    ] {
+        let _ = analysis.input(Input::Show(first));
+        let _ = analysis.input(Input::ChooseInspectDetail(detail.as_index()));
+        let _ = analysis.input(Input::Show(1 - first));
+        let effects = analysis.sync_shown_picture(Some(picture(&analysis, 1, 64)));
+        let shown = doc(&analysis);
+        if detail == InspectDetail::Layers {
+            assert!(shown.layers.shown);
+        } else {
+            assert!(!shown.layers.shown);
+            assert_eq!(shown.evidence.tab, detail.as_index(), "{detail:?}");
+        }
+        if detail == InspectDetail::Blocks {
+            assert_eq!(captures(&effects).len(), 1, "the tab reads the frame");
+        }
+    }
+}
+
+#[test]
+fn the_overlay_stays_off_when_the_user_turns_it_off_in_entropy() {
+    let (mut analysis, wide) = answered();
+    let detail = InspectDetail::Entropy.as_index();
+    let _ = analysis.input(Input::ChooseInspectDetail(detail));
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(0), Some(wide), None, None);
+    let mut out = Vec::new();
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(analysis.overlay.mode, Mode::Off);
+    assert_eq!(captures(&out), []);
+    // The panel opens with a block again.
+    let _ = analysis.input(Input::ChooseInspectDetail(detail));
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(analysis.overlay.mode, Mode::Partitions);
+}
+
+#[test]
+fn the_overlay_and_the_blocks_panel_share_the_records_of_a_frame() {
+    let (mut analysis, wide) = answered();
+    let _ = analysis.sync_shown_picture(Some(wide));
+    let mut out = analysis.input(Input::ChooseInspectDetail(InspectDetail::Blocks.as_index()));
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(captures(&out), [], "the overlay has the records");
+    assert!(doc(&analysis).block_map().is_some());
+
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(0), Some(wide), None, None);
+    let _ = analysis.input(Input::ChooseInspectDetail(InspectDetail::Blocks.as_index()));
+    let on = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
+    assert_eq!(captures(&on), [], "the panel has the records");
+    assert!(analysis.overlay.map().is_some());
+}
+
+#[test]
+fn the_next_picture_keeps_the_settings_of_the_stages() {
+    let mut analysis = verified();
+    let _ = analysis.sync_shown_picture(Some(picture(&analysis, 1, 64)));
+    let _ = analysis.input(Input::ChooseInspectDetail(InspectDetail::Stages.as_index()));
+    let stages = &mut analysis.documents[0].stages;
+    (stages.plane, stages.origin, stages.selections) = (1, (8, 16), [2, 5]);
+    stages.include_grain = true;
+    let _ = analysis.sync_shown_picture(Some(picture(&analysis, 2, 64)));
+    let stages = &doc(&analysis).stages;
+    assert_eq!(
+        (stages.plane, stages.origin, stages.selections),
+        (1, (8, 16), [2, 5])
+    );
+    assert!(stages.include_grain);
+    assert!(stages.evidence.is_none());
 }

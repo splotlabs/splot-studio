@@ -110,6 +110,22 @@ impl Default for Stages {
 }
 
 impl Stages {
+    /// The choices of the user, without anything that was read.
+    pub(super) fn settings(&self) -> Self {
+        Self {
+            selections: self.selections,
+            mode: self.mode,
+            gain: self.gain,
+            zoom: self.zoom,
+            pan: self.pan,
+            sample: self.sample,
+            origin: self.origin,
+            plane: self.plane,
+            include_grain: self.include_grain,
+            ..Self::default()
+        }
+    }
+
     pub(crate) const fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -405,13 +421,19 @@ impl Analysis {
         let request = self.send(document, Asked::Blocks(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
+        let settings = self.documents[at].stages.settings();
+        let columns = x..x.saturating_add(STAGE_SIDE);
+        let rows = y..y.saturating_add(STAGE_SIDE);
         self.documents[at].stages = Stages {
             pending: Some(request),
             origin: (x, y),
-            sample: Some((x, y)),
+            sample: settings
+                .sample
+                .filter(|(x, y)| columns.contains(x) && rows.contains(y))
+                .or(Some((x, y))),
             plane,
             include_grain,
-            ..Stages::default()
+            ..settings
         };
     }
 

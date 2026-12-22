@@ -1600,13 +1600,6 @@ impl Analysis {
 
     /// An answer from the inspect process.
     pub fn event(&mut self, request_id: u64, event: Event) -> Vec<Effect> {
-        let event = match event {
-            Event::AnalysisBlocksReady { document, evidence } if evidence.query.kind.is_map() => {
-                let map = Arc::new(FrameMap::new(evidence));
-                return self.frame_map(request_id, document, map);
-            }
-            event => event,
-        };
         let mut out = Vec::new();
         if self.cache_clear == Some(request_id) {
             self.cache_clear_event(event);

@@ -14,6 +14,7 @@ use studio_domain::preview::SampleRect;
 use studio_domain::stages::{DecodeStage, StageSamples, StageStatus};
 
 use super::model;
+use super::picture::fact;
 use crate::analysis::stages::{Stages, TAB};
 use crate::analysis::{Analysis, Document, Input, StageInput};
 use crate::ui::{AppWindow, Fact, StageInspector};
@@ -497,9 +498,11 @@ fn render_readout(
     };
     let left = a.and_then(|a| a.sample(x, y));
     let right = b.and_then(|b| b.sample(x, y));
-    let row = |label: &str, value: Option<i64>| Fact {
-        label: label.into(),
-        value: value.map_or_else(|| "Unavailable".into(), |number| number.to_string().into()),
+    let row = |label: &str, value: Option<i64>| {
+        fact(
+            label,
+            value.map_or_else(|| "Unavailable".to_owned(), |number| number.to_string()),
+        )
     };
     let mut values = vec![
         row("A", left.map(i64::from)),

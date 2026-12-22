@@ -445,14 +445,10 @@ pub(super) struct Viewer {
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
     scope: Option<scopes::Scope>,
-    /// The plane that Studio measured on its own. It does so once, so a
-    /// measurement that the user cancelled stays cancelled.
-    scope_loaded: Option<studio_domain::preview::scopes::ScopeQuery>,
+    /// The plane whose measurement the user cancelled. It waits for Measure.
+    pub(super) scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
     sample: Option<Sample>,
     sample_error: String,
-    /// A shown picture had no time. The note about the assumed rate then
-    /// stays, so that the picture and the buttons do not move on each step.
-    pub(super) untimed: bool,
 }
 
 #[derive(Debug)]
@@ -572,12 +568,6 @@ impl Viewer {
             });
         }
         self.info = header.document_info.as_deref().copied();
-        self.untimed |= header.time.is_none_or(|time| time.den == 0)
-            && header
-                .output
-                .as_ref()
-                .and_then(|output| output.interval)
-                .is_none_or(|time| time.num == 0 || time.den == 0);
         if self.scope.as_ref().is_some_and(|s| {
             Some(s.query.output) != header.output
                 || Some(s.query.info) != self.info

@@ -22,7 +22,6 @@ fn open(rig: &mut Rig, scratch: &Scratch, name: &str, data: &[u8]) {
     rig.idle("the verified timeline");
     rig.window.global::<StatisticsUi>().invoke_toggle();
     rig.idle("the coding tools");
-    assert!(rig.window.global::<StatisticsUi>().get_available());
 }
 
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {

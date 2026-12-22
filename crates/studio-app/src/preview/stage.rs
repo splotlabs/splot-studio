@@ -57,6 +57,8 @@ pub struct StageView {
     pub playing: bool,
     /// The timing assumption or a playback problem.
     pub play_note: String,
+    /// The shown output of a document has no time, so playback assumes one.
+    pub assumes_rate: bool,
     /// Why Analyze could not use the entered output number.
     pub seek_error: String,
     /// The current file scan or decode work in Analyze.
@@ -98,6 +100,7 @@ impl Preview {
             can_play: false,
             playing: self.playing,
             play_note: String::new(),
+            assumes_rate: false,
             seek_error: String::new(),
             decode_work: String::new(),
             output: None,
@@ -163,6 +166,7 @@ impl Preview {
         }
         view.can_retry = self.process_failed && view.state == StageState::Unavailable;
         view.can_play = view.navigable && self.can_play();
+        view.assumes_rate = document && self.assumes_rate();
         view.play_note = if document {
             self.document_play_note()
         } else if !view.navigable || view.can_play || self.playing {

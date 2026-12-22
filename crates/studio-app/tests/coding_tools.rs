@@ -144,7 +144,6 @@ fn check_compact_busy_cancel_state(
         .set_size(PhysicalSize::new(COMPACT.0, COMPACT.1));
     let ui = window.global::<StatisticsUi>();
 
-    ui.set_available(true);
     ui.set_busy(true);
     ui.set_can_cancel(true);
     ui.set_first("32".into());
@@ -399,7 +398,6 @@ fn coding_tools_accept_keyboard_cancellation() {
         .set_available(true);
     let ui = window.global::<StatisticsUi>();
     ui.set_shown(true);
-    ui.set_available(true);
     ui.set_busy(true);
     ui.set_can_cancel(true);
     ui.set_first("0".into());

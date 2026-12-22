@@ -108,7 +108,8 @@ impl Preview {
         ))
     }
 
-    /// Measures the whole visible plane once for the shown Scopes panel.
+    /// Measures the whole visible plane for the shown Scopes panel. A result,
+    /// a failure and a plane that the user cancelled stay as they are.
     pub(crate) fn load_scope(&mut self) -> Vec<Effect> {
         if self.viewer.scope.is_some() || self.waiting() || self.is_playing() || self.moving_view()
         {
@@ -117,7 +118,7 @@ impl Preview {
         let Some(query) = self.scope_query() else {
             return Vec::new();
         };
-        if self.viewer.scope_loaded.replace(query) == Some(query) {
+        if self.viewer.scope_cancelled == Some(query) {
             return Vec::new();
         }
         self.measure_scope(query.region)

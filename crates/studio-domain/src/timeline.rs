@@ -82,6 +82,17 @@ pub struct TimelineSelection {
     pub time: Option<TimelineTime>,
 }
 
+impl TimelineSelection {
+    /// The index in the order of `view`, when one is known.
+    #[must_use]
+    pub const fn ordinal(&self, view: TimelineView) -> Option<u64> {
+        match view {
+            TimelineView::Coded => Some(self.coded_ordinal),
+            TimelineView::Output => self.output_ordinal,
+        }
+    }
+}
+
 /// A request to locate an exact row and related identities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

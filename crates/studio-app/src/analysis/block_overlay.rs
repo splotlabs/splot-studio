@@ -282,6 +282,9 @@ pub(crate) struct Overlay {
     /// the user made by hand never is.
     jump_block: Option<History>,
     pub(crate) notice: Option<String>,
+    /// The user turned the overlay off while Entropy was on screen, so that
+    /// panel does not turn it on again.
+    pub(super) off_for_entropy: bool,
 }
 
 impl Overlay {
@@ -295,6 +298,18 @@ impl Overlay {
             .as_ref()
             .filter(|(scope, _)| self.scope() == Some(*scope))
             .map(|(_, map)| map)
+    }
+
+    /// The complete records that already answer `query`.
+    pub(super) fn frame_map_for(&self, document: u64, query: BlockQuery) -> Option<Arc<FrameMap>> {
+        self.map
+            .as_ref()
+            .filter(|(scope, map)| {
+                scope.document == document
+                    && map.coverage() == BlockCoverage::Complete
+                    && map.matches(query)
+            })
+            .map(|(_, map)| Arc::clone(map))
     }
 
     /// What a capture for the picture and the mode has to answer.
@@ -682,8 +697,8 @@ impl Analysis {
             self.overlay.notice = None;
         }
         if self.overlay.map().is_none() {
-            self.overlay.map = None;
-            if self.overlay.ended.is_none() {
+            self.overlay.map = scope.and_then(|scope| Some((scope, self.read_frame(scope)?)));
+            if self.overlay.map.is_none() && self.overlay.ended.is_none() {
                 self.request_frame(&mut out);
             }
         }
@@ -705,14 +720,6 @@ impl Analysis {
         }
     }
 
-    /// Playback leaves the output, so a capture for it must not compete with
-    /// the decoder of the pictures.
-    pub(crate) fn play_overlay(&mut self) -> Vec<Effect> {
-        let mut out = Vec::new();
-        self.cancel_overlay(&mut out);
-        out
-    }
-
     pub(crate) fn change_overlay(
         &mut self,
         input: BlockOverlayInput,
@@ -726,6 +733,8 @@ impl Analysis {
         match input {
             BlockOverlayInput::Mode(index) => {
                 let mode = Mode::from_index(index);
+                self.overlay.off_for_entropy = mode == Mode::Off
+                    && self.workbench.inspect_detail == super::InspectDetail::Entropy;
                 if mode != Mode::Off {
                     self.workbench.task = super::AnalyzeTask::Inspect;
                     if self.workbench.inspect_detail != super::InspectDetail::Entropy {
@@ -951,6 +960,9 @@ impl Analysis {
     pub(super) fn select_middle_block(&mut self) {
         let overlay = &mut self.overlay;
         if overlay.mode == Mode::Off {
+            if overlay.off_for_entropy {
+                return;
+            }
             // The records arrive after the next picture sync.
             overlay.mode = Mode::Partitions;
             self.dirty = true;
@@ -968,6 +980,24 @@ impl Analysis {
             overlay.selected = overlay.selection(key, middle, None);
             self.dirty = true;
         }
+    }
+
+    /// The records of the frame that the Blocks panel already has.
+    fn read_frame(&self, scope: Scope) -> Option<Arc<FrameMap>> {
+        let map = self
+            .shown()
+            .filter(|doc| doc.id() == scope.document)?
+            .blocks
+            .map
+            .as_ref()?;
+        let query = map.evidence().query;
+        (map.coverage() == BlockCoverage::Complete
+            && (query.coded_offset, query.selection, query.kind)
+                == (scope.coded_offset, scope.selection, scope.kind)
+            && map
+                .frame()
+                .is_some_and(|frame| frame.sequence_offset == scope.sequence_offset))
+        .then(|| Arc::clone(map))
     }
 
     /// Asks for the records of the whole frame, unless that capture runs.
@@ -1035,7 +1065,7 @@ impl Analysis {
         }
     }
 
-    pub(super) fn cancel_overlay(&mut self, out: &mut Vec<Effect>) {
+    pub(crate) fn cancel_overlay(&mut self, out: &mut Vec<Effect>) {
         let Some((request, _)) = self.overlay.pending.take() else {
             return;
         };

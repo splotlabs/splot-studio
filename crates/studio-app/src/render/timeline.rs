@@ -61,7 +61,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_selected(selection.is_some());
     ui.set_selected_index(
         selection
-            .and_then(|item| ordinal(item, view))
+            .and_then(|item| item.ordinal(view))
             .map_or_else(String::new, |index| index.to_string())
             .into(),
     );
@@ -107,7 +107,7 @@ fn render_page(
         ui.set_exact_statistics(SharedString::new());
         return;
     };
-    let selected = selection.and_then(|selection| ordinal(selection, page.view));
+    let selected = selection.and_then(|selection| selection.ordinal(page.view));
     let maximum = page.bytes.map_or(1, |bytes| bytes.max.max(1));
     let mut sequence = None;
     let bars = page
@@ -332,13 +332,6 @@ fn selection_line(selection: TimelineSelection) -> String {
     )
 }
 
-const fn ordinal(selection: TimelineSelection, view: TimelineView) -> Option<u64> {
-    match view {
-        TimelineView::Coded => Some(selection.coded_ordinal),
-        TimelineView::Output => selection.output_ordinal,
-    }
-}
-
 fn bucket_label(bucket: &TimelineBucket) -> String {
     if bucket.count == 1 {
         count(bucket.first)
@@ -374,20 +367,13 @@ fn bar(bucket: &TimelineBucket, scale: u64, selected: Option<u64>, boundary: boo
     TimelineBar {
         first: bucket.first.to_string().into(),
         count: bucket.count.to_string().into(),
-        label: bucket_label(bucket).into(),
-        detail: bucket
-            .entry
-            .map_or_else(
-                || distribution_line(bucket.bytes, bucket.count),
-                entry_detail,
-            )
-            .into(),
         minimum,
         maximum,
         mean,
         known: bucket.bytes.is_some(),
         selected: holds(bucket, selected),
         marker: marker.into(),
+        ..TimelineBar::default()
     }
 }
 

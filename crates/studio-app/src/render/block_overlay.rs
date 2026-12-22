@@ -257,9 +257,6 @@ impl Outline {
             y: self.y,
             width: self.width,
             height: self.height,
-            line: self.line,
-            tint: self.tint,
-            strong: self.strong,
             selected: self.selected,
             label: match self.label {
                 None => slint::SharedString::new(),

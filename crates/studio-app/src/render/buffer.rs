@@ -63,7 +63,6 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         selection_name(selection)
     ).into());
     let unavailable = doc.buffer_unavailable();
-    ui.set_can_read(unavailable.is_none());
     // The check runs when the pane is shown. After a stop or a failure the
     // user runs it again.
     ui.set_can_run(unavailable.is_none() && view.pending.is_none() && !view.notice.is_empty());

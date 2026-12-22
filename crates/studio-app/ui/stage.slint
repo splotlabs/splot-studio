@@ -635,6 +635,7 @@ export global Playback {
     in property <bool> can-play;
     in property <bool> playing;
     in property <string> play-note;
+    in property <bool> assumes-rate;
     in property <string> seek-error;
     in property <bool> can-compare;
     in property <bool> comparing;
@@ -825,7 +826,8 @@ export component PlaybackPanel inherits VerticalLayout {
         NumericText {
             horizontal-stretch: 0;
             min-width: self.preferred-width;
-            text: Playback.frame-text + (Playback.time-text != "" ? " · " + Playback.time-text : "");
+            text: Playback.frame-text + (Playback.time-text != "" ? " · " + Playback.time-text
+                : Playback.assumes-rate ? " · 30 fps assumed" : "");
             color: Tokens.text-secondary;
             accessible-role: none;
         }
@@ -847,7 +849,9 @@ export component PlaybackPanel inherits VerticalLayout {
         }
     }
 
-    if Playback.transport && Playback.play-note != "": Caption {
+    // The assumed rate shows beside the time. It can change on each step, and
+    // a line here would move the buttons under the pointer.
+    if Playback.transport && Playback.play-note != "" && !Playback.assumes-rate: Caption {
         text: Playback.play-note;
         accessible-live-region: polite;
     }

@@ -52,7 +52,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | Inspect | What you see |
 | --- | --- |
 | **Structure & Syntax** | IVF records, OBUs, unparsed regions, exact byte/bit spans, layer declarations and decoder operating points |
-| **Validation** | Native Splot conformance checks (`Validate` or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
+| **Validation** | Native Splot conformance checks (when you open **Findings**, or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
 | **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
 | **Extraction preview** | [Check the complete range](#preview-and-export-a-range-for-one-output) for one direct output, including reference candidates and inherited timing |
@@ -148,7 +148,7 @@ Benchmark jobs require queue version 34. Stage measurements require version 35. 
 
 ### Preview and export a range for one output
 
-1. Select a picture in **Analyze**. Open **Inspect → Refs → Preview extraction**.
+1. Select a picture in **Analyze**. Open **Inspect → Refs → Save as a small clip** and select **Preview extraction**.
 2. Check the picture number and the source and range indices. Picture numbers start at 1. Indices and byte offsets start at 0.
 3. Use **Previous** and **Next** to inspect the retained units. The last unit contains the requested output.
 
@@ -172,8 +172,8 @@ Finish clip exports before you update Studio. If the codec changes, preview the 
 
 ### Save a smaller failing case
 
-1. In **Analyze → Findings**, run validation. Select an error with a file offset. Use complete validation without external context.
-2. For a sample mismatch instead, scan for the first difference in **Compare** without film grain. Open the differing AV2 picture in **Analyze**. Select **Inspect → Refs → Preview extraction**.
+1. Open **Analyze → Findings**. The validation starts by itself. Select an error with a file offset. Use complete validation without external context.
+2. For a sample mismatch instead, scan for the first difference in **Compare** without film grain. Open the differing AV2 picture in **Analyze**. Open **Inspect → Refs → Save as a small clip** and select **Preview extraction**.
 3. Select **Find smaller case**. Check the retained unit indices, size and result. **Stop search** discards the preview.
 4. Select **Save case…**. Check the failure and range. Select **Include Media…** only if you can disclose earlier pictures and metadata. Choose a new name in a private folder.
 5. Check **Jobs**. Compare the saved stream's SHA-256 with `mapping.digest.sha256` in the trusted `.mapping.json` file.
@@ -192,7 +192,7 @@ Before you switch to a build without case support, finish or cancel all case job
 
 ### Inspect the coded-data buffer
 
-1. Select **Analyze → Statistics → Coded Buffer → Run**. Select **Inputs** to check the clock, delays and model assumptions.
+1. Open **Analyze → Statistics → Coded Buffer**. The check starts by itself. Select **Inputs** to check the clock, delays and model assumptions.
 2. Select the graph. Use Left and Right to select events. Use Page Up and Page Down to change pages.
 3. Select **Peak** to find the first maximum in the current clock epoch. Check the table for overflow or underflow.
 4. Select **Timing** to inspect `br_time`. The button gives the OBU header byte. Studio selects the field when the syntax trace includes its location.
@@ -245,7 +245,7 @@ A complete operation can be part of a partial chain. A first difference does not
 
 ### Explain a prediction
 
-1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
+1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the area around the selected block. For another plane or the whole plane, open **Choose another area** and select **View Plane**.
 2. Select **Prediction** in A. Click the image or enter native X and Y coordinates and select **Read**.
 3. Select **Explain Prediction**. Use **Back to Samples** to return to the same location.
 
@@ -257,7 +257,7 @@ The formulas give the AV2 integer precision and rounding. Splot supplies the res
 
 ### Explain a decoded residual
 
-1. In **Analyze → Stages**, select a coded frame and the Y plane. Select **Capture**, then **View Plane**.
+1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the Y plane around the selected block. For the whole plane, open **Choose another area** and select **View Plane**.
 2. Select **Decoded residual** in A. Click a sample or enter its native X and Y coordinates and select **Read**.
 3. Select **Explain Residual**. For a DCT, select a coefficient row to inspect its horizontal inputs. Use **Back to Samples** to return.
 
@@ -269,7 +269,7 @@ Capture supports lossy DCT × DCT blocks with each side from 4 to 32. Chroma, cr
 
 ### Explain reconstruction and cross-component sample offset (CCSO)
 
-1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**, then **View Plane**.
+1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the area around the selected block. For another plane or the whole plane, open **Choose another area** and select **View Plane**.
 2. Select **Pre-filter reconstruction** for Y or **CCSO** for Y, U or V in A.
 3. Select a sample. Select **Explain Sum** or **Explain CCSO**.
 
@@ -281,7 +281,7 @@ These stages precede the final reference and presentation grain. Select those st
 
 ### Export native stage samples
 
-1. In **Analyze → Stages**, select a coded frame and a plane. Select **Capture**.
+1. In **Analyze**, select a picture and open **Inspect → Stages → Choose another area**. Select a plane.
 2. Select **View Plane** for the full plane. For a smaller region, enter X, Y, width and height in plane samples and select **View Region**.
 3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file in a private folder.
 

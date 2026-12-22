@@ -550,7 +550,12 @@ impl Preview {
             Input::Seek(frame) => self.seek(frame),
             Input::SeekOutput(output) => self.seek_output(output),
             Input::CancelScope if !self.scope_running() => return Vec::new(),
-            Input::CancelDecode | Input::CancelScope => return self.cancel_document_work(),
+            Input::CancelDecode | Input::CancelScope => {
+                if self.scope_running() {
+                    self.viewer.scope_cancelled = self.scope_query();
+                }
+                return self.cancel_document_work();
+            }
             Input::Retry => self.retry(),
             Input::Surface(surface) => {
                 self.choose_surface(surface);

@@ -1301,6 +1301,7 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     assert!(view.can_play);
     assert_eq!(view.time_text, "");
     assert!(view.play_note.contains("assumes 30 fps"));
+    assert!(view.assumes_rate);
     let seek = only(&preview.input(Input::SeekOutput(99))).request_id;
     none(preview.unavailable(seek, PictureFailure::OutOfRange, "output absent", None));
     assert_eq!(preview.view().frames, 0);
@@ -1310,10 +1311,8 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     let interval = Some(MediaTime { num: 1, den: 24 });
     preview.picture(output_picture(request, 1, interval));
     let view = preview.view();
-    assert!(
-        view.play_note.contains("assumes 30 fps"),
-        "the note stays, so that the buttons do not move on each step"
-    );
+    assert_eq!(view.play_note, "");
+    assert!(!view.assumes_rate);
     assert_eq!(view.time_text, "");
     let play = only(&preview.input(Input::PlayPause)).request_id;
     preview.picture(output_picture(play, 4, interval));

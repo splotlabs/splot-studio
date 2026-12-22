@@ -27,11 +27,7 @@ fn open(viewer: &mut Viewer<'_>, scratch: &ScratchDir, name: &str) {
     let ui = viewer.window.global::<BufferUi>();
     ui.invoke_toggle();
     viewer.settle();
-    assert!(
-        ui.get_shown() && ui.get_can_read(),
-        "{name} · {}",
-        ui.get_status()
-    );
+    assert!(ui.get_shown(), "{name} · {}", ui.get_status());
     ui.invoke_read();
     viewer.settle();
 }
@@ -336,11 +332,7 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     ui.invoke_toggle();
     viewer.settle();
-    assert!(
-        !ui.get_can_read()
-            && ui.get_status().contains("operating point")
-            && ui.get_bars().row_count() == 0
-    );
+    assert!(ui.get_status().contains("operating point") && ui.get_bars().row_count() == 0);
     viewer.session.analysis_input(AnalysisInput::Close);
     viewer
         .session
@@ -371,9 +363,7 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     ui.invoke_read();
     viewer.flush();
     assert!(!viewer.session.analysis().waiting());
-    assert!(
-        !ui.get_can_read() && ui.get_status().contains("part of the stream") && ui.get_total() == 0
-    );
+    assert!(ui.get_status().contains("part of the stream") && ui.get_total() == 0);
 }
 
 fn check_rows(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {

@@ -84,7 +84,6 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<StatisticsUi>();
     let view = analysis.shown().map(|doc| &doc.timeline().statistics);
     ui.set_shown(view.is_some_and(|view| view.visible));
-    ui.set_available(view.is_some_and(|view| view.key.is_some()));
     let Some(view) = view.filter(|view| view.visible) else {
         clear(&ui);
         return;

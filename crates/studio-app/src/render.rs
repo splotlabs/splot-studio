@@ -268,10 +268,7 @@ fn render_source(window: &AppWindow, state: &AppState, selected: Option<&Item>) 
     let rows: Vec<Fact> = facts
         .map_or_else(Vec::new, present::facts)
         .into_iter()
-        .map(|(label, value)| Fact {
-            label: label.into(),
-            value: value.into(),
-        })
+        .map(|(label, value)| picture::fact(label, value))
         .collect();
     window.set_source_facts(model(rows));
     let summary = facts.map_or_else(String::new, |f| {
@@ -581,6 +578,7 @@ pub(crate) fn render_stage(
         playback.set_can_play(view.can_play);
         playback.set_playing(view.playing);
         playback.set_play_note(view.play_note.into());
+        playback.set_assumes_rate(view.assumes_rate);
         playback.set_seek_error(view.seek_error.into());
         playback.set_can_compare(view.can_compare);
         playback.set_comparing(view.comparing);
