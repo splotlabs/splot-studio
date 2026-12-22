@@ -48,6 +48,12 @@ pub fn line(job: &Job<'_>) -> Line {
             item.activity()
                 .and_then(crate::activity::Activity::fraction),
         ),
+        Work::Scope(_) => (
+            "Scopes",
+            "Native samples".into(),
+            "Measuring the selected plane…".into(),
+            None,
+        ),
         Work::Inspect(_, doc) => ("Inspect", file_name(doc.path()), read(doc, job.state), None),
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
         Work::Compare(compare) => {

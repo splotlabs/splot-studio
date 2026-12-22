@@ -3,6 +3,8 @@
 
 //! The picture area's state machine, with the engine's answers written out.
 
+mod scopes;
+
 use std::path::Path;
 use std::time::Instant;
 

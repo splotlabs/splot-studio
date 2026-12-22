@@ -60,7 +60,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 77;
+pub const PROTOCOL_VERSION: u32 = 78;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -346,6 +346,15 @@ pub enum Command {
         options: PictureOptions,
         /// The largest picture wanted.
         size: PictureBox,
+    },
+    /// Measure one native plane on the preview process.
+    PictureScope {
+        /// Generation of the visible selection.
+        generation: u64,
+        /// Verified document identity.
+        target: PictureTarget,
+        /// Output, plane and visible region.
+        query: Box<crate::preview::scopes::ScopeQuery>,
     },
     /// Preview process only. Reads one document sample. Stops playback.
     PictureSample {
@@ -1034,6 +1043,17 @@ pub enum Event {
     Picture {
         /// What the pixels are.
         picture: PictureHeader,
+    },
+    /// Consecutive columns of a complete native measurement.
+    PictureScope {
+        /// Request generation.
+        generation: u64,
+        /// Verified selection.
+        query: Box<crate::preview::scopes::ScopeQuery>,
+        /// Column offset relative to the region.
+        first: u32,
+        /// Only the first page contains the histogram.
+        page: crate::preview::scopes::SignalScope,
     },
     /// One exact value from a decoded plane.
     PictureSample {

@@ -234,7 +234,9 @@ impl Preview {
 
     pub(super) fn cancel_document_work(&mut self) -> Vec<Effect> {
         if self.viewer.pending_sample().is_some() {
-            return self.cancel_sample();
+            let mut out = self.cancel_sample();
+            out.extend(self.pump());
+            return out;
         }
         self.cancel_document_decode()
     }
@@ -362,7 +364,9 @@ impl Preview {
         );
         if self.document_decoding() {
             view.decode_work = if self.document_progress.is_empty() {
-                if self.viewer.pending_sample().is_some() {
+                if self.scope_running() {
+                    "Measuring native samples…".into()
+                } else if self.viewer.pending_sample().is_some() {
                     "Reading sample…".into()
                 } else {
                     format!("Decoding to output {}…", view.position.saturating_add(1))

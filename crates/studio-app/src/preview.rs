@@ -145,6 +145,10 @@ pub enum Input {
         /// The painted image height in physical pixels.
         height: i32,
     },
+    /// Measure a region in the selected visible plane.
+    MeasureScope(studio_domain::preview::SampleRect),
+    /// Cancel the current measurement.
+    CancelScope,
     /// Read a sample at typed coordinates in the selected visible plane.
     ReadSample {
         /// The column, when the text is a valid integer.
@@ -538,7 +542,8 @@ impl Preview {
             }
             Input::Seek(frame) => self.seek(frame),
             Input::SeekOutput(output) => self.seek_output(output),
-            Input::CancelDecode => return self.cancel_document_work(),
+            Input::CancelScope if !self.scope_running() => return Vec::new(),
+            Input::CancelDecode | Input::CancelScope => return self.cancel_document_work(),
             Input::Surface(surface) => {
                 self.choose_surface(surface);
                 self.clear_filmstrip_failures();
@@ -578,6 +583,7 @@ impl Preview {
                 }
                 return out;
             }
+            Input::MeasureScope(region) => return self.measure_scope(region),
             Input::ReadSample { x, y } => {
                 let mut out = Vec::new();
                 if self.playing {
@@ -766,7 +772,7 @@ impl Preview {
             shown.picture.header.origin,
             PictureOrigin::Document | PictureOrigin::Canvas(_)
         ) {
-            self.viewer.accept_picture(&shown.picture.header);
+            self.viewer.accept_picture(&shown);
             self.accept_layer_decode(&shown);
         }
         // Encode row posters are independent of the frame on stage.

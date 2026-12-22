@@ -22,6 +22,8 @@ use studio_domain::preview::{
     to_byte,
 };
 
+pub mod scopes;
+
 /// One plane's samples, row by row.
 #[derive(Debug, Clone, Copy)]
 pub enum Samples<'a> {

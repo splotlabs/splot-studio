@@ -625,6 +625,10 @@ impl Preview {
     }
 
     fn next_thumb(&self) -> Option<Key> {
+        // Foreground sample reads and scopes own the same worker slot.
+        if self.viewer.pending_sample().is_some() {
+            return None;
+        }
         self.scene
             .thumbs
             .iter()

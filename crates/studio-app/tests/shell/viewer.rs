@@ -43,6 +43,7 @@ pub(super) fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, wi
     playback.set_state(studio_app::StageState::Picture);
     playback.set_transport(true);
     playback.set_can_sample(true);
+    check_scopes(platform, window);
     let picked = Rc::new(Cell::new((0, 0)));
     let result = picked.clone();
     playback.on_pick_sample(move |_, _, w, h| result.set((w, h)));
@@ -297,4 +298,58 @@ pub(super) fn scroll_thumbnails(platform: &MinimalSoftwareWindow, window: &AppWi
     pixels_sized(platform, window, 3456, 2090);
     assert!(slider().is_none());
     strip.set_available(false);
+}
+
+fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let weak = window.as_weak();
+    window
+        .global::<studio_app::Analysis>()
+        .on_choose_inspect_detail(move |index| {
+            if let Some(window) = weak.upgrade() {
+                window
+                    .global::<studio_app::Analysis>()
+                    .set_inspect_detail(index);
+            }
+        });
+    let ui = window.global::<studio_app::Scopes>();
+    ui.set_columns(1280);
+    ui.set_rows(720);
+    ui.set_available(true);
+    let measured = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&measured);
+    ui.on_measure(move |x, y, w, h| {
+        assert_eq!(
+            (x.as_str(), y.as_str(), w.as_str(), h.as_str()),
+            ("0", "0", "1280", "720")
+        );
+        flag.set(true);
+    });
+    let click = |label: &str| {
+        let size = window.window().size();
+        pixels_sized(platform, window, size.width, size.height);
+        let (x, y, right, bottom) =
+            find_item_rect(window, label, false, Some(AccessibleRole::Button))
+                .unwrap_or_else(|| unreachable!("Missing {label}"));
+        click_at(window, x.midpoint(right), y.midpoint(bottom));
+    };
+    click("Scopes");
+    assert_eq!(
+        window.global::<studio_app::Analysis>().get_inspect_detail(),
+        8
+    );
+    click("Measure");
+    assert!(measured.get());
+    ui.set_running(true);
+    let cancelled = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&cancelled);
+    ui.on_cancel(move || flag.set(true));
+    click("Cancel");
+    assert!(cancelled.get());
+    ui.set_running(false);
+    click("Summary");
+    assert_eq!(
+        window.global::<studio_app::Analysis>().get_inspect_detail(),
+        0
+    );
+    ui.set_available(false);
 }
