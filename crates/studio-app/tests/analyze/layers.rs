@@ -550,6 +550,8 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
                 && r.value.contains("0.0050 cd/m²")
                 && r.origin == "Show OBU at byte 47")
     );
+    assert!(panel.get_rows().iter().any(|row| row.value.contains('\n')));
+    assert!(panel.get_rows().iter().all(|row| !row.line.contains('\n')));
     rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "hdr-layers.ppm");
     assert!(panel.get_has_hdr());
     let other = scratch.0.join("SDR beside HDR.ivf");

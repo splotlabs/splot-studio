@@ -9,6 +9,8 @@ import { Tokens } from "tokens.slint";
 export struct LayerDetail {
     label: string,
     value: string,
+    // The value on one line, for its row in the list.
+    line: string,
     context: string,
     origin: string,
     can-request: bool,
@@ -211,7 +213,7 @@ export component LayerPanel inherits ScrollContainer {
                     }
 
                     Caption {
-                        text: record.value;
+                        text: record.line;
                         overflow: elide;
                         wrap: no-wrap;
                         accessible-role: none;

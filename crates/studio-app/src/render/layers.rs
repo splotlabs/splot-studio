@@ -80,6 +80,7 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
             .map(|row| LayerDetail {
                 label: row.label.as_str().into(),
                 value: row.value.as_str().into(),
+                line: row.value.replace('\n', " · ").into(),
                 context: row.context.as_str().into(),
                 origin: row
                     .origin
