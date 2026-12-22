@@ -1407,39 +1407,9 @@ fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>) {
     decisions.set_explanation(
         format!("{schema}\nOutput: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT").into(),
     );
-    decisions.set_codings(
-        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
-            label: "Frame 0 · Key".into(),
-            detail: "QP 32".into(),
-            selected: true,
-            position: 0,
-        }]))
-        .into(),
-    );
-    decisions.set_codings_range("1 of 1".into());
-    decisions.set_codings_total(1);
-    decisions.set_superblocks(
-        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
-            label: "SB 0 (0,0)".into(),
-            detail: "2 events".into(),
-            selected: true,
-            position: 0,
-        }]))
-        .into(),
-    );
-    decisions.set_superblocks_range("1 of 1".into());
-    decisions.set_superblocks_total(1);
-    decisions.set_events(
-        Rc::new(VecModel::from(vec![studio_app::DecisionRow {
-            label: "Committed SPLIT".into(),
-            detail: "RD 1420".into(),
-            selected: true,
-            position: 0,
-        }]))
-        .into(),
-    );
-    decisions.set_events_range("1 of 1".into());
-    decisions.set_events_total(1);
+    decisions.set_codings(one_decision("Frame 0 · Key", "QP 32"));
+    decisions.set_superblocks(one_decision("SB 0 (0,0)", "2 events"));
+    decisions.set_events(one_decision("Committed SPLIT", "RD 1420"));
     decisions.set_identity(
         Rc::new(VecModel::from(vec![studio_app::DecisionFact {
             label: "Output".into(),
@@ -1449,6 +1419,19 @@ fn populate_sample_decisions(decisions: &studio_app::EncoderDecisions<'_>) {
         .into(),
     );
     decisions.set_not_recorded("Source pixels are never written to a trace.".into());
+}
+
+fn one_decision(label: &str, detail: &str) -> studio_app::DecisionRows {
+    let row = studio_app::DecisionRow {
+        label: label.into(),
+        detail: detail.into(),
+    };
+    studio_app::DecisionRows {
+        total: 1,
+        position: "Row 1 of 1".into(),
+        rows: Rc::new(VecModel::from(vec![row])).into(),
+        ..Default::default()
+    }
 }
 
 fn decisions_panel_compact_layout_and_cmd_c_copy(

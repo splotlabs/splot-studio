@@ -78,8 +78,8 @@ use studio_app::recovery::{Disk, Kind};
 use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent, Startup};
 use studio_app::{
-    BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, Investigation,
-    NoticeWindow, Palette, ResultSourceRow, TrialRow,
+    BookmarkRow, DecisionFact, DecisionRow, DecisionRows, EncoderDecisions, Experiment,
+    Investigation, NoticeWindow, Palette, ResultSourceRow, TrialRow,
 };
 use studio_domain::job::{
     Check, CheckKind, CheckOutcome, ChromaLayout, Disclosure, Failure, FailureCode, JobReport,
@@ -1018,63 +1018,38 @@ fn populate_decisions(window: &studio_app::AppWindow) {
     dec.set_attached(true);
     dec.set_title("Encoder Decisions — park walk.ivf".into());
     dec.set_status("Attached trace verified against published output SHA-256.".into());
-    dec.set_codings_range("1–2 of 2".into());
-    dec.set_codings_total(2);
-    dec.set_codings(
-        std::rc::Rc::new(slint::VecModel::from(vec![
+    let list = |total: i32, label: &dyn Fn(i32) -> (String, String)| DecisionRows {
+        total,
+        selected: 0,
+        position: format!("Row 1 of {total}").into(),
+        first: 0,
+        rows: slint::ModelRc::new(slint::VecModel::from_iter((0..total).map(|at| {
+            let (label, detail) = label(at);
             DecisionRow {
-                label: "Frame 0 · Keyframe".into(),
-                detail: "q=34 · 48,120 B".into(),
-                selected: true,
-                position: 0,
-            },
-            DecisionRow {
-                label: "Frame 1 · Inter".into(),
-                detail: "q=36 · 14,904 B".into(),
-                selected: false,
-                position: 1,
-            },
-        ]))
-        .into(),
-    );
-    dec.set_superblocks_range("1–2 of 120".into());
-    dec.set_superblocks_total(120);
-    dec.set_superblocks(
-        std::rc::Rc::new(slint::VecModel::from(vec![
-            DecisionRow {
-                label: "SB (0, 0) · 128×128".into(),
-                detail: "rd=184,210".into(),
-                selected: true,
-                position: 0,
-            },
-            DecisionRow {
-                label: "SB (128, 0) · 128×128".into(),
-                detail: "rd=201,440".into(),
-                selected: false,
-                position: 1,
-            },
-        ]))
-        .into(),
-    );
-    dec.set_events_range("1–2 of 48".into());
-    dec.set_events_total(48);
-    dec.set_events(
-        std::rc::Rc::new(slint::VecModel::from(vec![
-            DecisionRow {
-                label: "Partition trial · SPLIT".into(),
-                detail: "64×64 · rd=42,110".into(),
-                selected: true,
-                position: 0,
-            },
-            DecisionRow {
-                label: "Mode committed · DC_PRED".into(),
-                detail: "32×32 · dist=812".into(),
-                selected: false,
-                position: 1,
-            },
-        ]))
-        .into(),
-    );
+                label: label.into(),
+                detail: detail.into(),
+            }
+        }))),
+    };
+    dec.set_codings(list(2, &|at| {
+        (
+            format!("Input frame {at} · coding {at} · attempt 0"),
+            format!("Attempt 0 · {} bits", 384_960 - 265_728 * at),
+        )
+    }));
+    dec.set_superblocks(list(120, &|at| {
+        (
+            format!("64 × 64 at {}, {}", at % 15 * 64, at / 15 * 64),
+            format!("qindex {}", 88 + at % 7),
+        )
+    }));
+    dec.set_events(list(48, &|at| {
+        let kind = ["Partition trial · SPLIT", "Mode trial · intra", "Committed"][at as usize % 3];
+        (
+            format!("{kind} · {0} × {0}", 64 >> (at % 4)),
+            format!("cost {}", 42_110 + 97 * at),
+        )
+    }));
     let fact = |label: &str, value: &str, exact: bool| DecisionFact {
         label: label.into(),
         value: value.into(),
@@ -1141,6 +1116,7 @@ fn parse_scenario_flags(
             "hd" => (1216, 624),
             "full-hd" => (1856, 984),
             "large" => (1920, 1080),
+            "tall" => (1320, 1900),
             "about"
             | "advanced"
             | "jobs"
@@ -1271,8 +1247,10 @@ fn render_headless_case(
         other => other,
     };
 
-    if let Some(compared) = compare::scenario(name, long)? {
+    if let Some(mut compared) = compare::scenario(name, long)? {
         compared.render(&window);
+        runtime.capture_rgb(&adapter, width, height)?;
+        compare::fill_view(&mut compared, &window);
         window.set_engine_identity("renderer snapshot, real inspect engine".into());
         apply_overlays(&window, rest, long);
         return Ok(runtime.capture_rgb(&adapter, width, height)?);
@@ -1284,6 +1262,7 @@ fn render_headless_case(
         } else {
             analyze.session.state().clone()
         };
+        analyze.bind(&window);
         studio_app::render(&window, analyze.session.state(), now);
         analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
@@ -1293,6 +1272,8 @@ fn render_headless_case(
             runtime.capture_rgb(&adapter, width, height)?;
             analyze.zoom_viewer(&window, name)?;
         }
+        runtime.capture_rgb(&adapter, width, height)?;
+        analyze.fill_views(&window)?;
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
             if blocks.get_rows().row_count() == 0 {
@@ -1562,10 +1543,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "preview-compare" | "preview-unavailable" => "completed",
         other => other,
     };
-    if let Some(compared) = compare::scenario(name, long)? {
+    if let Some(mut compared) = compare::scenario(name, long)? {
         compared.render(&window);
         window.set_engine_identity("renderer snapshot, real inspect engine".into());
         window.show()?;
+        window.window().take_snapshot()?;
+        compare::fill_view(&mut compared, &window);
         apply_overlays(&window, rest, long);
         return capture(&window, out);
     }
@@ -1575,6 +1558,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             analyze.session.state().clone()
         };
+        analyze.bind(&window);
         studio_app::render(&window, analyze.session.state(), now);
         analyze.render_picture(&window, name, long)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
@@ -1595,6 +1579,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &studio_app::jobs::list(&encode, analyze.session.analysis()),
         );
         window.show()?;
+        window.window().take_snapshot()?;
+        analyze.fill_views(&window)?;
         if name.starts_with("analyze-results") {
             analyze.results(&window, name)?;
         } else if matches!(name, "analyze-export-setup" | "analyze-benchmark") {
@@ -1930,26 +1916,22 @@ fn populate_pair(window: &studio_app::AppWindow) {
     dec.set_can_analyze_a(true);
     dec.set_can_analyze_b(true);
     dec.set_can_compare_pair(true);
-    let list = |label: &str, detail: &str| {
-        ModelRc::new(VecModel::from(vec![DecisionRow {
+    let list = |label: &str, detail: &str| DecisionRows {
+        total: 1,
+        selected: 0,
+        position: "Row 1 of 1".into(),
+        first: 0,
+        rows: ModelRc::new(VecModel::from(vec![DecisionRow {
             label: label.into(),
             detail: detail.into(),
-            selected: true,
-            position: 0,
-        }]))
+        }])),
     };
     dec.set_codings(list("Input frame 0 · coding 0", "Attempt 0 · 28016 bits"));
-    dec.set_codings_total(1);
-    dec.set_codings_range("1 of 1".into());
     dec.set_superblocks(list("64 × 64 at 0, 0", "qindex 88"));
-    dec.set_superblocks_total(1);
-    dec.set_superblocks_range("1 of 1".into());
     dec.set_events(list(
         "Mode trial · intra · 8 × 8 at 16, 0",
         "Selected · deadzone Y",
     ));
-    dec.set_events_total(1);
-    dec.set_events_range("1 of 1".into());
     let facts = [
         ("Basis", "B minus A · Same frame, node, stage and planes"),
         ("Decision", "Selected → Rejected · Same recorded choice"),

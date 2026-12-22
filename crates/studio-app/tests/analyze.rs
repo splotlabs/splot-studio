@@ -172,7 +172,7 @@ impl Rig {
                 let rows = d.total().is_some_and(|t| {
                     (d.top()..t.min(d.top() + DEFAULT_ROWS)).all(|p| d.row(p).is_some())
                 });
-                rows && d.bytes().data.is_some()
+                rows && d.bytes().get(d.bytes().cursor).is_some()
             }) && !s.analysis().waiting()
         });
     }
@@ -570,22 +570,17 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     });
     rig.idle("the last row");
     assert_eq!(rig.selected(), Some((7, Position::Row(7))));
-    // A new selection changes the rows in place: the window keeps its row
-    // items, so assistive technology is told only of the two rows whose
-    // selection changed, not of every visible row.
+    // A new selection keeps the row items, so assistive technology is told
+    // only of the two rows whose selection changed, not of every row.
     let rows = rig.global().get_rows();
-    let before: Vec<_> = rows.iter().collect();
+    assert_eq!(rig.global().get_selected_row(), 7);
     rig.press(Key::UpArrow);
     rig.idle("the row above");
     assert!(
         rig.global().get_rows() == rows,
         "the rows model was replaced"
     );
-    let after: Vec<_> = rows.iter().collect();
-    let changed: Vec<usize> = (0..before.len())
-        .filter(|&i| before[i] != after[i])
-        .collect();
-    assert_eq!(changed, [6, 7]);
+    assert_eq!(rig.global().get_selected_row(), 6);
     rig.press(Key::DownArrow);
     rig.idle("the last row again");
     assert_eq!(rig.selected(), Some((7, Position::Row(7))));
@@ -1295,20 +1290,19 @@ fn offsets_are_never_cut(rig: &Rig) {
         row.title = SharedString::new();
         row.detail = SharedString::new();
         row.offset = offset.into();
-        row.selected = true;
         row
     };
-    let rows = [row("0xFFFF"), row(&format!("0x{:X}", u64::MAX))];
-    rig.global()
-        .set_rows(Rc::new(slint::VecModel::from(rows.to_vec())).into());
-    // Each selected row has the accent bar at its left edge; the rest of
-    // the row is its tint, except the offset's glyphs.
-    let (x0, y0) = rig
-        .find_bar((0x63, 0x42, 0xD6), 40)
-        .unwrap_or_else(|| unreachable!("no selected row"));
+    // A selected row has the accent bar at its left edge; the rest of the
+    // row is its tint, except the offset's glyphs.
     let width = SIZE.0 as usize;
-    let pixels = rig.pixels();
-    let ink = |top: usize| {
+    let ink = |offset: &str| {
+        rig.global()
+            .set_rows(Rc::new(slint::VecModel::from(vec![row(offset)])).into());
+        rig.global().set_selected_row(rig.global().get_top_row());
+        let (x0, top) = rig
+            .find_bar((0x63, 0x42, 0xD6), 36)
+            .unwrap_or_else(|| unreachable!("no selected row"));
+        let pixels = rig.pixels();
         let row_end = (x0 + 3..width)
             .take_while(|&x| {
                 let p = pixels[top * width + x];
@@ -1327,7 +1321,7 @@ fn offsets_are_never_cut(rig: &Rig) {
             .collect();
         columns.last().map_or(0, |last| last - columns[0])
     };
-    let (short, long) = (ink(y0), ink(y0 + 38));
+    let (short, long) = (ink("0xFFFF"), ink(&format!("0x{:X}", u64::MAX)));
     assert!(short > 0, "the short offset was not drawn");
     assert!(
         long * 6 >= short * 15,

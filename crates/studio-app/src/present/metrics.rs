@@ -16,7 +16,7 @@ use studio_domain::compare::{ComparisonSession, DescribeInput, InputIdentity};
 
 use super::{chroma, file_name};
 use crate::compare::{Compare, Status};
-use crate::metrics::{Measurement, MetricChoice, Metrics, Phase, SavedMetrics, TABLE_ROWS};
+use crate::metrics::{Measurement, MetricChoice, Metrics, Phase, SavedMetrics};
 
 /// The width of the graph in logical pixels. The path uses this scale.
 pub const GRAPH_WIDTH: f32 = 692.0;
@@ -44,8 +44,6 @@ pub struct ValueText {
 /// One measured pair in the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameText {
-    /// The index of the row in the measurement.
-    pub index: usize,
     /// The output ordinal of side A.
     pub a: String,
     /// The output ordinal of side B.
@@ -109,16 +107,8 @@ pub struct View {
     pub policy: Vec<String>,
     /// The graph.
     pub graph: Graph,
-    /// The rows of the table page that holds the selection.
+    /// The rows that the table draws.
     pub frames: Vec<FrameText>,
-    /// Which rows the table shows.
-    pub page: String,
-    /// The table has rows before and after its page.
-    pub earlier: bool,
-    /// See `earlier`.
-    pub later: bool,
-    /// The index in `frames` of the selected row.
-    pub selected: Option<usize>,
     /// The selected pair in words: the aligned outputs and their values.
     pub selection: String,
     /// A report can be exported.
@@ -256,12 +246,7 @@ pub(crate) fn aggregate(
     lines
 }
 
-fn frame(
-    index: usize,
-    row: &MetricRow,
-    format: &PictureFormat,
-    vmaf_model: Option<VmafModel>,
-) -> FrameText {
+fn frame(row: &MetricRow, format: &PictureFormat, vmaf_model: Option<VmafModel>) -> FrameText {
     if let (Some(model), Some(vmaf)) = (vmaf_model, row.vmaf) {
         let scores = Scores::of(std::slice::from_ref(row), format);
         let y_psnr = scores.planes[0].psnr(format.peak());
@@ -274,7 +259,6 @@ fn frame(
             psnr_words(y_psnr),
         );
         return FrameText {
-            index,
             a: row.a.to_string(),
             b: row.b.to_string(),
             values: [psnr_text(y_psnr), "–".to_owned(), "–".to_owned(), score],
@@ -296,7 +280,6 @@ fn frame(
             let _ = write!(description, " {plane}: {score}.");
         }
         return FrameText {
-            index,
             a: row.a.to_string(),
             b: row.b.to_string(),
             values: [y, u, v, all],
@@ -325,7 +308,6 @@ fn frame(
     }
     let _ = write!(label, " MSE of all planes: {}.", mse_text(&scores.all));
     FrameText {
-        index,
         a: row.a.to_string(),
         b: row.b.to_string(),
         values: [
@@ -922,15 +904,10 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     view.can_select_lowest = measurement.end() == Some(&MetricEnd::Complete);
     let selected = metrics.selected().filter(|at| *at < rows.len());
     view.graph = graph(rows, request, selected);
-    let first = selected.unwrap_or(0) / TABLE_ROWS * TABLE_ROWS;
-    let last = (first + TABLE_ROWS).min(rows.len());
-    view.frames = (first..last)
-        .map(|at| frame(at, &rows[at], format, view.vmaf))
+    view.frames = metrics
+        .drawn_rows()
+        .map(|at| frame(&rows[at], format, view.vmaf))
         .collect();
-    view.page = format!("Rows {} to {last} of {}", first + 1, rows.len());
-    view.earlier = first > 0;
-    view.later = last < rows.len();
-    view.selected = selected.map(|at| at - first);
     view.selection = selected.map_or_else(
         || "No pair is selected. Select a row or a point of the graph.".to_owned(),
         |at| {
@@ -938,7 +915,7 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
                 "Selected pair {} of {}. {}",
                 at + 1,
                 rows.len(),
-                frame(at, &rows[at], format, view.vmaf).label
+                frame(&rows[at], format, view.vmaf).label
             )
         },
     );

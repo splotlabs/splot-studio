@@ -99,7 +99,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     settle(rig, "the lower rectangular coding block");
     assert!(view(rig).get_picked().contains("Coded luma (0, 32) 64×32"));
     assert!(view(rig).get_picked().contains("qindex 120"));
-    assert!(view(rig).get_rows().iter().any(|row| row.selected));
+    assert!(view(rig).get_selected_row() >= 0);
 
     view(rig).invoke_pick(42, 42, 160, 160);
     settle(rig, "the upper rectangular coding block");
@@ -129,7 +129,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
             .any(|action| matches!(action, BlockOverlayInput::Move(1)))
     );
     settle(rig, "keyboard block selection");
-    assert!(view(rig).get_rows().iter().any(|row| row.selected));
+    assert!(view(rig).get_selected_row() >= 0);
     click_cut_block_overlay(rig, &actions, &settle);
 
     view(rig).invoke_choose(2);
@@ -166,18 +166,17 @@ fn click_cut_block_overlay(
 ) {
     // Clicking a BlockOverlayPanel row while summary-col's ScrollView cuts
     // `records` focuses `records` without scrolling (#223).
-    let expected = view(rig).get_first_row();
     super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
     assert!(
         actions
             .borrow()
             .iter()
-            .any(|action| matches!(action, BlockOverlayInput::Select(row) if *row == expected))
+            .any(|action| matches!(action, BlockOverlayInput::Select(_)))
             && actions
                 .borrow()
                 .iter()
                 .any(|action| matches!(action, BlockOverlayInput::Move(1))),
-        "BlockOverlayPanel records did not handle click({expected}) + DownArrow: {:?}",
+        "BlockOverlayPanel records did not handle a click + DownArrow: {:?}",
         actions.borrow()
     );
     settle(rig, "cut block overlay row selection");
@@ -200,10 +199,7 @@ fn inspect_coefficients(
     let coefficients = rig.window.global::<CoefficientView>();
     assert!(coefficients.get_active());
     assert!(coefficients.get_geometry().contains("Y plane"));
-    assert_eq!(
-        coefficients.get_rows().row_data(0).map(|row| row.index),
-        Some(0)
-    );
+    assert_eq!(coefficients.get_selected(), 0);
     let report: serde_json::Value = serde_json::from_str(&coefficients.get_report())
         .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(report["version"], 1);
@@ -271,34 +267,24 @@ fn navigate_coefficient_table(
     actions: &RefCell<Vec<BlockOverlayInput>>,
     clipboard: &RefCell<String>,
 ) {
-    for _ in 0..50 {
+    // Page Down moves by the rows in view.
+    let paged = (0..50).find_map(|_| {
         rig.press(Key::Tab);
         rig.press(Key::PageDown);
-        if actions
-            .borrow()
-            .iter()
-            .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(6)))
-        {
-            break;
+        let rows = actions.borrow().iter().find_map(|action| match action {
+            BlockOverlayInput::MoveCoefficient(rows) => Some(*rows),
+            _ => None,
+        });
+        if rows.is_none() {
+            actions.take();
+            rig.inputs.take();
         }
-        actions.take();
-        rig.inputs.take();
-    }
-    assert!(
-        actions
-            .borrow()
-            .iter()
-            .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(6)))
-    );
+        rows
+    });
+    let paged = paged.unwrap_or_else(|| unreachable!("no key reached the coefficients"));
+    assert!(paged > 1, "{paged}");
     settle(rig, "keyboard coefficient selection");
-    assert_eq!(
-        rig.window
-            .global::<CoefficientView>()
-            .get_rows()
-            .row_data(0)
-            .map(|row| (row.index, row.selected)),
-        Some((6, true))
-    );
+    assert_eq!(rig.window.global::<CoefficientView>().get_selected(), paged);
     rig.press(Key::Home);
     settle(rig, "keyboard returns to DC");
     assert_eq!(
@@ -453,7 +439,7 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     view(rig).invoke_pick(172, 24, 200, 100);
     view(rig).invoke_choose_plane(2);
     settle(rig, "the plane change cleared the old selection");
-    assert!(view(rig).get_rows().iter().all(|row| !row.selected));
+    assert_eq!(view(rig).get_selected_row(), -1);
 
     view(rig).invoke_choose_plane(1);
     view(rig).invoke_pick(172, 24, 200, 100);

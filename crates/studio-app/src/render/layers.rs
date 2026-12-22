@@ -15,7 +15,8 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         let send = send.clone();
         move |index| send(Input::Layer(input(index)))
     };
-    global.on_move_page(on(LayerInput::Page));
+    global.on_select(on(LayerInput::Select));
+    global.on_move(on(LayerInput::Move));
     global.on_show_canvas(on(LayerInput::Canvas));
     global.on_open_origin(on(LayerInput::Origin));
     global.on_request_point(on(LayerInput::Decode));
@@ -39,9 +40,6 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
             target.set_request(SharedString::default());
             target.set_decode(SharedString::default());
             target.set_can_reset(false);
-            target.set_page(SharedString::default());
-            target.set_has_previous(false);
-            target.set_has_next(false);
         }
         return;
     };
@@ -97,23 +95,7 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
     if let Some(rows) = refill(&target.get_rows(), rows) {
         target.set_rows(rows);
     }
-    target.set_page(
-        page.filter(|page| page.count > 0)
-            .map_or_else(String::new, |page| {
-                format!(
-                    "Records {}–{} of {}",
-                    page.first + 1,
-                    page.first + page.count,
-                    page.total
-                )
-            })
-            .into(),
-    );
-    target.set_has_previous(!state.loading() && page.is_some_and(|page| !page.previous.is_empty()));
-    target.set_has_next(
-        !state.loading()
-            && page.is_some_and(|page| page.count > 0 && page.first + page.count < page.total),
-    );
+    target.set_selected(i32::try_from(state.record).unwrap_or(i32::MAX));
 }
 
 /// The answer in plain words. Problems replace it with their own text.
@@ -127,14 +109,14 @@ fn headline(state: &LayerInspector) -> (String, String) {
     };
     let title = if state.error.is_some() {
         return ("The layers are unavailable".into(), status(state));
-    } else if let Some(page) = &state.current {
-        match page.present {
-            Some(1) => "One picture layer".into(),
-            Some(count) if count > 1 => format!("{count} picture layers"),
-            _ => "Layers and metadata".into(),
-        }
     } else if state.loading() {
         "Reading layers…".into()
+    } else if let Some(page) = &state.current {
+        match page.present {
+            0 => "Layers and metadata".into(),
+            1 => "One picture layer".into(),
+            count => format!("{count} picture layers"),
+        }
     } else {
         return ("No picture selected".into(), status(state));
     };

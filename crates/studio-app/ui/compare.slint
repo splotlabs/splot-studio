@@ -991,7 +991,9 @@ export component CompareView inherits Rectangle {
             VerticalLayout {
                 padding: Tokens.space-3;
 
-                MetricsSection { }
+                MetricsSection {
+                    min-rows: max(5, floor(scroller.visible-height / 2 / Tokens.dense-row-height));
+                }
             }
         }
 

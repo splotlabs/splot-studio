@@ -70,7 +70,7 @@ pub use stages::{SavedOperation, StageInput};
 pub(crate) mod buffer;
 pub use buffer::{BufferInput, BufferLink};
 mod bytes;
-mod coefficients;
+pub(crate) mod coefficients;
 mod document;
 pub(crate) mod statistics;
 pub use statistics::StatisticsInput;
@@ -96,7 +96,6 @@ pub use document::{
     Bytes, Document, Origin, Phase, Position, ReadEnd, Restore, ResultOf, Saved, Selected, extent,
     parse_offset, same_file, whole_digest,
 };
-use document::{in_window, line_of};
 use entropy::EntropyCapture;
 pub use entropy::{EntropyFile, EntropyInput, EntropyReply};
 use evidence::{DEFAULT_VIEW_ROWS, Pick, Request as EvidenceRequest};
@@ -122,14 +121,8 @@ pub const KEPT_ROWS: u64 = 1024;
 /// Bytes on one line of the byte view.
 pub const LINE_BYTES: u64 = 16;
 
-/// Lines of the byte view; the byte window is this many lines.
-pub const WINDOW_LINES: u64 = 8;
-
 /// History entries kept per document.
 pub const HISTORY: usize = 64;
-
-/// The bytes the byte view shows at once.
-pub const WINDOW_BYTES: u64 = LINE_BYTES * WINDOW_LINES;
 
 /// A long answer of the inspect process. The thread that reads the process
 /// makes it, so that the UI thread only takes it.
@@ -223,14 +216,22 @@ pub enum Input {
     RowClicked(i32),
     /// Move the navigator selection.
     Move(Step),
-    /// Scroll the navigator by this many rows.
-    Scroll(i32),
-    /// The navigator has room for this many rows.
-    NavigatorRows(i32),
+    /// The navigator shows this many whole rows, from the first one on.
+    NavigatorView {
+        /// The first row in view.
+        first: i32,
+        /// The whole rows that fit.
+        rows: i32,
+    },
     /// The Syntax and Findings lists have room for this many rows.
     EvidenceRows(i32),
-    /// Scroll the navigator to this share of its rows.
-    ScrollTo(f32),
+    /// The byte view shows this many whole lines, from the first one on.
+    ByteView {
+        /// The first line in view.
+        first: i32,
+        /// The whole lines that fit.
+        lines: i32,
+    },
     /// A byte of the byte window, by its slot.
     ByteClicked(i32),
     /// Move the byte cursor.
@@ -429,6 +430,8 @@ pub struct Analysis {
     layout: Layout,
     /// Rows that fit in the navigator; zero until the view reports it.
     fitting_rows: u64,
+    /// The whole lines that the byte view shows; zero until it reports them.
+    byte_lines: u64,
     /// Rows that fit in the Syntax and Findings lists; zero until the view
     /// reports it.
     fitting_evidence: usize,
@@ -730,27 +733,11 @@ impl Analysis {
         }
     }
 
-    /// The navigator has room for `rows`. A selection in view stays in view.
-    fn set_fitting_rows(&mut self, rows: i32, out: &mut Vec<Effect>) {
-        let rows = u64::try_from(rows).unwrap_or(1).clamp(1, MAX_VISIBLE_ROWS);
-        let before = self.visible_rows();
-        self.fitting_rows = rows;
-        if rows == before {
-            return;
-        }
-        for at in 0..self.documents.len() {
-            let doc = &self.documents[at];
-            let shown = doc.top..doc.top.saturating_add(before);
-            let selected = doc.selected.as_ref().and_then(|s| match s.position {
-                Position::Row(position) => Some(position),
-                _ => None,
-            });
-            self.clamp_top(at);
-            if let Some(position) = selected.filter(|position| shown.contains(position)) {
-                self.reveal(at, position);
-            }
-        }
+    /// The navigator scrolled or changed its height.
+    fn view_navigator(&mut self, first: i32, rows: i32, out: &mut Vec<Effect>) {
+        self.fitting_rows = u64::try_from(rows).unwrap_or(1).clamp(1, MAX_VISIBLE_ROWS);
         if let Some(at) = self.open_index() {
+            self.documents[at].top = u64::try_from(first).unwrap_or(0);
             self.fill(at, out);
         }
     }
@@ -938,13 +925,6 @@ impl Analysis {
                 }
             }
             Input::Move(step) => self.step(at, step, out),
-            Input::Scroll(rows) => {
-                let top = self.documents[at]
-                    .top
-                    .saturating_add_signed(i64::from(rows));
-                self.scroll_navigator(at, top, out);
-            }
-            Input::ScrollTo(share) => self.scroll_navigator_to(at, share, out),
             Input::ByteClicked(slot) => {
                 let Ok(slot) = u64::try_from(slot) else {
                     return;
@@ -1040,31 +1020,11 @@ impl Analysis {
             | Input::Relink { .. }
             | Input::TogglePlayback
             | Input::PlaybackByte { .. }
-            | Input::NavigatorRows(_)
+            | Input::NavigatorView { .. }
+            | Input::ByteView { .. }
             | Input::EvidenceRows(_)
             | Input::ClearCache => {}
         }
-    }
-
-    fn scroll_navigator(&mut self, at: usize, top: u64, out: &mut Vec<Effect>) {
-        self.documents[at].top = top;
-        self.clamp_top(at);
-        self.fill(at, out);
-    }
-
-    fn scroll_navigator_to(&mut self, at: usize, share: f32, out: &mut Vec<Effect>) {
-        let last = self.documents[at]
-            .total
-            .unwrap_or(0)
-            .saturating_sub(self.visible_rows());
-        // The index row limit is below the largest integer represented exactly by f64.
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let top = (f64::from(share.clamp(0.0, 1.0)) * last as f64).round() as u64;
-        self.scroll_navigator(at, top, out);
     }
 
     pub(super) fn apply_evidence_tab(
@@ -1717,14 +1677,12 @@ impl Analysis {
                 self.located(at, request_id, generation, purpose, row, *found, out);
             }
             (Asked::Bytes { offset, len }, Event::AnalysisBytes { bytes, .. }) => {
-                let doc = &mut self.documents[at];
-                if doc.bytes.asked == Some((request_id, offset)) {
-                    doc.bytes.asked = None;
-                }
-                if bytes.len() != len as usize {
+                self.documents[at].bytes.asked = false;
+                if bytes.len() == len as usize {
+                    self.documents[at].bytes.data = (offset, bytes);
+                    self.fetch_bytes(at, out);
+                } else {
                     self.broken(at, "a byte range of another length than asked for", out);
-                } else if doc.bytes.offset == offset {
-                    doc.bytes.data = Some(bytes);
                 }
             }
             (Asked::Extraction(query), Event::AnalysisExtractionReady { plan, .. }) => {
@@ -2063,10 +2021,8 @@ impl Analysis {
                 doc.asked.retain(|a| *a != (generation, first));
                 fail_or_notice(doc, code, &message);
             }
-            Asked::Bytes { offset, .. } => {
-                if doc.bytes.asked == Some((request_id, offset)) {
-                    doc.bytes.asked = None;
-                }
+            Asked::Bytes { .. } => {
+                doc.bytes.asked = false;
                 fail_or_notice(doc, code, &message);
             }
             Asked::Locate { purpose, .. } => {
@@ -2240,17 +2196,14 @@ impl Analysis {
             return;
         }
         self.clear_frame_evidence(at, out);
+        let lines = self.byte_lines;
         let doc = &mut self.documents[at];
         // A new selection replaces a restored view kept; the restored
         // element's own locate puts it back (`Purpose::Restore`).
         doc.restore = None;
         let start = extent(&row.element).0;
         if from_list {
-            doc.bytes.cursor = start;
-            if !in_window(doc.bytes.offset, start) {
-                doc.bytes.offset = line_of(start);
-                doc.bytes.data = None;
-            }
+            doc.bytes.show(start, lines);
         }
         doc.selected = Some(Selected { row, position });
         let from_query = doc.timeline.statistics.jump.is_some();
@@ -2405,7 +2358,9 @@ impl Analysis {
     /// Asks for the first visible row that has not arrived and is not
     /// asked for, and lets go of rows far from the visible ones.
     fn fill(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let visible = self.visible_rows();
+        self.clamp_top(at);
+        // A cut row can show at each edge of the list.
+        let drawn = self.visible_rows() + 2;
         let doc = &mut self.documents[at];
         if doc.summary().is_none() {
             return;
@@ -2414,9 +2369,9 @@ impl Analysis {
         let keep = top.saturating_sub(KEPT_ROWS / 2)..top.saturating_add(KEPT_ROWS / 2);
         doc.rows.retain(|position, _| keep.contains(position));
         let generation = doc.filter_generation;
-        let end = doc.total.map_or(top.saturating_add(1), |t| {
-            t.min(top.saturating_add(visible))
-        });
+        let end = doc
+            .total
+            .map_or(top.saturating_add(1), |t| t.min(top.saturating_add(drawn)));
         let asked = |p: u64| {
             doc.asked.iter().any(|&(g, f)| {
                 g == generation && (f..f.saturating_add(u64::from(PAGE_ROWS))).contains(&p)

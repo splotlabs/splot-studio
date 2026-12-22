@@ -57,7 +57,8 @@ fn alpha_inputs(rig: &mut Rig, scratch: &Scratch) {
         (ten.as_slice(), 38, "789", (2, "912"), (9, "823")),
     ] {
         open(rig, scratch, &format!("alpha-{offset}.obu"), bytes, offset);
-        rig.window.global::<Layers>().invoke_show_canvas(0);
+        let (index, _) = select_canvas(rig);
+        rig.window.global::<Layers>().invoke_show_canvas(index);
         wait_picture(rig);
         rig.session
             .preview_input(PreviewInput::Surface(PictureSurface::V));
@@ -103,10 +104,7 @@ fn alpha_inputs(rig: &mut Rig, scratch: &Scratch) {
         }
     }
     open(rig, scratch, "missing-texture.obu", &eight[..620], 37);
-    let rows = rig.window.global::<Layers>().get_rows();
-    let row = rows
-        .row_data(0)
-        .unwrap_or_else(|| unreachable!("Missing failure status"));
+    let (_, row) = select_canvas(rig);
     assert!(
         !row.can_show_canvas && row.value.contains('7'),
         "{}",
@@ -122,8 +120,7 @@ fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
         (include_bytes!("../../../studio-engine/tests/inspect/fixtures/syn-atlas-multistream-side-by-side-10bit.obu").as_slice(), 38, 10, 13),
     ] {
         open(rig, scratch, &format!("mosaic-{depth}.obu"), bytes, offset);
-        let rows = rig.window.global::<Layers>().get_rows();
-        let canvas = rows.row_data(0).unwrap_or_else(|| unreachable!());
+        let (_, canvas) = select_canvas(rig);
         assert_eq!(canvas.label, "Atlas 5 · Canvas check");
         assert!(canvas.value.contains(&format!("Verified · 144 × 64 · {depth}-bit")));
         assert!(canvas.context.contains("Global scope"));
@@ -132,6 +129,9 @@ fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis_input(Input::ChooseInspectDetail(3));
         rig.idle("the layer evidence after the canvas visit");
         let label = format!("Show OBU at byte {lcr}");
+        let index = record(rig, |row| row.origin == label);
+        rig.window.global::<Layers>().invoke_select(index);
+        rig.idle("the selected layer configuration");
         assert!((0..80).any(|_| {
             rig.press(Key::Tab);
             super::accessibility::focused(&rig.window, &label)
@@ -395,6 +395,8 @@ fn requested_selection_and_visible_filter(rig: &mut Rig, scratch: &Scratch) {
             && row.context == "Global scope"
             && row.can_request
     });
+    rig.window.global::<Layers>().invoke_select(index);
+    rig.idle("the selected operating point");
     let request = Input::Layer(LayerInput::Decode(index));
     let _ = rig.tab_to(Key::Return, |input| input == &request);
     rig.inputs.borrow_mut().clear();
@@ -502,17 +504,22 @@ fn open(rig: &mut Rig, scratch: &Scratch, name: &str, bytes: &[u8], offset: u64)
     assert_eq!(selected_header(rig), Some(offset));
 }
 
-fn record(rig: &mut Rig, predicate: impl Fn(&LayerDetail) -> bool) -> i32 {
-    for _ in 0..8 {
-        let layers = rig.window.global::<Layers>();
-        if let Some(index) = layers.get_rows().iter().position(|row| predicate(&row)) {
-            return i32::try_from(index).unwrap_or(i32::MAX);
-        }
-        assert!(layers.get_has_next(), "{}", layers.get_status());
-        layers.invoke_move_page(1);
-        rig.idle("the next layer page");
-    }
-    unreachable!("expected layer evidence within eight pages")
+/// Selects the record of the canvas check.
+fn select_canvas(rig: &mut Rig) -> (i32, LayerDetail) {
+    let index = record(rig, |row| row.label.contains("Canvas check"));
+    let layers = rig.window.global::<Layers>();
+    layers.invoke_select(index);
+    let row = usize::try_from(index).ok();
+    let row = row.and_then(|row| layers.get_rows().row_data(row));
+    rig.idle("the selected canvas record");
+    (index, row.unwrap_or_default())
+}
+
+fn record(rig: &Rig, predicate: impl Fn(&LayerDetail) -> bool) -> i32 {
+    let layers = rig.window.global::<Layers>();
+    let index = layers.get_rows().iter().position(|row| predicate(&row));
+    let index = index.and_then(|index| i32::try_from(index).ok());
+    index.unwrap_or_else(|| unreachable!("no such record. {}", layers.get_status()))
 }
 
 fn selected_header(rig: &Rig) -> Option<u64> {

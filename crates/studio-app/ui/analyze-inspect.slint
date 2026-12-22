@@ -463,7 +463,8 @@ export component InspectInspectorPane inherits VerticalLayout {
             if Analysis.inspect-detail == 8: ScopePane {
                 back => { Analysis.choose-inspect-detail(0); }
             }
-            if Analysis.inspect-detail == 0: ScrollContainer {
+            if Analysis.inspect-detail == 0: summary := ScrollContainer {
+                fill: true;
                 vertical-stretch: 1;
                 min-height: 96px;
                 preferred-height: 96px;
@@ -474,11 +475,9 @@ export component InspectInspectorPane inherits VerticalLayout {
                 pad-bottom: Tokens.space-4;
                 content-spacing: 0px;
 
-                summary-col := VerticalLayout {
-                    height: self.preferred-height;
+                VerticalLayout {
                     padding: 0px;
                     spacing: Tokens.space-3;
-                    alignment: start;
 
                     VerticalLayout {
                         spacing: Tokens.space-2;
@@ -646,6 +645,7 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                     // The block that the user selected answers before the picture's own facts.
                     if BlockOverlay.mode != 0: BlockOverlayPanel {
+                        min-rows: max(5, floor(summary.visible-height / 2 / Tokens.dense-row-height));
                         current-scope: Playback.output-unit + "|" + Playback.output-coded;
                         restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
                         restore-index: root.restore-follow-index;
@@ -802,6 +802,8 @@ export component InspectInspectorPane inherits VerticalLayout {
                             }
                         }
                     }
+
+                    Rectangle { }
                 }
             }
 

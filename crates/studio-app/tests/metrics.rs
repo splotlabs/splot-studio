@@ -28,13 +28,14 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::WindowInner;
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
 use studio_app::compare::{Input as CompareInput, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
-use studio_app::metrics::{Input, Phase, Step};
+use studio_app::metrics::{Input, Phase};
 use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, Startup};
@@ -229,7 +230,13 @@ impl Rig {
                 self.session.deliver(route, delivery, Instant::now());
             }
             if done(&self.session) && self.inputs.borrow().is_empty() {
-                break;
+                self.draw();
+                // The table reports the rows that fit before the next frame.
+                WindowInner::from_pub(self.window.window()).ensure_tree_instantiated();
+                if self.inputs.borrow().is_empty() {
+                    break;
+                }
+                continue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "waiting for {what}");
@@ -237,6 +244,9 @@ impl Rig {
                 self.session.deliver(route, delivery, Instant::now());
             }
         }
+    }
+
+    fn draw(&self) {
         studio_app::render(&self.window, self.session.state(), Instant::now());
         studio_app::render_compare(&self.window, self.session.compare());
         studio_app::render_metrics(&self.window, self.session.compare(), self.session.metrics());
@@ -465,8 +475,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         .collect();
     assert_eq!(planes, ["Y", "U", "V", "All planes"]);
     assert_eq!(metrics.get_frames().row_count(), 5);
-    assert_eq!(metrics.get_page(), "Rows 1 to 5 of 5");
-    assert!(!metrics.get_earlier() && !metrics.get_later());
+    assert_eq!((metrics.get_total(), metrics.get_first_frame()), (5, 0));
     assert_eq!(metrics.get_selected(), -1);
     // One point of the graph for each pair.
     assert_eq!(metrics.get_graph_commands().matches(['M', 'L']).count(), 5);
@@ -514,14 +523,14 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.press(Key::End);
     assert_eq!(
         rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
-        [Sent::Metrics(Input::Step(Step::End))]
+        [Sent::Metrics(Input::Move(i32::MAX))]
     );
     rig.press(Key::UpArrow);
     assert_eq!(
         rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
-        [Sent::Metrics(Input::Step(Step::Up))]
+        [Sent::Metrics(Input::Move(-1))]
     );
-    rig.send("the last pair", Input::Step(Step::End));
+    rig.send("the last pair", Input::Move(i32::MAX));
     assert_eq!(rig.metrics().get_selected(), 4);
     assert!(
         rig.metrics()
@@ -757,7 +766,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     };
     assert!(rig.session.seek_comparison(tail).pictures);
     assert_eq!(rig.session.compare_position(), Some(tail));
-    rig.send("the last pair", Input::Step(Step::End));
+    rig.send("the last pair", Input::Move(i32::MAX));
     assert_eq!(rig.session.compare_position(), Some(pair(4, 4)));
     rig.session.seek_comparison(tail);
     rig.send("the same pair again", Input::Select(4));
@@ -929,7 +938,7 @@ fn press_focus_keeps_compare_scroll(rig: &mut Rig) {
             .inputs
             .borrow_mut()
             .drain(..)
-            .any(|sent| sent == Sent::Metrics(Input::Step(Step::Down)))
+            .any(|sent| sent == Sent::Metrics(Input::Move(1)))
         {
             found = true;
             break;
@@ -1027,8 +1036,8 @@ fn click_cut_metrics_table(rig: &mut Rig) {
     let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
     assert!(
         sent.contains(&Sent::Metrics(Input::Select(0)))
-            && sent.contains(&Sent::Metrics(Input::Step(Step::Down))),
-        "expected Select(0) and Step::Down after clicking metrics row, got {sent:?}"
+            && sent.contains(&Sent::Metrics(Input::Move(1))),
+        "expected Select(0) and Move(1) after clicking metrics row, got {sent:?}"
     );
 }
 
@@ -1128,8 +1137,8 @@ fn click_psnr_graph_above_table(rig: &mut Rig) {
     assert!(
         sent.iter()
             .any(|item| matches!(item, Sent::Metrics(Input::SelectAt(_))))
-            && sent.contains(&Sent::Metrics(Input::Step(Step::Down))),
-        "expected SelectAt and Step::Down after clicking PSNR graph, got {sent:?}"
+            && sent.contains(&Sent::Metrics(Input::Move(1))),
+        "expected SelectAt and Move(1) after clicking PSNR graph, got {sent:?}"
     );
 
     // Restore scroll position for subsequent checks and snapshots.

@@ -2774,14 +2774,17 @@ export component ScrollContainer inherits ScrollView {
     in property <length> pad-bottom: Tokens.space-4;
     in property <length> content-spacing: Tokens.space-2;
     in property <LayoutAlignment> content-alignment: LayoutAlignment.stretch;
+    // Short content gets the height of the view, so a `RowList` in it fills
+    // the panel. A `Rectangle` after the list takes what the list leaves.
+    in property <bool> fill;
     out property <length> content-preferred-height: inner.preferred-height;
 
     content-width: root.horizontal ? max(self.visible-width, inner.preferred-width) : self.visible-width;
-    content-height: inner.preferred-height;
+    content-height: inner.height;
 
     inner := VerticalLayout {
         width: root.horizontal ? max(root.visible-width, self.preferred-width) : root.visible-width;
-        height: self.preferred-height;
+        height: root.fill ? max(root.visible-height, self.preferred-height) : self.preferred-height;
         alignment: root.content-alignment;
         padding-top: root.pad-top;
         padding-left: root.pad-left;
@@ -2797,6 +2800,271 @@ export component ScrollContainer inherits ScrollView {
 // inside the viewport with a computed `content-height`.
 export component VirtualScrollContainer inherits ScrollView {
     content-width: self.visible-width;
+}
+
+// What a `RowList` tells its rows.
+export struct RowListState {
+    first: int,
+    count: int,
+    selected: int,
+    hovered: int,
+    shift: length,
+    width: length,
+    gutter: length,
+    row-height: length,
+}
+
+// A virtual list of rows with one height. It takes the height that the layout
+// gives it, up to all its rows, and only the rows in view exist. The rows are
+// `for slot in list.slots: ListRow { state: list.state; slot: slot; }`.
+// It is one Tab stop: the arrow, Page, Home and End keys ask for a move of the
+// selection, and the list shows each new selection.
+export component RowList inherits PressFocus {
+    in property <int> count;
+    // The selected row, or -1.
+    in property <int> selected: -1;
+    in property <length> row-height: Tokens.dense-row-height;
+    // The rows that stay in view when the panel has no room.
+    in property <int> min-rows: 5;
+    // The first row in view. An owner that holds only the rows in view may
+    // set it. A pixel offset has too few digits for millions of rows.
+    in-out property <int> first;
+    // The right edge of the scrollbar, for a list wider than its view.
+    in property <length> bar-right: self.width;
+    // The room at the right of the cells for the scrollbar.
+    out property <length> gutter: 10px;
+    out property <int> page: max(1, root.whole);
+    // The rows to draw: the rows in view and a cut row at each edge.
+    out property <int> slots: clamp(root.count - root.first, 0, root.page + 2);
+    out property <RowListState> state: {
+        first: root.first,
+        count: root.count,
+        selected: root.selected,
+        hovered: area.has-hover ? root.row-at(area.mouse-y) : -1,
+        shift: root.shift,
+        width: root.width,
+        gutter: root.gutter,
+        row-height: root.row-height,
+    };
+    // Move the selection by a number of rows. Home and End ask for more rows
+    // than a list can have.
+    callback move(int);
+    callback picked(int);
+    // The first row in view and the whole rows that fit, for an owner that
+    // holds only the rows in view.
+    callback view(int, int);
+    // A key that does not move the selection.
+    callback other-key(KeyEvent) -> EventResult;
+
+    // A layout can give a whole number of rows with a rounding error.
+    property <int> whole: floor((root.height + 0.01px) / root.row-height);
+    property <length> rest: max(0px, root.height - root.whole * root.row-height - 0.02px);
+    // How much of the first row is above the view.
+    property <length> shift;
+    property <int> placed;
+    // What the owner knows of the view.
+    property <int> told-first: -1;
+    property <int> told-rows;
+    // The selection stays in view until the user scrolls.
+    property <bool> follow: true;
+    property <int> end: root.first-with-last(root.count - 1);
+
+    min-height: min(root.count, root.min-rows) * root.row-height;
+    preferred-height: self.min-height;
+    max-height: root.count * root.row-height;
+    vertical-stretch: 1000;
+    accessible-role: list;
+
+    pure function row-at(y: length) -> int {
+        let row = root.first + floor((y + root.shift) / root.row-height);
+        row < root.count ? row : -1
+    }
+
+    // The first row when `row` is the last one in view.
+    pure function first-with-last(row: int) -> int {
+        row - root.whole + (root.rest > 0px ? 0 : 1)
+    }
+
+    // A disabled list does not move: `first` can belong to another list.
+    function place(row: int, shift: length) {
+        if !root.enabled {
+            return;
+        }
+        let past-end = row > root.end || (row == root.end && root.rest > 0px && shift > root.row-height - root.rest);
+        let to = max(0, past-end ? root.end : row);
+        root.shift = row < 0 || root.end < 0 ? 0px
+            : past-end ? (root.rest > 0px ? root.row-height - root.rest : 0px) : shift;
+        root.placed = to;
+        root.first = to;
+        if to != root.told-first || root.page != root.told-rows {
+            root.told-first = to;
+            root.told-rows = root.page;
+            root.view(to, root.page);
+        }
+    }
+
+    function scroll-by(distance: length) {
+        let to = root.shift + distance;
+        let rows = floor(to / root.row-height);
+        root.follow = false;
+        root.place(root.first + rows, to - rows * root.row-height);
+    }
+
+    function scroll-to(share: float) {
+        let to = clamp(share, 0, 1) * max(0, root.count - root.height / root.row-height);
+        root.follow = false;
+        root.place(floor(to), (to - floor(to)) * root.row-height);
+    }
+
+    // Scrolls the least that shows the whole of `row`.
+    public function show(row: int) {
+        root.follow = true;
+        if row >= 0 && row <= root.first {
+            root.place(row, 0px);
+        } else if row >= 0 && (row - root.first + 1) * root.row-height - root.shift > root.height {
+            root.place(root.first-with-last(row), root.rest > 0px ? root.row-height - root.rest : 0px);
+        } else {
+            root.place(root.first, root.shift);
+        }
+    }
+
+    function settle() {
+        root.follow ? root.show(root.selected) : root.place(root.first, root.shift);
+    }
+
+    init => { self.show(self.selected); }
+    changed selected => { self.show(self.selected); }
+    changed count => { self.settle(); }
+    changed height => { self.settle(); }
+    changed enabled => { self.settle(); }
+    changed first => {
+        if self.first != self.placed {
+            self.told-first = self.first;
+            root.place(self.first, 0px);
+        }
+    }
+
+    key-pressed(event) => {
+        let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
+            : event.text == Key.PageUp ? -root.page : event.text == Key.PageDown ? root.page
+            : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
+        if step == 0 {
+            return root.other-key(event);
+        }
+        root.keyboard-used();
+        root.move(step);
+        root.show(root.selected);
+        accept
+    }
+
+    area := TouchArea {
+        mouse-cursor: root.state.hovered >= 0 ? pointer : default;
+        clicked => {
+            let row = root.row-at(self.mouse-y);
+            root.pointer-used();
+            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            if row >= 0 {
+                root.picked(row);
+            }
+        }
+        // At an end the wheel goes on to the panel around the list.
+        scroll-event(event) => {
+            let first = root.first;
+            let shift = root.shift;
+            root.scroll-by(-event.delta-y);
+            root.first == first && root.shift == shift ? reject : accept
+        }
+    }
+
+    Rectangle {
+        clip: true;
+
+        @children
+    }
+
+    // Where the rows in view are among all of them; drag or click to move.
+    if root.count > root.page: Rectangle {
+        property <length> thumb: max(24px, self.height * root.height / (root.count * root.row-height));
+        x: root.bar-right - self.width;
+        width: 7px;
+        border-radius: self.width / 2;
+        background: Tokens.track;
+
+        function drag(y: length) {
+            root.scroll-to((y - self.thumb / 2) / max(1px, self.height - self.thumb));
+        }
+
+        Rectangle {
+            y: (parent.height - self.height) * min(1, (root.first + root.shift / root.row-height)
+                / max(0.001, root.count - root.height / root.row-height));
+            width: parent.width;
+            height: parent.thumb;
+            border-radius: self.width / 2;
+            background: bar.pressed ? Tokens.text-secondary : Tokens.border-strong;
+        }
+
+        bar := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    parent.drag(self.mouse-y);
+                }
+            }
+            moved => { parent.drag(self.mouse-y); }
+        }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small;
+    }
+}
+
+// One row of a `RowList`. The user adds the cells.
+export component ListRow inherits Rectangle {
+    in property <RowListState> state;
+    in property <int> slot;
+    in property <string> label;
+    in property <bool> loaded: true;
+    out property <int> index: root.state.first + root.slot;
+    out property <bool> selected: root.index == root.state.selected;
+    callback picked();
+
+    x: 0px;
+    y: root.slot * root.state.row-height - root.state.shift;
+    width: root.state.width - root.state.gutter;
+    height: root.state.row-height;
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selectable: root.loaded;
+    accessible-item-selected: root.selected;
+    accessible-item-index: root.index;
+    accessible-item-count: root.state.count;
+    accessible-action-default => { root.picked(); }
+
+    Rectangle {
+        x: 0px;
+        width: root.state.width;
+        border-radius: 3px;
+        background: root.selected ? Tokens.row-selected
+            : root.loaded && root.index == root.state.hovered ? Tokens.row-hover
+            : Math.mod(root.index, 2) == 1 ? Tokens.zebra
+            : transparent;
+    }
+
+    // The selection's bar: its shape says what the tint says.
+    if root.selected: Rectangle {
+        x: 0px;
+        width: 3px;
+        height: parent.height;
+        background: Tokens.accent;
+    }
+
+    @children
 }
 
 // Joined horizontal frame for related icon/toggle/zoom controls separated by

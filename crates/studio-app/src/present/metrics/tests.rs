@@ -5,8 +5,8 @@ use studio_domain::analysis::AnalysisFailure;
 
 use super::*;
 use crate::compare::Compare;
+use crate::metrics::Metrics;
 use crate::metrics::tests::{compared, measured, row};
-use crate::metrics::{Metrics, Step};
 
 #[test]
 fn a_pair_that_is_not_read_or_not_comparable_names_the_reason() {
@@ -37,6 +37,7 @@ fn the_table_the_aggregate_and_the_selection_show_the_same_values() {
     let compare = compared((3, 8), (3, 8));
     let rows = [row(0, [4, 9, 0]), row(1, [0, 0, 0]), row(2, [16, 1, 4])];
     let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
+    metrics.show(0, 3);
     let shown = view(&compare, &metrics);
     assert_eq!(shown.status, "Measured 3 pairs.");
     assert_eq!(
@@ -80,11 +81,9 @@ fn the_table_the_aggregate_and_the_selection_show_the_same_values() {
             .any(|line| line.contains("not a mean of per-picture PSNR"))
     );
 
-    assert_eq!(shown.selected, None);
     assert!(shown.selection.starts_with("No pair is selected."));
     metrics.select(2);
     let shown = view(&compare, &metrics);
-    assert_eq!(shown.selected, Some(2));
     assert_eq!(
         shown.selection,
         "Selected pair 3 of 3. Picture 2 of side A and picture 2 of side B. \
@@ -182,28 +181,19 @@ fn a_partial_or_unmatched_result_is_not_called_a_score_of_the_streams() {
 }
 
 #[test]
-fn the_table_shows_the_page_of_the_selection() {
+fn the_table_has_the_rows_in_view_only() {
     let compare = compared((20, 8), (20, 8));
     let rows: Vec<_> = (0..20).map(|n| row(n, [n + 1, 0, 0])).collect();
     let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
-    let shown = view(&compare, &metrics);
-    assert_eq!(shown.page, "Rows 1 to 8 of 20");
-    assert!(!shown.earlier && shown.later);
-    assert_eq!(
-        shown.frames.iter().map(|f| f.index).collect::<Vec<_>>(),
-        (0..8).collect::<Vec<_>>()
-    );
-
-    metrics.select(9);
-    let shown = view(&compare, &metrics);
-    assert_eq!(shown.page, "Rows 9 to 16 of 20");
-    assert_eq!((shown.selected, shown.frames[1].index), (Some(1), 9));
-    assert!(shown.earlier && shown.later);
-    metrics.step(Step::End);
-    let shown = view(&compare, &metrics);
-    assert_eq!(shown.page, "Rows 17 to 20 of 20");
-    assert_eq!((shown.frames.len(), shown.selected), (4, Some(3)));
-    assert!(shown.earlier && !shown.later);
+    let mut shown = |first, rows| {
+        metrics.show(first, rows);
+        let frames = view(&compare, &metrics).frames;
+        (frames.first().map(|row| row.a.clone()), frames.len())
+    };
+    // Two more rows fill the cut rows at the edges.
+    assert_eq!(shown(0, 8), (Some("0".into()), 10));
+    assert_eq!(shown(9, 5), (Some("9".into()), 7));
+    assert_eq!(shown(17, 5), (Some("17".into()), 3));
 }
 
 fn path_points(commands: &str) -> Vec<(f32, f32)> {

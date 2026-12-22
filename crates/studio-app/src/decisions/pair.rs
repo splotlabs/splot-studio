@@ -5,7 +5,8 @@
 //! A saved cursor is a request to read the records again.
 
 use super::{
-    Command, Decisions, Effect, Event, Place, TraceCoding, TraceEventFilter, TracePage, TraceQuery,
+    Asked, Command, Decisions, Effect, Event, Place, TraceCoding, TraceEventFilter, TracePage,
+    TraceQuery,
 };
 use serde::{Deserialize, Serialize};
 use studio_domain::trace::pair::{MAX_MATCHES, MatchPage, PairQuery, PairSummary, Read, Side};
@@ -184,7 +185,11 @@ impl Decisions {
         pair.page = None;
         pair.pending.clear();
         pair.history = [None, None];
-        if !self.pending.is_empty() || self.target.and_then(|place| place.event).is_some() {
+        let selecting = self
+            .pending
+            .values()
+            .any(|asked| !matches!(asked, Asked::View(_)));
+        if selecting || self.target.and_then(|place| place.event).is_some() {
             return out;
         }
         let (Some(place), Some(coding)) = (place, self.codings.current()) else {
