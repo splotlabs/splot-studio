@@ -195,6 +195,18 @@ mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use linux::{appimage_restart_arg, appimage_still_matches};
 
+/// The command that starts this Studio again, without arguments.
+///
+/// # Errors
+/// Returns an error when the system does not name the running program.
+pub(crate) fn relaunch() -> std::io::Result<std::process::Command> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some(image) = linux::appimage_command() {
+        return Ok(image);
+    }
+    std::env::current_exe().map(std::process::Command::new)
+}
+
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64"),

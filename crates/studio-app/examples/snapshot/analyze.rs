@@ -886,6 +886,7 @@ fn restored(path: PathBuf, read: Option<(SourceFingerprint, u64)>) -> AppState {
             },
         }),
         problem: None,
+        graphics: None,
     })
 }
 
