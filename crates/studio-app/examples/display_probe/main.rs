@@ -109,6 +109,9 @@ fn describe(name: Option<&str>, range: Option<Headroom>) -> String {
 }
 
 fn import(device: &wgpu::Device, format: wgpu::TextureFormat) -> Support {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Studio display probe"),
         size: wgpu::Extent3d::default(),
@@ -119,6 +122,11 @@ fn import(device: &wgpu::Device, format: wgpu::TextureFormat) -> Support {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
+    // Pop every scope in reverse order before interpreting Slint's result.
+    let errors = [internal, memory, validation].map(|scope| ready(scope.pop()));
+    if errors.iter().any(|result| !matches!(result, Ok(None))) {
+        return Support::Unknown;
+    }
     match slint::Image::try_from(texture) {
         Ok(_) => Support::Supported,
         Err(TextureImportError::InvalidFormat) => Support::Unsupported,
@@ -249,4 +257,27 @@ fn potential_and_current_headroom_can_differ() {
         };
         assert_eq!(reading.support(), expected);
     }
+}
+
+// The native backend returns ready futures. Never wait on the window thread.
+fn ready<T>(future: impl Future<Output = T>) -> Result<T, &'static str> {
+    use std::task::{Context, Poll, Waker};
+    match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(value) => Ok(value),
+        Poll::Pending => Err("The GPU request is pending."),
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn failed_allocation_does_not_decide_texture_support() -> Result<(), Box<dyn std::error::Error>> {
+    use wgpu::TextureFormat::{Bc1RgbaUnorm, Rgba8Unorm, Rgba16Float};
+    let instance = wgpu::Instance::default();
+    let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))??;
+    let (device, _queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor::default()))??;
+    // A 1 × 1 texture does not fit a BC1 block.
+    assert_eq!(import(&device, Bc1RgbaUnorm), Support::Unknown);
+    assert_eq!(import(&device, Rgba8Unorm), Support::Supported);
+    assert_eq!(import(&device, Rgba16Float), Support::Unsupported);
+    Ok(())
 }
