@@ -12,6 +12,7 @@ use studio_domain::job::Rational;
 use studio_domain::preview::{PictureSurface, PictureView, SamplePlane};
 
 use super::{GAINS, Mode, Pictures, SampleState, WIPE_STEPS};
+use crate::present::number;
 use crate::preview::ZOOMS;
 
 /// How the pictures are arranged.
@@ -175,13 +176,13 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
 
 fn side_label(side: Side, ordinal: Option<u64>) -> String {
     match ordinal {
-        Some(ordinal) => format!("Side {side} · output {ordinal}"),
+        Some(ordinal) => format!("Side {side} · output {}", number(ordinal)),
         None => format!("Side {side} has no picture in this row"),
     }
 }
 
 fn row_status(position: Position) -> String {
-    match (position.a, position.b) {
+    match (position.a.map(number), position.b.map(number)) {
         (Some(a), Some(b)) => format!("Output {a} of side A matches output {b} of side B."),
         (Some(a), None) => {
             format!("Only side A has a picture in this row: output {a}. Side B has no match.")
@@ -285,8 +286,8 @@ impl Pictures {
                 "{} The display multiplies the differences by {gain}. Sample values are not \
                  multiplied.",
                 if self.display.signed {
-                    "Grey is zero. A lighter pixel means side A is larger. A darker pixel means \
-                     side B is larger."
+                    "Grey is zero. A lighter pixel means side B is larger. A darker pixel means \
+                     side A is larger."
                 } else {
                     "Black is zero. A lighter pixel means a larger absolute difference."
                 }
@@ -329,8 +330,8 @@ impl Pictures {
                     })
                 };
                 for (side, value, ordinal, index) in [
-                    (Side::A, values.a, values.position.a, 0),
-                    (Side::B, values.b, values.position.b, 1),
+                    (Side::A, values.a, values.position.a.map(number), 0),
+                    (Side::B, values.b, values.position.b.map(number), 1),
                 ] {
                     lines.push(match (value, ordinal) {
                         (Some(value), Some(ordinal)) => {
@@ -343,7 +344,7 @@ impl Pictures {
                     });
                 }
                 lines.push(match values.difference {
-                    Some(difference) => format!("A − B = {difference:+}"),
+                    Some(difference) => format!("B − A = {difference:+}"),
                     None if !values.position.is_matched() => {
                         "No difference: the row has one side.".into()
                     }
@@ -436,7 +437,7 @@ impl Pictures {
             (shown.key.content, &pictures.difference)
         {
             let label = format!(
-                "A − B · {} · {} · ×{}",
+                "B − A · {} · {} · ×{}",
                 plane_label(difference.header.plane),
                 if display.signed { "signed" } else { "absolute" },
                 display.gain

@@ -11,6 +11,7 @@ use studio_domain::references::{
 
 use super::model;
 use crate::analysis::{Document, references::follow_offset};
+use crate::present::number;
 use crate::ui::{ReferenceLinkRow, ReferenceSlotRow, References};
 
 pub(super) fn render_document(view: &References<'_>, document: Option<&Document>) {
@@ -64,7 +65,7 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
 /// knows its output.
 fn picture_name(document: &Document, offset: u64) -> Option<String> {
     let output = super::picture::entry(document, offset)?.output_ordinal?;
-    Some(format!("Picture {}", output.saturating_add(1)))
+    Some(format!("Picture {}", number(output)))
 }
 
 /// The answer in plain words: what this frame needs, and what it leaves for
@@ -116,25 +117,27 @@ pub(super) fn output_text(document: &Document, coded_offset: u64) -> String {
     };
     match (selection.output_ordinal, selection.showing_offset) {
         (Some(output), Some(offset)) => format!(
-            "Coded index {}. Indexed output {output} was requested by the OBU at byte {offset}.",
-            selection.coded_ordinal
+            "Coded frame {}. Output {} was requested by the OBU at byte {offset}.",
+            number(selection.coded_ordinal),
+            number(output)
         ),
         (Some(output), None) => format!(
-            "Coded index {}. Indexed output {output}.",
-            selection.coded_ordinal
+            "Coded frame {}. Output {}.",
+            number(selection.coded_ordinal),
+            number(output)
         ),
         _ if document
             .timeline()
             .has_verified_index(document.layer_decode_selection()) =>
         {
             format!(
-                "Coded index {}. The complete timeline records no output.",
-                selection.coded_ordinal
+                "Coded frame {}. The complete timeline records no output.",
+                number(selection.coded_ordinal)
             )
         }
         _ => format!(
-            "Coded index {}. Output information is incomplete.",
-            selection.coded_ordinal
+            "Coded frame {}. Output information is incomplete.",
+            number(selection.coded_ordinal)
         ),
     }
 }
@@ -304,7 +307,7 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
     let unit = &plan.units[index];
     view.set_range(
         format!(
-            "Picture #{} · Keep units {}–{target}",
+            "Picture #{} · Keep unit indices {}–{target}",
             u128::from(target) + 1,
             plan.first
         )
@@ -320,9 +323,10 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
         "Retained context"
     };
     let ordinal = plan.first + index as u64;
-    view.set_unit(format!("{role} · Unit {ordinal}").into());
+    let picture = number(ordinal);
+    view.set_unit(format!("{role} · Unit index {ordinal}").into());
     let mut detail = format!(
-        "Payload bytes {}–{} inclusive. Coded frame {ordinal} and output {ordinal} share the OBU at byte {}.",
+        "Payload bytes {}–{} inclusive. Coded frame {picture} and output {picture} share the OBU at byte {}.",
         unit.payload.start,
         unit.payload.end - 1,
         unit.coded
@@ -343,8 +347,11 @@ fn extraction(view: &References<'_>, document: Option<&Document>) {
     }
     view.set_detail(detail.into());
     let mut policy = format!(
-        "Source output index {target} becomes index {last} in the range. Keep all units for decoder state and metadata. Unit {} supplies the sequence header at byte {}.",
-        plan.first, plan.sequence
+        "Source output {} becomes output {} in the range. Keep all units for decoder state and metadata. Unit index {} supplies the sequence header at byte {}.",
+        number(target),
+        plan.units.len(),
+        plan.first,
+        plan.sequence
     );
     if let Some(ci) = plan.interpretation {
         let _ = write!(policy, " Content interpretation starts at byte {ci}.");

@@ -20,6 +20,7 @@ use studio_domain::timeline::TimelineTarget;
 
 use super::document::{same_file, whole_digest};
 use super::{Analysis, Asked, Document, Effect, Input, Origin, Phase, extent};
+use crate::present::number;
 
 /// The place of the selection of one document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,8 +145,9 @@ impl Analysis {
                 self.select_byte_at(at, offset, &mut out);
                 if let Some(index) = output {
                     self.documents[at].notice = Some(format!(
-                        "The bookmark names output {index}. Studio selected its element. \
-                         Build the timeline to show the picture."
+                        "The bookmark names output {}. Studio selected its element. \
+                         Build the timeline to show the picture.",
+                        number(index)
                     ));
                 }
             }
@@ -326,21 +328,22 @@ impl Analysis {
             }
         }
         let doc = &mut self.documents[at];
+        let picture = number(output);
         let problem = if !matches {
             Some(format!(
-                "The file changed after Compare read it. Studio did not select output {output}."
+                "The file changed after Compare read it. Studio did not select output {picture}."
             ))
         } else if doc.layer_decode_selection() != target.selection {
             Some(format!(
                 "This document decodes other layers than Compare. Studio did not select \
-                 output {output}."
+                 output {picture}."
             ))
         } else if target.building
             && !doc.timeline.collecting
             && !doc.timeline.has_verified_index(target.selection)
         {
             Some(format!(
-                "The timeline is not complete. Studio did not select output {output}."
+                "The timeline is not complete. Studio did not select output {picture}."
             ))
         } else {
             None

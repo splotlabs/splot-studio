@@ -64,7 +64,7 @@ const LATER_COORDINATE: SamplePoint = SamplePoint {
     x: 5,
     y: 4,
 };
-const HANDOFF: &str = "First difference · Side B, Output 3 (index 2) · Y (17, 9)";
+const HANDOFF: &str = "First difference · Side B, Output 3 · Y (17, 9)";
 
 struct Vector {
     depth: u8,
@@ -364,7 +364,7 @@ fn scan_result(rig: &Rig, vector: &Vector) -> ScanResult {
     let ui = rig.window.global::<FirstDifference>();
     let message = ui.get_message();
     assert!(
-        message.contains(&format!("A {}, B {}, B−A +1", vector.a, vector.a + 1)),
+        message.contains(&format!("A {}, B {}, B − A +1", vector.a, vector.a + 1)),
         "{message}"
     );
     assert!(
@@ -373,7 +373,7 @@ fn scan_result(rig: &Rig, vector: &Vector) -> ScanResult {
     );
     let details = ui.get_details();
     assert_eq!(details.location, "Y (17, 9)");
-    assert_eq!(details.outputs, "A output 2, B output 2 (zero-based)");
+    assert_eq!(details.outputs, "Output 3 of A, output 3 of B");
     assert_eq!(details.sample_a, vector.a.to_string());
     assert_eq!(details.sample_b, (vector.a + 1).to_string());
     assert_eq!(details.delta, "+1");
@@ -390,7 +390,7 @@ fn selected_sample(rig: &mut Rig, vector: &Vector) {
     let b = vector.a + 1;
     let depth = vector.depth;
     let lines = format!(
-        "Y luma (17, 9)\nA = {} ({depth} bits), output 2\nB = {b} ({depth} bits), output 2\nA − B = -1",
+        "Y luma (17, 9)\nA = {} ({depth} bits), output 3\nB = {b} ({depth} bits), output 3\nB − A = +1",
         vector.a
     );
     rig.settle(
@@ -540,7 +540,7 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
             s.investigation().report_preview().is_some()
         });
         assert!(rig.global().get_preview_text().contains(&format!(
-            "Native {}-bit sample. Output 2, Y (17, 9) = {}",
+            "Native {}-bit sample. Output index 2 (from zero), Y (17, 9) = {}",
             vector.depth,
             vector.a + 1
         )));
@@ -1204,7 +1204,7 @@ fn save_and_reopen(
     assert!(
         matches!(&bookmark.target, Target::Mismatch { result: saved, .. } if saved.as_ref() == result)
     );
-    let verified_row = "changed.ivf \u{b7} first difference \u{b7} Output 2 \u{b7} Y (17, 9)";
+    let verified_row = "changed.ivf \u{b7} first difference \u{b7} Output 3 \u{b7} Y (17, 9)";
     let unverified_row = "changed.ivf \u{b7} first difference";
     assert_eq!(rig.rows()[0].title, verified_row);
 
@@ -1243,7 +1243,7 @@ fn save_and_reopen(
 
     let report = rig.session.investigation_report();
     for expected in [
-        "Output A 2, output B 2 (zero-based). Plane Y (17, 9).".to_owned(),
+        "Output index A 2, B 2 (from zero). Plane Y (17, 9).".to_owned(),
         format!("A {}. B {}. Delta (B minus A) +1.", vector.a, vector.a + 1),
         format!(
             "Verified scan compared {COMPARED} sample pairs and completed 2 of 4 matched output pairs."
@@ -1341,7 +1341,7 @@ fn later_chroma_event(
     send(&mut rig, &inputs, Action::Select);
     let depth = vector.depth;
     let lines = format!(
-        "U chroma (5, 4)\nA = {a} ({depth} bits), output 3\nB = {b} ({depth} bits), output 3\nA − B = -1"
+        "U chroma (5, 4)\nA = {a} ({depth} bits), output 4\nB = {b} ({depth} bits), output 4\nB − A = +1"
     );
     rig.settle(
         "the exact values of the later Compare sample",
@@ -1359,10 +1359,7 @@ fn later_chroma_event(
     render(&rig);
     let ui = rig.window.global::<FirstDifference>();
     assert_eq!(ui.get_details().location, "U (5, 4)");
-    assert_eq!(
-        ui.get_details().outputs,
-        "A output 3, B output 3 (zero-based)"
-    );
+    assert_eq!(ui.get_details().outputs, "Output 4 of A, output 4 of B");
     let pictures = rig.window.global::<ComparePictures>();
     assert_eq!(pictures.get_row(), 3);
     assert_eq!(
@@ -1390,7 +1387,7 @@ fn later_chroma_event(
     render(&rig);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
-        "First difference · Side B, Output 4 (index 3) · U (5, 4)"
+        "First difference · Side B, Output 4 · U (5, 4)"
     );
     send(&mut rig, &inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);

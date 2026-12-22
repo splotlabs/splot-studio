@@ -9,6 +9,7 @@ use studio_domain::preview::scopes::{ScopeQuery, SignalScope};
 
 use super::{AppWindow, Preview, model};
 use crate::present;
+use crate::present::number;
 use crate::ui::{ScopeBar, ScopeColumn, Scopes};
 
 const GROUPS: usize = 128;
@@ -28,7 +29,7 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         ui.set_rows(i32::try_from(area.height).unwrap_or_default());
         ui.set_first(i32::try_from(area.x).unwrap_or_default());
         ui.set_start_row(i32::try_from(area.y).unwrap_or_default());
-        ui.set_display(format!("Output {}", q.output.ordinal.saturating_add(1)).into());
+        ui.set_display(format!("Output {}", number(q.output.ordinal)).into());
         ui.set_partial(preview.scope_partial());
         ui.set_identity(identity(&q).into());
     }
@@ -87,7 +88,7 @@ pub(crate) fn identity(q: &ScopeQuery) -> String {
     );
     format!(
         "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}\n{layer} · {showing}",
-        output.ordinal.saturating_add(1),
+        number(output.ordinal),
         q.plane,
         area.width,
         area.height,

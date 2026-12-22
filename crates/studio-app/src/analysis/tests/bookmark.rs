@@ -285,7 +285,7 @@ fn a_place_names_the_selection_by_content_and_leads_back_to_it() {
     assert!(
         doc(&analysis)
             .notice()
-            .is_some_and(|n| n.contains("output 5") && n.contains("Build the timeline")),
+            .is_some_and(|n| n.contains("output 6") && n.contains("Build the timeline")),
         "{:?}",
         doc(&analysis).notice()
     );
