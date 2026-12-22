@@ -270,7 +270,7 @@ fn ready<T>(future: impl Future<Output = T>) -> Result<T, &'static str> {
 
 #[test]
 #[ignore = "requires a wgpu adapter"]
-fn failed_allocation_does_not_decide_texture_support() -> Result<(), Box<dyn std::error::Error>> {
+fn texture_validation_error_allows_later_probes() -> Result<(), Box<dyn std::error::Error>> {
     use wgpu::TextureFormat::{Bc1RgbaUnorm, Rgba8Unorm, Rgba16Float};
     let instance = wgpu::Instance::default();
     let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))??;

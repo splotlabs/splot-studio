@@ -14,7 +14,7 @@ cargo run --locked -p studio-app --example display_probe
 cargo run --locked -p studio-app --example display_probe -- --software
 cargo run --locked -p studio-app --example display_probe -- --watch
 cargo test --locked -p studio-app --example display_probe
-cargo test --locked -p studio-app --example display_probe failed_allocation -- --ignored
+cargo test --locked -p studio-app --example display_probe texture_validation -- --ignored
 ```
 
 The [probe](../crates/studio-app/examples/display_probe/main.rs) opens
@@ -38,8 +38,8 @@ Press Escape to stop early. Changes between samples can go undetected.
   and a half-float texture on the window's device. The result describes only
   [Slint image import](https://docs.slint.dev/latest/docs/rust/slint/wgpu_30/enum.TextureImportError).
   The software path has no GPU import. Before setup and after teardown,
-  the result is unknown. A texture allocation error also gives unknown.
-  The last test needs a GPU adapter and checks a deliberately invalid request.
+  the result is unknown. A texture creation error also gives unknown.
+  The last test needs a GPU adapter. It checks recovery after a validation error.
   A sleeping display can still report screen limits.
   Device support alone cannot qualify the compositor.
 - **Studio.** The [playback shader](../crates/studio-app/src/controller/playback.wgsl)
