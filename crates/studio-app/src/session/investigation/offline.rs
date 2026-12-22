@@ -82,15 +82,21 @@ impl Session {
             return Outcome::nothing();
         };
         let current = report.for_source(Some(&locator.source), self.codec_revision());
-        match current {
-            Ok(active) if active == locator.as_ref() => {}
-            other => {
-                let why = other
-                    .err()
-                    .unwrap_or("The report selection changed. Select the evidence again.");
+        let active = match current {
+            Ok(active) => active,
+            Err(why) => {
                 self.investigation.say(why, true);
                 return Outcome::nothing();
             }
+        };
+        // Relink uses the verified stream and codec. Only navigation applies coordinates.
+        if active.codec != locator.codec || (action != Visit::Relink && active != locator.as_ref())
+        {
+            self.investigation.say(
+                "The report selection changed. Select the evidence again.",
+                true,
+            );
+            return Outcome::nothing();
         }
         if action == Visit::Relink {
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);

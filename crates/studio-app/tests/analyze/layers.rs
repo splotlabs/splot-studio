@@ -807,6 +807,15 @@ fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::p
         .session
         .prepare_report_visit(Visit::Scope, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
+    let source = rig
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!("source"));
+    let copy = second.with_extension("obu");
+    fs::copy(source.path(), &copy).unwrap_or_else(|e| unreachable!("{e}"));
+    let relink = super::check_report(rig, Visit::Relink, Some(copy.clone()))
+        .unwrap_or_else(|e| unreachable!("{e}"));
     // Both reports use the same local stream and codec but refer to different outputs.
     open(rig, second);
     let checked = request
@@ -823,6 +832,17 @@ fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::p
     let ui = rig.window.global::<studio_app::Scopes>();
     assert_eq!(ui.get_display(), "Output 8");
     assert!(!ui.get_repeated());
+
+    // Relink verifies the entire stream and does not apply the old coordinates.
+    rig.session.visit_report(relink, Instant::now());
+    rig.idle("the verified copy of the shared source");
+    assert_eq!(
+        rig.session
+            .analysis()
+            .shown()
+            .map(studio_app::analysis::Document::path),
+        Some(copy.as_path())
+    );
 }
 
 fn check_scope_html(scratch: &Scratch, html: &str) {
