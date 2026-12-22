@@ -3,6 +3,8 @@
 
 //! What the Summary panel says about the shown picture.
 
+use std::fmt::Write as _;
+
 use slint::ComponentHandle;
 use studio_domain::preview::{
     DocumentPictureInfo, GrainPolicy, PictureColor, PictureHeader, PictureOrigin, PictureSurface,
@@ -89,10 +91,11 @@ fn facts(
 ) -> Vec<Fact> {
     let mut size = format!("{} × {}", info.y.width, info.y.height);
     if (info.y.width, info.y.height) != (info.coded_width, info.coded_height) {
-        size.push_str(&format!(
+        let _ = write!(
+            size,
             ", cropped from {} × {}",
             info.coded_width, info.coded_height
-        ));
+        );
     }
     let grain = match (header.options.grain, info.film_grain) {
         (_, false) => "None in the stream",

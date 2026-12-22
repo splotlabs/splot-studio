@@ -10,10 +10,13 @@ use splot_decode::block_evidence::{
 };
 use studio_domain::blocks::{
     BlockEvidenceKind, BlockTransformId, EntropyCdf, EntropyCoding, EntropyContext,
-    EntropyEvidence, EntropyScope, EntropyState, EntropySymbol, MICROBITS_PER_BIT,
+    EntropyEvidence, EntropyScope, EntropyState, EntropySymbol, MAX_ENTROPY_EVENT_BYTES,
+    MICROBITS_PER_BIT,
 };
 
 use super::{Refusal, block_id, native_block, native_transform, transform_id, unsupported};
+
+const _: () = assert!(size_of::<NativeSymbol>() <= MAX_ENTROPY_EVENT_BYTES as usize);
 
 pub(super) fn native_scope(scope: EntropyScope) -> Result<BlockEntropyScope, Refusal> {
     Ok(match scope {

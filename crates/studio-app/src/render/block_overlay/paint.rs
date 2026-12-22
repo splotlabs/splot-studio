@@ -189,11 +189,7 @@ mod tests {
         assert_eq!(at(7, 7), Rgba8Pixel::new(0, 0, 0, 0));
 
         // Rectangles without an area on the target draw nothing.
-        assert!(
-            draw(&[parent], (8.0, 8.0), (0.0, 0.0), 1.0)
-                .as_slice()
-                .is_empty()
-        );
+        assert_eq!(draw(&[parent], (8.0, 8.0), (0.0, 0.0), 1.0).as_slice(), []);
         let huge = Outline {
             width: i32::MAX,
             height: i32::MAX,

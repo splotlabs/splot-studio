@@ -33,6 +33,7 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use studio_domain::job::FailureCode;
+use studio_domain::preview::OutputEvent;
 use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Phase};
@@ -531,6 +532,39 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
     });
 }
 
+/// Where the shown picture is in the file.
+fn render_output(playback: &Playback<'_>, output: Option<OutputEvent>) {
+    let offset = |offset: Option<u64>| {
+        offset
+            .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
+            .into()
+    };
+    playback.set_output_unit(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "byte 0x{:X} · {}",
+                    event.unit_offset,
+                    present::bytes(event.unit_len)
+                )
+            })
+            .into(),
+    );
+    playback.set_output_coded(offset(output.and_then(|event| event.coded_offset)));
+    playback.set_output_showing(offset(output.and_then(|event| event.showing_offset)));
+    playback.set_output_sequence(offset(output.and_then(|event| event.sequence_offset)));
+    playback.set_output_layers(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "Layers · extended {} · embedded {} · temporal {}",
+                    event.extended_layer, event.embedded_layer, event.temporal_layer
+                )
+            })
+            .into(),
+    );
+}
+
 pub(crate) fn render_stage(
     window: &AppWindow,
     state: &AppState,
@@ -586,35 +620,7 @@ pub(crate) fn render_stage(
         playback.set_native_on(view.native_on);
         playback.set_decode_work(view.decode_work.into());
         render_viewer(&playback, view.viewer);
-        let offset = |offset: Option<u64>| {
-            offset
-                .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
-                .into()
-        };
-        playback.set_output_unit(
-            view.output
-                .map_or_else(String::new, |event| {
-                    format!(
-                        "byte 0x{:X} · {}",
-                        event.unit_offset,
-                        present::bytes(event.unit_len)
-                    )
-                })
-                .into(),
-        );
-        playback.set_output_coded(offset(view.output.and_then(|event| event.coded_offset)));
-        playback.set_output_showing(offset(view.output.and_then(|event| event.showing_offset)));
-        playback.set_output_sequence(offset(view.output.and_then(|event| event.sequence_offset)));
-        playback.set_output_layers(
-            view.output
-                .map_or_else(String::new, |event| {
-                    format!(
-                        "Layers · extended {} · embedded {} · temporal {}",
-                        event.extended_layer, event.embedded_layer, event.temporal_layer
-                    )
-                })
-                .into(),
-        );
+        render_output(&playback, view.output);
     }
     if dirty.thumbs {
         if state.workspace() == Workspace::Encode {
@@ -851,7 +857,7 @@ fn shares(parts: &[(&str, u64)], text: impl Fn(u64, String) -> String) -> Vec<Sh
         .into_iter()
         .map(|(label, amount)| {
             // A bar and a whole percent need no more than this precision.
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
             let fraction = (*amount as f64 / total as f64) as f32;
             let percent = match u128::from(*amount) * 100 / u128::from(total) {
                 0 => "under 1%".to_owned(),

@@ -309,28 +309,7 @@ impl Scenario {
                 self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
             }
             if let Some(mode) = mode {
-                self.session
-                    .block_overlay_input(BlockOverlayInput::Mode(mode));
-                self.settle()?;
-                let point = if name == "analyze-entropy-state" {
-                    2
-                } else {
-                    33
-                };
-                self.session.block_overlay_input(BlockOverlayInput::Pick {
-                    x: point,
-                    y: point,
-                    width: 100,
-                    height: 100,
-                });
-                self.settle()?;
-                studio_app::render_analysis(window, self.session.analysis());
-                let overlay = window.global::<studio_app::BlockOverlay>();
-                if overlay.get_row_count() == 0 {
-                    return Err(
-                        "The decoder did not return overlay records for this fixture.".into(),
-                    );
-                }
+                self.pick_block(window, name, mode)?;
             }
             if let Some(tab) = inspect_tab(name) {
                 self.input(Input::ChooseInspectDetail(tab));
@@ -370,6 +349,35 @@ impl Scenario {
                 studio_app::render_analysis(window, self.session.analysis());
             }
             studio_app::render_filmstrip(window, self.session.preview());
+        }
+        Ok(())
+    }
+
+    fn pick_block(
+        &mut self,
+        window: &studio_app::AppWindow,
+        name: &str,
+        mode: i32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.session
+            .block_overlay_input(BlockOverlayInput::Mode(mode));
+        self.settle()?;
+        let point = if name == "analyze-entropy-state" {
+            2
+        } else {
+            33
+        };
+        self.session.block_overlay_input(BlockOverlayInput::Pick {
+            x: point,
+            y: point,
+            width: 100,
+            height: 100,
+        });
+        self.settle()?;
+        studio_app::render_analysis(window, self.session.analysis());
+        let overlay = window.global::<studio_app::BlockOverlay>();
+        if overlay.get_row_count() == 0 {
+            return Err("The decoder did not return overlay records for this fixture.".into());
         }
         Ok(())
     }
@@ -510,7 +518,7 @@ impl Scenario {
             )
             .into());
         }
-        if entropy.get_count() == 0 {
+        if slint::Model::row_count(&entropy.get_rows()) == 0 {
             return Err(format!("No captured entropy symbols. {}", entropy.get_status()).into());
         }
         if adaptive {

@@ -71,7 +71,7 @@ fn block_text(map: &RegionReport, side: Side, row: usize) -> String {
     let mut text = [view.title, view.prediction, view.quantizer, view.identity]
         .iter()
         .filter(|part| !part.is_empty())
-        .map(|part| part.as_str())
+        .map(slint::SharedString::as_str)
         .collect::<Vec<_>>()
         .join(" · ");
     if let BlockData::Coding {

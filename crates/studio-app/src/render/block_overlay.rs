@@ -396,9 +396,9 @@ fn describe(overlay: &Overlay) -> (String, String, Vec<Fact>) {
         return (title.to_owned(), hint.to_owned(), Vec::new());
     };
     let area = geometry(record);
-    let place = |rect: BlockRect| format!("({}, {})", rect.x, rect.y);
+    let origin = |rect: BlockRect| format!("({}, {})", rect.x, rect.y);
     let size = |rect: BlockRect| format!("{} × {}", rect.width, rect.height);
-    let mut facts = vec![fact("Position", place(area))];
+    let mut facts = vec![fact("Position", origin(area))];
     let (title, summary) = match &record.data {
         BlockData::Coding {
             prediction,
@@ -439,22 +439,7 @@ fn describe(overlay: &Overlay) -> (String, String, Vec<Fact>) {
         }
         BlockData::Transform { transform } => {
             let plane = plane_name(transform.id.plane);
-            let summary = match overlay.selected_transform_details() {
-                Some(detail) if detail.has_coefficients => {
-                    facts.push(fact(
-                        "Type",
-                        detail.plane_tx_type.as_deref().unwrap_or("Unavailable"),
-                    ));
-                    facts.push(fact("Lossless", if detail.lossless { "Yes" } else { "No" }));
-                    "Adds decoded detail to the prediction."
-                }
-                Some(detail) => {
-                    facts.push(fact("Lossless", if detail.lossless { "Yes" } else { "No" }));
-                    "All coefficients are zero. The prediction stays as it is."
-                }
-                None if overlay.busy() => "Reading transform details…",
-                None => "Transform details are unavailable.",
-            };
+            let summary = transform_facts(overlay, &mut facts);
             (
                 format!("{} {plane} transform", size(transform.id.coded)),
                 summary.to_owned(),
@@ -474,18 +459,39 @@ fn describe(overlay: &Overlay) -> (String, String, Vec<Fact>) {
         Some(visible) if visible == area => {}
         Some(visible) => facts.push(fact(
             "Visible part",
-            format!("{} at {}", size(visible), place(visible)),
+            format!("{} at {}", size(visible), origin(visible)),
         )),
         None => facts.push(fact("Visible part", "None")),
     }
     if let Some(parent) = record.parent {
         facts.push(fact(
             "Inside",
-            format!("{} at {}", size(parent.coded), place(parent.coded)),
+            format!("{} at {}", size(parent.coded), origin(parent.coded)),
         ));
     }
     facts.push(fact("Tile", record.id.tile.to_string()));
     (title, summary, facts)
+}
+
+/// Adds the facts of the selected transform, and says what it does.
+fn transform_facts(overlay: &Overlay, facts: &mut Vec<Fact>) -> &'static str {
+    let Some(detail) = overlay.selected_transform_details() else {
+        return if overlay.busy() {
+            "Reading transform details…"
+        } else {
+            "Transform details are unavailable."
+        };
+    };
+    if detail.has_coefficients {
+        let name = detail.plane_tx_type.as_deref().unwrap_or("Unavailable");
+        facts.push(fact("Type", name));
+    }
+    facts.push(fact("Lossless", if detail.lossless { "Yes" } else { "No" }));
+    if detail.has_coefficients {
+        "Adds decoded detail to the prediction."
+    } else {
+        "All coefficients are zero. The prediction stays as it is."
+    }
 }
 
 fn picked(overlay: &Overlay) -> String {

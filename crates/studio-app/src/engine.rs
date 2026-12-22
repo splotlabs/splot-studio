@@ -36,7 +36,7 @@ use studio_domain::protocol::{
 };
 use studio_domain::settings::OutputKind;
 
-use crate::analysis::block_map::FrameMap;
+use crate::analysis::BlockList;
 
 /// The engine executable's file name stem.
 pub const ENGINE_NAME: &str = "splot-studio-engine";
@@ -355,14 +355,14 @@ impl<T> Slot<T> {
 pub enum Delivery {
     /// One event from the engine, other than a picture.
     Event(Envelope<Event>),
-    /// The block records of a whole frame, ready to show.
+    /// The block records or the entropy symbols of a request, ready to show.
     Blocks {
-        /// The request that the records answer.
+        /// The request that the list answers.
         request_id: u64,
         /// The document of the frame.
         document: u64,
-        /// The records.
-        map: Arc<FrameMap>,
+        /// The records or the symbols.
+        list: BlockList,
     },
     /// A picture arrived: take the newest from this slot. Sent once for
     /// each run of pictures nobody took, so the consumer must always take
@@ -822,18 +822,19 @@ pub enum EngineStatus {
 }
 
 impl Delivery {
-    /// Makes the map of a whole frame of block records, on the thread that
-    /// calls this. Other deliveries stay as they are.
+    /// Makes the map of a whole frame of block records, or the capture of the
+    /// entropy symbols, on the thread that calls this. Other deliveries stay
+    /// as they are.
     pub(crate) fn with_block_map(self) -> Self {
         match self {
             Self::Event(Envelope {
                 request_id,
                 body: Event::AnalysisBlocksReady { document, evidence },
                 ..
-            }) if evidence.query.kind.is_map() => Self::Blocks {
+            }) if evidence.query.kind.has_list() => Self::Blocks {
                 request_id,
                 document,
-                map: Arc::new(FrameMap::new(evidence)),
+                list: BlockList::new(evidence),
             },
             other => other,
         }

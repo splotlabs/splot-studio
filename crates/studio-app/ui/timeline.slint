@@ -209,8 +209,10 @@ export component TimelineGraph inherits EventGraph {
 }
 
 component TableText inherits Text {
+    in property <bool> strong;
     color: Tokens.text;
     font-size: Tokens.type-caption * 1rem;
+    font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
     vertical-alignment: center;
     overflow: elide;
     accessible-role: none;
@@ -218,20 +220,20 @@ component TableText inherits Text {
 
 component TableColumns inherits HorizontalLayout {
     in property <TimelineRow> facts;
-    in property <int> weight: Tokens.weight-regular;
+    in property <bool> strong;
     // Which columns fit; the row's accessible label always has every fact.
     in property <bool> narrow;
     padding-left: Tokens.space-2;
     padding-right: Tokens.space-2;
     spacing: Tokens.space-2;
 
-    TableText { width: 84px; text: root.facts.label; font-weight: root.weight; }
-    if !root.narrow: TableText { width: 84px; text: root.facts.keyframe ? "◆ Keyframe" : ""; font-weight: root.weight; color: Tokens.keyframe; }
-    TableText { width: 84px; horizontal-alignment: right; text: root.facts.bytes; font-weight: root.weight; }
-    if !root.narrow: TableText { width: 64px; horizontal-alignment: right; text: root.facts.coded; font-weight: root.weight; }
-    TableText { width: 64px; horizontal-alignment: right; text: root.facts.output; font-weight: root.weight; }
-    TableText { width: 112px; horizontal-alignment: right; text: root.facts.time; font-weight: root.weight; }
-    if !root.narrow: TableText { width: 112px; horizontal-alignment: right; text: root.facts.quantizer; font-weight: root.weight; }
+    TableText { width: 84px; text: root.facts.label; strong: root.strong; }
+    if !root.narrow: TableText { width: 84px; text: root.facts.keyframe ? "◆ Keyframe" : ""; strong: root.strong; color: Tokens.keyframe; }
+    TableText { width: 84px; horizontal-alignment: right; text: root.facts.bytes; strong: root.strong; }
+    if !root.narrow: TableText { width: 64px; horizontal-alignment: right; text: root.facts.coded; strong: root.strong; }
+    TableText { width: 64px; horizontal-alignment: right; text: root.facts.output; strong: root.strong; }
+    TableText { width: 112px; horizontal-alignment: right; text: root.facts.time; strong: root.strong; }
+    if !root.narrow: TableText { width: 112px; horizontal-alignment: right; text: root.facts.quantizer; strong: root.strong; }
     Rectangle { horizontal-stretch: 1; min-width: 0px; }
 }
 
@@ -280,7 +282,7 @@ component TimelineTable inherits PressFocus {
 
             TableColumns {
                 narrow: root.narrow;
-                weight: Tokens.weight-semibold;
+                strong: true;
                 facts: {
                     label: TimelineUi.grouped ? "Pictures" : "Picture",
                     bytes: "Bytes",
@@ -339,7 +341,7 @@ component TimelineTable inherits PressFocus {
                     TableColumns {
                         narrow: root.narrow;
                         facts: row;
-                        weight: row.selected ? Tokens.weight-semibold : Tokens.weight-regular;
+                        strong: row.selected;
                     }
                 }
             }

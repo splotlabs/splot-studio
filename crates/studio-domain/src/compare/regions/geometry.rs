@@ -347,9 +347,9 @@ pub(super) fn map(
             // the other indices cancelled out.
             let mut active = [(0_i32, 0_usize); 2];
             for edge in edges.windows(2) {
-                let (x, side, index, step) = edge[0];
-                active[side].0 += step;
-                active[side].1 ^= if step == 0 { 0 } else { index };
+                let (x, side, index, change) = edge[0];
+                active[side].0 += change;
+                active[side].1 ^= if change == 0 { 0 } else { index };
                 let width = edge[1].0 - x;
                 if width == 0 || (active.iter().all(|(count, _)| *count == 0) && group != primary) {
                     continue;

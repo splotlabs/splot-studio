@@ -81,10 +81,17 @@ impl BlockEvidenceKind {
             Self::Structure | Self::Partitions | Self::Coding | Self::Transforms
         )
     }
+
+    /// Whether a list of records or entropy symbols follows the envelope.
+    #[must_use]
+    pub const fn has_list(self) -> bool {
+        self.is_map() || matches!(self, Self::Entropy { .. })
+    }
 }
 
 /// A rectangle in the coded frame's luma coordinate system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockRect {
     /// Horizontal coordinate.
     pub x: u32,
@@ -207,6 +214,7 @@ impl BlockQuery {
 
 /// Scope of a decoded frame in one document generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockFrame {
     /// File offset of the first coded OBU.
     pub coded_offset: u64,
@@ -230,6 +238,7 @@ pub enum BlockTree {
 
 /// Identity of one partition or coding block in the selected frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockId {
     /// Tile index in the coded frame.
     pub tile: u32,
@@ -241,6 +250,7 @@ pub struct BlockId {
 
 /// A transform's stable identity in native plane coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockTransformId {
     /// Coding block that owns the transform.
     pub block: BlockId,
@@ -564,18 +574,26 @@ mod tests {
         height: 1,
     };
 
-    /// One record of each shape, with the largest values.
-    fn every_record() -> Vec<BlockRecord> {
-        let id = |tree| BlockId {
-            tile: u32::MAX,
-            tree,
-            coded: RECT,
-        };
-        let label = |letter: &str| letter.repeat(MAX_LABEL_BYTES);
-        let vector = BlockVector {
-            col: i32::MIN,
-            row: i32::MAX,
-        };
+    fn coding(prediction: Option<BlockPrediction>) -> BlockData {
+        BlockData::Coding {
+            has_chroma: true,
+            prediction,
+            qindex: u32::MAX,
+            segment: u8::MAX,
+        }
+    }
+
+    fn label(letter: &str) -> String {
+        letter.repeat(MAX_LABEL_BYTES)
+    }
+
+    const VECTOR: BlockVector = BlockVector {
+        col: i32::MIN,
+        row: i32::MAX,
+    };
+
+    /// One block of each intra predictor, with the largest values.
+    fn every_intra() -> [BlockData; 4] {
         let mode = |angle_delta| IntraPredictor::Mode {
             name: label("A"),
             angle_delta,
@@ -585,50 +603,13 @@ mod tests {
             secondary_reference_line: Some(false),
             dpcm: Some(label("D")),
         };
-        let coding = |prediction| BlockData::Coding {
-            has_chroma: true,
-            prediction,
-            qindex: u32::MAX,
-            segment: u8::MAX,
-        };
         let intra = |luma, chroma| {
             coding(Some(BlockPrediction::Intra {
                 luma: Some(luma),
                 chroma,
             }))
         };
-        let inter = |refinement, blend| BlockData::Motion {
-            motion: BlockMotion::Inter {
-                vectors: [Some(vector), None],
-                warp: [None, Some([i32::MIN, -1, 0, 1, 2, i32::MAX])],
-                refinement,
-                blend,
-            },
-        };
         [
-            BlockData::Partition {
-                split: "PARTITION_NONE".into(),
-            },
-            coding(None),
-            coding(Some(BlockPrediction::IntraBlockCopy)),
-            coding(Some(BlockPrediction::Inter {
-                mode: label("X"),
-                references: [
-                    Some(BlockReference::Frame {
-                        list_index: u8::MAX,
-                        slot: u32::MAX,
-                        scaled: Some(true),
-                    }),
-                    Some(BlockReference::Tip),
-                ],
-                precision_eighths: Some(64),
-                differences: [None, Some(vector)],
-                interpolation: label("Y"),
-                inter_intra: Some(label("Z")),
-                bawp: true,
-                skip_mode: false,
-                adaptive_mvd: true,
-            })),
             intra(mode(None), Some(mode(Some(IntraAngleDelta::DpcmZero)))),
             intra(
                 mode(Some(IntraAngleDelta::DecodedLuma(i8::MIN))),
@@ -648,6 +629,20 @@ mod tests {
                     alpha: Some([i8::MIN, i8::MAX]),
                 }),
             ),
+        ]
+    }
+
+    /// The motion of each shape, with the largest values.
+    fn every_motion() -> [BlockData; 5] {
+        let inter = |refinement, blend| BlockData::Motion {
+            motion: BlockMotion::Inter {
+                vectors: [Some(VECTOR), None],
+                warp: [None, Some([i32::MIN, -1, 0, 1, 2, i32::MAX])],
+                refinement,
+                blend,
+            },
+        };
+        [
             inter(None, None),
             inter(
                 Some(BlockRefinement::None),
@@ -672,15 +667,51 @@ mod tests {
             ),
             BlockData::Motion {
                 motion: BlockMotion::IntraBlockCopy {
-                    vector,
+                    vector: VECTOR,
                     precision_eighths: Some(8),
-                    difference: Some(vector),
+                    difference: Some(VECTOR),
                     morph: true,
                     source: Some(RECT),
                 },
             },
         ]
+    }
+
+    /// One record of each shape, with the largest values.
+    fn every_record() -> Vec<BlockRecord> {
+        let id = |tree| BlockId {
+            tile: u32::MAX,
+            tree,
+            coded: RECT,
+        };
+        [
+            BlockData::Partition {
+                split: "PARTITION_NONE".into(),
+            },
+            coding(None),
+            coding(Some(BlockPrediction::IntraBlockCopy)),
+            coding(Some(BlockPrediction::Inter {
+                mode: label("X"),
+                references: [
+                    Some(BlockReference::Frame {
+                        list_index: u8::MAX,
+                        slot: u32::MAX,
+                        scaled: Some(true),
+                    }),
+                    Some(BlockReference::Tip),
+                ],
+                precision_eighths: Some(64),
+                differences: [None, Some(VECTOR)],
+                interpolation: label("Y"),
+                inter_intra: Some(label("Z")),
+                bawp: true,
+                skip_mode: false,
+                adaptive_mvd: true,
+            })),
+        ]
         .into_iter()
+        .chain(every_intra())
+        .chain(every_motion())
         .zip(
             [BlockTree::Shared, BlockTree::Luma, BlockTree::Chroma]
                 .into_iter()

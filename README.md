@@ -211,17 +211,19 @@ uses the same model.
 ### Compare entropy traces
 
 1. In **Analyze**, pause the picture. Select a coding block or a transform in the picture overlay.
-2. Open **Entropy**. Select **Read Symbols** or **Read Selected Transform**.
-3. Select **Save Trace**. Choose a new local JSON file. Studio checks the source and saves the captured page, including rows hidden by filters.
+2. Open **Entropy**. Studio lists every symbol of the block. For one transform of it, select **Read Selected Transform**.
+3. Select **Save Trace**. Choose a new local JSON file. Studio checks the source and saves all captured symbols, including rows hidden by filters.
 4. To check a second observation, select **Compare Trace** and choose its JSON file. Use **Show Difference** to return to the first differing operation after you inspect other rows.
 5. Use **Copy Capture** or **Investigation → Report** to share the result. Keep the trace file to repeat the comparison.
 
-The trace holds up to 96 operations and 128 KiB. It includes a whole-source
+The trace holds up to 65,536 operations and 64 MiB. It includes a whole-source
 SHA-256 digest and no media path. Studio checks the source again before it
 accepts a comparison. The digest cannot establish who recorded the trace.
 Use the same codec, schema, operating point, coded frame, tile, owner and
-capture boundary. For a later page, use **Read Next Symbols** to reach the
-same starting ordinal and state.
+capture boundary. If a scope has more symbols than one trace holds, use
+**Read Next Symbols** to reach the same starting ordinal and state. Traces of
+earlier versions hold up to 96 operations. A trace that starts at a later
+symbol of its block does not match the capture of the whole block.
 
 Studio pairs operations in order by ordinal, transform, coding kind, syntax,
 context, bypass width and CDF size. It stops at a different path. The first

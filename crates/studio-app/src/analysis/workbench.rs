@@ -228,9 +228,10 @@ impl Analysis {
             }
             Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
             Input::EvidenceRows(rows) => {
-                self.fitting_evidence = usize::try_from(rows)
+                let rows = u64::try_from(rows)
                     .unwrap_or(1)
-                    .clamp(1, super::MAX_VISIBLE_ROWS as usize);
+                    .clamp(1, super::MAX_VISIBLE_ROWS);
+                self.fitting_evidence = usize::try_from(rows).unwrap_or(1);
             }
             Input::ResizeInspector(delta) => {
                 self.workbench.inspector_width = resize_pane(

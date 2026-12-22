@@ -452,6 +452,10 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
+    // A copy keeps the exact text, also where it looks like markup.
+    let exact = "# *a* _b_ `c` [l](u) <b> &amp; \\ {x}\n\n  - 1.\tβ\n> q  \n";
+    window.invoke_copy_text(exact.into());
+    assert_eq!(*clipboard.borrow(), exact);
     probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);

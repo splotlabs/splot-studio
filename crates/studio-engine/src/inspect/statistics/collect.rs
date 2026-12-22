@@ -10,7 +10,7 @@ use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
     BlockRecord, BlockTransformId, BlockTree, EntropyBoundary, EntropyEvidence, EntropyScope,
-    EntropySymbol, IntraPredictor, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
+    EntropySymbol, IntraPredictor, MAX_ENTROPY_EVENT_BYTES,
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
@@ -20,6 +20,9 @@ use studio_domain::statistics::{
 use studio_domain::syntax::{SyntaxEvent, SyntaxValue};
 
 use super::{Cancellation, Document, Refusal, blocks, invalid};
+
+/// Symbols in one cost page. The user's budget counts pages of this size.
+const PAGE_EVENTS: u32 = 96;
 
 pub(super) struct Reducer<'a> {
     entropy: Option<&'a mut File>,
@@ -143,8 +146,8 @@ impl<'a> Reducer<'a> {
                 },
                 region: None,
                 detail: None,
-                max_events: MAX_ENTROPY_EVENTS,
-                max_bytes: MAX_ENTROPY_BYTES,
+                max_events: PAGE_EVENTS,
+                max_bytes: PAGE_EVENTS * MAX_ENTROPY_EVENT_BYTES,
             };
             let source = self
                 .entropy

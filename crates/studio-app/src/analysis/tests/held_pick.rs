@@ -84,11 +84,7 @@ fn answer(analysis: &mut Analysis, (request, query): (u64, BlockQuery), document
         operation: None,
         entropy: None,
     };
-    let _ = analysis.frame_map(
-        request,
-        document,
-        Arc::new(FrameMap::new(Box::new(evidence))),
-    );
+    let _ = analysis.block_list(request, document, BlockList::new(Box::new(evidence)));
 }
 
 /// The picture of output `ordinal` in a stage that paints `width` columns.
@@ -190,7 +186,7 @@ fn picked() -> (Analysis, BlockPicture, (u64, BlockQuery)) {
 }
 
 /// [`picked`] after the records of the frame came.
-fn answered() -> (Analysis, BlockPicture) {
+pub(super) fn answered() -> (Analysis, BlockPicture) {
     let (mut analysis, wide, capture) = picked();
     answer(&mut analysis, capture, wide.document);
     assert_eq!(analysis.selected_block(), Some((9, ID)));

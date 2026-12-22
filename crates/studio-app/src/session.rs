@@ -1392,8 +1392,8 @@ impl Session {
             Delivery::Blocks {
                 request_id,
                 document,
-                map,
-            } => self.analysis.frame_map(request_id, document, map),
+                list,
+            } => self.analysis.block_list(request_id, document, list),
             Delivery::Event(envelope) => {
                 if let Event::AnalysisLocated { document, .. } = &envelope.body {
                     located = Some((*document, envelope.request_id));

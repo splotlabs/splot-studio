@@ -547,13 +547,14 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
     let other = scratch.0.join("SDR beside HDR.ivf");
     fs::write(&other, CONTENT).unwrap_or_else(|error| unreachable!("{error}"));
     rig.session.analysis_input(Input::Open(vec![other]));
-    rig.idle("the second document without layer inspection");
+    rig.idle("the layers of the second document");
     let panel = rig.window.global::<Layers>();
-    assert_eq!(rig.global().get_inspect_detail(), 0);
-    assert!(!panel.get_shown());
+    assert_eq!(rig.global().get_inspect_detail(), 3);
+    assert!(panel.get_shown());
     assert!(!panel.get_has_hdr());
-    assert_eq!(panel.get_rows().row_count(), 0);
-    assert!(panel.get_status().is_empty() && panel.get_page().is_empty());
+    assert!(panel.get_rows().iter().all(|row| {
+        !row.label.contains("Mastering display") && !row.context.contains("embedded layer 1")
+    }));
     rig.session.analysis_input(Input::Close);
     rig.idle("the first document with HDR metadata");
     let panel = rig.window.global::<Layers>();

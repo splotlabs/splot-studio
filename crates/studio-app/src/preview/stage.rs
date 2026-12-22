@@ -9,9 +9,10 @@ use super::{Preview, Subject, ViewerView, text};
 use crate::engine::Picture;
 
 /// What the picture area is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum StageState {
     /// No file: the drop zone.
+    #[default]
     None,
     /// Waiting for a picture; a quiet placeholder.
     Loading,
@@ -22,7 +23,7 @@ pub enum StageState {
 }
 
 /// The picture area as the window draws it: one flag per control.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct StageView {
     /// What it shows.
@@ -84,32 +85,10 @@ impl Preview {
     #[must_use]
     pub fn view(&self) -> StageView {
         let mut view = StageView {
-            state: StageState::None,
-            picture: None,
-            native: false,
-            badge: String::new(),
-            hint: String::new(),
-            message: String::new(),
-            transport: false,
-            navigable: false,
-            frames: 0,
-            position: 0,
-            frame_text: String::new(),
-            time_text: String::new(),
-            can_retry: false,
-            can_play: false,
             playing: self.playing,
-            play_note: String::new(),
-            assumes_rate: false,
-            seek_error: String::new(),
-            decode_work: String::new(),
-            output: None,
-            viewer: ViewerView::default(),
-            can_compare: false,
             comparing: self.comparing,
-            can_native: false,
             native_on: self.native.is_some(),
-            accessible: String::new(),
+            ..StageView::default()
         };
         let Some(subject) = &self.scene.stage else {
             return view;
