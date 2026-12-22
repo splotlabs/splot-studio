@@ -102,11 +102,16 @@ render calibrated HDR or accept HDR input for Encode.
 
 1. Pause on an output in **Analyze → Inspect**. Select **Y**, **U** or **V**.
    Use these planes for PQ and HLG. The RGB view measures Y when available.
-2. Open **Summary → Scopes**. Keep the full plane or enter X, Y, width and
-   height in visible plane samples. The top left sample is (0, 0).
-3. Select **Measure**. Check the output, grain setting and measured rectangle.
-   To stop, select **Cancel** here or in **Jobs**.
-4. Enter a code below the histogram for its exact count. Enter a column below
+2. Open **Summary → Scopes**. From **Layers**, use **Scopes for Output …**
+   when available. Check the output number. The displayed picture and the
+   selected OBU can belong to different temporal units.
+3. Studio measures the plane automatically. To change the area, select
+   **Edit Region**. Enter X, Y, width and height in visible plane samples.
+   The top left sample is (0, 0). Select **Measure**.
+4. Check the output and measured rectangle. Open **About these values**
+   to check the layer, transfer and grain setting. To stop a measurement,
+   select **Cancel** here or in **Jobs**.
+5. Enter a code below the histogram for its exact count. Enter a column below
    the waveform for its minimum and maximum. The graphs group adjacent codes
    or columns. Zoom and screen size have no effect on the counts.
 
@@ -116,6 +121,14 @@ code. It counts values strictly below and above the inclusive nominal range.
 For example, limited-range 10-bit Y uses 64–940. An unknown range has no
 range counts. Values outside the range alone do not prove clipping.
 Transfer codes identify declarations only. Scopes do not calculate luminance.
+
+Below the graphs, check the HDR declarations for the displayed layer at
+the end of its showing temporal unit. Use **Show Output … in Layers** to
+inspect the OBU that requested display. If Studio cannot verify the metadata,
+the declarations are unavailable. This includes a repeated picture whose
+temporal layer differs from the display OBU. You can still measure its
+native codes. An absent declaration means that Studio checked the unit
+and found no applicable value.
 
 ### Measure decoder time
 
@@ -336,6 +349,14 @@ Playback skips do not change native measurements or indicate decoder throughput.
 1. Select **Investigation → Report**. Check file names, hashes, notes and evidence in the preview. Studio omits media paths. In notes, a slash or backslash can hide the rest of the line. Check for other private text.
 2. Select **Save Text** or **Save HTML**. Both omit pictures by default. To include one picture region, pause a picture in Analyze and read a sample before you open Report. Select the crop for this HTML export only. The crop shows up to 32 × 32 rendered RGB8 pixels. The report lists the native value, display policy and crop hash separately.
 3. To return to evidence, select **Investigation → Open** and choose the HTML file. Select **Relink** to choose a local stream if necessary. For a finding, run **Validate** in Analyze. Select **Element**, **Finding** or **Sample** in Investigation. Studio checks the source length, SHA-256 and codec revision before navigation. It reads samples again. Report notes stay separate from your notes.
+
+To save a measurement, keep the measured picture and plane selected.
+After a complete source scan, the report lists the HDR declarations,
+region, policy, counts and extrema. HTML reports with measurements use
+schema 3. They store checksums in place of the graph data. Select
+**Repeat Scopes** after opening the report. Studio verifies the stream
+and codec, measures the region again and checks the HDR record, all
+histogram bins and each column's extrema. The graphs require the source.
 
 Only the selected Analyze stream can supply navigation links. A checksum detects accidental changes. It cannot prove who made the report. Open untrusted reports in Studio. Studio does not display HTML or fetch media from a report.
 

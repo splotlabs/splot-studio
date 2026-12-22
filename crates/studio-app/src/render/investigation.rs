@@ -240,5 +240,6 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
     global.set_has_report_finding(target.is_ok_and(|(_, l)| l.finding.is_some()));
     global.set_report_operation(can_replay);
     global.set_has_report_element(target.is_ok_and(|(_, l)| l.offset.is_some()));
+    global.set_has_report_scope(target.is_ok_and(|(_, l)| l.scope.is_some()));
     global.set_has_report_sample(target.is_ok_and(|(_, l)| l.sample.is_some()));
 }

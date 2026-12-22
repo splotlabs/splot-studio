@@ -52,6 +52,9 @@ impl ScopeQuery {
 /// A complete measurement of one rectangle. Each sample has weight one.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignalScope {
+    /// HDR declarations at this output's display OBU, on the first page only.
+    /// None means the worker could not establish the metadata context.
+    pub hdr: Option<Box<crate::layers::LayerRow>>,
     /// Counts indexed by the original 8-bit or 10-bit code.
     pub histogram: Vec<u32>,
     /// Minimum and maximum code for each column, from the left edge.

@@ -235,7 +235,13 @@ impl Session {
             .publisher(input)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
-        self.analyze_output(&path, origin, target, sample, now)
+        self.analyze_output(
+            &path,
+            origin,
+            target,
+            sample.map(|(p, g)| super::difference::NativeRead::Sample(p, g)),
+            now,
+        )
     }
 
     /// Compare and offline navigation both request a fresh native sample.
@@ -244,15 +250,15 @@ impl Session {
         path: &std::path::Path,
         origin: Origin,
         mut target: OutputTarget,
-        sample: Option<(SamplePoint, GrainPolicy)>,
+        sample: Option<super::difference::NativeRead>,
         now: Instant,
     ) -> Outcome {
         let (output, selection, digest) = (target.output, target.selection, target.digest.clone());
-        if let Some((point, grain)) = sample {
+        if let Some((point, grain)) = sample.as_ref().map(super::difference::NativeRead::origin) {
             target.set_sample_view(grain, super::difference::plane_surface(point.plane));
         }
         let effects = self.analysis.open_output(path, origin, target);
-        if let Some((point, grain)) = sample
+        if let Some(read) = sample
             && let Some(digest) = digest
             && let Some(doc) = self.analysis.shown().filter(|doc| doc.path() == path)
         {
@@ -261,8 +267,7 @@ impl Session {
                 digest,
                 selection,
                 output,
-                point,
-                grain,
+                read,
             });
         }
         self.send_inspect(effects);

@@ -22,7 +22,7 @@ pub(crate) mod layers;
 mod metrics;
 pub(crate) mod picture;
 mod references;
-mod scopes;
+pub(crate) mod scopes;
 pub(crate) mod semantic;
 pub(crate) mod stages;
 pub(crate) mod statistics;

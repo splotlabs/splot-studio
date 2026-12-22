@@ -38,6 +38,7 @@
 //! `analyze-extraction` shows output 2 with its two earlier references.
 //! `analyze-extract-consent` shows the media confirmation for that range.
 //! `analyze-scopes` measures a native region beside the picture.
+//! `analyze-hdr-scopes` measures a region after a content light update.
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
@@ -183,6 +184,7 @@ impl Scenario {
                 | "analyze-extraction"
                 | "analyze-extract-consent"
                 | "analyze-scopes"
+                | "analyze-hdr-scopes"
                 | "analyze-hdr"
         ) {
             show_inspector(window);
@@ -341,7 +343,7 @@ impl Scenario {
                 }
             }
             self.paint_preview(window);
-            if name == "analyze-scopes" {
+            if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
                 let ui = window.global::<studio_app::Scopes>();
                 if ui.get_summary().is_empty() {
                     return Err(format!("Missing measurement. {}", ui.get_error()).into());
@@ -703,6 +705,13 @@ impl Scenario {
             ))?
         } else if name == "analyze-residual" {
             self.file("transform.ivf",include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"))?
+        } else if name == "analyze-hdr-scopes" {
+            self.file(
+                "HDR metadata.obu",
+                include_bytes!(
+                    "../../../studio-engine/tests/inspect/fixtures/c19-hdr-metadata.obu"
+                ),
+            )?
         } else if stage_scenario(name) || name == "analyze-scopes" {
             self.file("stage samples.ivf", include_bytes!(
                 "../../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
@@ -742,6 +751,12 @@ impl Scenario {
             let path = self.playback_file(name)?;
             self.input(Input::Open(vec![path]));
         }
+        if name == "analyze-hdr-scopes" {
+            // Select a native plane after open resets the RGB surface.
+            self.settle()?;
+            self.session
+                .preview_input(preview::Input::Surface(PictureSurface::Y));
+        }
         self.wait_until(|session| {
             let preview_done = matches!(
                 session.preview().view().state,
@@ -765,21 +780,33 @@ impl Scenario {
         {
             return Err("The inspection engine could not verify the file for playback.".into());
         }
-        if name == "analyze-scopes" {
+        if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
+            use studio_domain::preview::SampleRect;
             self.input(Input::ChooseInspectDetail(
                 studio_app::analysis::InspectDetail::Scopes.as_index(),
             ));
             self.session
                 .preview_input(preview::Input::Surface(PictureSurface::Y));
             self.wait_until(|session| !session.preview().waiting())?;
-            self.session.preview_input(preview::Input::MeasureScope(
-                studio_domain::preview::SampleRect {
+            let region = if name == "analyze-hdr-scopes" {
+                self.session.preview_input(preview::Input::SeekOutput(4));
+                self.wait_until(|session| !session.preview().waiting())?;
+                SampleRect {
+                    x: 38,
+                    y: 4,
+                    width: 4,
+                    height: 5,
+                }
+            } else {
+                SampleRect {
                     x: 0,
                     y: 0,
                     width: 134,
                     height: 69,
-                },
-            ));
+                }
+            };
+            self.session
+                .preview_input(preview::Input::MeasureScope(region));
             self.wait_until(|session| !session.preview().waiting())?;
         }
         let view = self.session.preview().view();
@@ -958,6 +985,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-playback"
         | "analyze-playing"
         | "analyze-scopes"
+        | "analyze-hdr-scopes"
         | "analyze-fit"
         | "analyze-zoom"
         | "analyze-zoom-pending"
@@ -1153,6 +1181,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-playing"
                 | "analyze-restored"
                 | "analyze-scopes"
+                | "analyze-hdr-scopes"
                 | "analyze-fit"
                 | "analyze-zoom"
                 | "analyze-zoom-pending"

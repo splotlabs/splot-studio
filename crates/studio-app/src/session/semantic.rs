@@ -458,7 +458,7 @@ impl Session {
         target.refresh_path = true;
         let sample = self
             .region_point(selection, evidence)
-            .map(|p| (p, pair.setup.grain));
+            .map(|p| super::difference::NativeRead::Sample(p, pair.setup.grain));
         if picture {
             target.set_sample_view(
                 pair.setup.grain,

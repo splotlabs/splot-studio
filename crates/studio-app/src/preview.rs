@@ -64,8 +64,8 @@ use transport::{Purpose, Sent, Want};
 use viewer::Viewer;
 pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
 pub(crate) use viewer::{
-    HistoryView, anchored_origin, position_in_view, region_zoom, sample_grid, step_zoom,
-    viewport_center_sample, zoom_anchor_fraction,
+    HistoryView, anchored_origin, plane_rect, position_in_view, region_zoom, sample_grid,
+    step_zoom, valid_scope, viewport_center_sample, zoom_anchor_fraction,
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
