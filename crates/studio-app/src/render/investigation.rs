@@ -49,7 +49,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                     ..
                 } => {
                     let output =
-                        output.map_or_else(String::new, |n| format!(" \u{b7} output {n}"));
+                        output.map_or_else(String::new, |n| format!(" \u{b7} output {}", crate::present::number(n)));
                     let usable = document_of(session.analysis(), &mark.target).is_some();
                     (
                         format!("{name} \u{b7} {element} \u{b7} byte {}{output}", offset(*byte)),

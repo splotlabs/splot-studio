@@ -24,8 +24,7 @@ use studio_domain::preview::GrainPolicy;
 
 use super::offline::{redact, redact_notes};
 use super::{
-    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, mismatch_location,
-    trace_of,
+    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, trace_of,
 };
 use crate::analysis::{Analysis, Document, Phase};
 use crate::compare::{Compare, Status};
@@ -334,7 +333,7 @@ fn first_difference(text: &mut String, result: &ScanResult) {
         DifferenceOutcome::FirstMismatch { sample } => {
             let _ = writeln!(
                 text,
-                "    First observed differing sample. Output A {}, output B {} (zero-based). Plane {:?} ({}, {}).",
+                "    First observed differing sample. Output index A {}, B {} (from zero). Plane {:?} ({}, {}).",
                 sample.output_a,
                 sample.output_b,
                 sample.point.plane,
@@ -407,7 +406,9 @@ fn bookmark(
             ..
         } => {
             let sha256 = clean(&digest.sha256, 64, false);
-            let output = output.map_or_else(String::new, |output| format!(", output {output}"));
+            let output = output.map_or_else(String::new, |output| {
+                format!(", output index {output} (from zero)")
+            });
             let _ = writeln!(text, "{name}, byte {}, {element}{output}", offset(*byte));
             if document_of(analysis, &bookmark.target).is_some() {
                 format!("verified in this session. An open stream has SHA-256 {sha256}.")
@@ -439,11 +440,7 @@ fn bookmark(
         Target::Mismatch { result, .. } => {
             // The saved locator is evidence only after a new scan confirms it.
             if verified == Some(result.as_ref()) {
-                let _ = writeln!(
-                    text,
-                    "{name}, first difference, {}",
-                    mismatch_location(result)
-                );
+                let _ = writeln!(text, "{name}, first difference");
                 first_difference(text, result);
                 "verified in this session. The current scan confirms this bookmark.".to_owned()
             } else {

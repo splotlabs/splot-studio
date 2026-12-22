@@ -111,7 +111,7 @@ or sidecar invalidates the pair. Windows prevents writes to the open files.
 ## Read differences
 
 Each match gives the change from the selected side to the other side.
-Select A for B minus A. The sign and decimal magnitude preserve the full
+Select A for B minus A. The window always shows B minus A. The sign and decimal magnitude preserve the full
 range of the recorded values. Each hit retains the original event and its
 local index. A block match includes the overlap with the selection.
 A frame match has no spatial rectangle and returns `overlap` as `None`.

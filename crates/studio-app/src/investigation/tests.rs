@@ -372,7 +372,7 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
     };
     let text = report_with(&result);
     for expected in [
-        "Output A 0, output B 0 (zero-based). Plane Y (1, 1).",
+        "Output index A 0, B 0 (from zero). Plane Y (1, 1).",
         "A 316. B 317. Delta (B minus A) +1.",
         "compared 4 sample pairs and completed 0 of 4 matched output pairs.",
         "Scope includes 4 rows, 0 outputs only in A and 0 outputs only in B.",
@@ -387,7 +387,7 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
     assert!(!text.contains("b.ivf, first difference, "), "{text}");
     let text = report_with(&forged);
     assert!(
-        text.contains("b.ivf, first difference, Output 0 \u{b7} Y (1, 1)\n"),
+        text.contains("b.ivf, first difference\n    First observed differing sample."),
         "{text}"
     );
     let mut changed = result.clone();
@@ -1237,7 +1237,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         "    Side A: a.ivf\n    Side B: b.ivf\n    Not verified. The pair is not read in this \
          session.\n    Sample comparison, alignment and metrics: not computed.\n",
         &format!(
-            "1. a.ivf, byte 44 (0x2C), OBU 3 \u{b7} OBU_FRAME, output 1\n    Evidence: not \
+            "1. a.ivf, byte 44 (0x2C), OBU 3 \u{b7} OBU_FRAME, output index 1 (from zero)\n    Evidence: not \
              verified. No open stream has SHA-256 {hash}.\n    Note: Seam starts here\n"
         ),
     ] {
@@ -1361,7 +1361,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
             "1. evilStreams.ivf",
             "Comparison",
             "Bookmarks",
-            "1. xBookmarks9. y, byte 44 (0x2C), elementNotes, output 1",
+            "1. xBookmarks9. y, byte 44 (0x2C), elementNotes, output index 1 (from zero)",
         ],
         "{text}"
     );

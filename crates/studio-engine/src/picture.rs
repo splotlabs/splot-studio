@@ -488,17 +488,17 @@ pub fn render_plane(
     rendered(pixels, ow, oh, used)
 }
 
-/// The exact difference of one sample: `a` minus `b` at a visible
+/// The exact difference of one sample: `b` minus `a` at a visible
 /// coordinate. `None` outside either plane.
 #[must_use]
 pub fn difference(a: &Plane<'_>, b: &Plane<'_>, x: u32, y: u32) -> Option<i32> {
-    Some(i32::from(a.sample(x, y)?) - i32::from(b.sample(x, y)?))
+    Some(i32::from(b.sample(x, y)?) - i32::from(a.sample(x, y)?))
 }
 
-/// Shows the exact differences `a - b` of two planes of one size as
+/// Shows the exact differences `b - a` of two planes of one size as
 /// diagnostic grayscale. `None` when the sizes differ.
 ///
-/// Signed: mid grey is zero, lighter means `a` is larger, darker means `b`
+/// Signed: mid grey is zero, lighter means `b` is larger, darker means `a`
 /// is larger. Not signed: black is zero and the brightness is the absolute
 /// difference. The full scale is the largest code value of `bit_depth`.
 /// `gain` multiplies the differences before the display clips them. Fit
@@ -1118,20 +1118,20 @@ mod tests {
                 let (a, b) = (fa.plane(plane)?, fb.plane(plane)?);
                 difference(a, b, x, y)
             };
-            // Zero, the largest positive value and a negative value.
+            // Zero, the largest negative value and a positive value.
             assert_eq!(at(SamplePlane::Y, 1, 1), Some(0));
-            assert_eq!(at(SamplePlane::Y, 0, 0), Some(i32::from(max)));
-            assert_eq!(at(SamplePlane::Y, 4, 2), Some(-7));
+            assert_eq!(at(SamplePlane::Y, 0, 0), Some(-i32::from(max)));
+            assert_eq!(at(SamplePlane::Y, 4, 2), Some(7));
             assert_eq!(at(SamplePlane::Y, 5, 2), None);
             assert_eq!(at(SamplePlane::Y, 4, 3), None);
             // Chroma coordinates are in the chroma plane: 3 x 2 samples.
-            assert_eq!(at(SamplePlane::U, 2, 1), Some(i32::from(max)));
-            assert_eq!(at(SamplePlane::V, 2, 1), Some(-i32::from(max)));
+            assert_eq!(at(SamplePlane::U, 2, 1), Some(-i32::from(max)));
+            assert_eq!(at(SamplePlane::V, 2, 1), Some(i32::from(max)));
             assert_eq!(at(SamplePlane::U, 3, 1), None);
             assert_eq!(at(SamplePlane::V, 2, 2), None);
 
             // The picture shows the same differences: grey for zero, white
-            // and black for the largest values, and the amplification
+            // and near black for the largest values, and the amplification
             // changes only the picture.
             let grey = |rendered: &Rendered, x: usize, y: usize| {
                 rendered.pixels[(y * usize::from(rendered.width) + x) * 3]
@@ -1143,8 +1143,8 @@ mod tests {
             let signed = show(true, 1).ok_or("signed")?;
             assert_eq!((signed.width, signed.height), (5, 3));
             assert_eq!(grey(&signed, 1, 1), 128);
-            assert_eq!(grey(&signed, 0, 0), 255);
-            assert!(grey(&signed, 4, 2) < 128);
+            assert_eq!(grey(&signed, 0, 0), 1);
+            assert!(grey(&signed, 4, 2) > 128);
             let absolute = show(false, 1).ok_or("absolute")?;
             assert_eq!(grey(&absolute, 1, 1), 0);
             assert_eq!(grey(&absolute, 0, 0), 255);
@@ -1153,7 +1153,7 @@ mod tests {
             let amplified = show(false, 64).ok_or("amplified")?;
             assert!(grey(&amplified, 4, 2) > grey(&absolute, 4, 2));
             assert_eq!(grey(&amplified, 1, 1), 0);
-            assert_eq!(at(SamplePlane::Y, 4, 2), Some(-7));
+            assert_eq!(at(SamplePlane::Y, 4, 2), Some(7));
             // Fit averages signed differences: +max and -max cancel to grey.
             let (p, q) = ([max, 0], [0, max]);
             let (p, q) = (
@@ -1172,7 +1172,7 @@ mod tests {
             assert_eq!(fit.map(|r| r.pixels), Some(vec![128; 3]));
             // +max and -max are equally far from mid grey.
             let ends = render_difference(&p, &q, depth, display, NATIVE, BOX);
-            assert_eq!(ends.map(|r| r.pixels), Some(vec![255, 255, 255, 1, 1, 1]));
+            assert_eq!(ends.map(|r| r.pixels), Some(vec![1, 1, 1, 255, 255, 255]));
         }
         Ok(())
     }

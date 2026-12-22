@@ -202,6 +202,23 @@ fn zero_click_open_and_filmstrip(
         assert!(item.image.size().width > 0 && item.image.size().height > 0);
         assert_eq!(item.committed, idx == 0);
     }
+    // The timeline marks the picture on the stage before any step.
+    let timeline = rig.window.global::<TimelineUi>();
+    assert_eq!(timeline.get_selected_index(), "1");
+    assert!(
+        timeline
+            .get_bars()
+            .iter()
+            .next()
+            .is_some_and(|bar| bar.selected)
+    );
+    assert!(
+        timeline
+            .get_rows()
+            .iter()
+            .next()
+            .is_some_and(|row| row.selected)
+    );
 
     // Picking output 2 from the filmstrip synchronizes preview and timeline selection.
     strip.invoke_pick(2);
@@ -220,7 +237,7 @@ fn zero_click_open_and_filmstrip(
             .row_data(2)
             .is_some_and(|item| item.committed && !item.pending)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "3");
 }
 
 fn explicit_selection_wins_over_auto(rig: &mut Rig, scratch: &Scratch) {
@@ -408,16 +425,15 @@ fn playback_toggle_multi_doc_bytes_and_compact_layouts(rig: &mut Rig, scratch: &
     rig.settle("doc a auto-opened paused", |session| {
         session.preview().view().state == StageState::Picture && !session.analysis().waiting()
     });
-    // Zero-click open has no Navigator selection yet, but switching to Bitstream jumps
-    // directly to the active paused frame's OBU without any prior Navigator click.
+    // The open selects the paused picture, and Bitstream keeps its OBU.
     assert!(
         rig.session
             .analysis()
             .shown()
-            .is_some_and(|doc| doc.selected().is_none())
+            .is_some_and(|doc| doc.selected().is_some())
     );
     rig.session.analysis_input(Input::ChooseTask(1));
-    rig.idle("bitstream auto-selected active frame OBU");
+    rig.idle("bitstream with the OBU of the paused picture");
     assert!(
         rig.session
             .analysis()

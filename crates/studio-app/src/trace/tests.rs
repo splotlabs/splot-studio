@@ -83,7 +83,8 @@ fn an_edit_changes_one_value_or_says_what_to_type() {
     for (id, text) in [
         ("first_frame", "-1"),
         ("first_frame", "one"),
-        ("first_frame", "18446744073709551615"),
+        ("first_frame", "0"),
+        ("first_frame", "18446744073709551616"),
         ("frame_count", "0"),
         ("region", "1, 2, 3"),
         ("region", "0, 0, 0, 8"),
@@ -121,7 +122,7 @@ fn the_summary_says_scope_status_counts_size_and_identity() {
     assert!(view.status.starts_with("Complete."));
     assert!(!view.status_problem && view.can_verify);
     assert_eq!(view.verdict, "");
-    assert_eq!(fact(&view, "Scope"), "Input frames 2 to 4. Whole picture.");
+    assert_eq!(fact(&view, "Scope"), "Input frames 3 to 5. Whole picture.");
     assert_eq!(
         fact(&view, "Limits"),
         "16,384 events, 4 MiB of event memory"
@@ -168,7 +169,7 @@ fn a_partial_or_missing_trace_is_never_shown_as_complete() {
     assert!(fact(&view, "Not recorded").starts_with("5,120 events of the traced frames."));
     assert_eq!(
         fact(&view, "Scope"),
-        "Input frame 2. 32 x 16 luma samples at x 64, y 0."
+        "Input frame 3. 32 x 16 luma samples at x 64, y 0."
     );
     // A kind that the job did not ask for has no count.
     assert!(fact(&view, "Events").contains("mode trials not requested"));

@@ -25,6 +25,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
+use studio_domain::number;
 
 use studio_domain::job::FailureCode;
 
@@ -184,6 +185,7 @@ impl<'a> Grid<'a> {
     /// Checks one `key=value|...` entry.
     fn frame(&mut self, entry: &str) -> Result<(), Stop> {
         let k = self.frames;
+        let shown = number(k);
         let mut pts = None;
         let mut size = (None, None);
         let mut pix_fmt = None;
@@ -199,7 +201,7 @@ impl<'a> Grid<'a> {
                 "pix_fmt" => pix_fmt = Some(value),
                 "interlaced_frame" if value != "0" => {
                     return Err(unsupported(format!(
-                        "frame {k} is interlaced; only progressive video is supported"
+                        "frame {shown} is interlaced; only progressive video is supported"
                     )));
                 }
                 "color_range" => value.clone_into(&mut colour.range),
@@ -207,7 +209,7 @@ impl<'a> Grid<'a> {
                 "color_primaries" => value.clone_into(&mut colour.primaries),
                 "color_transfer" => value.clone_into(&mut colour.transfer),
                 key if key.ends_with("side_data_type") && is_hdr_side_data(value) => {
-                    return Err(hdr(&format!("marked with {value} at frame {k}")));
+                    return Err(hdr(&format!("marked with {value} at frame {shown}")));
                 }
                 _ => {}
             }
@@ -216,7 +218,7 @@ impl<'a> Grid<'a> {
         let want = (Some(probed.header.width), Some(probed.header.height));
         if size != want || pix_fmt != Some(probed.pix_fmt.as_str()) {
             return Err(unsupported(format!(
-                "frame {k} is {}x{} {}, not {}x{} {} like the stream; video whose size or \
+                "frame {shown} is {}x{} {}, not {}x{} {} like the stream; video whose size or \
                  format changes is not supported",
                 size.0.unwrap_or(0),
                 size.1.unwrap_or(0),
@@ -228,13 +230,13 @@ impl<'a> Grid<'a> {
         }
         if colour.range == "pc" {
             return Err(unsupported(format!(
-                "frame {k} is full range, which is not supported yet"
+                "frame {shown} is full range, which is not supported yet"
             )));
         }
         hdr_transfer(&colour.transfer)?;
         let Some(pts) = pts else {
             return Err(unsupported(format!(
-                "frame {k} has no timestamp, so a constant frame rate cannot be proven"
+                "frame {shown} has no timestamp, so a constant frame rate cannot be proven"
             )));
         };
         let Some((pts_0, colour_0)) = &self.first else {
@@ -244,7 +246,7 @@ impl<'a> Grid<'a> {
         };
         if colour != *colour_0 {
             return Err(unsupported(format!(
-                "the colour description changes at frame {k} ({colour_0:?} to {colour:?}); \
+                "the colour description changes at frame {shown} ({colour_0:?} to {colour:?}); \
                  this is not supported"
             )));
         }
@@ -256,7 +258,7 @@ impl<'a> Grid<'a> {
             let found = millis(i128::from(pts) - i128::from(*pts_0));
             let expected = millis(i128::from(k) * n / d);
             return Err(unsupported(format!(
-                "variable frame rate: frame {k} is at {found} ms, but a constant {}/{} fps \
+                "variable frame rate: frame {shown} is at {found} ms, but a constant {}/{} fps \
                  puts it at {expected} ms. Only constant frame rate video is supported",
                 probed.header.frame_rate.0, probed.header.frame_rate.1
             )));

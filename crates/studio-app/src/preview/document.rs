@@ -3,6 +3,7 @@
 
 //! Playback of an independently opened Analyze document.
 
+use crate::present::number;
 use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus, LayerScope};
 use studio_domain::preview::{
     OutputEvent, PictureFailure, PictureFrame, PictureHeader, PictureOrigin, PictureStage,
@@ -369,7 +370,7 @@ impl Preview {
                 } else if self.viewer.pending_sample().is_some() {
                     "Reading sample…".into()
                 } else {
-                    format!("Decoding to output {}…", view.position.saturating_add(1))
+                    format!("Decoding to output {}…", number(view.position))
                 }
             } else {
                 self.document_progress.clone()
