@@ -647,12 +647,13 @@ fn stop_and_continue(rig: &mut Rig) {
             rig.session
                 .analysis_input(Input::Statistics(StatisticsInput::Toggle));
             rig.window.global::<StatisticsUi>().invoke_resume();
+            rig.settle("the continued capture", |_| true);
             let ui = rig.window.global::<StatisticsUi>();
             assert!(ui.get_result().contains("Shows the first"));
             assert!(!ui.get_result().contains("Select Continue"));
             // Back to the match does not disturb the capture.
             rig.session.analysis_input(Input::Back);
-            rig.window.window().request_redraw();
+            rig.settle("Back during the capture", |_| true);
             let ui = rig.window.global::<StatisticsUi>();
             assert!(ui.get_shown() && ui.get_busy() && ui.get_can_cancel());
             rig.settle("the next costs", |session| {

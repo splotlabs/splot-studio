@@ -232,7 +232,7 @@ fn hidden_statistics_without_room_are_freed_and_read_again() {
 fn a_hidden_capture_without_room_stops_and_continues_when_it_is_shown() {
     let (mut analysis, job) = pending_statistics();
     analysis.workbench.task = AnalyzeTask::Statistics;
-    let reply = statistics_reply(&analysis, false);
+    let reply = statistics_reply(&analysis, true);
     let effects = hide(&mut analysis);
     assert!(
         matches!(commands(&effects)[..], [Command::StatisticsCancel { job: stopped, .. }] if *stopped == job),
@@ -307,8 +307,7 @@ fn a_switch_applies_the_budget_of_all_documents() {
     for at in [1, 2] {
         analysis.documents[at].timeline.statistics = running.clone();
     }
-    let _ = analysis.input(Input::Show(1));
-    let effects = analysis.input(Input::Show(2));
+    let effects = analysis.input(Input::Show(1));
     let stopped: Vec<_> = commands(&effects)
         .into_iter()
         .filter(|command| matches!(command, Command::StatisticsCancel { .. }))
