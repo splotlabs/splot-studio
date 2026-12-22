@@ -805,7 +805,7 @@ fn only_a_real_choice_replaces_the_kept_view() {
         Input::GoTo("not an offset".into()),
         Input::RowClicked(99),
         Input::TypeFilter(applied),
-        Input::Scroll(3),
+        Input::NavigatorView { first: 3, rows: 8 },
         Input::ToggleBytes,
     ] {
         let effects = analysis.input(input.clone());

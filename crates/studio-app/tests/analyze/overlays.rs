@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use slint::language::ColorScheme::{Dark, Light};
 use slint::platform::Key;
+use slint::private_unstable_api::re_exports::{
+    AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
+};
 use slint::{ComponentHandle, Model};
 use studio_app::analysis::{BlockOverlayInput, Input};
 use studio_app::preview::{Dirty, Input as PreviewInput, StageState};
@@ -99,7 +102,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     settle(rig, "the lower rectangular coding block");
     assert!(view(rig).get_picked().contains("Coded luma (0, 32) 64×32"));
     assert!(view(rig).get_picked().contains("qindex 120"));
-    assert!(view(rig).get_rows().iter().any(|row| row.selected));
+    assert!(view(rig).get_selected_row() >= 0);
 
     view(rig).invoke_pick(42, 42, 160, 160);
     settle(rig, "the upper rectangular coding block");
@@ -129,7 +132,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
             .any(|action| matches!(action, BlockOverlayInput::Move(1)))
     );
     settle(rig, "keyboard block selection");
-    assert!(view(rig).get_rows().iter().any(|row| row.selected));
+    assert!(view(rig).get_selected_row() >= 0);
     click_cut_block_overlay(rig, &actions, &settle);
 
     view(rig).invoke_choose(2);
@@ -159,14 +162,39 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     inspect_dense(rig, scratch, &settle);
 }
 
+/// The index of the list row at a point of the window.
+fn row_at(rig: &Rig, x: usize, y: usize) -> i32 {
+    let inner = WindowInner::from_pub(rig.window.window());
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y) = (x as f32, y as f32);
+    let row = super::accessibility::find_accessible_item(
+        &ItemRc::new_root(inner.component()),
+        &|item, _| {
+            let rect = item.geometry();
+            let (from, to) = (
+                item.map_to_native_window(rect.origin),
+                item.map_to_native_window(rect.max()),
+            );
+            item.accessible_role() == AccessibleRole::ListItem
+                && (from.x..to.x).contains(&x)
+                && (from.y..to.y).contains(&y)
+        },
+    );
+    row.and_then(|row| row.accessible_string_property(AccessibleStringProperty::ItemIndex))
+        .and_then(|at| at.parse().ok())
+        .unwrap_or_else(|| unreachable!("no list row at {x}, {y}"))
+}
+
 fn click_cut_block_overlay(
     rig: &mut Rig,
     actions: &RefCell<Vec<BlockOverlayInput>>,
     settle: &impl Fn(&mut Rig, &str),
 ) {
-    // Clicking a BlockOverlayPanel row while summary-col's ScrollView cuts
-    // `records` focuses `records` without scrolling (#223).
-    let expected = view(rig).get_first_row();
+    // Clicking a row while the inspector's ScrollView cuts the list focuses
+    // the list without scrolling (#223).
+    rig.animate();
+    let list = rig.ring();
+    let expected = row_at(rig, list.0 + 3 + 40, list.1 + 3 + 12);
     super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
     assert!(
         actions
@@ -200,10 +228,7 @@ fn inspect_coefficients(
     let coefficients = rig.window.global::<CoefficientView>();
     assert!(coefficients.get_active());
     assert!(coefficients.get_geometry().contains("Y plane"));
-    assert_eq!(
-        coefficients.get_rows().row_data(0).map(|row| row.index),
-        Some(0)
-    );
+    assert_eq!(coefficients.get_selected(), 0);
     let report: serde_json::Value = serde_json::from_str(&coefficients.get_report())
         .unwrap_or_else(|error| unreachable!("{error}"));
     assert_eq!(report["version"], 1);
@@ -271,34 +296,24 @@ fn navigate_coefficient_table(
     actions: &RefCell<Vec<BlockOverlayInput>>,
     clipboard: &RefCell<String>,
 ) {
-    for _ in 0..50 {
+    // Page Down moves by the rows in view.
+    let paged = (0..50).find_map(|_| {
         rig.press(Key::Tab);
         rig.press(Key::PageDown);
-        if actions
-            .borrow()
-            .iter()
-            .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(6)))
-        {
-            break;
+        let rows = actions.borrow().iter().find_map(|action| match action {
+            BlockOverlayInput::MoveCoefficient(rows) => Some(*rows),
+            _ => None,
+        });
+        if rows.is_none() {
+            actions.take();
+            rig.inputs.take();
         }
-        actions.take();
-        rig.inputs.take();
-    }
-    assert!(
-        actions
-            .borrow()
-            .iter()
-            .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(6)))
-    );
+        rows
+    });
+    let paged = paged.unwrap_or_else(|| unreachable!("no key reached the coefficients"));
+    assert!(paged > 1, "{paged}");
     settle(rig, "keyboard coefficient selection");
-    assert_eq!(
-        rig.window
-            .global::<CoefficientView>()
-            .get_rows()
-            .row_data(0)
-            .map(|row| (row.index, row.selected)),
-        Some((6, true))
-    );
+    assert_eq!(rig.window.global::<CoefficientView>().get_selected(), paged);
     rig.press(Key::Home);
     settle(rig, "keyboard returns to DC");
     assert_eq!(
@@ -321,7 +336,7 @@ fn navigate_coefficient_table(
         rig.window.global::<CoefficientView>().get_report().as_str()
     );
 
-    // Clicking a CoefficientsPane row while summary-col's ScrollView cuts
+    // Clicking a CoefficientsPane row while the inspector's ScrollView cuts
     // `table` focuses `table` without scrolling (#223).
     // Let each focus change finish scrolling the inspector before the next key.
     rig.animate();
@@ -453,7 +468,7 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     view(rig).invoke_pick(172, 24, 200, 100);
     view(rig).invoke_choose_plane(2);
     settle(rig, "the plane change cleared the old selection");
-    assert!(view(rig).get_rows().iter().all(|row| !row.selected));
+    assert_eq!(view(rig).get_selected_row(), -1);
 
     view(rig).invoke_choose_plane(1);
     view(rig).invoke_pick(172, 24, 200, 100);

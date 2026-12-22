@@ -3,17 +3,16 @@
 
 //! Presents entropy observations without converting them into file-byte claims.
 
-use std::any::Any;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use slint::{ComponentHandle, Model, ModelRc, ModelTracker};
+use slint::ComponentHandle;
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRect, EntropyCoding,
     EntropyEvidence, EntropyScope, EntropySymbol, IntraPredictor, MICROBITS_PER_BIT,
 };
 
-use super::{blocks::rect, model};
+use super::{Same, blocks::rect, lazy, model};
 use crate::analysis::block_overlay::Mode;
 use crate::analysis::entropy::{
     Entropy, EntropyCapture, EntropyInput, OVERHEAD, coding_name as coding, cost_text, operation,
@@ -149,32 +148,25 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
 
 /// Gives the list its symbols. They change only with the capture or a filter.
 fn show_rows(view: &EntropyView<'_>, state: Option<&Entropy>) {
-    let next = state.and_then(|state| {
-        Some(Rows {
-            capture: state.capture.clone()?,
-            symbols: state.rows.clone(),
-        })
-    });
-    let shown = view.get_rows();
-    let shown = shown.as_any().downcast_ref::<Rows>();
-    let unchanged = match (shown, &next) {
-        (Some(shown), Some(next)) => {
-            Arc::ptr_eq(&shown.capture, &next.capture) && Arc::ptr_eq(&shown.symbols, &next.symbols)
-        }
-        (shown, next) => shown.is_none() && next.is_none(),
-    };
-    if !unchanged {
-        view.set_shares(model(
-            next.as_ref().map_or_default(|rows| shares(&rows.capture)),
-        ));
-        let [ordinal, value, cost] = next
-            .as_ref()
-            .map_or_default(|rows| rows.capture.widest.clone());
+    let next = state.and_then(|state| Some((state.capture.clone()?, state.rows.clone())));
+    let count = next.as_ref().map_or(0, |(_, symbols)| symbols.len());
+    let key = next.map(|(capture, symbols)| (Same(capture), Same(symbols)));
+    if let Some(rows) = lazy(&view.get_rows(), key, count, |key, row| {
+        let (capture, symbols) = key.as_ref()?;
+        let at = *symbols.0.get(row)? as usize;
+        capture.0.symbols().get(at).map(symbol_row)
+    }) {
+        let capture = state.and_then(|state| state.capture.as_deref());
+        view.set_shares(model(capture.map_or_default(shares)));
+        // Zero is the widest digit of a font without equal digits.
+        let [ordinal, value, cost] = capture
+            .map_or_default(|capture| capture.widest.clone())
+            .map(|text| text.replace(|c: char| c.is_ascii_digit(), "0"));
         view.set_widest_ordinal(ordinal.into());
         view.set_widest_value(value.into());
         view.set_widest_cost(cost.into());
         view.set_matches(state.map_or_default(matches).into());
-        view.set_rows(next.map_or_default(ModelRc::new));
+        view.set_rows(rows);
     }
     view.set_selected(state.map_or(0, |state| i32::try_from(state.selected).unwrap_or_default()));
     view.set_reveal(state.map_or(0, |state| state.reveal));
@@ -193,35 +185,6 @@ fn matches(state: &Entropy) -> String {
             "{} symbols match the filters.",
             present::count(count as u64)
         ),
-    }
-}
-
-/// One row for each listed symbol. A block can have tens of thousands, so a row
-/// gets its text when the list shows it.
-struct Rows {
-    capture: Arc<EntropyCapture>,
-    symbols: Arc<[u32]>,
-}
-
-impl Model for Rows {
-    type Data = EntropyTableRow;
-
-    fn row_count(&self) -> usize {
-        self.symbols.len()
-    }
-
-    fn row_data(&self, index: usize) -> Option<EntropyTableRow> {
-        let at = *self.symbols.get(index)? as usize;
-        self.capture.symbols().get(at).map(symbol_row)
-    }
-
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        // The symbols never change. Another capture or filter replaces them.
-        &()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 

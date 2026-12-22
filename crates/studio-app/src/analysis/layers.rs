@@ -3,7 +3,9 @@
 
 //! Per-document layer inspection and decoder request state.
 
-use studio_domain::analysis::{Element, ScanOutcome};
+use std::sync::Arc;
+
+use studio_domain::analysis::{Element, MAX_PAGE_ELEMENTS, ScanOutcome};
 use studio_domain::layers::{
     LayerDecodeSelection, LayerDecodeStatus, LayerEvidence, LayerFact, LayerRow, LayerScope,
 };
@@ -13,21 +15,22 @@ use super::{Analysis, Asked, Command, Document, Effect, Event, Input};
 mod details;
 pub(crate) use details::{Detail, detail_rows, selection_name};
 
-const PAGE_ROWS: u32 = 8;
 pub(super) const TAB: i32 = 3;
 
 /// Controls in the layer inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerInput {
-    /// Move to the previous or next evidence page.
-    Page(i32),
-    /// Show the source OBU of a visible record.
+    /// Select a record.
+    Select(i32),
+    /// Move the selection by a number of records.
+    Move(i32),
+    /// Show the source OBU of a record.
     Origin(i32),
     /// Open validation findings for metadata in this document.
     MetadataFindings,
-    /// Display a verified layout from this page.
+    /// Display a verified layout from the records.
     Canvas(i32),
-    /// Request the operating point of a visible declaration.
+    /// Request the operating point of a declaration.
     Decode(i32),
     /// Request the default operating point.
     DecodeDefault,
@@ -60,13 +63,36 @@ pub(crate) struct Inspection {
     id: u64,
     pub evidence: Box<LayerEvidence>,
     pub total: u64,
-    pub first: u64,
-    pub count: u64,
-    pub rows: Vec<Detail>,
+    /// The facts that were read, until all are here.
+    facts: Vec<LayerRow>,
+    /// The records of all facts.
+    pub rows: Arc<[Detail]>,
     pub has_hdr: bool,
-    /// The picture layers in the stream, when the first page lists them all.
-    pub present: Option<usize>,
-    pub previous: Vec<u64>,
+    /// The picture layers in the stream.
+    pub present: usize,
+}
+
+impl Inspection {
+    fn finish(&mut self) {
+        let mut facts = std::mem::take(&mut self.facts);
+        self.has_hdr = facts
+            .iter()
+            .any(|row| matches!(row.fact, LayerFact::Hdr { .. }));
+        self.present = facts
+            .iter()
+            .filter(|row| {
+                row.scope != LayerScope::Global && matches!(row.fact, LayerFact::Presence { .. })
+            })
+            .count();
+        // Put the effective state first.
+        facts.sort_by_key(|row| {
+            !matches!(
+                row.fact,
+                LayerFact::ContentInterpretation { .. } | LayerFact::Hdr { .. }
+            )
+        });
+        self.rows = facts.into_iter().flat_map(details::detail_rows).collect();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,6 +101,10 @@ pub(crate) struct LayerInspector {
     pub selection: LayerDecodeSelection,
     pub decode: Option<LayerDecodeStatus>,
     pub current: Option<Inspection>,
+    /// The selected record. It can be past the end while Studio reads.
+    pub record: usize,
+    /// The label and the origin of the selected record, for the next read.
+    resume: Option<(String, Option<u64>)>,
     pub error: Option<String>,
     key: Option<Anchor>,
     pending: Option<(u64, Request)>,
@@ -98,6 +128,21 @@ impl LayerInspector {
                 self.error = Some(message);
             }
         }
+    }
+
+    /// Selects the record that was selected before the read. Another request
+    /// can add, remove and move records.
+    fn resume_record(&mut self) {
+        let Some(page) = &self.current else {
+            return;
+        };
+        let was = self.record;
+        let same = self.resume.take().and_then(|(label, origin)| {
+            (0..page.rows.len())
+                .filter(|&at| page.rows[at].label == label && page.rows[at].origin == origin)
+                .min_by_key(|at| at.abs_diff(was))
+        });
+        self.record = same.unwrap_or(was.min(page.rows.len().saturating_sub(1)));
     }
 
     fn accepts(&self, request: Request) -> bool {
@@ -212,19 +257,21 @@ impl Analysis {
             {
                 self.invalidate_timeline_policy(at, out);
             }
-            LayerInput::Page(step) if state.shown && !state.loading() => {
-                if let Some(page) = &state.current {
-                    let first = if step < 0 {
-                        page.previous.last().copied()
-                    } else {
-                        page.first
-                            .checked_add(page.count)
-                            .filter(|&first| first != page.first && first < page.total)
-                    };
-                    if let Some(first) = first {
-                        self.request_layer_page(at, first, out);
-                    }
+            LayerInput::Select(index) => {
+                if find_row(state, index).is_some() {
+                    state.record = usize::try_from(index).unwrap_or(0);
                 }
+            }
+            LayerInput::Move(step) => {
+                let last = state
+                    .current
+                    .as_ref()
+                    .map_or(0, |page| page.rows.len().saturating_sub(1));
+                state.record = state
+                    .record
+                    .min(last)
+                    .saturating_add_signed(isize::try_from(step).unwrap_or(0))
+                    .min(last);
             }
             _ => {}
         }
@@ -314,6 +361,15 @@ impl Analysis {
             _ => true,
         };
         if refresh {
+            if wanted.map(|wanted| wanted.element) != state.key.map(|key| key.element) {
+                state.record = 0;
+                state.resume = None;
+            } else if let Some(row) = i32::try_from(state.record)
+                .ok()
+                .and_then(|at| find_row(state, at))
+            {
+                state.resume = Some((row.label.clone(), row.origin));
+            }
             state.key = None;
             state.current = None;
             state.error = None;
@@ -385,12 +441,10 @@ impl Analysis {
                     id: request_id,
                     evidence,
                     total,
-                    first: 0,
-                    count: 0,
-                    rows: Vec::new(),
+                    facts: Vec::new(),
+                    rows: Arc::default(),
                     has_hdr: false,
-                    present: None,
-                    previous: Vec::new(),
+                    present: 0,
                 });
                 if total != 0 {
                     self.request_layer_page(at, 0, out);
@@ -402,48 +456,23 @@ impl Analysis {
                     inspection: answered_inspection,
                     first: answered_first,
                     total,
-                    mut rows,
+                    rows,
                     ..
                 },
             ) if inspection == answered_inspection && first == answered_first => {
                 if let Some(page) = &mut state.current
                     && total == page.total
+                    && first == page.facts.len() as u64
                     && valid_page(first, total, &rows)
                 {
-                    if page.count != 0 {
-                        if first < page.first {
-                            page.previous.pop();
-                        } else if first > page.first {
-                            page.previous.push(page.first);
-                        }
+                    page.facts.extend(rows);
+                    let next = page.facts.len() as u64;
+                    if next < total {
+                        self.request_layer_page(at, next, out);
+                    } else {
+                        page.finish();
+                        state.resume_record();
                     }
-                    page.first = first;
-                    page.count = rows.len() as u64;
-                    page.has_hdr = rows
-                        .iter()
-                        .any(|row| matches!(row.fact, LayerFact::Hdr { .. }));
-                    if first == 0 {
-                        page.present = (page.count == total
-                            || rows.last().is_some_and(|row| {
-                                !matches!(row.fact, LayerFact::Presence { .. })
-                            }))
-                        .then(|| {
-                            rows.iter()
-                                .filter(|row| {
-                                    row.scope != LayerScope::Global
-                                        && matches!(row.fact, LayerFact::Presence { .. })
-                                })
-                                .count()
-                        });
-                    }
-                    // Put the effective state first when its records are on this page.
-                    rows.sort_by_key(|row| {
-                        !matches!(
-                            row.fact,
-                            LayerFact::ContentInterpretation { .. } | LayerFact::Hdr { .. }
-                        )
-                    });
-                    page.rows = rows.into_iter().flat_map(details::detail_rows).collect();
                 } else {
                     state.error =
                         Some("The engine returned an incorrect page of layer records.".into());
@@ -464,7 +493,7 @@ impl Analysis {
                 document,
                 inspection,
                 first,
-                count: PAGE_ROWS,
+                count: MAX_PAGE_ELEMENTS,
             }
         });
         let state = &mut self.documents[at].layers;
@@ -480,5 +509,9 @@ fn find_row(state: &LayerInspector, index: i32) -> Option<&Detail> {
 
 fn valid_page(first: u64, total: u64, rows: &[LayerRow]) -> bool {
     let len = rows.len() as u64;
-    len > 0 && len <= total.saturating_sub(first).min(u64::from(PAGE_ROWS))
+    len > 0
+        && len
+            <= total
+                .saturating_sub(first)
+                .min(u64::from(MAX_PAGE_ELEMENTS))
 }

@@ -14,7 +14,9 @@ use studio_domain::blocks::{
 use studio_domain::preview::SamplePlane;
 
 use super::{
+    Same,
     blocks::{prediction_text, rect},
+    lazy,
     picture::fact,
     refill,
 };
@@ -23,8 +25,6 @@ use crate::analysis::block_overlay::{Listing, Mode, Overlay, sample_rect};
 use crate::ui::{AppWindow, BlockOutline, BlockOverlay, Fact, OverlayRow};
 
 mod paint;
-
-const TABLE_ROWS: usize = 10;
 
 /// Wires the drawing of the outlines. The callbacks are pure: Slint asks again
 /// only when the outlines or the painted size change.
@@ -81,23 +81,23 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     let selected = listing
         .as_ref()
         .and_then(|listing| overlay.selected_row(listing));
-    let first = selected.map_or(0, |row| row / TABLE_ROWS * TABLE_ROWS);
-    let rows: Vec<_> = (first..count)
-        .take(TABLE_ROWS)
-        .filter_map(|row| {
-            let record = listing.as_ref()?.record(row)?;
-            Some(OverlayRow {
-                label: format!("{} · {}", row_label(overlay, record), identity(record)).into(),
-                detail: rect(geometry(record)).into(),
-                selected: Some(row) == selected,
-            })
+    let key = (listing.clone().map(Same), overlay.tool);
+    if let Some(rows) = lazy(&view.get_rows(), key, count, |(listing, tool), row| {
+        let listing = &listing.as_ref()?.0;
+        let record = listing.record(row)?;
+        Some(OverlayRow {
+            label: format!(
+                "{} · {}",
+                row_label(listing, *tool, record),
+                identity(record)
+            )
+            .into(),
+            detail: rect(geometry(record)).into(),
         })
-        .collect();
-    view.set_first_row(as_int(first));
-    view.set_row_count(as_int(count));
-    if let Some(rows) = refill(&view.get_rows(), rows) {
+    }) {
         view.set_rows(rows);
     }
+    view.set_selected_row(selected.map_or(-1, as_int));
     view.set_picked(picked(overlay).into());
     let (title, summary, facts) = describe(overlay);
     view.set_title(title.into());
@@ -347,12 +347,12 @@ fn label(record: &BlockRecord) -> String {
     }
 }
 
-fn row_label(overlay: &Overlay, record: &BlockRecord) -> String {
-    match (&record.data, overlay.mode) {
+fn row_label(listing: &Listing, tool: i32, record: &BlockRecord) -> String {
+    match (&record.data, listing.key.mode) {
         (BlockData::Coding { qindex, .. }, Mode::Quantizer) => format!("Q {qindex}"),
         (BlockData::Coding { segment, .. }, Mode::Segment) => format!("Segment {segment}"),
         (BlockData::Coding { prediction, .. }, Mode::Tools) => {
-            tool_use(overlay, prediction.as_ref())
+            tool_use(tool, Some(listing.key.plane), prediction.as_ref())
                 .map_or("Unavailable", |used| if used { "Used" } else { "Unused" })
                 .to_owned()
         }
@@ -407,7 +407,7 @@ fn describe(overlay: &Overlay) -> (String, String, Vec<Fact>) {
             ..
         } => {
             if overlay.mode == Mode::Tools {
-                let state = tool_use(overlay, prediction.as_ref())
+                let state = tool_use(overlay.tool, overlay.active_plane(), prediction.as_ref())
                     .map_or("Unavailable", |used| if used { "Used" } else { "Not used" });
                 facts.push(fact("Selected tool", state));
             }
@@ -529,7 +529,7 @@ fn picked(overlay: &Overlay) -> String {
                 prediction_text(prediction).replace('\n', " · ")
             );
             if overlay.mode == Mode::Tools {
-                let state = tool_use(overlay, prediction)
+                let state = tool_use(overlay.tool, overlay.active_plane(), prediction)
                     .map_or("Unavailable", |used| if used { "Used" } else { "Unused" });
                 let _ = write!(text, "\nSelected tool · {state}");
             }
@@ -634,7 +634,7 @@ fn outline(
             )
         }
         (BlockData::Coding { prediction, .. }, Mode::Tools) => {
-            match tool_use(overlay, prediction.as_ref()) {
+            match tool_use(overlay.tool, overlay.active_plane(), prediction.as_ref()) {
                 Some(true) => (
                     amber,
                     Color::from_argb_u8(66, 246, 185, 54),
@@ -670,15 +670,19 @@ fn outline(
     })
 }
 
-fn tool_use(overlay: &Overlay, prediction: Option<&BlockPrediction>) -> Option<bool> {
+fn tool_use(
+    tool: i32,
+    plane: Option<SamplePlane>,
+    prediction: Option<&BlockPrediction>,
+) -> Option<bool> {
     use IntraPredictor::{ChromaFromLuma, Dip, Palette};
     let prediction = prediction?;
-    if overlay.tool == 0 {
+    if tool == 0 {
         return Some(matches!(prediction, BlockPrediction::IntraBlockCopy));
     }
-    let plane = overlay.active_plane()?;
+    let plane = plane?;
     if matches!(
-        (plane, overlay.tool),
+        (plane, tool),
         (SamplePlane::Y, 3) | (SamplePlane::U | SamplePlane::V, 2)
     ) {
         return None;
@@ -691,7 +695,7 @@ fn tool_use(overlay: &Overlay, prediction: Option<&BlockPrediction>) -> Option<b
         SamplePlane::U | SamplePlane::V => chroma.as_ref()?,
     };
     Some(matches!(
-        (overlay.tool, predictor),
+        (tool, predictor),
         (1, Palette { .. }) | (2, Dip { .. }) | (3, ChromaFromLuma { .. })
     ))
 }

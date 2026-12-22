@@ -5,8 +5,7 @@
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
 import { Tokens } from "tokens.slint";
-import { FocusRing, PressFocus } from "focus.slint";
-import { ActionButton, Caption, Fact, MicroText, PanelCard, ScrollContainer } from "controls.slint";
+import { ActionButton, Caption, Fact, MicroText, PanelCard, RowList, ScrollContainer } from "controls.slint";
 
 // What the shown document is doing; `empty` when none is open.
 // `attention`: a restored document whose file changed or is missing.
@@ -29,13 +28,23 @@ export global Steps {
             : key == Key.RightArrow ? NavStep.right
             : NavStep.none;
     }
+
+    // The movement that a `RowList` asks for as a number of rows.
+    public pure function by(rows: int) -> NavStep {
+        return rows == -1 ? NavStep.up
+            : rows == 1 ? NavStep.down
+            : rows == -2147483647 ? NavStep.home
+            : rows == 2147483647 ? NavStep.end
+            : rows < 0 ? NavStep.page-up
+            : NavStep.page-down;
+    }
 }
 
 // Which part of the selected element a byte belongs to, from the spans the
 // engine reported; `outside` for bytes of other elements.
 export enum ByteRegion { outside, prefix, header, payload, record-header, file-header, unparsed }
 
-// One visible navigator row; `loaded` is false until its page arrives.
+// One drawn navigator row; `loaded` is false until its page arrives.
 export struct NavRow {
     loaded: bool,
     // 1 for an OBU or region inside an IVF packet.
@@ -43,7 +52,6 @@ export struct NavRow {
     title: string,
     detail: string,
     offset: string,
-    selected: bool,
     accessible: string,
 }
 
@@ -124,14 +132,15 @@ export global Analysis {
     in property <string> rows-line;
     in property <string> hidden-note;
 
+    // The rows that the navigator draws, from `top-row` on.
     in property <[NavRow]> rows;
-    // How many rows the navigator shows; Rust sends at most this many.
-    in property <int> visible-rows: 12;
-    // The number of rows that fit in the navigator.
-    callback fit-rows(int);
-    callback fit-evidence-rows(int);
+    in-out property <int> top-row;
     in property <int> total-rows;
-    in property <int> top-row;
+    // The selected row, or -1.
+    in property <int> selected-row: -1;
+    // The first row in view and the rows that fit in the navigator.
+    callback view-rows(int, int);
+    callback fit-evidence-rows(int);
     in property <bool> can-back;
     in property <bool> can-forward;
 
@@ -143,7 +152,12 @@ export global Analysis {
 
     in property <bool> bytes-shown;
     in property <string> bytes-title;
+    // The lines that the byte view draws, from `first-byte-line` on.
     in property <[ByteLine]> byte-lines;
+    in-out property <int> first-byte-line;
+    in property <int> total-byte-lines;
+    // The first line in view and the lines that fit in the byte view.
+    callback view-bytes(int, int);
     in property <[Legend]> legend;
     // The byte under the cursor, in words.
     in property <string> cursor-line;
@@ -178,6 +192,7 @@ export global Analysis {
     in property <int> dock-height: 188;
     in property <bool> focus-viewer;
     in property <int> cursor-column;
+    in property <int> cursor-row;
 
     callback choose-task(int);
     callback choose-inspect-detail(int);
@@ -212,8 +227,6 @@ export global Analysis {
     callback show(int);
     callback row-clicked(int);
     callback move(NavStep);
-    callback scroll(int);
-    callback scroll-to(float);
     callback byte-clicked(int);
     callback cursor(NavStep);
     callback select-at-cursor();
@@ -236,11 +249,25 @@ export global Analysis {
     }
 }
 
-export component ByteView inherits PressFocus {
-    in property <length> cell-width: 20px;
-    in property <length> line-height: 18px;
-    callback cursor-moved();
+component ByteText inherits Text {
+    color: Tokens.text-secondary;
+    font-size: Tokens.type-micro * 1rem;
+    font-family: "monospace";
+    vertical-alignment: center;
+    accessible-role: none;
+}
 
+export component ByteView inherits RowList {
+    in property <length> cell-width: 20px;
+    callback cursor-moved();
+    property <length> offset-width: max(64px, offset-text.preferred-width);
+
+    min-width: root.offset-width + 16 * root.cell-width + ascii-text.preferred-width + 2 * Tokens.space-2;
+    row-height: 18px;
+    count: Analysis.total-byte-lines;
+    selected: Analysis.cursor-row;
+    first <=> Analysis.first-byte-line;
+    keeps-first: true;
     // A read-only text field with a caret is the closest role that takes
     // keyboard focus; the value is the byte under the cursor, in words.
     accessible-role: text-input;
@@ -248,96 +275,91 @@ export component ByteView inherits PressFocus {
     accessible-label: "Bytes";
     accessible-value: Analysis.cursor-line;
     accessible-description: "Arrow keys move the cursor; Enter selects the element at the cursor.";
-    key-pressed(event) => {
-        if event.text == Key.Return || event.text == " " {
-            root.keyboard-used();
-            Analysis.select-at-cursor();
-            return accept;
-        }
+    view(first, lines) => { Analysis.view-bytes(first, lines); }
+    move(step) => {
+        Analysis.cursor(Steps.by(step));
+        root.cursor-moved();
+    }
+    other-key(event) => {
         let step = Steps.of(event.text);
-        if step == NavStep.none {
+        if event.text == Key.Return || event.text == " " {
+            Analysis.select-at-cursor();
+        } else if step != NavStep.none {
+            Analysis.cursor(step);
+            root.cursor-moved();
+        } else {
             return reject;
         }
         root.keyboard-used();
-        Analysis.cursor(step);
-        root.cursor-moved();
         accept
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-small;
+    // As wide as the longest offset needs (16 hex digits at most), as in the
+    // navigator.
+    offset-text := ByteText {
+        visible: false;
+        text: Analysis.byte-lines[Analysis.byte-lines.length - 1].offset;
     }
 
-    VerticalLayout {
-        for line[l] in Analysis.byte-lines: HorizontalLayout {
-            height: root.line-height;
-            spacing: Tokens.space-2;
+    ascii-text := ByteText {
+        visible: false;
+        text: "................";
+    }
 
-            // As wide as the offset needs (16 hex digits at most), as in the
-            // navigator.
-            Text {
-                width: max(64px, self.preferred-width);
-                text: line.offset;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                font-family: "monospace";
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
+    // Only a byte takes a press, not the offsets and the text around it.
+    TouchArea { }
 
-            HorizontalLayout {
-                for cell[c] in line.cells: Rectangle {
-                    width: root.cell-width;
-                    background: cell.evidence ? Tokens.row-selected : Analysis.tint(cell.region);
-                    border-width: cell.cursor ? (root.focused ? 2px : 1px) : 0px;
-                    border-color: root.focused ? Tokens.focus-ring : Tokens.text-secondary;
-                    border-radius: 2px;
+    for slot in root.slots: HorizontalLayout {
+        property <ByteLine> line: Analysis.byte-lines[slot];
+        y: slot * root.row-height - root.state.shift;
+        height: root.row-height;
+        spacing: Tokens.space-2;
+        alignment: start;
 
-                    if cell.evidence: Rectangle {
-                        y: parent.height - 2px;
-                        width: parent.width;
-                        height: 2px;
-                        background: Tokens.accent;
-                    }
+        ByteText {
+            width: root.offset-width;
+            text: line.offset;
+            horizontal-alignment: right;
+        }
 
-                    Text {
-                        text: cell.text;
-                        color: Tokens.text;
-                        font-size: Tokens.type-micro * 1rem;
-                        font-family: "monospace";
-                        // Bytes of the selection are bold, so they do not rest on the tint.
-                        font-weight: cell.region != ByteRegion.outside ? Tokens.weight-bold : Tokens.weight-regular;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        accessible-role: none;
-                    }
+        HorizontalLayout {
+            width: 16 * root.cell-width;
+            alignment: start;
 
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.pointer-used();
-                            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            Analysis.byte-clicked(l * 16 + c);
-                        }
+            for cell[c] in line.cells: Rectangle {
+                width: root.cell-width;
+                background: cell.evidence ? Tokens.row-selected : Analysis.tint(cell.region);
+                border-width: cell.cursor ? (root.focused ? 2px : 1px) : 0px;
+                border-color: root.focused ? Tokens.focus-ring : Tokens.text-secondary;
+                border-radius: 2px;
+
+                if cell.evidence: Rectangle {
+                    y: parent.height - 2px;
+                    width: parent.width;
+                    height: 2px;
+                    background: Tokens.accent;
+                }
+
+                ByteText {
+                    text: cell.text;
+                    color: Tokens.text;
+                    // Bytes of the selection are bold, so they do not rest on the tint.
+                    font-weight: cell.region != ByteRegion.outside ? Tokens.weight-bold : Tokens.weight-regular;
+                    horizontal-alignment: center;
+                }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.pointer-used();
+                        root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        Analysis.byte-clicked(slot * 16 + c);
                     }
                 }
             }
-
-            Text {
-                text: line.ascii;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                font-family: "monospace";
-                vertical-alignment: center;
-                accessible-role: none;
-            }
         }
+
+        ByteText { text: line.ascii; }
     }
 }
 
@@ -361,10 +383,10 @@ export component ByteWindowCard inherits PanelCard {
         byte-view.focus-all();
     }
 
-    vertical-stretch: 0;
+    vertical-stretch: root.shown ? 0.5 : 0;
     background: Tokens.raised;
     visible: root.shown;
-    min-height: root.shown ? byte-card-layout.preferred-height : 0px;
+    min-height: root.shown ? byte-card-layout.min-height : 0px;
     preferred-height: root.shown ? byte-card-layout.preferred-height : 0px;
     max-height: root.shown ? 9999px : 0px;
 
@@ -425,8 +447,9 @@ export component ByteWindowCard inherits PanelCard {
         }
 
         Rectangle {
-            vertical-stretch: 0;
-            height: byte-view.preferred-height + 6px;
+            vertical-stretch: 1;
+            min-height: byte-view.min-height + 6px;
+            preferred-height: 8 * byte-view.row-height + 6px;
             border-radius: Tokens.radius-small;
             background: Tokens.surface;
             border-width: 1px;
@@ -436,8 +459,9 @@ export component ByteWindowCard inherits PanelCard {
                 x: 1px;
                 y: 1px;
                 width: parent.width - 2px;
-                height: byte-view.preferred-height + 4px;
+                height: parent.height - 2px;
                 horizontal: true;
+                fill: true;
                 vertical-scrollbar-policy: always-off;
                 pad-top: 0px;
                 pad-left: 0px;
@@ -450,6 +474,7 @@ export component ByteWindowCard inherits PanelCard {
 
                     byte-view := ByteView {
                         enabled: root.shown;
+                        bar-right: byte-scroll.visible-width - byte-scroll.content-x - 4px;
                         cursor-moved => {
                             root.scroll-cursor-into-view(Analysis.cursor-column);
                         }

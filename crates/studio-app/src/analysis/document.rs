@@ -17,7 +17,7 @@ use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineSelection;
 
 use super::evidence::{Evidence, Pick};
-use super::{HISTORY, LINE_BYTES, Timeline, WINDOW_BYTES};
+use super::{HISTORY, Timeline};
 use crate::queue::ItemId;
 
 /// A converted file and what it was converted from, fixed when Encode
@@ -229,16 +229,17 @@ pub(super) struct Place {
 /// The byte view of one document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bytes {
-    /// The first byte of the window, a multiple of [`LINE_BYTES`].
+    /// The first byte in view, a multiple of [`LINE_BYTES`].
     pub offset: u64,
-    /// The window's bytes, once read.
-    pub data: Option<Vec<u8>>,
+    /// Bytes read from the file, and the offset of the first one. They hold
+    /// the bytes in view, once read, and bytes around them.
+    pub(super) data: (u64, Vec<u8>),
     /// The byte the keyboard acts on.
     pub cursor: u64,
     /// The byte view is shown.
     pub shown: bool,
-    /// The request reading the window, and its offset.
-    pub(super) asked: Option<(u64, u64)>,
+    /// A read of bytes has no answer yet.
+    pub(super) asked: bool,
 }
 
 /// Whether the Analyze picture viewer is open for a document.
@@ -369,10 +370,10 @@ impl Document {
             at: 0,
             bytes: Bytes {
                 offset: 0,
-                data: None,
+                data: (0, Vec::new()),
                 cursor: 0,
                 shown: true,
-                asked: None,
+                asked: false,
             },
             locating: None,
             notice: None,
@@ -756,14 +757,6 @@ pub fn extent(element: &Element) -> (u64, u64) {
         Element::Packet { packet } => (packet.header.offset, end(packet.payload)),
         Element::Obu { obu } => (obu.length_prefix.offset, end(obu.obu)),
     }
-}
-
-pub(super) const fn line_of(offset: u64) -> u64 {
-    offset - offset % LINE_BYTES
-}
-
-pub(super) const fn in_window(window: u64, offset: u64) -> bool {
-    offset >= window && offset < window.saturating_add(WINDOW_BYTES)
 }
 
 /// A byte offset as typed: decimal digits, or hexadecimal after `0x`.

@@ -225,7 +225,8 @@ impl Analysis {
                     WorkbenchLayout::NAV_RANGE,
                 );
             }
-            Input::NavigatorRows(rows) => self.set_fitting_rows(rows, out),
+            Input::NavigatorView { first, rows } => self.view_navigator(first, rows, out),
+            Input::ByteView { first, lines } => self.view_bytes(first, lines, out),
             Input::TimelineBars(bars) => self.set_timeline_bars(bars),
             Input::EvidenceRows(rows) => {
                 let rows = u64::try_from(rows)
@@ -285,10 +286,7 @@ impl Analysis {
         doc.at = to;
         doc.wanted = None;
         doc.locating = None;
-        if doc.bytes.offset != place.window {
-            doc.bytes.offset = place.window;
-            doc.bytes.data = None;
-        }
+        doc.bytes.offset = place.window;
         doc.bytes.cursor = place.cursor;
         doc.selected = place.row.map(|row| Selected {
             row,
@@ -414,11 +412,7 @@ impl Analysis {
             && let Some(offset) = doc.shown_picture_byte_offset()
             && doc.len().is_some_and(|len| offset < len)
         {
-            doc.bytes.cursor = offset;
-            if !super::in_window(doc.bytes.offset, offset) {
-                doc.bytes.offset = super::line_of(offset);
-                doc.bytes.data = None;
-            }
+            doc.bytes.show(offset, self.byte_lines);
             self.locate(
                 at,
                 LocateTarget::Offset { offset },

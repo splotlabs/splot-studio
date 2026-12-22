@@ -92,7 +92,6 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
         .map(|frame| {
             let [y, u, v, all] = frame.values;
             MetricFrame {
-                index: i32::try_from(frame.index).unwrap_or(i32::MAX),
                 a: frame.a.into(),
                 b: frame.b.into(),
                 y: y.into(),
@@ -112,11 +111,10 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
             .measurement()
             .map_or(0, |m| i32::try_from(m.rows().len()).unwrap_or(i32::MAX)),
     );
-    global.set_page(view.page.into());
-    global.set_earlier(view.earlier);
-    global.set_later(view.later);
+    global.set_first_frame(i32::try_from(metrics.drawn_rows().start).unwrap_or(i32::MAX));
     global.set_selected(
-        view.selected
+        metrics
+            .selected()
             .and_then(|at| i32::try_from(at).ok())
             .unwrap_or(-1),
     );

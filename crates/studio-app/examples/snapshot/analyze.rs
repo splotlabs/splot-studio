@@ -147,6 +147,8 @@ pub struct Scenario {
     pub session: Box<Session>,
     rx: Receiver<(Route, Delivery)>,
     folder: TempDirGuard,
+    /// What the lists of the window report about the rows in view.
+    views: std::rc::Rc<std::cell::RefCell<Vec<Input>>>,
 }
 
 impl Scenario {
@@ -154,6 +156,28 @@ impl Scenario {
         let path = self.folder.path().join(name);
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         Ok(path)
+    }
+
+    pub fn bind(&self, window: &studio_app::AppWindow) {
+        let views = self.views.clone();
+        studio_app::bind_analysis(window, move |input| {
+            if matches!(input, Input::ByteView { .. } | Input::NavigatorView { .. }) {
+                views.borrow_mut().push(input);
+            }
+        });
+    }
+
+    /// Fills the lists for the views of the last frame, as the app does.
+    pub fn fill_views(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+        let views = self.views.take();
+        if !views.is_empty() {
+            for input in views {
+                self.input(input);
+            }
+            self.settle()?;
+            studio_app::render_analysis(window, self.session.analysis());
+        }
+        Ok(())
     }
 
     fn input(&mut self, input: Input) {
@@ -188,6 +212,8 @@ impl Scenario {
                 | "analyze-scopes"
                 | "analyze-hdr-scopes"
                 | "analyze-hdr"
+                | "analyze-layers"
+                | "analyze-blocks-8bit"
         ) {
             show_inspector(window);
         }
@@ -256,7 +282,7 @@ impl Scenario {
             }
         }
         if name == "analyze-coding-tools" {
-            studio_app::bind_analysis(window, |_| {});
+            self.bind(window);
             studio_app::render_analysis(window, self.session.analysis());
             let ui = window.global::<studio_app::StatisticsUi>();
             if ui.get_retained() != 1 || !ui.get_frame().contains("byte 207") {
@@ -399,7 +425,7 @@ impl Scenario {
         self.settle()?;
         studio_app::render_analysis(window, self.session.analysis());
         let overlay = window.global::<studio_app::BlockOverlay>();
-        if overlay.get_row_count() == 0 {
+        if overlay.get_rows().row_count() == 0 {
             return Err("The decoder did not return overlay records for this fixture.".into());
         }
         Ok(())
@@ -996,6 +1022,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         session: Box::new(Session::new(state, Ok(engine), post, journal)),
         rx,
         folder,
+        views: std::rc::Rc::default(),
     };
     scenario.session.dispatch(
         Intent::WorkspaceRequested(Workspace::Analyze),
@@ -1286,7 +1313,7 @@ fn stage_region(
             scenario.settle()?;
         }
     }
-    studio_app::bind_analysis(window, |_| {});
+    scenario.bind(window);
     studio_app::render_analysis(window, scenario.session.analysis());
     let ui = window.global::<studio_app::StageInspector>();
     if !ui.get_visual_a()
@@ -1321,7 +1348,7 @@ fn stage_region(
 fn show_inspector(window: &studio_app::AppWindow) {
     if window.window().size().width == 460 {
         use slint::platform::{PointerEventButton, WindowEvent};
-        let position = slint::LogicalPosition::new(175., 197.);
+        let position = slint::LogicalPosition::new(175., 213.);
         let button = PointerEventButton::Left;
         window
             .window()

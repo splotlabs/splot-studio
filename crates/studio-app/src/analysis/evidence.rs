@@ -12,7 +12,6 @@ use studio_domain::validation::{
     ValidationSummary,
 };
 
-use super::document::{in_window, line_of};
 use super::{Analysis, Asked, Command, Effect, Event, Position, Purpose, Step};
 
 /// Rows in one page until the view reports how many fit.
@@ -830,11 +829,7 @@ impl Analysis {
         }
         if let Some(offset) = offset {
             doc.bytes.shown = true;
-            doc.bytes.cursor = offset;
-            if !in_window(doc.bytes.offset, offset) {
-                doc.bytes.offset = line_of(offset);
-                doc.bytes.data = None;
-            }
+            doc.bytes.show(offset, self.byte_lines);
         }
         // A finding and the OBU are one selection, even if both resolve
         // to the same navigator row.

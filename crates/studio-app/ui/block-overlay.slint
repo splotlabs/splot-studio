@@ -3,8 +3,7 @@
 
 import { BlockMotionPane, BlockMotionView, MotionDrawing } from "block-motion.slint";
 import { CoefficientsPane, CoefficientView } from "coefficients.slint";
-import { ActionButton, Caption, Disclosure, Fact, FactGroup, PanelHeadline, SelectField } from "controls.slint";
-import { FocusRing, PressFocus } from "focus.slint";
+import { ActionButton, Caption, Disclosure, Fact, FactGroup, ListRow, PanelHeadline, RowList, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
 
@@ -20,7 +19,6 @@ export struct BlockOutline {
 export struct OverlayRow {
     label: string,
     detail: string,
-    selected: bool,
 }
 
 export global BlockOverlay {
@@ -37,8 +35,8 @@ export global BlockOverlay {
     // have more than a hundred thousand.
     in property <[BlockOutline]> outlines;
     in property <[OverlayRow]> rows;
-    in property <int> first-row;
-    in property <int> row-count;
+    // The selected row, or -1.
+    in property <int> selected-row: -1;
     in property <string> status;
     // The status when it is more than a complete capture.
     in property <string> notice;
@@ -109,6 +107,8 @@ component BlockOverlayToolbar inherits HorizontalLayout {
 }
 
 export component BlockOverlayPanel inherits VerticalLayout {
+    // The rows of each list that stay in view when the panel has no room.
+    in property <int> min-rows;
     in property <string> current-scope: "";
     in property <bool> restore-pending: false;
     in property <int> restore-index: -1;
@@ -191,6 +191,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
     }
 
     if BlockOverlay.mode == 2 && CoefficientView.has-transform: CoefficientsPane {
+        min-rows: root.min-rows;
         copy(text) => { root.copy(text); }
     }
 
@@ -206,7 +207,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
 
     if BlockOverlay.rows.length > 0: Disclosure {
         text: "Blocks in view";
-        summary: BlockOverlay.row-count;
+        summary: BlockOverlay.rows.length;
         open <=> BlockOverlay.list-open;
     }
 
@@ -214,69 +215,21 @@ export component BlockOverlayPanel inherits VerticalLayout {
         padding-left: 3px;
         padding-right: 3px;
 
-        records := PressFocus {
-            horizontal-stretch: 1;
-            height: BlockOverlay.rows.length * 24px;
-            accessible-role: list;
+        list := RowList {
+            count: BlockOverlay.rows.length;
+            selected: BlockOverlay.selected-row;
+            min-rows: root.min-rows;
             accessible-label: "Decoder regions";
             accessible-description: "Use Up or Down to select a region. Use Page Up or Page Down to move by a page.";
-            key-pressed(event) => {
-                let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                    : event.text == Key.PageUp ? -10 : event.text == Key.PageDown ? 10
-                    : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
-                if step == 0 {
-                    return reject;
-                }
-                records.keyboard-used();
-                BlockOverlay.move(step);
-                accept
-            }
+            move(step) => { BlockOverlay.move(step); }
+            picked(row) => { BlockOverlay.select(row); }
 
-            FocusRing {
-                shown: records.ring;
-                x: -3px;
-                y: -3px;
-                width: records.width + 6px;
-                height: records.height + 6px;
-                radius: Tokens.radius-small;
-            }
-
-            for row[index] in BlockOverlay.rows: Rectangle {
-                y: index * 24px;
-                width: parent.width;
-                height: 24px;
-                background: row.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : Tokens.surface;
-                accessible-role: list-item;
-                accessible-label: row.label + ". " + row.detail;
-                accessible-item-selectable: true;
-                accessible-item-selected: row.selected;
-                accessible-item-index: BlockOverlay.first-row + index;
-                accessible-item-count: BlockOverlay.row-count;
-                accessible-action-default => { BlockOverlay.select(BlockOverlay.first-row + index); }
-
-                touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        records.pointer-used();
-                        records.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        BlockOverlay.select(BlockOverlay.first-row + index);
-                    }
-                    scroll-event(event) => {
-                        if event.delta-y == 0 {
-                            return reject;
-                        }
-                        BlockOverlay.move(event.delta-y < 0 ? 10 : -10);
-                        accept
-                    }
-                }
-
-                if row.selected: Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: 3px;
-                    height: parent.height;
-                    background: Tokens.accent;
-                }
+            for slot in list.slots: ListRow {
+                property <OverlayRow> record: BlockOverlay.rows[self.index];
+                state: list.state;
+                slot: slot;
+                label: self.record.label + ". " + self.record.detail;
+                picked => { BlockOverlay.select(self.index); }
 
                 HorizontalLayout {
                     padding-left: Tokens.space-2;
@@ -284,13 +237,13 @@ export component BlockOverlayPanel inherits VerticalLayout {
                     spacing: Tokens.space-2;
                     Caption {
                         horizontal-stretch: 1;
-                        text: row.label;
+                        text: record.label;
                         overflow: elide;
                         vertical-alignment: center;
                         accessible-role: none;
                     }
                     Caption {
-                        text: row.detail;
+                        text: record.detail;
                         vertical-alignment: center;
                         accessible-role: none;
                     }

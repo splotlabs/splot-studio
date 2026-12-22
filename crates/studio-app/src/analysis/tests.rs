@@ -225,11 +225,21 @@ impl Engine {
     }
 }
 
+/// The list scrolled to this row.
+fn scrolled(first: i32) -> Input {
+    Input::NavigatorView {
+        first,
+        rows: i32::try_from(DEFAULT_ROWS).unwrap_or(i32::MAX),
+    }
+}
+
 /// An analysis with one open document of `n` OBUs, everything answered.
 fn opened(n: u64) -> (Analysis, Engine) {
     let engine = Engine { rows: stream(n) };
     let mut analysis = Analysis::new();
     let effects = analysis.input(Input::Open(vec![PathBuf::from("/media/clip.obu")]));
+    engine.settle(&mut analysis, effects);
+    let effects = analysis.input(Input::ByteView { first: 0, lines: 8 });
     engine.settle(&mut analysis, effects);
     (analysis, engine)
 }
@@ -342,7 +352,7 @@ fn opening_asks_for_the_first_page_and_byte_window() {
                 Command::AnalysisBytes {
                     document: 1,
                     offset: 0,
-                    len: 128,
+                    len: 360,
                 },
             ]
         ),
@@ -352,10 +362,7 @@ fn opening_asks_for_the_first_page_and_byte_window() {
     let doc = doc(&analysis);
     assert_eq!(doc.total(), Some(40));
     assert_eq!(doc.row(13).map(|r| r.index), Some(13));
-    assert_eq!(
-        doc.bytes().data.as_ref().map(Vec::len),
-        usize::try_from(WINDOW_BYTES).ok()
-    );
+    assert_eq!(doc.bytes().data.1.len(), 360);
     // Nothing is selected until the user selects.
     assert!(doc.selected().is_none());
 }
@@ -408,20 +415,19 @@ fn the_list_shows_as_many_rows_as_fit() {
             .take_while(|position| doc.row(*position).is_some())
             .count()
     };
-    let effects = analysis.input(Input::NavigatorRows(30));
+    let effects = analysis.input(Input::NavigatorView { first: 0, rows: 30 });
     engine.settle(&mut analysis, effects);
     assert!(held(&analysis) >= 30);
     let effects = analysis.input(Input::Move(Step::End));
     engine.settle(&mut analysis, effects);
     assert_eq!(doc(&analysis).top(), 70);
 
-    let effects = analysis.input(Input::NavigatorRows(8));
+    let effects = analysis.input(Input::NavigatorView { first: 92, rows: 8 });
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis), Some((99, Position::Row(99))));
-    let top = doc(&analysis).top();
-    assert!((92..100).contains(&top), "{top}");
+    assert_eq!(doc(&analysis).top(), 92);
     for rows in [i32::MIN, 0, i32::MAX] {
-        let effects = analysis.input(Input::NavigatorRows(rows));
+        let effects = analysis.input(Input::NavigatorView { first: 0, rows });
         engine.settle(&mut analysis, effects);
         assert!((1..=super::MAX_VISIBLE_ROWS).contains(&analysis.visible_rows()));
     }
@@ -480,7 +486,7 @@ fn back_and_forward_restore_the_selection_and_its_view() {
         1,
         "the list shows the selection again"
     );
-    assert!(doc(&analysis).bytes().data.is_some());
+    assert!(doc(&analysis).bytes().get(9).is_some());
     assert!(!doc(&analysis).can_go_back());
 
     let effects = analysis.input(Input::Forward);
@@ -545,7 +551,7 @@ fn a_filtered_out_selection_stays_selected() {
 #[test]
 fn stale_answers_are_dropped() {
     let (mut analysis, engine) = opened(200);
-    let effects = analysis.input(Input::Scroll(100));
+    let effects = analysis.input(scrolled(100));
     assert!(matches!(
         commands(&effects)[..],
         [Command::AnalysisPage { first: 100, .. }]
@@ -591,6 +597,7 @@ fn stale_answers_are_dropped() {
 fn documents_do_not_share_selections_or_events() {
     let engine = Engine { rows: stream(40) };
     let mut analysis = Analysis::new();
+    analysis.input(Input::ByteView { first: 0, lines: 8 });
     let effects = analysis.input(Input::Open(vec![
         PathBuf::from("/media/a.obu"),
         PathBuf::from("/media/b.obu"),
@@ -635,8 +642,8 @@ fn large_documents_are_paged_and_bounded() {
     let effects = analysis.input(Input::RowClicked(5));
     engine.settle(&mut analysis, effects);
     let mut asked = 0;
-    for _ in 0..300 {
-        let effects = analysis.input(Input::Scroll(40));
+    for step in 1..=300 {
+        let effects = analysis.input(scrolled(40 * step));
         asked += effects.len();
         engine.settle(&mut analysis, effects);
         assert!(doc(&analysis).kept_rows() as u64 <= KEPT_ROWS);
@@ -644,8 +651,8 @@ fn large_documents_are_paged_and_bounded() {
     assert_eq!(doc(&analysis).top(), 12_000);
     assert!(asked <= 300, "{asked} page requests for 300 scrolls");
     assert_eq!(selected(&analysis), Some((5, Position::Row(5))));
-    // Scrolling to the end shows the last rows; the share is exact.
-    let effects = analysis.input(Input::ScrollTo(1.0));
+    // The list stops at the last rows.
+    let effects = analysis.input(scrolled(i32::MAX));
     engine.settle(&mut analysis, effects);
     assert_eq!(doc(&analysis).top(), 20_000 - DEFAULT_ROWS);
     assert_eq!(doc(&analysis).row(19_999).map(|r| r.index), Some(19_999));
@@ -727,22 +734,26 @@ fn playback_links_reveal_bytes_only_in_the_current_read() {
     let bytes = doc(&analysis).bytes();
     assert!(bytes.shown);
     assert_eq!(bytes.cursor, 723);
-    assert_eq!(bytes.offset, 720);
-    assert!(bytes.data.is_some());
+    let view = bytes.offset..bytes.offset + 8 * LINE_BYTES;
+    assert!(view.contains(&723), "{view:?}");
+    assert!(bytes.get(723).is_some());
 }
 
 #[test]
 fn the_byte_cursor_moves_the_window_by_lines() {
     let (mut analysis, engine) = opened(100);
+    let effects = analysis.input(Input::ByteView {
+        first: 0,
+        lines: 20,
+    });
+    engine.settle(&mut analysis, effects);
     let effects = analysis.input(Input::Cursor(Step::End));
     engine.settle(&mut analysis, effects);
     let bytes = doc(&analysis).bytes();
     assert_eq!(bytes.cursor, 899);
-    assert_eq!(bytes.offset, 896 - (WINDOW_LINES - 1) * LINE_BYTES);
-    assert_eq!(
-        bytes.data.as_ref().map(Vec::len),
-        usize::try_from(900 - bytes.offset).ok()
-    );
+    assert_eq!(bytes.offset, 896 - 19 * LINE_BYTES);
+    assert!((bytes.offset..900).all(|at| bytes.get(at).is_some()));
+    assert_eq!(bytes.get(900), None);
     let effects = analysis.input(Input::Cursor(Step::Home));
     engine.settle(&mut analysis, effects);
     assert_eq!(
@@ -762,7 +773,7 @@ fn the_byte_cursor_moves_the_window_by_lines() {
 #[test]
 fn a_dead_process_fails_its_documents_until_reopened() {
     let (mut analysis, engine) = opened(200);
-    let pending = analysis.input(Input::Scroll(100));
+    let pending = analysis.input(scrolled(100));
     assert_eq!(pending.len(), 1);
     analysis.process_ended("signal: 9");
     assert!(matches!(
@@ -795,7 +806,7 @@ fn a_changed_source_fails_the_document_and_other_failures_are_notices() {
     );
     assert!(doc(&analysis).summary().is_some());
     assert!(doc(&analysis).notice().is_some_and(|n| n.contains("64")));
-    let effects = analysis.input(Input::Scroll(100));
+    let effects = analysis.input(scrolled(100));
     analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
@@ -1144,7 +1155,7 @@ fn pages(effects: &[Effect]) -> Vec<(u64, u64)> {
 #[test]
 fn a_stale_page_frees_only_its_own_slot() {
     let (mut analysis, engine) = opened(200);
-    let a = analysis.input(Input::Scroll(100));
+    let a = analysis.input(scrolled(100));
     assert_eq!(pages(&a).len(), 1);
     // Filter 1: page 0 goes out next to the old one.
     let b = analysis.input(Input::TypeFilter(1));
@@ -1184,8 +1195,8 @@ fn a_refused_command_fails_its_request() {
         Phase::Failed { message, .. } if message == "bad frame"
     ));
 
-    let (mut analysis, engine) = opened(200);
-    let page = analysis.input(Input::Scroll(100));
+    let (mut analysis, engine) = opened(2_000);
+    let page = analysis.input(scrolled(100));
     analysis.event(page[0].request_id, refusal("bad page"));
     assert!(
         doc(&analysis)
@@ -1193,7 +1204,7 @@ fn a_refused_command_fails_its_request() {
             .is_some_and(|n| n.contains("bad page"))
     );
     // The slot is free: the same rows are asked for again.
-    let again = analysis.input(Input::Scroll(1));
+    let again = analysis.input(scrolled(101));
     assert_eq!(pages(&again).len(), 1);
     engine.settle(&mut analysis, again);
     let bytes = analysis.input(Input::Cursor(Step::End));
@@ -1219,7 +1230,7 @@ fn a_refused_command_fails_its_request() {
 fn answers_that_do_not_fit_fail_the_document() {
     let broken = |rows: Vec<Row>, first: u64, total: u64| {
         let (mut analysis, _engine) = opened(200);
-        let page = analysis.input(Input::Scroll(100));
+        let page = analysis.input(scrolled(100));
         let effects = analysis.event(
             page[0].request_id,
             Event::AnalysisPage {
@@ -1247,7 +1258,7 @@ fn answers_that_do_not_fit_fail_the_document() {
     );
     assert!(!broken(stream(64), 100, 200));
 
-    let (mut analysis, _engine) = opened(200);
+    let (mut analysis, _engine) = opened(2_000);
     let bytes = analysis.input(Input::Cursor(Step::End));
     let (asked, offset) = bytes
         .iter()
@@ -1272,7 +1283,7 @@ fn answers_that_do_not_fit_fail_the_document() {
 
     // A document that claims u64::MAX rows: End and Page Down saturate.
     let (mut analysis, _engine) = opened(200);
-    let page = analysis.input(Input::Scroll(100));
+    let page = analysis.input(scrolled(100));
     analysis.event(
         page[0].request_id,
         Event::AnalysisPage {
@@ -1287,8 +1298,6 @@ fn answers_that_do_not_fit_fail_the_document() {
         commands(&end)[..],
         [Command::AnalysisPage { first, .. }] if *first == u64::MAX - DEFAULT_ROWS
     ));
-    assert_eq!(doc(&analysis).top(), u64::MAX - DEFAULT_ROWS);
-    analysis.input(Input::Scroll(i32::MAX));
     assert_eq!(doc(&analysis).top(), u64::MAX - DEFAULT_ROWS);
     analysis.input(Input::Move(Step::PageDown));
     // Rows that would end past u64::MAX do not fit.
@@ -1366,7 +1375,10 @@ fn notices_clear_at_the_next_input_and_cautions_stay() {
         },
     );
     assert!(doc(&analysis).notice().is_some());
-    analysis.input(Input::Scroll(1));
+    // The window reports its view by itself: that is no input of the user.
+    analysis.input(scrolled(1));
+    assert!(doc(&analysis).notice().is_some());
+    analysis.input(Input::Move(Step::Down));
     assert_eq!(doc(&analysis).notice(), None);
 
     let engine = Engine { rows: stream(40) };
@@ -1379,7 +1391,7 @@ fn notices_clear_at_the_next_input_and_cautions_stay() {
         file: None,
     }));
     engine.settle(&mut analysis, effects);
-    analysis.input(Input::Scroll(1));
+    analysis.input(scrolled(1));
     analysis.input(Input::Move(Step::Down));
     assert!(
         doc(&analysis)
@@ -1427,7 +1439,7 @@ fn a_caution_never_hides_a_refusal() {
 #[test]
 fn a_key_press_restarts_paging_that_failed() {
     let (mut analysis, engine) = opened(200);
-    let old = analysis.input(Input::Scroll(100));
+    let old = analysis.input(scrolled(100));
     let first = analysis.input(Input::TypeFilter(1));
     for effect in old.iter().chain(&first) {
         if matches!(effect.command, Command::AnalysisPage { .. }) {
@@ -1543,7 +1555,7 @@ fn incompatible_syntax_schema_preserves_byte_inspection() {
     );
     assert_eq!(next.len(), 0);
     assert!(doc(&analysis).summary().is_some());
-    assert!(doc(&analysis).bytes().data.is_some());
+    assert!(doc(&analysis).bytes().get(0).is_some());
     assert!(doc(&analysis).evidence.syntax.is_none());
     assert!(doc(&analysis).evidence.syntax_error.is_some());
 }

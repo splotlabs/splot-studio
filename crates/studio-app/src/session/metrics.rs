@@ -39,7 +39,7 @@ impl Session {
         // selected before and the pictures moved since.
         let picks = matches!(
             input,
-            Input::Select(_) | Input::SelectAt(_) | Input::SelectLowest | Input::Step(_)
+            Input::Select(_) | Input::SelectAt(_) | Input::SelectLowest | Input::Move(_)
         );
         let effects = match input {
             Input::Choose(choice) => {
@@ -78,8 +78,12 @@ impl Session {
                 }
                 Vec::new()
             }
-            Input::Step(step) => {
+            Input::Move(step) => {
                 self.metrics.step(step);
+                Vec::new()
+            }
+            Input::View { first, rows } => {
+                self.metrics.show(first, rows);
                 Vec::new()
             }
             Input::Export(format) => {

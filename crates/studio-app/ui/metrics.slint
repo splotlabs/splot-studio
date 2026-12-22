@@ -2,12 +2,11 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 // The quality metrics of the comparison: the state of the measurement, what
-// the values cover, the aggregate, a graph of the measured pairs and one
-// page of the table. Rust owns every value, every string and the path of
+// the values cover, the aggregate, a graph of the measured pairs and their
+// table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ActionButton, Bar, Caption, Icons, NumericText, SectionTitle, SegmentedStepper, SelectField } from "controls.slint";
-import { FocusRing, PressFocus } from "focus.slint";
+import { ActionButton, Bar, Caption, Icons, ListRow, RowList, SectionTitle, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One line of the aggregate.
@@ -19,9 +18,8 @@ export struct MetricValue {
     label: string,
 }
 
-// One measured pair. `index` is its place in the measurement.
+// One measured pair.
 export struct MetricFrame {
-    index: int,
     a: string,
     b: string,
     y: string,
@@ -61,14 +59,13 @@ export global QualityMetrics {
     // The share of the width at the selected pair. Negative: no selection.
     in property <float> graph-marker: -1;
 
+    // The pairs that the table draws, from `first-frame` on.
     in property <[MetricFrame]> frames;
+    in property <int> first-frame;
     // The number of measured pairs.
     in property <int> total;
     in property <bool> chroma;
-    in property <string> page;
-    in property <bool> earlier;
-    in property <bool> later;
-    // The index in `frames` of the selected pair. Negative: not on this page.
+    // The selected pair, or -1.
     in property <int> selected: -1;
     in property <string> selection;
     in property <bool> can-export;
@@ -82,8 +79,10 @@ export global QualityMetrics {
     // A share of the width of the graph.
     callback select-at(float);
     callback select-lowest();
-    // 0 up, 1 down, 2 page up, 3 page down, 4 first, 5 last.
-    callback step(int);
+    // Moves the selection by a number of pairs.
+    callback move(int);
+    // The first pair in view and the pairs that fit.
+    callback view(int, int);
     // 0 JSON, 1 CSV.
     callback export(int);
 }
@@ -95,6 +94,7 @@ component Cell inherits Caption {
     font-family: root.numeric ? Tokens.font-mono : "";
     font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
     horizontal-alignment: right;
+    vertical-alignment: center;
     wrap: no-wrap;
     overflow: elide;
     accessible-role: none;
@@ -120,15 +120,16 @@ component AggregateCells inherits HorizontalLayout {
 component FrameCells inherits HorizontalLayout {
     in property <MetricFrame> frame;
     in property <bool> header;
+    in property <length> gutter;
 
     padding-left: Tokens.space-2;
-    padding-right: Tokens.space-2;
+    padding-right: Tokens.space-2 + root.gutter;
     spacing: Tokens.space-2;
 
     for cell[i] in [root.frame.a, root.frame.b, root.frame.y, root.frame.u, root.frame.v, root.frame.all, root.frame.mse]: Cell {
         visible: (QualityMetrics.chroma || (i != 3 && i != 4))
             && (QualityMetrics.result-metric == "" || i != 6);
-        width: !self.visible ? 0px : root.width *
+        width: !self.visible ? 0px : (root.width - root.gutter) *
             (QualityMetrics.result-metric != "" ? 0.15 : i == 6 ? 0.18 : 0.12);
         text: cell;
         strong: root.header || i == 5;
@@ -137,6 +138,8 @@ component FrameCells inherits HorizontalLayout {
 }
 
 export component MetricsSection inherits VerticalLayout {
+    // The rows of the table that stay in view when the page has no room.
+    in property <int> min-rows;
     private property <bool> policy-shown;
 
     spacing: Tokens.space-2;
@@ -341,8 +344,9 @@ export component MetricsSection inherits VerticalLayout {
         text: QualityMetrics.graph-caption;
     }
 
-    if QualityMetrics.frames.length > 0: FrameCells {
+    if QualityMetrics.total > 0: FrameCells {
         header: true;
+        gutter: table.gutter;
         frame: {
             a: "Side A",
             b: "Side B",
@@ -354,109 +358,35 @@ export component MetricsSection inherits VerticalLayout {
         };
     }
 
-    table := PressFocus {
-        visible: QualityMetrics.frames.length > 0;
+    table := RowList {
+        visible: self.count > 0;
         enabled: self.visible;
-        height: self.visible ? rows.preferred-height : 0px;
-        accessible-role: list;
-        accessible-label: "Measured pairs. " + QualityMetrics.page + ". The arrow keys, Page Up, Page Down, Home and End select a pair.";
-        key-pressed(event) => {
-            if event.text == Key.UpArrow {
-                self.keyboard-used();
-                QualityMetrics.step(0);
-                return accept;
-            }
-            if event.text == Key.DownArrow {
-                self.keyboard-used();
-                QualityMetrics.step(1);
-                return accept;
-            }
-            if event.text == Key.PageUp {
-                self.keyboard-used();
-                QualityMetrics.step(2);
-                return accept;
-            }
-            if event.text == Key.PageDown {
-                self.keyboard-used();
-                QualityMetrics.step(3);
-                return accept;
-            }
-            if event.text == Key.Home {
-                self.keyboard-used();
-                QualityMetrics.step(4);
-                return accept;
-            }
-            if event.text == Key.End {
-                self.keyboard-used();
-                QualityMetrics.step(5);
-                return accept;
-            }
-            reject
-        }
+        count: QualityMetrics.total;
+        selected: QualityMetrics.selected;
+        min-rows: root.min-rows;
+        accessible-label: "Measured pairs";
+        accessible-description: "The arrow keys, Page Up, Page Down, Home and End select a pair.";
+        move(step) => { QualityMetrics.move(step); }
+        picked(row) => { QualityMetrics.select(row); }
+        view(first, rows) => { QualityMetrics.view(first, rows); }
 
-        FocusRing {
-            shown: table.ring;
-            x: -3px;
-            y: -3px;
-            width: table.width + 6px;
-            height: table.height + 6px;
-            radius: Tokens.radius-small;
-        }
+        for slot in table.slots: ListRow {
+            property <MetricFrame> frame: QualityMetrics.frames[self.index - QualityMetrics.first-frame];
+            state: table.state;
+            slot: slot;
+            label: self.frame.label;
+            picked => { QualityMetrics.select(self.index); }
 
-        rows := VerticalLayout {
-            for frame[i] in QualityMetrics.frames: Rectangle {
-                property <bool> on: i == QualityMetrics.selected;
-                height: cells.preferred-height + Tokens.space-1;
-                border-radius: Tokens.radius-small;
-                background: self.on ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
-                // The selection does not rest on colour: the row also has a bar.
-                accessible-role: list-item;
-                accessible-label: frame.label;
-                accessible-item-selectable: true;
-                accessible-item-selected: self.on;
-                accessible-item-index: frame.index;
-                accessible-item-count: QualityMetrics.total;
-                accessible-action-default => {
-                    QualityMetrics.select(frame.index);
-                }
-
-                if self.on: Rectangle {
-                    x: 0;
-                    width: 3px;
-                    border-radius: 1px;
-                    background: Tokens.accent;
-                }
-
-                cells := FrameCells {
-                    frame: frame;
-                }
-
-                touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        table.pointer-used();
-                        table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        QualityMetrics.select(frame.index);
-                    }
-                }
+            FrameCells {
+                frame: frame;
             }
         }
     }
 
-    if QualityMetrics.frames.length > 0: FlexboxLayout {
+    if QualityMetrics.can-select-lowest: HorizontalLayout {
         alignment: start;
-        cross-axis-alignment: center;
-        spacing-horizontal: Tokens.space-2;
-        spacing-vertical: Tokens.space-1;
 
-        NumericText {
-            text: QualityMetrics.page;
-            color: Tokens.text-secondary;
-            wrap: no-wrap;
-            overflow: elide;
-        }
-
-        if QualityMetrics.can-select-lowest: ActionButton {
+        ActionButton {
             compact: true;
             text: "Go to Lowest Score";
             description: QualityMetrics.result-metric == ""
@@ -465,18 +395,6 @@ export component MetricsSection inherits VerticalLayout {
             clicked => {
                 QualityMetrics.select-lowest();
             }
-        }
-
-        if QualityMetrics.earlier || QualityMetrics.later: SegmentedStepper {
-            label: "Measured pair pages";
-            prev-label: "Earlier Rows";
-            next-label: "Later Rows";
-            prev-description: "Show the pairs before this page";
-            next-description: "Show the pairs after this page";
-            prev-enabled: QualityMetrics.earlier;
-            next-enabled: QualityMetrics.later;
-            prev => { QualityMetrics.step(2); }
-            next => { QualityMetrics.step(3); }
         }
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, NumericText, PanelHeadline, ScrollContainer, SegmentedStepper } from "controls.slint";
+import { ActionButton, Caption, Disclosure, ListRow, NumericText, PanelHeadline, RowList, ScrollContainer } from "controls.slint";
 import { Analysis } from "analyze-state.slint";
 import { Scopes } from "scopes.slint";
 import { Tokens } from "tokens.slint";
@@ -9,6 +9,8 @@ import { Tokens } from "tokens.slint";
 export struct LayerDetail {
     label: string,
     value: string,
+    // The value on one line, for its row in the list.
+    line: string,
     context: string,
     origin: string,
     can-request: bool,
@@ -27,10 +29,9 @@ export global Layers {
     in property <bool> can-reset;
     in property <bool> has-hdr;
     in property <[LayerDetail]> rows;
-    in property <string> page;
-    in property <bool> has-previous;
-    in property <bool> has-next;
-    callback move-page(int);
+    in property <int> selected;
+    callback select(int);
+    callback move(int);
     callback open-origin(int);
     callback request-point(int);
     callback show-canvas(int);
@@ -38,162 +39,194 @@ export global Layers {
     callback metadata-findings();
 }
 
-export component LayerPanel inherits VerticalLayout {
-    spacing: Tokens.space-2;
+// The selected record in full, with its actions.
+component LayerRecord inherits Rectangle {
+    in property <int> index;
+    in property <LayerDetail> record;
+
+    vertical-stretch: 0;
+    border-radius: Tokens.radius-small;
+    background: Tokens.raised;
+    border-width: 1px;
+    border-color: Tokens.border-subtle;
 
     VerticalLayout {
-        vertical-stretch: 0;
+        padding: Tokens.space-2;
+        spacing: Tokens.space-1;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.record.label;
+                color: Tokens.text;
+                font-size: Tokens.type-body * 1rem;
+                font-weight: Tokens.weight-semibold;
+                wrap: word-wrap;
+            }
+
+            NumericText {
+                text: (root.index + 1) + " of " + Layers.rows.length;
+                accessible-label: "Record " + (root.index + 1) + " of " + Layers.rows.length;
+                color: Tokens.text-secondary;
+            }
+        }
+
+        Caption {
+            text: root.record.value;
+            color: Tokens.text;
+            wrap: word-wrap;
+        }
+
+        if root.record.context != "": Caption {
+            text: root.record.context;
+            wrap: word-wrap;
+        }
+
+        if root.record.origin != "" || root.record.can-request || root.record.can-show-canvas: HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+            padding-top: Tokens.space-1;
+
+            if root.record.can-show-canvas: ActionButton {
+                compact: true;
+                primary: true;
+                text: "Show Canvas";
+                description: "Open the verified canvas. Select a sample to show its source.";
+                clicked => { Layers.show-canvas(root.index); }
+            }
+
+            if root.record.origin != "": ActionButton {
+                compact: true;
+                text: root.record.origin;
+                description: "Open the source OBU in Syntax";
+                clicked => { Layers.open-origin(root.index); }
+            }
+
+            if root.record.can-request: ActionButton {
+                compact: true;
+                primary: true;
+                text: "Request Point";
+                description: "Request this operating point for playback";
+                clicked => { Layers.request-point(root.index); }
+            }
+        }
+    }
+}
+
+export component LayerPanel inherits ScrollContainer {
+    fill: true;
+    pad-top: 0px;
+    pad-left: 0px;
+    pad-right: 0px;
+    pad-bottom: 0px;
+    content-spacing: 0px;
+
+    VerticalLayout {
+        width: root.visible-width;
         padding-top: 4px;
         padding-left: 4px;
         padding-right: Tokens.space-3;
-        spacing: Tokens.space-1;
+        padding-bottom: Tokens.space-4;
+        spacing: Tokens.space-2;
 
         PanelHeadline {
             title: Layers.title;
             detail: Layers.summary;
         }
-        if Layers.can-reset: HorizontalLayout {
+
+        if Layers.can-reset || Layers.has-hdr: HorizontalLayout {
             alignment: start;
-            ActionButton {
+            spacing: Tokens.space-2;
+
+            if Layers.can-reset: ActionButton {
                 compact: true;
                 text: "Use Stream Default";
                 description: "Request the default decoder operating point";
                 clicked => { Layers.reset-point(); }
             }
+
+            if Layers.has-hdr: ActionButton {
+                compact: true;
+                text: "Show Metadata Findings";
+                description: "Open metadata findings for the whole stream. Run validation if necessary.";
+                clicked => { Layers.metadata-findings(); }
+            }
         }
+
+        if Layers.has-hdr && Scopes.available: HorizontalLayout {
+            alignment: start;
+
+            ActionButton {
+                compact: true;
+                text: "Scopes for " + Scopes.display;
+                description: Scopes.identity + ". Measure the displayed picture and check its HDR declarations.";
+                clicked => { Analysis.choose-inspect-detail(8); }
+            }
+        }
+
         Disclosure {
             text: "Technical details";
             open <=> Layers.details-open;
         }
+
         if Layers.details-open: VerticalLayout {
             padding-left: Tokens.space-3 + Tokens.space-1;
             spacing: 2px;
-            Caption { text: Layers.status; wrap: word-wrap; }
-            Caption { text: Layers.request; wrap: word-wrap; }
-            Caption { text: Layers.decode; wrap: word-wrap; }
-        }
-    }
 
-    if Layers.rows.length > 0: scroller := ScrollContainer {
-        property <string> page-key: Layers.status + Layers.page;
-        changed page-key => { self.content-y = 0px; }
-        vertical-stretch: 1;
-        min-height: 140px;
-        pad-top: 0px;
-        pad-left: 0px;
-        pad-right: 0px;
-        pad-bottom: 0px;
-        content-spacing: 0px;
-        accessible-role: list;
-        accessible-label: "Layer and metadata records";
-
-        function reveal(top: length, height: length) {
-            if self.content-y + top < 0px {
-                self.content-y = -top;
-            } else if self.content-y + top + height > self.visible-height {
-                self.content-y = self.visible-height - top - height;
+            for line in [Layers.status, Layers.request, Layers.decode]: Caption {
+                text: line;
+                wrap: word-wrap;
             }
         }
-        VerticalLayout {
-            width: scroller.visible-width;
-            padding: Tokens.space-1;
-            padding-right: Tokens.space-3;
-            spacing: Tokens.space-2;
-            if Layers.has-hdr: findings := ActionButton {
-                compact: true;
-                text: "Show Metadata Findings";
-                description: "Open metadata findings for the whole stream. Run validation if necessary.";
-                changed has-focus => {
-                    if self.has-focus { scroller.reveal(self.y, self.height); }
-                }
-                clicked => { Layers.metadata-findings(); }
-            }
-            if Layers.has-hdr && Scopes.available: signal := ActionButton {
-                compact: true;
-                text: "Scopes for " + Scopes.display;
-                description: Scopes.identity + ". Measure the displayed picture and check its HDR declarations.";
-                changed has-focus => {
-                    if self.has-focus { scroller.reveal(self.y, self.height); }
-                }
-                clicked => { Analysis.choose-inspect-detail(8); }
-            }
-            for row[index] in Layers.rows: entry := Rectangle {
-                border-radius: Tokens.radius-small;
-                background: Tokens.raised;
-                border-width: 1px;
-                border-color: Tokens.border-subtle;
-                accessible-role: list-item;
-                accessible-label: row.label + ". " + row.value + ". " + row.context;
+
+        if Layers.rows.length > 0: list := RowList {
+            row-height: 38px;
+            count: Layers.rows.length;
+            selected: Layers.selected;
+            min-rows: max(3, floor(root.visible-height / 3 / self.row-height));
+            accessible-label: "Layer and metadata records";
+            accessible-description: "Use Up or Down to select a record. Use Page Up or Page Down to move by a page. The full record and its actions are after the list.";
+            move(step) => { Layers.move(step); }
+            picked(row) => { Layers.select(row); }
+
+            for slot in list.slots: item := ListRow {
+                property <LayerDetail> record: Layers.rows[self.index];
+                state: list.state;
+                slot: slot;
+                label: self.record.label + ". " + self.record.value + ". " + self.record.context;
+                picked => { Layers.select(self.index); }
 
                 VerticalLayout {
-                    padding: Tokens.space-2;
-                    spacing: Tokens.space-1;
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    alignment: center;
 
-                    Text {
-                        text: row.label;
+                    Caption {
+                        text: record.label;
                         color: Tokens.text;
-                        font-size: Tokens.type-body * 1rem;
-                        font-weight: Tokens.weight-semibold;
-                        wrap: word-wrap;
+                        font-weight: item.selected ? Tokens.weight-semibold : Tokens.weight-regular;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        accessible-role: none;
                     }
-                    Caption { text: row.value; color: Tokens.text; }
-                    if row.context != "": Caption { text: row.context; }
-                    if row.can-show-canvas: ActionButton {
-                        compact: true;
-                        primary: true;
-                        text: "Show Canvas";
-                        description: "Open the verified canvas. Select a sample to show its source.";
-                        changed has-focus => {
-                            if self.has-focus { scroller.reveal(entry.y + self.y, self.height); }
-                        }
-                        clicked => { Layers.show-canvas(index); }
-                    }
-                    actions := HorizontalLayout {
-                        alignment: start;
-                        spacing: Tokens.space-2;
-                        if row.origin != "": ActionButton {
-                            compact: true;
-                            text: row.origin;
-                            description: "Open the source OBU in Syntax";
-                            changed has-focus => {
-                                if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
-                            }
-                            clicked => { Layers.open-origin(index); }
-                        }
-                        if row.can-request: ActionButton {
-                            compact: true;
-                            primary: true;
-                            text: "Request Point";
-                            description: "Request this operating point for playback";
-                            changed has-focus => {
-                                if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
-                            }
-                            clicked => { Layers.request-point(index); }
-                        }
+
+                    Caption {
+                        text: record.line;
+                        overflow: elide;
+                        wrap: no-wrap;
+                        accessible-role: none;
                     }
                 }
             }
         }
-    }
 
-    if Layers.page != "": HorizontalLayout {
-        spacing: Tokens.space-2;
-        if Layers.has-previous || Layers.has-next: SegmentedStepper {
-            label: "Layer record pages";
-            prev-label: "Previous";
-            next-label: "Next";
-            prev-description: "Show the previous layer records";
-            next-description: "Show the next layer records";
-            prev-enabled: Layers.has-previous;
-            next-enabled: Layers.has-next;
-            prev => { Layers.move-page(-1); }
-            next => { Layers.move-page(1); }
+        if Layers.rows.length > 0: LayerRecord {
+            index: Layers.selected;
+            record: Layers.rows[Layers.selected];
         }
-        NumericText {
-            horizontal-stretch: 1;
-            horizontal-alignment: Layers.has-previous || Layers.has-next ? right : left;
-            color: Tokens.text-secondary;
-            text: Layers.page;
-        }
+
+        Rectangle { }
     }
 }

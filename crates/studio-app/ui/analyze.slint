@@ -24,8 +24,10 @@ import {
     InlineNotice,
     InspectorTabs,
     NumericText,
+    ListRow,
     PanelCard,
     PrimaryButton,
+    RowList,
     ScrollContainer,
     VirtualScrollContainer,
     SegmentedStepper,
@@ -66,25 +68,21 @@ export {
     Property,
 }
 
-// The navigator: the visible rows of the document, one Tab stop. Up and
-// Down (Page Up, Page Down, Home, End) select, Left selects the packet that
-// holds the selection and Right its first OBU. The wheel and the bar on the
-// right scroll.
-component Navigator inherits KeyboardFocus {
-    in property <length> row-height: 38px;
-    property <int> visible-rows: Analysis.visible-rows;
-
-    property <int> count: Analysis.rows.length;
-    property <length> track: root.visible-rows * root.row-height;
-    property <length> thumb: Analysis.total-rows <= root.visible-rows ? root.track
-        : max(24px, root.track * root.visible-rows / Analysis.total-rows);
-    property <int> fitting-rows: max(1, floor(root.height / root.row-height));
-    init => { Analysis.fit-rows(root.fitting-rows); }
-    changed fitting-rows => { Analysis.fit-rows(root.fitting-rows); }
-    accessible-role: list;
+// The navigator: the rows of the document. Up and Down (Page Up, Page Down,
+// Home, End) select, Left selects the packet that holds the selection and
+// Right its first OBU.
+component Navigator inherits RowList {
+    row-height: 38px;
+    count: Analysis.total-rows;
+    selected: Analysis.selected-row;
+    first <=> Analysis.top-row;
+    keeps-first: true;
     accessible-label: "Elements";
     accessible-description: Analysis.rows-line + ". Up and Down select, Left selects the packet that holds the selection.";
-    key-pressed(event) => {
+    view(first, rows) => { Analysis.view-rows(first, rows); }
+    move(step) => { Analysis.move(Steps.by(step)); }
+    picked(row) => { Analysis.row-clicked(row - root.first); }
+    other-key(event) => {
         let step = Steps.of(event.text);
         if step == NavStep.none {
             return reject;
@@ -94,65 +92,16 @@ component Navigator inherits KeyboardFocus {
         accept
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-small;
-    }
-
-    TouchArea {
-        scroll-event(event) => {
-            if event.delta-y != 0 {
-                Analysis.scroll(event.delta-y > 0 ? min(-1, round(-event.delta-y / root.row-height))
-                    : max(1, round(-event.delta-y / root.row-height)));
-                return accept;
-            }
-            reject
-        }
-    }
-
-    for row[i] in Analysis.rows: Rectangle {
-        x: 0;
-        y: i * root.row-height;
-        width: max(0px, root.width - 10px);
-        height: root.row-height;
-        background: row.selected ? Tokens.row-selected
-            : touch.has-hover ? Tokens.row-hover
-            : Math.mod(Analysis.top-row + i, 2) == 1 ? Tokens.zebra
-            : transparent;
-        accessible-role: list-item;
-        accessible-label: row.accessible;
-        accessible-item-selectable: row.loaded;
-        accessible-item-selected: row.selected;
-        accessible-item-index: Analysis.top-row + i;
-        accessible-item-count: Analysis.total-rows;
-        accessible-action-default => {
-            Analysis.row-clicked(i);
-        }
-
-        touch := TouchArea {
-            enabled: row.loaded;
-            mouse-cursor: row.loaded ? pointer : default;
-            clicked => {
-                root.pointer-used();
-                root.focus();
-                Analysis.row-clicked(i);
-            }
-        }
-
-        // The selection's bar: its shape says what the tint says.
-        if row.selected: Rectangle {
-            x: 0;
-            width: 3px;
-            height: parent.height;
-            background: Tokens.accent;
-        }
+    for slot in root.slots: item := ListRow {
+        property <NavRow> record: Analysis.rows[self.slot];
+        state: root.state;
+        slot: slot;
+        label: self.record.accessible;
+        loaded: self.record.loaded;
+        picked => { Analysis.row-clicked(self.slot); }
 
         HorizontalLayout {
-            padding-left: Tokens.space-2 + row.depth * Tokens.space-3;
+            padding-left: Tokens.space-2 + record.depth * Tokens.space-3;
             padding-right: Tokens.space-2;
             spacing: Tokens.space-2;
 
@@ -161,10 +110,10 @@ component Navigator inherits KeyboardFocus {
                 alignment: center;
 
                 Text {
-                    text: row.loaded ? row.title : "Loading…";
-                    color: row.loaded ? Tokens.text : Tokens.text-secondary;
+                    text: record.loaded ? record.title : "Loading…";
+                    color: record.loaded ? Tokens.text : Tokens.text-secondary;
                     font-size: Tokens.type-caption * 1rem;
-                    font-weight: row.selected ? Tokens.weight-semibold : Tokens.weight-regular;
+                    font-weight: item.selected ? Tokens.weight-semibold : Tokens.weight-regular;
                     overflow: elide;
                     accessible-role: none;
                 }
@@ -174,7 +123,7 @@ component Navigator inherits KeyboardFocus {
 
                     Text {
                         horizontal-stretch: 1;
-                        text: row.detail;
+                        text: record.detail;
                         color: Tokens.text-secondary;
                         font-size: Tokens.type-micro * 1rem;
                         overflow: elide;
@@ -185,44 +134,13 @@ component Navigator inherits KeyboardFocus {
                     // it is never cut; the detail gives up the room.
                     Text {
                         width: self.preferred-width;
-                        text: row.offset;
+                        text: record.offset;
                         color: Tokens.text-secondary;
                         font-size: Tokens.type-micro * 1rem;
                         font-family: "monospace";
                         horizontal-alignment: right;
                         accessible-role: none;
                     }
-                }
-            }
-        }
-    }
-
-    // Where the visible rows are among all of them; drag or click to move.
-    if Analysis.total-rows > root.visible-rows: Rectangle {
-        x: root.width - 7px;
-        width: 7px;
-        height: root.track;
-        border-radius: 3.5px;
-        background: Tokens.track;
-
-        Rectangle {
-            y: (root.track - root.thumb) * Analysis.top-row / max(1, Analysis.total-rows - root.visible-rows);
-            width: parent.width;
-            height: root.thumb;
-            border-radius: 3.5px;
-            background: bar.pressed ? Tokens.text-secondary : Tokens.border-strong;
-        }
-
-        bar := TouchArea {
-            mouse-cursor: pointer;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    Analysis.scroll-to(max(0, min(1, (self.mouse-y - root.thumb / 2) / max(1px, root.track - root.thumb))));
-                }
-            }
-            moved => {
-                if self.pressed {
-                    Analysis.scroll-to(max(0, min(1, (self.mouse-y - root.thumb / 2) / max(1px, root.track - root.thumb))));
                 }
             }
         }
@@ -740,7 +658,7 @@ component StateCard inherits PanelCard {
 
 // Bitstream Navigator Card.
 component NavigatorPane inherits PanelCard {
-    property <bool> narrow-filters: root.width < 320px;
+    in property <bool> narrow-filters: root.width < 320px;
 
     VerticalLayout {
         width: 100%;
@@ -1733,18 +1651,27 @@ export component AnalyzeView inherits Rectangle {
         }
     }
 
-    if Analysis.state == AnalysisState.open && Analysis.task == 1 && root.compact-bitstream: VerticalLayout {
+    if Analysis.state == AnalysisState.open && Analysis.task == 1 && root.compact-bitstream: ScrollContainer {
+        // Three panels do not fit a short window. The page then scrolls.
+        fill: true;
         vertical-stretch: 1;
-        spacing: Tokens.space-2;
+        min-height: 0px;
+        horizontal-scrollbar-policy: always-off;
+        pad-top: 0px;
+        pad-left: 0px;
+        pad-bottom: 0px;
+        content-spacing: Tokens.space-2;
 
         NavigatorPane {
+            // Its own width depends on the width of the page here.
+            narrow-filters: root.width < 336px;
             vertical-stretch: 1;
-            min-height: 120px;
+            min-height: 240px;
         }
 
         PanelCard {
             vertical-stretch: 1;
-            min-height: 120px;
+            min-height: 200px;
 
             VerticalLayout {
                 width: 100%;

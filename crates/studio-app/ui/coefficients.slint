@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, Icons, NumericText, SectionTitle, SegmentedStepper } from "controls.slint";
-import { FocusRing, PressFocus } from "focus.slint";
+import { ActionButton, Caption, Disclosure, Icons, ListRow, NumericText, RowList, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct CoefficientRow {
-    index: int,
     x: string,
     y: string,
     scan: string,
     quantized: string,
     dequantized: string,
-    selected: bool,
 }
 
 export global CoefficientView {
@@ -20,7 +17,7 @@ export global CoefficientView {
     in property <bool> can-read;
     in property <bool> active;
     in property <[CoefficientRow]> rows;
-    in property <int> count;
+    in property <int> selected;
     in property <string> position;
     in property <string> geometry;
     in property <string> quantizer;
@@ -37,12 +34,13 @@ export global CoefficientView {
 component CoefficientColumns inherits Rectangle {
     in property <[string]> values;
     in property <bool> numeric: false;
-    property <length> column: (self.width - 2 * Tokens.space-2) / 9;
+    in property <length> gutter;
+    property <length> column: (self.width - self.gutter - 2 * Tokens.space-2) / 9;
 
     for value[i] in root.values: Caption {
-        x: Tokens.space-2 + root.column * (i <= 3 ? i : 6);
+        x: Tokens.space-2 + root.column * (i < 3 ? i : i == 3 ? 3.5 : 6.2);
         y: 0px;
-        width: root.column * (i < 3 ? 1 : 3);
+        width: root.column * (i < 2 ? 1 : i == 2 ? 1.5 : 2.7);
         height: parent.height;
         text: value;
         font-family: root.numeric ? Tokens.font-mono : "";
@@ -54,6 +52,7 @@ component CoefficientColumns inherits Rectangle {
 }
 
 export component CoefficientsPane inherits VerticalLayout {
+    in property <int> min-rows;
     callback copy(string);
     spacing: Tokens.space-2;
 
@@ -103,92 +102,39 @@ export component CoefficientsPane inherits VerticalLayout {
         spacing: Tokens.space-1;
 
         CoefficientColumns {
-            height: 24px;
+            height: Tokens.dense-row-height;
+            gutter: list.gutter;
             values: ["X", "Y", "Scan", "Quantized", "Dequantized"];
         }
 
-        table := PressFocus {
-            height: CoefficientView.rows.length * 24px;
-            accessible-role: list;
+        list := RowList {
+            count: CoefficientView.rows.length;
+            selected: CoefficientView.selected;
+            min-rows: root.min-rows;
             accessible-label: "Exact transform coefficients";
             accessible-description: "Use Up or Down to select a coefficient. Use Page Up or Page Down to move by a page.";
-            key-pressed(event) => {
-                let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                    : event.text == Key.PageUp ? -6 : event.text == Key.PageDown ? 6
-                    : event.text == Key.Home ? -1024 : event.text == Key.End ? 1024 : 0;
-                if step == 0 { return reject; }
-                table.keyboard-used();
-                CoefficientView.move(step);
-                accept
-            }
+            move(step) => { CoefficientView.move(step); }
+            picked(row) => { CoefficientView.select(row); }
 
-            FocusRing {
-                shown: table.ring;
-                x: -3px;
-                y: -3px;
-                width: table.width + 6px;
-                height: table.height + 6px;
-                radius: Tokens.radius-small;
-            }
-
-            for row[i] in CoefficientView.rows: Rectangle {
-                y: i * 24px;
-                width: parent.width;
-                height: 24px;
-                background: row.selected ? Tokens.row-selected : hit.has-hover ? Tokens.row-hover : Tokens.surface;
-                accessible-role: list-item;
-                accessible-label: "X " + row.x + ", Y " + row.y + ", scan " + row.scan
-                    + ", quantized " + row.quantized + ", dequantized " + row.dequantized;
-                accessible-item-selectable: true;
-                accessible-item-selected: row.selected;
-                accessible-item-index: row.index;
-                accessible-item-count: CoefficientView.count;
-                accessible-action-default => { CoefficientView.select(row.index); }
-
-                hit := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        table.pointer-used();
-                        table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        CoefficientView.select(row.index);
-                    }
-                }
-
-                if row.selected: Rectangle {
-                    x: 0px;
-                    width: 3px;
-                    height: parent.height;
-                    background: Tokens.accent;
-                    accessible-role: none;
-                }
+            for slot in list.slots: ListRow {
+                property <CoefficientRow> value: CoefficientView.rows[self.index];
+                state: list.state;
+                slot: slot;
+                label: "X " + self.value.x + ", Y " + self.value.y + ", scan " + self.value.scan
+                    + ", quantized " + self.value.quantized + ", dequantized " + self.value.dequantized;
+                picked => { CoefficientView.select(self.index); }
 
                 CoefficientColumns {
                     numeric: true;
-                    values: [row.x, row.y, row.scan, row.quantized, row.dequantized];
+                    values: [value.x, value.y, value.scan, value.quantized, value.dequantized];
                 }
             }
         }
 
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            alignment: start;
-            SegmentedStepper {
-                label: "Coefficient pages";
-                prev-label: "Previous";
-                next-label: "Next";
-                prev-description: "Select the previous coefficient page.";
-                next-description: "Select the next coefficient page.";
-                prev-enabled: CoefficientView.rows.length > 0 && CoefficientView.rows[0].index > 0;
-                next-enabled: CoefficientView.rows.length > 0
-                    && CoefficientView.rows[CoefficientView.rows.length - 1].index + 1 < CoefficientView.count;
-                prev => { CoefficientView.move(-6); }
-                next => { CoefficientView.move(6); }
-            }
-            NumericText {
-                text: CoefficientView.position;
-                color: Tokens.text-secondary;
-                accessible-live-region: polite;
-            }
+        NumericText {
+            text: CoefficientView.position;
+            color: Tokens.text-secondary;
+            accessible-live-region: polite;
         }
 
         Disclosure {

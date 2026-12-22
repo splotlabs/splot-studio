@@ -10,9 +10,7 @@ use studio_domain::timeline::{
     MAX_TIMELINE_BUCKETS, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
 };
 
-use super::{
-    Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent, in_window, line_of,
-};
+use super::{Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent};
 
 /// Bars of the timeline graph until it reports its room.
 const DEFAULT_BARS: u32 = 96;
@@ -887,11 +885,7 @@ impl Analysis {
         doc.restore = None;
         doc.wanted = None;
         doc.bytes.shown = true;
-        doc.bytes.cursor = offset;
-        if !in_window(doc.bytes.offset, offset) {
-            doc.bytes.offset = line_of(offset);
-            doc.bytes.data = None;
-        }
+        doc.bytes.show(offset, self.byte_lines);
         doc.selected = Some(Selected { row, position });
         doc.evidence.selected = None;
         if !from_preview {

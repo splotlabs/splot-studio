@@ -9,39 +9,45 @@ use studio_domain::trace::{TraceOutcome, TraceSummary};
 
 use super::model;
 use crate::decisions::text::{self, Fact, Row};
-use crate::decisions::{Decisions, Listing};
+use crate::decisions::{Decisions, List, Listing};
 use crate::session::Session;
-use crate::ui::{AppWindow, DecisionFact, DecisionRow, EncoderDecisions};
+use crate::ui::{AppWindow, DecisionFact, DecisionRow, DecisionRows, EncoderDecisions};
 
-/// The rows that each list shows at once, as the window draws them.
-pub const SHOWN_ROWS: [usize; 3] = [7, 7, 9];
+/// `list`, with its rows in view.
+fn rows<T>(
+    decisions: &Decisions,
+    list: List,
+    listing: &Listing<T>,
+    row: impl Fn(&T) -> Row,
+) -> DecisionRows {
+    let total = listing.total.unwrap_or(0);
+    let drawn = decisions.view(list).drawn(total);
+    DecisionRows {
+        total: position(total),
+        selected: listing.selected.map_or(-1, position),
+        position: text::position(listing).into(),
+        first: position(drawn.start),
+        rows: model(
+            drawn
+                .map(|at| {
+                    listing
+                        .rows
+                        .get(&at)
+                        .map_or_else(DecisionRow::default, |item| {
+                            let Row { label, detail } = row(item);
+                            DecisionRow {
+                                label: label.into(),
+                                detail: detail.into(),
+                            }
+                        })
+                })
+                .collect(),
+        ),
+    }
+}
 
-/// The rows of `listing` that the list shows: a full window of the page
-/// that ends at the selection, or starts at the page when it can.
-fn shown<T>(listing: &Listing<T>, shown: usize, row: impl Fn(&T) -> Row) -> Vec<DecisionRow> {
-    let at = listing
-        .selected
-        .and_then(|selected| selected.checked_sub(listing.first))
-        .and_then(|at| usize::try_from(at).ok())
-        .filter(|at| *at < listing.rows.len());
-    let start = at.map_or(0, |at| (at + 1).saturating_sub(shown));
-    listing
-        .rows
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(shown)
-        .map(|(offset, item)| {
-            let position = listing.first + offset as u64;
-            let Row { label, detail } = row(item);
-            DecisionRow {
-                label: label.into(),
-                detail: detail.into(),
-                selected: listing.selected == Some(position),
-                position: i32::try_from(position).unwrap_or(i32::MAX),
-            }
-        })
-        .collect()
+fn position(at: u64) -> i32 {
+    i32::try_from(at).unwrap_or(i32::MAX)
 }
 
 fn facts(facts: Vec<Fact>) -> ModelRc<DecisionFact> {
@@ -55,12 +61,6 @@ fn facts(facts: Vec<Fact>) -> ModelRc<DecisionFact> {
             })
             .collect(),
     )
-}
-
-fn total<T>(listing: &Listing<T>) -> i32 {
-    listing
-        .total
-        .map_or(0, |total| i32::try_from(total).unwrap_or(i32::MAX))
 }
 
 /// Pushes the inspector, and whether Encode and Analyze can open it.
@@ -142,7 +142,13 @@ fn clear(global: &EncoderDecisions<'_>, waiting: bool) {
             EncoderDecisions::set_superblocks,
             EncoderDecisions::set_events,
         ] {
-            set(global, model(Vec::new()));
+            set(
+                global,
+                DecisionRows {
+                    selected: -1,
+                    ..DecisionRows::default()
+                },
+            );
         }
         for set in [
             EncoderDecisions::set_identity,
@@ -163,25 +169,21 @@ fn clear(global: &EncoderDecisions<'_>, waiting: bool) {
 
 /// The three lists.
 fn lists(global: &EncoderDecisions<'_>, decisions: &Decisions) {
-    global.set_codings(model(shown(
+    global.set_codings(rows(
+        decisions,
+        List::Codings,
         &decisions.codings,
-        SHOWN_ROWS[0],
         text::coding_row,
-    )));
-    global.set_codings_range(text::range(&decisions.codings).into());
-    global.set_codings_total(total(&decisions.codings));
-    global.set_superblocks(model(shown(
+    ));
+    global.set_superblocks(rows(
+        decisions,
+        List::Superblocks,
         &decisions.superblocks,
-        SHOWN_ROWS[1],
         text::superblock_row,
-    )));
-    global.set_superblocks_range(text::range(&decisions.superblocks).into());
-    global.set_superblocks_total(total(&decisions.superblocks));
-    global.set_events(model(shown(&decisions.events, SHOWN_ROWS[2], |row| {
+    ));
+    global.set_events(rows(decisions, List::Events, &decisions.events, |row| {
         text::event_row(&row.event)
-    })));
-    global.set_events_range(text::range(&decisions.events).into());
-    global.set_events_total(total(&decisions.events));
+    }));
 }
 
 /// The facts of the selection, the filter and the actions.

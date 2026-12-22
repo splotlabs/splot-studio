@@ -35,9 +35,6 @@ use studio_domain::protocol::{Command, Event};
 
 use crate::changed_files::ChangedFiles;
 
-/// The rows the table shows at one time.
-pub const TABLE_ROWS: usize = 8;
-
 /// A selectable quality metric policy in Compare and Experiment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MetricChoice {
@@ -156,23 +153,6 @@ const CHANGED: &str = "A file changed after Studio read it. The measurement does
 /// is dropped first.
 pub const EARLIER_MEASUREMENTS: usize = 8;
 
-/// A move of the selected row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    /// One row up.
-    Up,
-    /// One row down.
-    Down,
-    /// One table page up.
-    PageUp,
-    /// One table page down.
-    PageDown,
-    /// The first row.
-    Home,
-    /// The last row.
-    End,
-}
-
 /// Something the user did in the metrics section.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
@@ -190,8 +170,15 @@ pub enum Input {
     SelectAt(f32),
     /// Select the aligned pair with the lowest score.
     SelectLowest,
-    /// Move the selection.
-    Step(Step),
+    /// Move the selection by a number of rows.
+    Move(i32),
+    /// The table shows this many whole rows from the first one on.
+    View {
+        /// The first row in view.
+        first: usize,
+        /// The whole rows that fit.
+        rows: usize,
+    },
     /// Export a report in this format. The window asks for the file.
     Export(MetricReportFormat),
 }
@@ -467,6 +454,8 @@ pub struct Metrics {
     /// is here once.
     earlier: Vec<SavedMetrics>,
     selected: Option<usize>,
+    /// The first row that the table shows, and the whole rows that fit.
+    in_view: (usize, usize),
     export: Option<Export>,
     /// The format of the report whose Save dialog is open.
     asking: Option<MetricReportFormat>,
@@ -877,22 +866,36 @@ impl Metrics {
         }
     }
 
-    /// Moves the selection. With no selection, a move selects the first row.
-    pub(crate) fn step(&mut self, step: Step) {
+    /// Moves the selection. With no selection, a move selects the first row,
+    /// or the last one for End.
+    pub(crate) fn step(&mut self, step: i32) {
         let rows = self.measurement.as_ref().map_or(0, |m| m.rows.len());
         let Some(last) = rows.checked_sub(1) else {
             return;
         };
-        let target = match (self.selected, step) {
-            (_, Step::End) => last,
-            (None, Step::PageDown) => TABLE_ROWS,
-            (_, Step::Home) | (None, _) => 0,
-            (Some(at), Step::Up) => at.saturating_sub(1),
-            (Some(at), Step::Down) => at + 1,
-            (Some(at), Step::PageUp) => at.saturating_sub(TABLE_ROWS),
-            (Some(at), Step::PageDown) => at + TABLE_ROWS,
+        let target = match self.selected {
+            Some(at) => at.saturating_add_signed(step as isize),
+            None if step == i32::MAX => last,
+            None => 0,
         };
         self.select(target.min(last));
+    }
+
+    /// The table scrolled or changed its height.
+    pub(crate) fn show(&mut self, first: usize, rows: usize) {
+        if self.in_view != (first, rows) {
+            self.in_view = (first, rows);
+            self.dirty = true;
+        }
+    }
+
+    /// The measured rows that the table draws: those in view, and a cut row
+    /// at each edge.
+    pub(crate) fn drawn_rows(&self) -> std::ops::Range<usize> {
+        let count = self.measurement.as_ref().map_or(0, |m| m.rows.len());
+        let (first, rows) = self.in_view;
+        let first = first.min(count);
+        first..count.min(first + rows + 2)
     }
 
     /// The user asked for a report. The window then asks for the file.

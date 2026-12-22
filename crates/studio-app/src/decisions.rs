@@ -14,8 +14,8 @@
 //! - The lists show what the process checked when it attached the trace.
 //!   A new check, or a check that fails, ends the inspector
 //!   ([`Decisions::detach`]). An answer to an earlier read is dropped.
-//! - Each list keeps one page of at most [`MAX_TRACE_ROWS`] rows and the
-//!   total that the engine counted. A filter selects rows of the event
+//! - Each list reads pages of at most [`MAX_TRACE_ROWS`] rows for the rows in
+//!   view and the selection. It has the total that the engine counted. A filter selects rows of the event
 //!   list. It does not change a row, a recorded outcome or a total of
 //!   another list.
 //! - A decoded block leads to a coding only through the byte range of the
@@ -23,7 +23,7 @@
 //!   The output of the inspector and the open Analyze document must have
 //!   the same SHA-256.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::BlockId;
@@ -35,6 +35,9 @@ use studio_domain::trace::query::{
 };
 
 use crate::queue::ItemId;
+
+/// The rows that a list keeps before and after the rows in view.
+const KEPT_ROWS: u64 = 4 * MAX_TRACE_ROWS as u64;
 
 pub mod pair;
 mod pair_text;
@@ -74,6 +77,8 @@ pub enum List {
 }
 
 impl List {
+    const ALL: [Self; 3] = [Self::Codings, Self::Superblocks, Self::Events];
+
     /// The list of a window index: 0, 1 or 2.
     #[must_use]
     pub const fn from_index(index: i32) -> Option<Self> {
@@ -112,6 +117,8 @@ pub enum Input {
     Select(List, i64),
     /// Move the selection of a list by this many rows.
     Move(List, i64),
+    /// A list shows this many whole rows, from this position on.
+    View(List, View),
     /// Show or hide one kind of event: `partition_trials`, `mode_trials`
     /// or `committed`.
     Kind(String, bool),
@@ -132,17 +139,35 @@ pub struct Effect {
     pub command: Command,
 }
 
-/// One page of a list and the selection in the list.
+/// The rows of a list that the window shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct View {
+    /// The position of the first row in view.
+    pub first: u64,
+    /// The whole rows that fit. Zero until the window says.
+    pub rows: u64,
+}
+
+impl View {
+    /// The positions that the window draws of `total`: the rows in view, and
+    /// a cut row at each edge.
+    #[must_use]
+    pub const fn drawn(self, total: u64) -> std::ops::Range<u64> {
+        let drawn = if self.rows == 0 { 0 } else { self.rows + 2 };
+        let end = self.first.saturating_add(drawn);
+        self.first..if end < total { end } else { total }
+    }
+}
+
+/// The rows of a list that were read, and the selection in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listing<T> {
     /// The coding or superblock that the list belongs to.
     pub of: Option<u64>,
     /// The rows of the list, counted by the engine. `None` before the first page.
     pub total: Option<u64>,
-    /// The position of the first row of the page.
-    pub first: u64,
-    /// The rows of the page.
-    pub rows: Vec<T>,
+    /// The rows around the view and the selection, by position.
+    pub rows: BTreeMap<u64, T>,
     /// The position of the selected row.
     pub selected: Option<u64>,
 }
@@ -152,19 +177,43 @@ impl<T> Default for Listing<T> {
         Self {
             of: None,
             total: None,
-            first: 0,
-            rows: Vec::new(),
+            rows: BTreeMap::new(),
             selected: None,
         }
     }
 }
 
 impl<T> Listing<T> {
-    /// The selected row, when it is in the page.
+    /// The selected row, once read.
     #[must_use]
     pub fn current(&self) -> Option<&T> {
-        let at = self.selected?.checked_sub(self.first)?;
-        self.rows.get(usize::try_from(at).ok()?)
+        self.rows.get(&self.selected?)
+    }
+
+    /// The rows of the page that holds the selection, with their positions.
+    pub fn page(&self) -> impl Iterator<Item = (&u64, &T)> {
+        let first = page_of(self.selected.unwrap_or(0));
+        self.rows.range(first..first + u64::from(MAX_TRACE_ROWS))
+    }
+
+    /// Takes a page that was read. Lets go of rows far from `view` and from
+    /// the selection.
+    fn take(&mut self, first: u64, total: u64, rows: Vec<T>, view: View) {
+        self.total = Some(total);
+        self.rows.extend((first..).zip(rows));
+        let near =
+            view.first.saturating_sub(KEPT_ROWS)..view.first.saturating_add(view.rows + KEPT_ROWS);
+        let selected = self.selected.map(page_of);
+        self.rows.retain(|position, _| {
+            near.contains(position) || selected.is_none_or(|page| page == page_of(*position))
+        });
+    }
+
+    /// The page of the first row in `view` that was not read.
+    fn missing(&self, view: View) -> Option<u64> {
+        view.drawn(self.total?)
+            .find(|position| !self.rows.contains_key(position))
+            .map(page_of)
     }
 }
 
@@ -190,7 +239,22 @@ enum Asked {
     Codings,
     Superblocks(u64),
     Events(u64),
+    /// Rows that a list scrolled to. They change no selection.
+    View(List),
     Locate,
+}
+
+impl Asked {
+    /// The list that the answer has rows of.
+    const fn list(self) -> Option<List> {
+        match self {
+            Self::Codings => Some(List::Codings),
+            Self::Superblocks(_) => Some(List::Superblocks),
+            Self::Events(_) => Some(List::Events),
+            Self::View(list) => Some(list),
+            Self::Locate => None,
+        }
+    }
 }
 
 /// The attached trace.
@@ -222,6 +286,8 @@ pub struct Decisions {
     pub superblocks: Listing<TraceSuperblockRow>,
     /// Admitted events of the selected superblock.
     pub events: Listing<TraceEventRow>,
+    /// What the window shows of each list.
+    views: [View; 3],
     filter: TraceEventFilter,
     /// What the trace has for the decoded block that the user came from.
     located: Option<TraceLocation>,
@@ -324,6 +390,7 @@ impl Decisions {
         *self = Self {
             attached: Some(Attached { item, summary }),
             next_request: self.next_request,
+            views: self.views,
             open: waiting.is_some() && self.open,
             ..Self::default()
         };
@@ -348,6 +415,7 @@ impl Decisions {
     pub fn detach(&mut self) {
         *self = Self {
             next_request: self.next_request,
+            views: self.views,
             ..Self::default()
         };
     }
@@ -378,14 +446,21 @@ impl Decisions {
         self.waiting = Some((None, digest));
     }
 
+    /// What the window shows of `list`.
+    #[must_use]
+    pub const fn view(&self, list: List) -> View {
+        self.views[list as usize]
+    }
+
     fn ask(&mut self, asked: Asked, query: TraceQuery) -> Effect {
         // Only the newest read of a list counts.
         self.pending.retain(|_, earlier| *earlier != asked);
         self.next_request += 1;
         self.pending.insert(self.next_request, asked);
+        let target = self.target.filter(|_| !matches!(asked, Asked::View(_)));
         let command = self.paired.as_ref().map_or_else(
             || Command::TraceRead { query },
-            |browser| browser.browse(query, self.target),
+            |browser| browser.browse(query, target),
         );
         Effect {
             request_id: self.next_request,
@@ -428,18 +503,58 @@ impl Decisions {
         )
     }
 
-    /// Forgets the lists below `list`, and their reads.
-    fn forget(&mut self, list: List) {
-        self.pending.retain(|_, asked| match list {
-            List::Codings => !matches!(asked, Asked::Superblocks(_) | Asked::Events(_)),
-            List::Superblocks => !matches!(asked, Asked::Events(_)),
-            List::Events => true,
-        });
-        if list != List::Events {
-            self.events = Listing::default();
+    /// The page of the first row in view of `list` that is not read.
+    fn missing(&self, list: List) -> Option<u64> {
+        let view = self.view(list);
+        match list {
+            List::Codings => self.codings.missing(view),
+            List::Superblocks => self.superblocks.missing(view),
+            List::Events => self.events.missing(view),
         }
-        if list == List::Codings {
-            self.superblocks = Listing::default();
+    }
+
+    /// Reads the first rows in view of `list` that are not read. One read of
+    /// a list runs at a time.
+    fn fill(&mut self, list: List) -> Option<Effect> {
+        let count = MAX_TRACE_ROWS;
+        if self
+            .pending
+            .values()
+            .any(|asked| asked.list() == Some(list))
+        {
+            return None;
+        }
+        let first = self.missing(list)?;
+        let query = match list {
+            List::Codings => TraceQuery::Codings { first, count },
+            List::Superblocks => TraceQuery::Superblocks {
+                coding: self.superblocks.of?,
+                first,
+                count,
+            },
+            List::Events => TraceQuery::Events {
+                superblock: self.events.of?,
+                filter: self.filter,
+                first,
+                count,
+            },
+        };
+        Some(self.ask(Asked::View(list), query))
+    }
+
+    /// Forgets `list` and its reads.
+    fn forget(&mut self, list: List) {
+        self.pending.retain(|_, asked| asked.list() != Some(list));
+        match list {
+            List::Codings => self.codings = Listing::default(),
+            List::Superblocks => self.superblocks = Listing::default(),
+            List::Events => self.events = Listing::default(),
+        }
+    }
+
+    fn forget_all(&mut self) {
+        for list in List::ALL {
+            self.forget(list);
         }
     }
 
@@ -447,8 +562,7 @@ impl Decisions {
     fn go(&mut self, place: Option<Place>) -> Vec<Effect> {
         self.open = true;
         self.target = place;
-        self.codings = Listing::default();
-        self.forget(List::Codings);
+        self.forget_all();
         let first = place.map_or(0, |place| page_of(place.coding));
         vec![self.read_codings(first)]
     }
@@ -489,6 +603,10 @@ impl Decisions {
     /// Applies a user input. [`Input::ExplainBlock`], [`Input::ShowBytes`]
     /// and [`Input::Bookmark`] need the session: they change nothing here.
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
+        if let Input::View(list, view) = input {
+            self.views[list as usize] = view;
+            return self.fill(list).into_iter().collect();
+        }
         if self.paired.is_some() {
             self.notice = None;
         }
@@ -567,6 +685,7 @@ impl Decisions {
                 self.refilter()
             }
             Input::JobTrace(_, _)
+            | Input::View(..)
             | Input::StepMatch(_)
             | Input::SwapSide
             | Input::AnalyzeSide(_)
@@ -590,7 +709,7 @@ impl Decisions {
                 .filter(|place| place.event.is_some())
                 .or(self.target);
         }
-        self.events = Listing::default();
+        self.forget(List::Events);
         vec![self.read_events(superblock, 0)]
     }
 
@@ -605,59 +724,44 @@ impl Decisions {
         };
         let position = u64::try_from(position.max(0)).unwrap_or(0).min(end);
         self.target = None;
-        // A key can move back to the current page before the worker replies.
-        self.pending.retain(|_, asked| {
-            !matches!(
-                (list, *asked),
-                (List::Codings, Asked::Codings)
-                    | (List::Superblocks, Asked::Superblocks(_))
-                    | (List::Events, Asked::Events(_))
-            )
-        });
-        let listing_first = match list {
+        // A key can move back to the rows read before the worker replies.
+        self.pending
+            .retain(|_, asked| asked.list() != Some(list) || *asked == Asked::View(list));
+        let read = match list {
             List::Codings => {
                 self.codings.selected = Some(position);
-                self.codings.first
+                self.codings.current().is_some()
             }
             List::Superblocks => {
                 self.superblocks.selected = Some(position);
-                self.superblocks.first
+                self.superblocks.current().is_some()
             }
             List::Events => {
                 self.events.selected = Some(position);
-                self.events.first
+                self.events.current().is_some()
             }
         };
-        let in_page = position >= listing_first
-            && position - listing_first < u64::from(MAX_TRACE_ROWS)
-            && match list {
-                List::Codings => self.codings.current().is_some(),
-                List::Superblocks => self.superblocks.current().is_some(),
-                List::Events => self.events.current().is_some(),
-            };
-        let mut out = Vec::new();
-        if !in_page {
-            let first = page_of(position);
-            match list {
-                List::Codings => out.push(self.read_codings(first)),
-                List::Superblocks => {
-                    if let Some(coding) = self.codings.current().map(|c| c.index) {
-                        out.push(self.read_superblocks(coding, first));
-                    }
-                }
-                List::Events => {
-                    if let Some(superblock) = self.superblocks.current().map(|sb| sb.index) {
-                        out.push(self.read_events(superblock, first));
-                    }
-                }
-            }
-            return out;
+        if read {
+            return self.selected_changed(list);
         }
-        out.extend(self.selected_changed(list));
-        out
+        let first = page_of(position);
+        let effect = match list {
+            List::Codings => Some(self.read_codings(first)),
+            List::Superblocks => self
+                .codings
+                .current()
+                .map(|coding| coding.index)
+                .map(|coding| self.read_superblocks(coding, first)),
+            List::Events => self
+                .superblocks
+                .current()
+                .map(|superblock| superblock.index)
+                .map(|superblock| self.read_events(superblock, first)),
+        };
+        effect.into_iter().collect()
     }
 
-    /// The selection of `list` is a row of its page: read the list below it.
+    /// The selected row of `list` is read: read the list below it.
     fn selected_changed(&mut self, list: List) -> Vec<Effect> {
         match list {
             List::Codings => {
@@ -667,7 +771,8 @@ impl Decisions {
                 if self.superblocks.of == Some(coding.index) {
                     return Vec::new();
                 }
-                self.forget(List::Codings);
+                self.forget(List::Superblocks);
+                self.forget(List::Events);
                 let first = self
                     .target
                     .and_then(|place| place.superblock)
@@ -682,7 +787,7 @@ impl Decisions {
                 if self.events.of == Some(superblock) {
                     return Vec::new();
                 }
-                self.forget(List::Superblocks);
+                self.forget(List::Events);
                 vec![self.read_events(superblock, 0)]
             }
             List::Events => Vec::new(),
@@ -709,6 +814,9 @@ impl Decisions {
             }
             _ => return (false, Vec::new()),
         };
+        if let Asked::View(list) = asked {
+            return (true, self.take_view(list, page));
+        }
         let out = match (asked, page) {
             (
                 Asked::Codings,
@@ -716,9 +824,8 @@ impl Decisions {
                     first, total, rows, ..
                 },
             ) => {
-                self.codings.first = first;
-                self.codings.total = Some(total);
-                self.codings.rows = rows;
+                self.codings
+                    .take(first, total, rows, self.views[List::Codings as usize]);
                 let wanted = self.target.map(|place| place.coding);
                 if let Some(wanted) = wanted {
                     self.codings.selected = Some(wanted);
@@ -742,9 +849,8 @@ impl Decisions {
                 },
             ) if self.superblocks.of == Some(coding) => {
                 let start = self.codings.current().map_or(0, |c| c.first_superblock);
-                self.superblocks.first = first;
-                self.superblocks.total = Some(total);
-                self.superblocks.rows = rows;
+                self.superblocks
+                    .take(first, total, rows, self.views[List::Superblocks as usize]);
                 match self.target.and_then(|place| place.superblock) {
                     Some(wanted) => {
                         self.superblocks.selected = wanted.checked_sub(start);
@@ -773,16 +879,49 @@ impl Decisions {
                     first, total, rows, ..
                 },
             ) if self.events.of == Some(superblock) => {
-                self.events.first = first;
-                self.events.total = Some(total);
-                self.events.rows = rows;
+                self.events
+                    .take(first, total, rows, self.views[List::Events as usize]);
                 self.restore_event(first, total);
                 Vec::new()
             }
             (Asked::Locate, TracePage::Located(location)) => self.located_answer(&location),
             _ => Vec::new(),
         };
-        (true, self.compare_selection(out))
+        let mut out = self.compare_selection(out);
+        for list in List::ALL {
+            out.extend(self.fill(list));
+        }
+        (true, out)
+    }
+
+    /// Takes rows that `list` scrolled to, and reads the next ones in view.
+    fn take_view(&mut self, list: List, page: TracePage) -> Vec<Effect> {
+        let view = self.view(list);
+        let read = match page {
+            TracePage::Codings { first, total, rows } => {
+                self.codings.take(first, total, rows, view);
+                first
+            }
+            TracePage::Superblocks {
+                first, total, rows, ..
+            } => {
+                self.superblocks.take(first, total, rows, view);
+                first
+            }
+            TracePage::Events {
+                first, total, rows, ..
+            } => {
+                self.events.take(first, total, rows, view);
+                first
+            }
+            TracePage::Located(_) => return Vec::new(),
+        };
+        // A page that is short of rows would be read again without end.
+        if self.missing(list) == Some(read) {
+            self.say("The trace did not give all rows of this list.", true);
+            return Vec::new();
+        }
+        self.fill(list).into_iter().collect()
     }
 
     fn restore_event(&mut self, first: u64, total: u64) {
@@ -791,8 +930,12 @@ impl Decisions {
             .and_then(|place| place.event)
             .map(|(index, _)| index);
         if let Some(wanted) = wanted {
-            let position = self.events.rows.iter().position(|row| row.index == wanted);
-            self.events.selected = position.map(|at| first + at as u64);
+            let position = self
+                .events
+                .rows
+                .iter()
+                .find_map(|(position, row)| (row.index == wanted).then_some(*position));
+            self.events.selected = position;
             if self.paired.is_some() && position.is_some() && self.place() != requested {
                 self.refused("The saved event belongs to another block.".into());
             } else if position.is_none() && self.paired.is_some() {
@@ -816,8 +959,7 @@ impl Decisions {
     fn located_answer(&mut self, location: &TraceLocation) -> Vec<Effect> {
         self.located = Some(*location);
         let Some(coding) = location.coding else {
-            self.codings = Listing::default();
-            self.forget(List::Codings);
+            self.forget_all();
             return vec![self.read_codings(0)];
         };
         // Only a traced superblock can hold events of the node.
