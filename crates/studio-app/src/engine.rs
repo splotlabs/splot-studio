@@ -667,18 +667,7 @@ fn read_worker(
     let pairs = PairSlot::default();
     let error = loop {
         match read_event(&mut stdout) {
-            Ok(Some((envelope, None))) => deliver(match envelope.body {
-                Event::AnalysisBlocksReady { document, evidence }
-                    if evidence.query.kind.is_map() =>
-                {
-                    Delivery::Blocks {
-                        request_id: envelope.request_id,
-                        document,
-                        map: Arc::new(FrameMap::new(evidence)),
-                    }
-                }
-                body => Delivery::Event(Envelope { body, ..envelope }),
-            }),
+            Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
             Ok(Some((envelope, Some(bytes)))) => {
                 let header = match envelope.body {
                     Event::Picture { picture } => picture,
@@ -832,6 +821,25 @@ pub enum EngineStatus {
     Failed(String),
 }
 
+impl Delivery {
+    /// Makes the map of a whole frame of block records, on the thread that
+    /// calls this. Other deliveries stay as they are.
+    pub(crate) fn with_block_map(self) -> Self {
+        match self {
+            Self::Event(Envelope {
+                request_id,
+                body: Event::AnalysisBlocksReady { document, evidence },
+                ..
+            }) if evidence.query.kind.is_map() => Self::Blocks {
+                request_id,
+                document,
+                map: Arc::new(FrameMap::new(evidence)),
+            },
+            other => other,
+        }
+    }
+}
+
 impl EngineStatus {
     /// Interprets the first delivery after a `Hello`.
     #[must_use]
@@ -925,10 +933,7 @@ pub(crate) fn filmstrip_dir() -> Option<std::path::PathBuf> {
         "splot-filmstrip-{:032x}",
         u128::from_le_bytes(nonce)
     ));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&path).ok()?;
+    crate::update_install::create_private_dir(&path).ok()?;
     Some(path)
 }
 

@@ -60,9 +60,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
             BlockCoverage::Cancelled => {
                 format!("Inspection stopped. {count} decoder records are available.")
             }
-            BlockCoverage::FrameNotFound => {
-                "No admitted coded frame matched this offset.".to_owned()
-            }
+            BlockCoverage::FrameNotFound => super::NO_CODED_PICTURE.to_owned(),
             BlockCoverage::Unavailable => {
                 "The decoder could not provide block evidence for this frame.".to_owned()
             }
@@ -179,7 +177,11 @@ fn headline(
     };
     let count = blocks(evidence).count();
     let noun = if count == 1 { "block" } else { "blocks" };
-    let title = format!("{} coding {noun}", present::count(count as u64));
+    let title = if evidence.coverage == BlockCoverage::FrameNotFound {
+        "No blocks here".to_owned()
+    } else {
+        format!("{} coding {noun}", present::count(count as u64))
+    };
     if evidence.coverage != BlockCoverage::Complete {
         return (title, status.to_owned());
     }

@@ -144,75 +144,13 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 shared.reply(id, hello);
                 continue;
             }
-            Command::Picture {
-                generation,
-                target,
-                frame,
-                view,
-                options,
-                size,
-            } => Request::Picture {
-                generation,
-                target,
-                frame,
-                display: Display {
-                    planar: false,
-                    view,
-                    size,
-                    options,
-                },
-            },
-            Command::Play {
-                planar,
-                generation,
-                target,
-                from,
-                view,
-                options,
-                size,
-            } => Request::Play {
-                generation,
-                target,
-                from,
-                display: Display {
-                    planar,
-                    view,
-                    size,
-                    options,
-                },
-            },
-            Command::PictureSample {
-                generation,
-                target,
-                ordinal,
-                grain,
-                point,
-            } => Request::Sample {
-                generation,
-                target,
-                frame: PictureFrame::Index { index: ordinal },
-                grain,
-                point,
-            },
-            Command::CanvasSample {
-                generation,
-                target,
-                key,
-                point,
-            } => Request::Sample {
-                generation,
-                target,
-                frame: PictureFrame::Canvas { key },
-                grain: GrainPolicy::Skip,
-                point,
-            },
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);
                 continue;
             }
             command => {
-                if let Some(request) = compare::request(command) {
+                if let Some(request) = picture_request(command) {
                     shared.submit(id, request);
                     continue;
                 }
@@ -229,6 +167,83 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
         shared.submit(id, request);
     }
     Ok(())
+}
+
+fn picture_request(command: Command) -> Option<Request> {
+    Some(match command {
+        Command::Picture {
+            generation,
+            target,
+            frame,
+            view,
+            options,
+            size,
+        } => Request::Picture {
+            generation,
+            target,
+            frame,
+            display: Display {
+                planar: false,
+                view,
+                size,
+                options,
+            },
+        },
+        Command::Play {
+            planar,
+            generation,
+            target,
+            from,
+            view,
+            options,
+            size,
+        } => Request::Play {
+            generation,
+            target,
+            from,
+            display: Display {
+                planar,
+                view,
+                size,
+                options,
+            },
+        },
+        Command::PictureScope {
+            generation,
+            target,
+            query,
+        } => Request::Scope {
+            generation,
+            target,
+            query,
+        },
+        Command::PictureSample {
+            generation,
+            target,
+            ordinal,
+            grain,
+            point,
+        } => Request::Sample {
+            generation,
+            target,
+            frame: PictureFrame::Index { index: ordinal },
+            grain,
+            point,
+        },
+        Command::CanvasSample {
+            generation,
+            target,
+            key,
+            point,
+        } => Request::Sample {
+            generation,
+            target,
+            frame: PictureFrame::Canvas { key },
+            grain: GrainPolicy::Skip,
+            point,
+        },
+        command => return compare::request(command),
+    })
 }
 
 fn command(frame: &[u8], shared: &Shared) -> Option<Envelope<Command>> {
@@ -266,6 +281,11 @@ enum Request {
         target: PictureTarget,
         from: u64,
         display: Display,
+    },
+    Scope {
+        generation: u64,
+        target: PictureTarget,
+        query: Box<studio_domain::preview::scopes::ScopeQuery>,
     },
     Sample {
         generation: u64,
@@ -309,6 +329,7 @@ impl Request {
         match self {
             Self::Picture { target, .. }
             | Self::Play { target, .. }
+            | Self::Scope { target, .. }
             | Self::Sample { target, .. } => [crate::source::resolve(target.path_mut()), None],
             Self::Pair { sides, .. } | Self::PairSample { sides, .. } => {
                 sides.each_mut().map(|side| {
@@ -334,6 +355,7 @@ impl Request {
         match self {
             Self::Picture { target, .. }
             | Self::Play { target, .. }
+            | Self::Scope { target, .. }
             | Self::Sample { target, .. } => [single(target), None],
             Self::Pair { sides, .. } | Self::PairSample { sides, .. } => sides
                 .each_ref()
@@ -1012,6 +1034,7 @@ fn work(shared: &Shared) {
         let generation = match &request {
             Request::Picture { generation, .. }
             | Request::Play { generation, .. }
+            | Request::Scope { generation, .. }
             | Request::Sample { generation, .. }
             | Request::Pair { generation, .. }
             | Request::Canvases { generation, .. }
@@ -1429,6 +1452,7 @@ impl Previews {
         let target = match &request {
             Request::Picture { target, .. }
             | Request::Play { target, .. }
+            | Request::Scope { target, .. }
             | Request::Sample { target, .. } => {
                 self.pair = compare::Pair::default();
                 Some(target.clone())
@@ -1457,6 +1481,7 @@ impl Previews {
                 let last = played.insert(None);
                 self.play(context, &target, from, display, last)
             }
+            Request::Scope { target, query, .. } => self.scope(context, &target, &query),
             Request::Sample {
                 target,
                 frame,
@@ -1651,14 +1676,13 @@ impl Previews {
         Ok(())
     }
 
-    fn sample(
+    fn native_picture(
         &mut self,
         context: &Context<'_>,
         target: &PictureTarget,
         ordinal: u64,
         grain: GrainPolicy,
-        point: SamplePoint,
-    ) -> Outcome<()> {
+    ) -> Outcome<Arc<DocumentPicture>> {
         self.recent.prepare(target, grain);
         if !matches!(target, PictureTarget::Document { .. }) {
             return Err(Stopped::unavailable(
@@ -1681,6 +1705,73 @@ impl Previews {
         context.check()?;
         open.check_document()?;
         self.recent.keep(target, grain, &decoded);
+        Ok(Arc::clone(picture))
+    }
+
+    fn scope(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        query: &studio_domain::preview::scopes::ScopeQuery,
+    ) -> Outcome<()> {
+        use studio_domain::preview::scopes::{PAGE_COLUMNS, SignalScope};
+        let picture = self.native_picture(context, target, query.output.ordinal, query.grain)?;
+        if picture.output != query.output || picture.info() != Some(query.info) {
+            return Err(Stopped::unavailable(
+                PictureFailure::InvalidRequest,
+                "The output or its color information differs. Select the picture again.",
+            ));
+        }
+        let frame = crate::stream::frame(&picture.picture).ok_or_else(|| {
+            Stopped::unavailable(PictureFailure::Unreadable, "Cannot read the native planes.")
+        })?;
+        let SignalScope {
+            mut histogram,
+            columns,
+        } = crate::picture::scopes::measure(&frame, query.plane, query.region, &|| {
+            context.superseded()
+        })
+        .map_err(|error| match error {
+            studio_domain::analysis::AnalysisFailure::Cancelled => Stopped::Superseded,
+            studio_domain::analysis::AnalysisFailure::InvalidRequest => Stopped::unavailable(
+                PictureFailure::InvalidRequest,
+                "Select a nonempty region in the visible plane.",
+            ),
+            _ => Stopped::unavailable(
+                PictureFailure::Unsupported,
+                "Cannot measure this plane or region.",
+            ),
+        })?;
+        let open = &open(&mut self.targets, &mut self.cache, target, context)?.target;
+        for (index, chunk) in columns.chunks(PAGE_COLUMNS).enumerate() {
+            context.check()?;
+            open.check_document()?;
+            if !context.event(Event::PictureScope {
+                generation: context.generation,
+                query: Box::new(*query),
+                first: u32::try_from(index * PAGE_COLUMNS).map_err(|_| {
+                    Stopped::unavailable(PictureFailure::Unsupported, "The plane is too wide.")
+                })?,
+                page: SignalScope {
+                    histogram: std::mem::take(&mut histogram),
+                    columns: chunk.to_vec(),
+                },
+            }) {
+                return Err(Stopped::Superseded);
+            }
+        }
+        Ok(())
+    }
+
+    fn sample(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        ordinal: u64,
+        grain: GrainPolicy,
+        point: SamplePoint,
+    ) -> Outcome<()> {
+        let picture = self.native_picture(context, target, ordinal, grain)?;
         let value = picture.sample(point)?;
         context.event(Event::PictureSample {
             generation: context.generation,

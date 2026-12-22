@@ -354,7 +354,7 @@ fn status(doc: &Document) -> String {
             BlockCoverage::Complete => "Replay complete.",
             BlockCoverage::Truncated => "A capture limit stopped the replay.",
             BlockCoverage::Cancelled => "Stage capture stopped.",
-            BlockCoverage::FrameNotFound => "No admitted coded frame matched this offset.",
+            BlockCoverage::FrameNotFound => super::NO_CODED_PICTURE,
             BlockCoverage::Unavailable => "The decoder could not capture stages for this frame.",
             BlockCoverage::DecodeFailed => "Decode failed during stage capture.",
             BlockCoverage::AllocationFailed => {

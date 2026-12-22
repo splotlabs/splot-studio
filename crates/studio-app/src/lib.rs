@@ -101,8 +101,8 @@ pub use ui::{
     EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
     FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
     JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, Playback, Property,
-    QueueRow, ReferenceLinkRow, References, RowState, SourceView, StageInspector, StageState,
-    StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
+    QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
+    StageState, StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, EncoderDecisions,

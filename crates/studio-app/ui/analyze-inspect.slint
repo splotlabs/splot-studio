@@ -4,6 +4,7 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
+import { Scopes, ScopePane } from "scopes.slint";
 import { Tokens } from "tokens.slint";
 import {
     ActionButton,
@@ -459,6 +460,9 @@ export component InspectInspectorPane inherits VerticalLayout {
             }
 
             // Contextual Summary: sample picker & byte links first for fast Tab reachability.
+            if Analysis.inspect-detail == 8: ScopePane {
+                back => { Analysis.choose-inspect-detail(0); }
+            }
             if Analysis.inspect-detail == 0: ScrollContainer {
                 vertical-stretch: 1;
                 min-height: 96px;
@@ -595,23 +599,23 @@ export component InspectInspectorPane inherits VerticalLayout {
                             accessible-live-region: polite;
                         }
 
-                        if Playback.has-sample-selection || Playback.sample-copy != "" || Playback.can-choose-input: FlexboxLayout {
+                        if Scopes.available || Playback.has-sample-selection || Playback.sample-copy != "" || Playback.can-choose-input: FlexboxLayout {
                             alignment: start;
                             cross-axis-alignment: center;
                             spacing-horizontal: Tokens.space-1;
                             spacing-vertical: Tokens.space-1;
 
-                            if Playback.has-sample-selection: ActionButton {
-                                compact: true;
-                                text: "Zoom to Sample";
-                                description: "Center the selected sample at 8× or higher.";
-                                clicked => { Playback.zoom-sample(); }
-                            }
                             if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
                                 compact: true;
                                 text: "Explain This Sample";
                                 description: "Inspect the coded frame at this native coordinate.";
                                 clicked => { StageInspector.explain-sample(); }
+                            }
+                            if Playback.has-sample-selection: ActionButton {
+                                compact: true;
+                                text: "Zoom to Sample";
+                                description: "Center the selected sample at 8× or higher.";
+                                clicked => { Playback.zoom-sample(); }
                             }
                             if Playback.sample-copy != "": ActionButton {
                                 compact: true;
@@ -630,6 +634,12 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 text: "Show Mask";
                                 description: "Go to the Y sample that controls the texture weight.";
                                 clicked => { Playback.follow-canvas-input(true); }
+                            }
+                            if Scopes.available: ActionButton {
+                                compact: true;
+                                text: "Scopes";
+                                description: "Measure native codes and column ranges in the selected plane.";
+                                clicked => { Analysis.choose-inspect-detail(8); }
                             }
                         }
                     }

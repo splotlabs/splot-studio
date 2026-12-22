@@ -345,7 +345,7 @@ pub(super) fn exercise(rig: &mut Rig, scratch: &Scratch) -> Result {
     rig.pictured("lossless pair", &[PictureInput::Sample(Some(0), Some(0))]);
     let view = inspect(rig, Action::Transforms);
     assert!(
-        view.detail.contains("Partial") && view.title.contains("Unknown"),
+        view.detail.contains("Complete capture") && view.title.contains("1 of 256"),
         "{} {} {}",
         view.title,
         view.notice,

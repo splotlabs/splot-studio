@@ -72,6 +72,8 @@ pub enum InspectDetail {
     Stages = 6,
     /// Arithmetic/entropy symbol capture.
     Entropy = 7,
+    /// Native code histograms and waveform for the displayed output.
+    Scopes = 8,
 }
 
 impl InspectDetail {
@@ -84,6 +86,7 @@ impl InspectDetail {
             5 => Self::Blocks,
             6 => Self::Stages,
             7 => Self::Entropy,
+            8 => Self::Scopes,
             _ => Self::Summary,
         }
     }
@@ -130,7 +133,7 @@ impl Default for WorkbenchLayout {
             inspector_open: true,
             dock_open: true,
             inspect_bytes_open: false,
-            navigator_width: 300,
+            navigator_width: 320,
             inspector_width: 320,
             dock_height: 188,
             focus_viewer: false,
@@ -435,7 +438,7 @@ impl Analysis {
             return;
         };
         match detail {
-            InspectDetail::Summary => {
+            InspectDetail::Summary | InspectDetail::Scopes => {
                 self.documents[at].layers.shown = false;
                 self.cancel_inspect_evidence(at, out);
             }
@@ -577,6 +580,15 @@ impl Analysis {
             }
             _ => {}
         }
+    }
+
+    /// The Scopes panel is on screen.
+    pub(crate) fn shows_scopes(&self) -> bool {
+        self.workbench.task == AnalyzeTask::Inspect
+            && self.workbench.inspect_detail == InspectDetail::Scopes
+            && self.workbench.inspector_open
+            && !self.workbench.focus_viewer
+            && self.open_index().is_some()
     }
 
     /// Toggles playback open/closed on the currently shown Analyze document.

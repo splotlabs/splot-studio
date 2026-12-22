@@ -234,7 +234,9 @@ impl Preview {
 
     pub(super) fn cancel_document_work(&mut self) -> Vec<Effect> {
         if self.viewer.pending_sample().is_some() {
-            return self.cancel_sample();
+            let mut out = self.cancel_sample();
+            out.extend(self.pump());
+            return out;
         }
         self.cancel_document_decode()
     }
@@ -362,7 +364,9 @@ impl Preview {
         );
         if self.document_decoding() {
             view.decode_work = if self.document_progress.is_empty() {
-                if self.viewer.pending_sample().is_some() {
+                if self.scope_running() {
+                    "Measuring native samples…".into()
+                } else if self.viewer.pending_sample().is_some() {
                     "Reading sample…".into()
                 } else {
                     format!("Decoding to output {}…", view.position.saturating_add(1))
@@ -380,18 +384,11 @@ impl Preview {
         if self.viewer.canvas.is_some() {
             return "Select a sample to show its source. Use Back to return.".into();
         }
-        if let Some(shown) = &self.shown {
-            let header = &shown.picture.header;
-            if header.time.is_some_and(|time| time.den > 0)
-                || header
-                    .output
-                    .as_ref()
-                    .and_then(|output| output.interval)
-                    .is_some_and(|time| time.num > 0 && time.den > 0)
-            {
-                return String::new();
-            }
-            return "Studio assumes 30 fps for playback. Stream timing is unavailable.".into();
+        if self.viewer.untimed {
+            return "Studio assumes 30 fps where the stream gives no time.".into();
+        }
+        if self.shown.is_some() {
+            return String::new();
         }
         if self.stage_failure.is_some() {
             return String::new();

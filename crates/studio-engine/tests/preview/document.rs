@@ -259,11 +259,14 @@ fn a_document_reopens_for_each_operating_point() -> TestResult {
 fn planar_playback_matches_decoder_bytes_and_falls_back_when_scaled() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;
-    for (generation, fixture, scaled) in
-        [(1, &IVF_8, false), (2, &IVF_10, false), (3, &IVF_8, true)]
-    {
-        let target = fixture.write(dir.path(), generation)?;
-        let mut command = play(generation, &target, 0);
+    let eight = IVF_8.write(dir.path(), 1)?;
+    let ten = IVF_10.write(dir.path(), 2)?;
+    for (generation, fixture, target, scaled) in [
+        (1, &IVF_8, &eight, false),
+        (2, &IVF_10, &ten, false),
+        (3, &IVF_8, &eight, true),
+    ] {
+        let mut command = play(generation, target, 0);
         if let Command::Play { planar, size, .. } = &mut command {
             *planar = true;
             if scaled {

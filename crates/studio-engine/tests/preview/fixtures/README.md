@@ -56,6 +56,27 @@ selecting `OperatingPointSelection::Global { ops_id: 0, op_index: 1 }` with
 film grain skipped) is
 `4aaa603600b5c9c73dd0408845e59302b4e18974211eddb2ef3f203f459f1c44`.
 
+## c19-native-scopes
+
+The [scope tests](../../../src/picture/scopes/tests.rs) generate two rows of
+monochrome samples without a seed. For depth D, the first row contains the
+integers 0 through 2^D − 1. The second row reverses the order. The SHA-256
+values for the two packed rows in little-endian 16-bit words are
+`9376041edf4334487e46b27d1d827b8f3c154c88f427e000628c8fbce76c4a3c` (8-bit)
+and `30a09c86825af0bb945f2f2acd20bcd86985a45374be06ad420960d5532ec9b6` (10-bit).
+Each code occurs twice. Column x contains x and 2^D − 1 − x. There are 32 low
+and 40 high samples at 8 bits, or 128 low and 166 high at 10 bits.
+
+For 5 × 3 luma at 128, the 4:2:0 chroma rows are [15, 16, 241] and
+[16, 240, 16]. Ignore stride padding. Expect one sample below 16 and one
+above 240. The last column spans 16–241.
+
+The worker also measures the PQ fixture above. The HLG variant in
+[the worker test](../samples.rs) replaces byte 70 with
+`64 08 20 21 01 00 00 00 00 80` in hex and updates the IVF frame size.
+Its SHA-256 is `56245b5a0523854d02eac9b7e2079086b84b95e15766964c1d5bdee5a3735f31`.
+The original source gives the expected Y code of 433 for both transfers.
+
 ## c18-coverage-gate
 
 Run the inspection and export vectors from the repository root.

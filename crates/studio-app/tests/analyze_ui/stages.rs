@@ -413,9 +413,14 @@ fn focus_control(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &s
 }
 
 // Click the centre of a native sample on the 67 by 69 chroma plane.
-// The inspector can move when the number of lines in its captions changes.
+// The inspector can move when the number of lines in its captions changes,
+// and it scrolls smoothly to a control that takes the focus.
 fn click_image(window: &AppWindow, label: &str, x: f32, y: f32) {
     use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+    for _ in 0..40 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let native = window.window();
     let root = ItemRc::new_root(WindowInner::from_pub(native).component());
     let image = accessibility::find_accessible_item(&root, &|item, name| {

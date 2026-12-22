@@ -30,6 +30,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     effective_metadata_and_origin(rig, scratch);
     inherited_unspecified_metadata(rig, scratch);
     hdr_sources_and_findings(rig, scratch);
+    native_scopes(rig, scratch);
     atlas_outputs(rig, scratch);
     alpha_inputs(rig, scratch);
     canvases::check(rig, scratch);
@@ -597,4 +598,81 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
     rig.global().invoke_evidence_view(2);
     rig.idle("the new source without HDR findings");
     assert_eq!(rig.global().get_evidence_rows().row_count(), 0);
+}
+
+fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
+    use studio_app::{Scopes, preview::Input as PreviewInput};
+    use studio_domain::preview::{PictureSurface, SampleRect};
+    let path = scratch.0.join("PQ.ivf");
+    fs::write(
+        &path,
+        include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-pq-420-10bit-64x64.ivf"),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Close);
+    rig.session.analysis_input(Input::Open(vec![path]));
+    rig.idle("PQ header");
+    rig.session.analysis_input(Input::ChooseInspectDetail(0));
+    let size = PictureBox::clamped(320, 180);
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: size,
+        thumb: size,
+    });
+    rig.session
+        .preview_input(PreviewInput::Surface(PictureSurface::Y));
+    rig.settle("native sample access", |s| {
+        s.preview().view().viewer.can_sample
+    });
+    wait_picture(rig);
+    assert_eq!(rig.global().get_inspect_detail(), 0);
+    assert!(rig.window.global::<Scopes>().get_available());
+    rig.animate();
+    assert!(
+        (0..120).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, "Scopes")
+        }),
+        "Scopes must be reachable by keyboard"
+    );
+    rig.press(Key::Return);
+    rig.idle("native scope inspector");
+    assert_eq!(rig.global().get_inspect_detail(), 8);
+    wait_picture(rig);
+    let whole = rig.window.global::<Scopes>();
+    assert_eq!(whole.get_bins().row_count(), 1024, "read without a click");
+    assert_eq!((whole.get_columns(), whole.get_rows()), (64, 64));
+    let request = PreviewInput::MeasureScope(SampleRect {
+        x: 3,
+        y: 5,
+        width: 1,
+        height: 1,
+    });
+    rig.session.preview_input(request);
+    let jobs = rig.session.jobs();
+    let index = jobs.len() - 1;
+    assert!(jobs[index].can_cancel());
+    rig.session.cancel_job(index, std::time::Instant::now());
+    assert!(!rig.session.preview().waiting());
+    rig.session.preview_input(request);
+    wait_picture(rig);
+    let ui = rig.window.global::<Scopes>();
+    assert!(ui.get_identity().contains("PQ"));
+    assert_eq!(ui.get_bins().row_count(), 1024);
+    assert_eq!(ui.get_bins().row_data(433), Some(1));
+    assert!(ui.get_range_note().contains("64–940"));
+    assert!(
+        ui.get_extrema()
+            .row_data(0)
+            .is_some_and(|c| c.low == 433 && c.high == 433)
+    );
+    rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "native-scopes.ppm");
+    rig.session
+        .preview_input(PreviewInput::Surface(PictureSurface::U));
+    wait_picture(rig);
+    let ui = rig.window.global::<Scopes>();
+    assert_eq!(ui.get_bins().row_count(), 1024);
+    assert_eq!(ui.get_columns(), 32, "the whole chroma plane");
+    rig.session.analysis_input(Input::ChooseInspectDetail(0));
+    rig.session
+        .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
 }

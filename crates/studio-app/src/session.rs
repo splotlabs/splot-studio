@@ -935,6 +935,10 @@ impl Session {
         }
         self.analysis.discard_other_motion_preview();
         self.sync_reference_preview();
+        if self.state.workspace() == Workspace::Analyze && self.analysis.shows_scopes() {
+            let effects = self.preview.load_scope();
+            self.send_preview(effects);
+        }
     }
 
     /// Applies an action for the displayed block overlay.
@@ -1178,6 +1182,12 @@ impl Session {
         jobs.extend(jobs::comparison(&self.compare));
         jobs.extend(jobs::measurement(&self.metrics));
         jobs.extend(self.difference_job());
+        if let Some(id) = self.preview.scope_job() {
+            jobs.push(jobs::Job {
+                work: Work::Scope(id),
+                state: jobs::State::Running,
+            });
+        }
         jobs
     }
 
@@ -1200,6 +1210,13 @@ impl Session {
             }
             Some(Work::Compare(_) | Work::Measure(_) | Work::Difference(_)) => {
                 return self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
+            }
+            Some(Work::Scope(_)) => {
+                let mut outcome = self.analysis_input(analysis::Input::ChooseInspectDetail(
+                    analysis::InspectDetail::Scopes.as_index(),
+                ));
+                outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
+                return outcome;
             }
             Some(Work::Convert(item)) => Some((Workspace::Encode, self.index_of_item(item.id()))),
             Some(Work::Inspect(at, _)) => Some((Workspace::Analyze, Some(at))),
@@ -1230,6 +1247,7 @@ impl Session {
             .filter(|job| job.can_cancel())
             .map(|job| job.work);
         match target {
+            Some(Work::Scope(_)) => self.preview_input(preview::Input::CancelScope),
             Some(Work::Convert(_)) => self.dispatch(Intent::CancelRequested, now),
             Some(Work::Inspect(at, _)) => {
                 self.analysis_input(analysis::Input::CancelDocument(int(at)))
@@ -1699,6 +1717,12 @@ impl Session {
                     }
                     effects
                 }
+                Event::PictureScope {
+                    generation,
+                    query,
+                    first,
+                    page,
+                } => self.preview.scope_answer(generation, &query, first, page),
                 Event::PictureSample {
                     generation,
                     ordinal,
@@ -1899,7 +1923,16 @@ impl Session {
             role,
             self.inspect_data_dir.as_deref(),
             self.filmstrip_dir.as_deref(),
-            move |delivery| post(route, delivery),
+            move |delivery| {
+                // Only Analyze shows maps. This runs on the engine's reader
+                // thread, so that the UI thread does not sort the records.
+                let delivery = if matches!(route, Route::Inspect(_)) {
+                    delivery.with_block_map()
+                } else {
+                    delivery
+                };
+                post(route, delivery);
+            },
         )
         .map_err(|e| e.to_string())
     }

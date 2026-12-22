@@ -836,6 +836,19 @@ impl Controller {
         };
         playback.on_end(on(Input::End));
         playback.on_cancel_decode(on(Input::CancelDecode));
+        let scopes = window.global::<crate::ui::Scopes>();
+        scopes.on_cancel(on(Input::CancelScope));
+        let ctl = Rc::downgrade(self);
+        scopes.on_measure(move |x, y, w, h| {
+            let number = |text: slint::SharedString| text.trim().parse::<u32>().unwrap_or(u32::MAX);
+            let area = studio_domain::preview::SampleRect {
+                x: number(x),
+                y: number(y),
+                width: number(w),
+                height: number(h),
+            };
+            with(&ctl, |ctl| ctl.preview_input(Input::MeasureScope(area)));
+        });
         playback.on_seek_output({
             let ctl = Rc::downgrade(self);
             move |input| {
@@ -1074,6 +1087,8 @@ impl Controller {
                 self.cancel_deadline.stop();
             }
         }
+        let scope_changed =
+            window.global::<crate::ui::Scopes>().get_running() != session.preview().scope_running();
         self.redraw(&window, &session, &outcome);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
@@ -1086,7 +1101,11 @@ impl Controller {
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
-        if outcome.analysis || outcome.compare || outcome.changed != Changed::Nothing {
+        if scope_changed
+            || outcome.analysis
+            || outcome.compare
+            || outcome.changed != Changed::Nothing
+        {
             render_jobs(&window, &session.jobs());
             session.render_benchmark(&window);
         }

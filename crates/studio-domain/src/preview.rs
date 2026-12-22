@@ -11,6 +11,8 @@
 //! This is an SDR approximation for comparing a source with its result. It is
 //! not colour-managed and makes no claim of reference-monitor accuracy.
 
+pub mod scopes;
+
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::SourceDigest;

@@ -37,6 +37,7 @@
 //! `analyze-case` and `analyze-case-consent` show a reduced validator failure.
 //! `analyze-extraction` shows output 2 with its two earlier references.
 //! `analyze-extract-consent` shows the media confirmation for that range.
+//! `analyze-scopes` measures a native region beside the picture.
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
@@ -181,6 +182,7 @@ impl Scenario {
                 | "analyze-alpha"
                 | "analyze-extraction"
                 | "analyze-extract-consent"
+                | "analyze-scopes"
                 | "analyze-hdr"
         ) {
             show_inspector(window);
@@ -360,6 +362,13 @@ impl Scenario {
                 }
             }
             self.paint_preview(window);
+            if name == "analyze-scopes" {
+                let ui = window.global::<studio_app::Scopes>();
+                if ui.get_summary().is_empty() {
+                    return Err(format!("Missing measurement. {}", ui.get_error()).into());
+                }
+                studio_app::render_analysis(window, self.session.analysis());
+            }
             studio_app::render_filmstrip(window, self.session.preview());
         }
         Ok(())
@@ -669,7 +678,7 @@ impl Scenario {
             ))?
         } else if name == "analyze-residual" {
             self.file("transform.ivf",include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"))?
-        } else if stage_scenario(name) {
+        } else if stage_scenario(name) || name == "analyze-scopes" {
             self.file("stage samples.ivf", include_bytes!(
                 "../../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
             ))?
@@ -730,6 +739,23 @@ impl Scenario {
             .is_none_or(|summary| summary.digest.is_none())
         {
             return Err("The inspection engine could not verify the file for playback.".into());
+        }
+        if name == "analyze-scopes" {
+            self.input(Input::ChooseInspectDetail(
+                studio_app::analysis::InspectDetail::Scopes.as_index(),
+            ));
+            self.session
+                .preview_input(preview::Input::Surface(PictureSurface::Y));
+            self.wait_until(|session| !session.preview().waiting())?;
+            self.session.preview_input(preview::Input::MeasureScope(
+                studio_domain::preview::SampleRect {
+                    x: 0,
+                    y: 0,
+                    width: 134,
+                    height: 69,
+                },
+            ));
+            self.wait_until(|session| !session.preview().waiting())?;
         }
         let view = self.session.preview().view();
         if view.state != StageState::Picture {
@@ -905,6 +931,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         "analyze-empty"
         | "analyze-playback"
         | "analyze-playing"
+        | "analyze-scopes"
         | "analyze-fit"
         | "analyze-zoom"
         | "analyze-zoom-pending"
@@ -1099,6 +1126,7 @@ fn playback_scenario(name: &str) -> bool {
             "analyze-playback"
                 | "analyze-playing"
                 | "analyze-restored"
+                | "analyze-scopes"
                 | "analyze-fit"
                 | "analyze-zoom"
                 | "analyze-zoom-pending"

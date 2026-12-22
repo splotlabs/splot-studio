@@ -3,6 +3,8 @@
 
 //! The picture area's state machine, with the engine's answers written out.
 
+mod scopes;
+
 use std::path::Path;
 use std::time::Instant;
 
@@ -1308,7 +1310,10 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     let interval = Some(MediaTime { num: 1, den: 24 });
     preview.picture(output_picture(request, 1, interval));
     let view = preview.view();
-    assert_eq!(view.play_note, "");
+    assert!(
+        view.play_note.contains("assumes 30 fps"),
+        "the note stays, so that the buttons do not move on each step"
+    );
     assert_eq!(view.time_text, "");
     let play = only(&preview.input(Input::PlayPause)).request_id;
     preview.picture(output_picture(play, 4, interval));

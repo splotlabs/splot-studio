@@ -22,6 +22,7 @@ pub(crate) mod layers;
 mod metrics;
 pub(crate) mod picture;
 mod references;
+mod scopes;
 pub(crate) mod semantic;
 pub(crate) mod stages;
 pub(crate) mod statistics;
@@ -66,6 +67,10 @@ pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
 const SHEET_FILES: usize = 5;
+
+/// What Blocks and Stages say when the engine finds no frame at the
+/// selected element, such as a temporal delimiter.
+const NO_CODED_PICTURE: &str = "The selected element starts no picture. Step to a picture, or select a tile group in Bitstream.";
 
 /// Pushes the whole state into the window.
 ///
@@ -537,6 +542,7 @@ pub(crate) fn render_stage(
     show: impl FnOnce(Option<&Picture>),
 ) {
     if dirty.picture || dirty.view {
+        scopes::render(window, preview);
         let view = preview.view();
         let playback = window.global::<Playback>();
         if dirty.picture {
@@ -590,7 +596,11 @@ pub(crate) fn render_stage(
         playback.set_output_unit(
             view.output
                 .map_or_else(String::new, |event| {
-                    format!("byte 0x{:X} ({} bytes)", event.unit_offset, event.unit_len)
+                    format!(
+                        "byte 0x{:X} · {}",
+                        event.unit_offset,
+                        present::bytes(event.unit_len)
+                    )
                 })
                 .into(),
         );
@@ -729,6 +739,7 @@ fn job_key(job: &Job<'_>) -> SharedString {
 
     match job.work {
         Work::Convert(item) => format!("convert:{}", item.id()).into(),
+        Work::Scope(id) => format!("scope:{id}").into(),
         Work::Inspect(_, doc) => format!("inspect:{}", doc.id()).into(),
         Work::Validate(file) => format!("validate:{}", file.id).into(),
         Work::Export(file) => format!("export:{}", file.id).into(),
