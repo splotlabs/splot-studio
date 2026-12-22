@@ -902,10 +902,7 @@ pub(crate) fn filmstrip_dir() -> Option<std::path::PathBuf> {
         "splot-filmstrip-{:032x}",
         u128::from_le_bytes(nonce)
     ));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&path).ok()?;
+    crate::update_install::create_private_dir(&path).ok()?;
     Some(path)
 }
 
