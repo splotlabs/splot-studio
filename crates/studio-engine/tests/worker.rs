@@ -20,7 +20,7 @@ use studio_domain::options::{
 };
 use studio_domain::protocol::{
     BuildIdentity, Command, Envelope, ErrorCode, Event, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
-    read_message, write_message,
+    read_event, read_message, write_message,
 };
 use studio_domain::settings::OutputKind;
 use studio_engine::worker::CANCEL_GRACE;
@@ -143,7 +143,7 @@ impl Live {
     }
 
     fn next(&mut self) -> Result<Envelope<Event>, Box<dyn Error>> {
-        let event = read_message::<Event>(&mut self.stdout)?.ok_or("worker closed stdout")?;
+        let (event, _) = read_event(&mut self.stdout)?.ok_or("worker closed stdout")?;
         if let Event::Working { partial } = &event.body
             && self.answer_temps
             && self.stdin.is_some()
