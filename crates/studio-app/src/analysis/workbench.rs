@@ -8,8 +8,7 @@ use studio_domain::analysis::LocateTarget;
 use studio_domain::layers::LayerDecodeSelection;
 
 use super::{
-    Analysis, Effect, Input, Pick, Position, Purpose, Selected, blocks, references, stages,
-    statistics,
+    Analysis, Effect, Input, Position, Purpose, Selected, blocks, references, stages, statistics,
 };
 use crate::preview::BlockPicture;
 
@@ -295,9 +294,7 @@ impl Analysis {
             row,
             position: Position::Unknown,
         });
-        doc.evidence.selected = place.evidence.filter(|pick| {
-            !matches!(pick, Pick::Finding { .. }) || doc.evidence.has_finding(*pick)
-        });
+        doc.evidence.selected = place.evidence.filter(|pick| doc.evidence.keeps(*pick));
         doc.evidence.tab = place.evidence_tab;
         doc.bytes.shown = place.bytes_shown;
         let mut filter = None;

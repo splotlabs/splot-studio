@@ -6,7 +6,7 @@
 
 use studio_domain::statistics::{HitPage, Statistics};
 
-use super::super::evidence::Source;
+use super::super::evidence::{Pick, Source};
 use super::super::memory::MAX_RESULT_BYTES;
 use super::super::statistics::{History, Query, View};
 use super::stopped::{failure, pending_statistics, statistics_reply};
@@ -96,6 +96,36 @@ fn a_failed_hit_page_keeps_the_report_and_can_be_read_again() {
     );
     assert!(view(&analysis).report.is_some());
     assert!(view(&analysis).notice.contains("Select Retry"));
+}
+
+/// The engine keeps no results after a failed capture.
+#[test]
+fn a_failed_continue_offers_only_a_new_run() {
+    let (mut analysis, _, job) = continued();
+    let _ = analysis.event(job, failure(AnalysisFailure::Io));
+    let shown = view(&analysis);
+    assert!(shown.report.is_none() && shown.page.is_none());
+    assert_eq!((shown.job, shown.pending), (None, None));
+    assert!(
+        shown
+            .notice
+            .ends_with("The earlier results are lost. Select Run Again to read them."),
+        "{}",
+        shown.notice
+    );
+    assert_eq!(
+        analysis.input(Input::Statistics(StatisticsInput::Continue)),
+        []
+    );
+    let key = view(&analysis).key.clone();
+    let (policy, filter) = key
+        .and_then(|key| Some((key.policy, key.filter?)))
+        .unwrap_or_else(|| unreachable!("a query"));
+    let again = analysis.input(Input::Statistics(StatisticsInput::Read(policy, filter)));
+    assert!(matches!(
+        again[0].command,
+        Command::Statistics { resume: None, .. }
+    ));
 }
 
 #[test]
@@ -251,18 +281,30 @@ fn a_hidden_capture_without_room_stops_and_continues_when_it_is_shown() {
     assert!(view(&analysis).running());
 }
 
+/// An open file with its digest, so that Findings can read by itself.
+fn identified() -> (Analysis, Engine) {
+    let (mut analysis, engine) = opened(4);
+    if let Phase::Open(summary) = &mut analysis.documents[0].phase {
+        summary.digest = Some(Box::new(studio_domain::analysis::SourceDigest {
+            bytes: summary.fingerprint.len,
+            sha256: "0".repeat(64),
+        }));
+    }
+    (analysis, engine)
+}
+
+/// The request that reads the freed findings again.
+fn validation(effects: &[Effect]) -> Effect {
+    effects
+        .iter()
+        .find(|effect| matches!(effect.command, Command::AnalysisValidate { .. }))
+        .cloned()
+        .unwrap_or_else(|| unreachable!("the findings are read again: {effects:?}"))
+}
+
 #[test]
 fn hidden_findings_without_room_are_freed_and_keep_the_selection() {
-    let (mut analysis, engine) = opened(4);
-    let identified = |analysis: &mut Analysis| {
-        if let Phase::Open(summary) = &mut analysis.documents[0].phase {
-            summary.digest = Some(Box::new(studio_domain::analysis::SourceDigest {
-                bytes: summary.fingerprint.len,
-                sha256: "0".repeat(64),
-            }));
-        }
-    };
-    identified(&mut analysis);
+    let (mut analysis, engine) = identified();
     load_findings(&mut analysis, 3);
     let pick = analysis.input(Input::EvidencePick(1));
     engine.settle(&mut analysis, pick);
@@ -275,12 +317,7 @@ fn hidden_findings_without_room_are_freed_and_keep_the_selection() {
     assert!(evidence.validation.is_some(), "the summary is small");
 
     let effects = show_first(&mut analysis);
-    let validate = effects
-        .iter()
-        .find(|effect| matches!(effect.command, Command::AnalysisValidate { .. }))
-        .cloned()
-        .unwrap_or_else(|| unreachable!("the findings are read again"));
-    answer_findings(&mut analysis, &validate, 3);
+    answer_findings(&mut analysis, &validation(&effects), 3);
     let _ = analysis.input(Input::EvidenceView(2));
     assert_eq!(doc(&analysis).evidence.selected_index(), Some(1));
 
@@ -288,6 +325,78 @@ fn hidden_findings_without_room_are_freed_and_keep_the_selection() {
     analysis.documents[0].evidence.source = Source::Attached;
     assert_eq!(releases(&hide(&mut analysis)), 0);
     assert_eq!(analysis.documents[0].evidence.findings.len(), 3);
+}
+
+/// The answer to the freed page arrives late, or not at all.
+#[test]
+fn findings_freed_between_two_pages_are_read_again() {
+    let total = 3 * studio_domain::analysis::MAX_PAGE_ELEMENTS;
+    for pages in [0, 1] {
+        let (mut analysis, _) = identified();
+        let validate = analysis.input(Input::Validate)[0].clone();
+        let mut page = analysis.event(validate.request_id, validation_reply(total));
+        for _ in 0..pages {
+            page = analysis.event(page[0].request_id, findings_reply(&page[0], total));
+        }
+        let _ = analysis.input(Input::ChooseTask(AnalyzeTask::Findings.as_index()));
+        assert!(doc(&analysis).evidence.findings_loading);
+
+        assert_eq!(releases(&hide(&mut analysis)), 1);
+        let late = analysis.event(page[0].request_id, findings_reply(&page[0], total));
+        assert_eq!(late, [], "nothing waits for it");
+        let evidence = &analysis.documents[0].evidence;
+        assert_eq!(evidence.findings_error, None);
+        assert_eq!(
+            (evidence.findings.len(), evidence.findings_loading),
+            (0, false)
+        );
+
+        let effects = show_first(&mut analysis);
+        answer_findings(&mut analysis, &validation(&effects), total);
+        let evidence = &doc(&analysis).evidence;
+        assert_eq!(evidence.findings.len(), total as usize);
+        assert_eq!(evidence.findings_error, None);
+    }
+}
+
+#[test]
+fn a_selected_finding_stays_while_its_report_is_read_again() {
+    let (mut analysis, engine) = identified();
+    load_findings(&mut analysis, 3);
+    for row in [1, 2] {
+        let pick = analysis.input(Input::EvidencePick(row));
+        engine.settle(&mut analysis, pick);
+    }
+    let picture = studio_domain::timeline::TimelineSelection {
+        coded_ordinal: 0,
+        coded_offset: 0,
+        output_ordinal: None,
+        showing_offset: None,
+        time: None,
+    };
+    let keeps = |analysis: &mut Analysis, state: &str| {
+        for (forward, row) in [(false, 1), (true, 2)] {
+            analysis.travel(0, forward, &mut Vec::new());
+            analysis.documents[0]
+                .timeline
+                .restore_selection(Some((1, picture)));
+            analysis.timeline_input(0, &Input::TimelineLinkFindings, &mut Vec::new());
+            let selected = analysis.documents[0].evidence.selected;
+            assert!(
+                matches!(selected, Some(Pick::Finding { index, .. }) if index == row),
+                "{state}: {selected:?}"
+            );
+        }
+    };
+
+    let _ = hide(&mut analysis);
+    keeps(&mut analysis, "freed");
+    let validate = validation(&show_first(&mut analysis));
+    keeps(&mut analysis, "check");
+    let page = analysis.event(validate.request_id, validation_reply(3));
+    keeps(&mut analysis, "pages");
+    let _ = analysis.event(page[0].request_id, findings_reply(&page[0], 3));
+    assert_eq!(doc(&analysis).evidence.selected_index(), Some(2));
 }
 
 /// Each running capture can fill a list of matches. The budget has room for

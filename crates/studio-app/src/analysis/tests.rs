@@ -1560,66 +1560,74 @@ fn load_findings(analysis: &mut Analysis, total: u32) {
 }
 
 fn answer_findings(analysis: &mut Analysis, validate: &Effect, total: u32) {
-    use studio_domain::validation::{
-        Finding, Severity, VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary,
-    };
-
-    let report = validate.request_id;
-    let mut page = analysis.event(
-        report,
-        Event::AnalysisValidated {
-            document: 1,
-            summary: Box::new(ValidationSummary {
-                schema: VALIDATION_SCHEMA,
-                buffer: None,
-                spec_revision: "AV2 v1.0.0".into(),
-                codec_revision: "fixture".into(),
-                engine_version: "fixture".into(),
-                strict: false,
-                context: None,
-                scope: "Fixture".into(),
-                completion: ValidationCompletion::EndOfInput,
-                checked_obus: 4,
-                last_checked_obu_end: Some(36),
-                malformed_units: 0,
-                finalized: true,
-                errors: u64::from(total),
-                warnings: 0,
-                info: 0,
-                finding_limit: total,
-                omitted: 0,
-            }),
-            total: u64::from(total),
-        },
-    );
+    let mut page = analysis.event(validate.request_id, validation_reply(total));
     while let Some(request) = page.first() {
-        let Command::AnalysisFindings { first, count, .. } = request.command else {
-            unreachable!("{request:?}")
-        };
-        let findings = (first..u64::from(total))
-            .take(count as usize)
-            .map(|index| index.checked_mul(10).filter(|offset| *offset > 0))
-            .map(|file_offset| Finding {
-                rule_id: "fixture/rule".into(),
-                severity: Severity::Error,
-                message: "Fixture finding".into(),
-                spec_section: None,
-                file_offset,
-                stream_offset: file_offset,
-                bit_offset: None,
-                extended_layer_id: None,
-            })
-            .collect();
-        page = analysis.event(
-            request.request_id,
-            Event::AnalysisFindings {
-                document: 1,
-                validation: report,
-                first,
-                total: u64::from(total),
-                findings,
-            },
-        );
+        page = analysis.event(request.request_id, findings_reply(request, total));
+    }
+}
+
+fn validation_reply(total: u32) -> Event {
+    use studio_domain::validation::{VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary};
+
+    Event::AnalysisValidated {
+        document: 1,
+        summary: Box::new(ValidationSummary {
+            schema: VALIDATION_SCHEMA,
+            buffer: None,
+            spec_revision: "AV2 v1.0.0".into(),
+            codec_revision: "fixture".into(),
+            engine_version: "fixture".into(),
+            strict: false,
+            context: None,
+            scope: "Fixture".into(),
+            completion: ValidationCompletion::EndOfInput,
+            checked_obus: 4,
+            last_checked_obu_end: Some(36),
+            malformed_units: 0,
+            finalized: true,
+            errors: u64::from(total),
+            warnings: 0,
+            info: 0,
+            finding_limit: total,
+            omitted: 0,
+        }),
+        total: u64::from(total),
+    }
+}
+
+/// The page of findings that `request` asks for.
+fn findings_reply(request: &Effect, total: u32) -> Event {
+    use studio_domain::validation::{Finding, Severity};
+
+    let Command::AnalysisFindings {
+        validation,
+        first,
+        count,
+        ..
+    } = request.command
+    else {
+        unreachable!("{request:?}")
+    };
+    let findings = (first..u64::from(total))
+        .take(count as usize)
+        .map(|index| index.checked_mul(10).filter(|offset| *offset > 0))
+        .map(|file_offset| Finding {
+            rule_id: "fixture/rule".into(),
+            severity: Severity::Error,
+            message: "Fixture finding".into(),
+            spec_section: None,
+            file_offset,
+            stream_offset: file_offset,
+            bit_offset: None,
+            extended_layer_id: None,
+        })
+        .collect();
+    Event::AnalysisFindings {
+        document: 1,
+        validation,
+        first,
+        total: u64::from(total),
+        findings,
     }
 }
 

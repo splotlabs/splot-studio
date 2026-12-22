@@ -942,7 +942,9 @@ impl Analysis {
                 report: *report,
                 index,
             });
-        doc.evidence.selected = pick;
-        doc.evidence.reveal_selection();
+        if pick.is_some() || doc.evidence.has_all_findings() {
+            doc.evidence.selected = pick;
+            doc.evidence.reveal_selection();
+        }
     }
 }

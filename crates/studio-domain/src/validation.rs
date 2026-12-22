@@ -177,7 +177,7 @@ pub struct ValidationSummary {
     pub info: u64,
     /// Maximum findings the worker retains.
     pub finding_limit: u32,
-    /// Number of findings omitted by the retention limit.
+    /// Number of findings omitted by the retention limit or the size of a report.
     pub omitted: u64,
     /// Optional separately versioned Annex E check. The enclosing source
     /// digest, codec and validation policy also apply to this evidence.

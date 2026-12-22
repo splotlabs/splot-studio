@@ -203,7 +203,7 @@ fn matches(ui: &StatisticsUi<'_>, view: &crate::analysis::statistics::View) {
     ui.set_frame(
         view.hit()
             .map_or_else(String::new, |hit| {
-                format!("Hit {} · {}", view.selected, detail(hit))
+                format!("Hit {} · {}", number(view.selected), detail(hit))
             })
             .into(),
     );
@@ -215,7 +215,7 @@ fn matches(ui: &StatisticsUi<'_>, view: &crate::analysis::statistics::View) {
                 let index = page.first + i as u64;
                 HitRow {
                     index: i32::try_from(index).unwrap_or_default(),
-                    label: format!("Hit {index}").into(),
+                    label: format!("Hit {}", number(index)).into(),
                     detail: detail(*hit).into(),
                 }
             })

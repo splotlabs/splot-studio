@@ -299,7 +299,7 @@ fn write_text(
             writeln!(
                 writer,
                 "Hit {}. Coded {} at byte {}. {:?}. Q index {}.",
-                page.first + i as u64,
+                studio_domain::number(page.first + i as u64),
                 row.ordinal,
                 row.frame.coded_offset,
                 row.id,

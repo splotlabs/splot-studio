@@ -6,6 +6,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use serde::Serialize;
 use studio_domain::analysis::{AnalysisFailure, DocumentSummary, MAX_PAGE_ELEMENTS};
 use studio_domain::buffer::BufferPage;
 use studio_domain::job::WirePath;
@@ -23,6 +24,9 @@ mod statistics;
 use super::task::{self, Cancellation, OutputError, Worker, WorkerError};
 use super::{TaskCommand, TaskOutput};
 use crate::inspect::{report, validation};
+
+/// Room in a report for the source name, its identity and the task result.
+const ENVELOPE_BYTES: usize = 16 << 10;
 
 /// Performs one task and prints its final result.
 ///
@@ -270,7 +274,7 @@ fn validate(
             _ => return Err(WorkerError::Unexpected("validation reply")),
         }
     };
-    let (fingerprint, digest, summary, total) = match outcome {
+    let (fingerprint, digest, mut summary, total) = match outcome {
         BatchOutcome::Failed { code, message } => {
             note(&message);
             return Ok(declined_validation(
@@ -296,7 +300,10 @@ fn validate(
     {
         return Err(WorkerError::Unexpected("validation identity"));
     }
-    let mut budget = MAX_TASK_REPORT_BYTES;
+    let mut budget = MAX_TASK_REPORT_BYTES - ENVELOPE_BYTES;
+    if !takes_room(&mut budget, &summary)? {
+        return Err(WorkerError::Unexpected("report size"));
+    }
     let buffer_pages = if let Some(check) = &summary.buffer {
         if !check.valid_summary() || (check.events != 0 && digest.bytes != fingerprint.len) {
             return Err(WorkerError::Unexpected("buffer coverage"));
@@ -309,6 +316,9 @@ fn validate(
     } else {
         Vec::new()
     };
+    let findings = findings(worker, validation, total, budget)?;
+    let retained = findings.len() as u64;
+    summary.omitted += total - retained;
     Ok(ValidateResult {
         source: task::display_name(source),
         outcome: ValidateOutcome::Validated {
@@ -316,11 +326,20 @@ fn validate(
             digest,
             policy_failed: summary.policy_failed(),
             validation: summary,
-            retained: total,
+            retained,
         },
-        findings: findings(worker, validation, total, budget)?,
+        findings,
         buffer_pages,
     })
+}
+
+/// Takes the JSON size of `value` from `budget`, if there is room.
+fn takes_room(budget: &mut usize, value: &impl Serialize) -> Result<bool, WorkerError> {
+    let bytes = serde_json::to_vec(value).map_err(studio_domain::protocol::ProtocolError::from)?;
+    // One more byte for the comma of a list.
+    let rest = budget.checked_sub(bytes.len() + 1);
+    *budget = rest.unwrap_or(*budget);
+    Ok(rest.is_some())
 }
 
 fn buffer_pages(
@@ -353,11 +372,9 @@ fn buffer_pages(
         {
             return Err(WorkerError::Unexpected("buffer identity"));
         }
-        let bytes =
-            serde_json::to_vec(&data).map_err(studio_domain::protocol::ProtocolError::from)?;
-        *budget = budget
-            .checked_sub(bytes.len())
-            .ok_or(WorkerError::Unexpected("buffer report size"))?;
+        if !takes_room(budget, &data)? {
+            return Err(WorkerError::Unexpected("buffer report size"));
+        }
         first += u32::try_from(data.events.len())
             .map_err(|_| WorkerError::Unexpected("buffer event count"))?;
         pages.push(*data);
@@ -365,6 +382,7 @@ fn buffer_pages(
     Ok(pages)
 }
 
+/// The first findings of a validation, as many as a report has room for.
 fn findings(
     worker: &mut Worker,
     validation: u64,
@@ -404,12 +422,12 @@ fn findings(
         {
             return Err(WorkerError::Unexpected("findings page"));
         }
-        let bytes =
-            serde_json::to_vec(&findings).map_err(studio_domain::protocol::ProtocolError::from)?;
-        budget = budget
-            .checked_sub(bytes.len())
-            .ok_or(WorkerError::Unexpected("report size"))?;
-        all.extend(findings);
+        for finding in findings {
+            if !takes_room(&mut budget, &finding)? {
+                return Ok(all);
+            }
+            all.push(finding);
+        }
         first = end;
     }
     Ok(all)

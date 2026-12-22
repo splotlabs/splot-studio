@@ -134,9 +134,11 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
-    /// Frees the findings and keeps the summary. Returns whether there were any.
+    /// Frees the findings, also while their pages arrive, and keeps the
+    /// summary. Returns whether there were any.
     pub(super) fn free(&mut self) -> bool {
-        if self.source == Source::Attached || self.findings.is_empty() {
+        let none = self.findings.is_empty() && !self.findings_loading;
+        if self.source == Source::Attached || none {
             return false;
         }
         self.findings = Vec::new();
@@ -156,6 +158,34 @@ impl Evidence {
     pub(super) fn has_finding(&self, pick: Pick) -> bool {
         matches!(pick, Pick::Finding { report, index } if self.validation.as_ref().is_some_and(|(current, _)| *current == report)
             && self.findings.get(index).is_some())
+    }
+
+    /// Whether `pick` stays selected. A finding stays while its report is
+    /// freed or read again, because the same check gives the same findings.
+    pub(super) fn keeps(&self, pick: Pick) -> bool {
+        let Pick::Finding { report, .. } = pick else {
+            return true;
+        };
+        self.replaces == Some(report)
+            || self
+                .validation
+                .as_ref()
+                .is_some_and(|(current, _)| *current == report)
+    }
+
+    /// How many findings need memory. The engine has them all before the pages
+    /// arrive here.
+    pub(super) fn held_findings(&self) -> usize {
+        if self.findings_loading {
+            usize::try_from(self.findings_total).unwrap_or(usize::MAX)
+        } else {
+            self.findings.len()
+        }
+    }
+
+    /// Whether the list has all findings of its report.
+    pub(super) fn has_all_findings(&self) -> bool {
+        self.source != Source::Freed && !self.findings_loading
     }
 
     pub(super) fn fail(&mut self, id: u64, request: Request, message: String) {

@@ -88,6 +88,7 @@ impl Analysis {
         self.next_request += 1;
         doc.evidence.validation = Some((self.next_request, report.summary));
         doc.evidence.findings = report.findings;
+        doc.evidence.findings_loading = false;
         doc.evidence.source = super::evidence::Source::Attached;
     }
 }

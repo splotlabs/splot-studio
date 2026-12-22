@@ -139,7 +139,8 @@ locations to limit memory. To list later matches, start at a later frame or
 use a filter. A JSON report has at most 16 MiB. For a long stream, use
 `--first` and `--frames` to write one report for each part.
 Use `--hit N` to select a retained match and its page of up to 16 locations.
-Hit indices and coded ordinals start at zero. Check `coverage`, `hit_coverage`
+Hit indices and coded ordinals start at zero. The text output numbers matches
+from 1, so `--hit 0` selects "Hit 1". Check `coverage`, `hit_coverage`
 and `cost_coverage` separately. Coverage is that of the frames that `--first`
 and `--frames` select. A TIP or bridge frame has no coded blocks, so it is
 complete with zero blocks. A partial result gives exit code 4. After a
@@ -185,4 +186,6 @@ not obtain scan evidence, read `result.failure`. For validate, check the
 `kind` in `result.outcome` to distinguish validation evidence from a refusal.
 Validation evidence includes the completion reason, coverage and finding counts.
 Use `result.findings` for the retained findings. The summary records how many
-findings the engine omitted when it reached its retention limit.
+findings the engine omitted. It keeps at most 65,536 findings, and only as many
+as fit a report of 16 MiB. Correct these findings and check the file again to
+read the omitted ones.

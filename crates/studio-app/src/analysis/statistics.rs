@@ -205,16 +205,22 @@ impl View {
 
     pub(super) fn fail(&mut self, request: u64, message: String) {
         if self.pending == Some(request) {
-            let next = if self.running() {
-                "The results of the earlier frames are still here."
-            } else {
-                "Select Retry to read the matches."
-            };
+            let running = self.running();
             self.pending = None;
             self.stopping = false;
             self.resume = Resume::No;
             self.notice = message;
             if self.report.is_some() {
+                let next = if running {
+                    // The engine gave the results of the earlier frames to this
+                    // capture. No later request can read them.
+                    self.report = None;
+                    self.page = None;
+                    self.job = None;
+                    "The earlier results are lost. Select Run Again to read them."
+                } else {
+                    "Select Retry to read the matches."
+                };
                 self.notice
                     .truncate(self.notice.trim_end_matches('.').len());
                 let _ = write!(self.notice, ". {next}");

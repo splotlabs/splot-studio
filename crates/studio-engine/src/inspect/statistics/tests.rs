@@ -226,6 +226,53 @@ fn a_failed_job_keeps_the_frames_before_the_failure() -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The entropy input fails inside the first frame, and the codec unwinds
+/// after it. Both keep what was read, so the job can still continue.
+#[test]
+fn a_failure_inside_a_job_never_loses_the_frames_before_it() -> Result<(), Refusal> {
+    let (mut doc, mut query) = fixture()?;
+    query.key.policy.cost_pages = None;
+    query.key.filter = Some(BlockFilter::default());
+    let doc = doc.document_mut();
+    let whole = prepare(doc, query.clone(), None)?.run(&Cancellation::default(), |_| {});
+    let whole = whole.reading;
+
+    let mut task = prepare(doc, query.clone(), None)?;
+    task.entropy = None;
+    let (_, index) = task.run(&Cancellation::default(), |_| {}).finish(doc, 3)?;
+    let report = &index.reading.report;
+    assert_eq!((report.frames.len(), report.records), (0, 0));
+    assert_eq!((report.shared.blocks, index.reading.hits.len()), (0, 0));
+    doc.keep_statistics(index);
+
+    let first = read_until(
+        prepare(doc, query.clone(), Some(3))?,
+        whole.report.frames[0].blocks,
+    )?;
+    let (Event::StatisticsReady { report: kept }, index) = first.finish(doc, 4)? else {
+        return Err(invalid("Missing the stopped report."));
+    };
+    doc.keep_statistics(index);
+    let unwound = prepare(doc, query.clone(), Some(4))?.run(&Cancellation::default(), |_| {
+        unreachable!("the codec unwinds")
+    });
+    let (Event::StatisticsReady { report }, index) = unwound.finish(doc, 5)? else {
+        return Err(invalid("Missing the failed report."));
+    };
+    assert!(matches!(&report.end, StatisticsEnd::Failed { message } if !message.is_empty()));
+    assert_eq!(report.resumes_at(), kept.resumes_at());
+    doc.keep_statistics(index);
+
+    let last = prepare(doc, query, Some(5))?.run(&Cancellation::default(), |_| {});
+    let read = last.reading;
+    assert_eq!(read.report.end, StatisticsEnd::EndOfStream);
+    assert_eq!(read.report.frames, whole.report.frames);
+    assert_eq!(read.report.costs, whole.report.costs);
+    assert_eq!(read.report.shared, whole.report.shared);
+    assert_eq!(read.hits, whole.hits);
+    Ok(())
+}
+
 #[test]
 fn close_precedes_settlement_even_when_the_evidence_thread_finishes() -> Result<(), Refusal> {
     let (doc, query) = fixture()?;

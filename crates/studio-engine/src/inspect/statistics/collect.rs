@@ -54,9 +54,7 @@ impl<'a> Reducer<'a> {
         records: &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal> {
         self.reading.settle();
-        let row = self
-            .read_frame(ordinal, frame, enabled, coverage, records)
-            .inspect_err(|_| self.reading.roll_back())?;
+        let row = self.read_frame(ordinal, frame, enabled, coverage, records)?;
         self.reading.report.frames.push(row);
         self.records = (0, 0);
         self.update();

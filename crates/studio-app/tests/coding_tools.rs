@@ -210,7 +210,7 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
     ui.set_retained(3);
     ui.set_selected(1);
     ui.set_picture(true);
-    ui.set_frame("Hit 1 · Coded 32 · output 32 · byte 207 · Shared 64×16 at 0, 0".into());
+    ui.set_frame("Hit 2 · Coded 32 · output 32 · byte 207 · Shared 64×16 at 0, 0".into());
     ui.set_status("".into());
     ui.set_result(
         "Stopped after 1,250 of 5,000 coded frames. Select Continue to read the rest. Default · Partial · Adaptive MVD."
@@ -220,12 +220,12 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
         Rc::new(VecModel::from(vec![
             HitRow {
                 index: 5,
-                label: "Hit 0".into(),
+                label: "Hit 1".into(),
                 detail: long_spaced.clone().into(),
             },
             HitRow {
                 index: 1,
-                label: "Hit 1".into(),
+                label: "Hit 2".into(),
                 detail: long_unspaced.clone().into(),
             },
         ]))
@@ -246,8 +246,8 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
         "Timeline",
         "Block",
         "Symbols",
-        "Hit 0",
         "Hit 1",
+        "Hit 2",
     ] {
         let info = assert_within_compact(window, label);
         if !matches!(label, "Match coding tool" | "Coded frames" | "Block costs") {
@@ -268,7 +268,7 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
             info.x1
         );
     }
-    for hit_btn in ["Hit 0", "Hit 1"] {
+    for hit_btn in ["Hit 1", "Hit 2"] {
         let info = assert_within_compact(window, hit_btn);
         let height = info.y1 - info.y0;
         assert!(
@@ -293,7 +293,7 @@ fn check_compact_keyboard_reachability(
     saves: &Rc<RefCell<usize>>,
 ) {
     let ui = window.global::<StatisticsUi>();
-    ui.set_frame("Hit 1 · Coded 32 · output 32 · byte 207 · Shared 64×16 at 0, 0".into());
+    ui.set_frame("Hit 2 · Coded 32 · output 32 · byte 207 · Shared 64×16 at 0, 0".into());
     let _ = render_pixels(platform, window);
     actions.borrow_mut().clear();
     *saves.borrow_mut() = 0;
@@ -308,7 +308,7 @@ fn check_compact_keyboard_reachability(
         "Timeline",
         "Block",
         "Symbols",
-        "Hit 0",
+        "Hit 1",
     ];
 
     for _ in 0..56 {

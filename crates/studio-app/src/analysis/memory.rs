@@ -10,6 +10,7 @@ use studio_domain::blocks::BlockRecord;
 use studio_domain::protocol::Command;
 use studio_domain::statistics::{BlockHit, FrameStatistics, MAX_STATISTICS_HITS};
 
+use super::evidence::Request;
 use super::statistics::Resume;
 use super::{Analysis, Asked, Document, Effect};
 
@@ -37,7 +38,7 @@ impl Document {
             .unwrap_or(usize::MAX / 2)
             .saturating_mul(size_of::<BlockHit>())
             + 2 * frames * size_of::<FrameStatistics>()
-            + self.evidence.findings.len() * FINDING_BYTES
+            + self.evidence.held_findings() * FINDING_BYTES
             + records * size_of::<BlockRecord>()
     }
 }
@@ -69,16 +70,25 @@ impl Analysis {
             return;
         }
         let doc = &mut self.documents[at];
-        let page = doc.timeline.statistics.pending;
+        let document = doc.id;
+        let hits = doc.timeline.statistics.pending;
         let statistics = doc.timeline.statistics.free();
-        if statistics | doc.evidence.free() {
-            let document = doc.id;
+        let findings = doc.evidence.free();
+        if statistics | findings {
             // As for a cancel, nothing waits for the answer.
             self.send(document, Asked::Cancel, out, |document| {
                 Command::AnalysisRelease { document }
             });
         }
-        if let Some(request) = page {
+        let page = |(owner, asked): &(u64, Asked)| {
+            *owner == document && matches!(asked, Asked::Evidence(Request::Findings { .. }))
+        };
+        let findings = self
+            .pending
+            .iter()
+            .find(|(_, pending)| findings && page(pending))
+            .map(|(request, _)| *request);
+        for request in hits.into_iter().chain(findings) {
             self.stop_request(request);
         }
     }

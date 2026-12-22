@@ -221,12 +221,12 @@ impl Scenario {
                 std::rc::Rc::new(slint::VecModel::from(vec![
                     studio_app::HitRow {
                         index: 0,
-                        label: "Hit 0".into(),
+                        label: "Hit 1".into(),
                         detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · 443821527 microbits estimated across extended coding-tool replay".into(),
                     },
                     studio_app::HitRow {
                         index: 1,
-                        label: "Hit 1".into(),
+                        label: "Hit 2".into(),
                         detail: format!(
                             "Coded 1 · output 1 · identifier_{}",
                             "0123456789abcdef".repeat(4)

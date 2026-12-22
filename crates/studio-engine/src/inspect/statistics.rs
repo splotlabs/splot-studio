@@ -11,6 +11,7 @@ use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
 use splot_core::types::ObuType;
 use std::fs::File;
 use std::io::Seek;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use studio_domain::analysis::{AnalysisFailure, ScanOutcome};
@@ -62,6 +63,7 @@ fn verify(doc: &Document, query: &StatisticsQuery) -> Result<IdentitySummary, Re
 /// The totals of a report that a frame adds to.
 #[derive(Debug, Default)]
 struct Totals {
+    frames: usize,
     trees: [ToolCounts; 3],
     costs: Costs,
     hits: Option<HitCounts>,
@@ -82,6 +84,7 @@ impl Reading {
     fn settle(&mut self) {
         let r = &self.report;
         self.settled = Totals {
+            frames: r.frames.len(),
             trees: [r.shared, r.luma, r.chroma],
             costs: r.costs,
             hits: r.hits,
@@ -103,6 +106,13 @@ impl Reading {
             .pop_if(|frame| frame.is_interrupted())
             .is_some()
         {
+            self.roll_back();
+        }
+    }
+
+    /// Takes back the counts of a frame that has no row, after a failure.
+    fn drop_frame_without_row(&mut self) {
+        if self.report.frames.len() == self.settled.frames {
             self.roll_back();
         }
     }
@@ -156,11 +166,14 @@ pub(super) fn prepare(
     query: Box<StatisticsQuery>,
     resume: Option<u64>,
 ) -> Result<Box<Task>, Refusal> {
-    let scan = verify(doc, &query)?;
-    let key = &query.key;
     if let Some(job) = resume {
         doc.statistics(job, Some(&query))?;
     }
+    // A new job frees the results of the last one before it reads. A refused
+    // job frees them too, because the app then offers only a new job.
+    let earlier = doc.take_statistics().filter(|_| resume.is_some());
+    let scan = verify(doc, &query)?;
+    let key = &query.key;
     let identities = doc.identity_index(key.scan)?.clone();
     let structure = doc.structure();
     let input = doc.open_evidence_source()?;
@@ -170,14 +183,12 @@ pub(super) fn prepare(
         .then(|| doc.open_evidence_source())
         .transpose()?;
     let bytes = account(doc, key)?;
-    // A new job frees the results of the last one before it reads.
-    let earlier = doc.take_statistics().filter(|_| resume.is_some());
     let reading = if let Some(index) = earlier {
         let mut reading = index.reading;
         reading.drop_unfinished_frame();
         reading
     } else {
-        Box::new(Reading {
+        let mut reading = Box::new(Reading {
             report: Box::new(Statistics {
                 key: key.clone(),
                 bytes,
@@ -196,7 +207,9 @@ pub(super) fn prepare(
             }),
             hits: Vec::new(),
             settled: Totals::default(),
-        })
+        });
+        reading.settle();
+        reading
     };
     Ok(Box::new(Task {
         query,
@@ -263,12 +276,24 @@ impl Task {
 
     pub(super) fn run(mut self, cancel: &Cancellation, mut progress: impl FnMut(Event)) -> Outcome {
         let mut last = None;
-        let result = self.collect(cancel, |event| {
-            if last.is_none_or(|t: Instant| t.elapsed() >= super::PROGRESS_INTERVAL) {
-                progress(event);
-                last = Some(Instant::now());
-            }
+        // If the codec unwinds, the frames before it stay, as for other failures.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.collect(cancel, |event| {
+                if last.is_none_or(|t: Instant| t.elapsed() >= super::PROGRESS_INTERVAL) {
+                    progress(event);
+                    last = Some(Instant::now());
+                }
+            })
+        }))
+        .unwrap_or_else(|_| {
+            Err(Refusal::new(
+                AnalysisFailure::Io,
+                "The evidence thread stopped.",
+            ))
         });
+        if result.is_err() {
+            self.reading.drop_frame_without_row();
+        }
         let read = self.reading.finished_frames();
         let report = &mut *self.reading.report;
         let policy = report.key.policy;
