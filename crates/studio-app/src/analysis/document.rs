@@ -299,6 +299,7 @@ pub struct Document {
     pub(crate) stages: super::stages::Stages,
     pub(crate) blocks: super::blocks::Blocks,
     pub(crate) references: super::references::References,
+    pub(super) held: super::memory::Held,
     /// Report awaiting source fingerprint verification at open.
     pub(super) pending_batch: Option<Box<crate::batch::Report>>,
     pub(super) at: usize,
@@ -366,6 +367,7 @@ impl Document {
             stages: super::stages::Stages::default(),
             blocks: super::blocks::Blocks::default(),
             references: super::references::References::default(),
+            held: super::memory::Held::default(),
             pending_batch: None,
             at: 0,
             bytes: Bytes {

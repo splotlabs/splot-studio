@@ -751,6 +751,22 @@ fn a_measurement_that_no_request_can_give_is_refused() -> TestResult {
 }
 
 #[test]
+fn each_document_of_a_file_is_kept() -> TestResult {
+    let dir = Scratch::new("investigation-documents");
+    let mut value = saved_json(&dir)?;
+    let paths: Vec<_> = (0..40).map(|n| dir.path(&format!("{n}.ivf"))).collect();
+    let many: Vec<_> = paths
+        .iter()
+        .map(|path| document(path, JournalOrigin::File))
+        .collect();
+    value["view"]["documents"] = json!(many);
+    let loaded = parse_value(&value, &dir.0)?;
+    let kept: Vec<_> = loaded.view.documents.iter().map(|doc| &doc.path).collect();
+    assert_eq!(kept, paths.iter().collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
 fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     let dir = Scratch::new("investigation-refused");
     let valid = saved_json(&dir)?;
@@ -840,8 +856,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     // The limits are inclusive.
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
     assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
-    let many = vec![document(&dir.path("a.ivf"), JournalOrigin::File); 40];
-    assert!(edit(&|v| v["view"]["documents"] = json!(many)).is_ok());
 
     let large = vec![b' '; usize::try_from(MAX_FILE_BYTES)? + 1];
     assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));

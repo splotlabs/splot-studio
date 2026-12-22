@@ -384,6 +384,7 @@ enum Asked {
     Entropy(studio_domain::blocks::BlockQuery),
     ReferencePreview(references::ReferencePreviewQuery),
     Cancel,
+    Release,
     Close,
     Page { generation: u64, first: u64 },
     Locate { generation: u64, purpose: Purpose },
@@ -1607,6 +1608,7 @@ impl Analysis {
             self.cache_clear_event(event);
             return out;
         }
+        self.count_held(&event);
         let Some(&(document, asked)) = self.pending.get(&request_id) else {
             self.stopped_reply(request_id, &event);
             return out;
@@ -1742,7 +1744,7 @@ impl Analysis {
                 self.evidence_event(at, request_id, request, event, out);
             }
             // An answer of the wrong kind breaks the protocol.
-            (Asked::Cancel | Asked::Close | Asked::CancelLayers, _) => {}
+            (Asked::Cancel | Asked::Release | Asked::Close | Asked::CancelLayers, _) => {}
             _ => self.broken(at, "an answer of the wrong kind", out),
         }
     }
@@ -1854,7 +1856,7 @@ impl Analysis {
                 self.fetch_bytes(at, out);
                 self.ensure_syntax(at, out);
                 if let Some(report) = batch {
-                    self.attach_batch(at, *report);
+                    self.attach_batch(at, *report, out);
                 }
             }
         }
@@ -2090,6 +2092,7 @@ impl Analysis {
             }
             Asked::VerifySource
             | Asked::Cancel
+            | Asked::Release
             | Asked::Close
             | Asked::CancelLayers
             | Asked::Entropy(_) => {}

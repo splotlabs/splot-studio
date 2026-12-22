@@ -174,6 +174,48 @@ fn relocated(
             deliver(rig);
             compared(rig, expected);
         }
+        closed_copies(rig, path, &directory, index, deliver);
+        compared(rig, expected);
+    }
+}
+
+/// Each copy but the last fails, and the user closes it. The number of open
+/// files does not limit how many copies Studio tries.
+#[cfg(unix)]
+fn closed_copies(
+    rig: &mut Rig,
+    path: &std::path::Path,
+    directory: &std::path::Path,
+    index: i32,
+    deliver: impl Fn(&mut Rig),
+) {
+    let mut loaded = investigation::load(path).unwrap_or_else(|e| unreachable!("{e}"));
+    let original = loaded.view.documents[loaded.view.shown].clone();
+    let mut documents = Vec::new();
+    for copy in 0..3 {
+        let mut document = original.clone();
+        document.path = directory.join(format!("copy-{copy}.obu"));
+        std::os::unix::fs::symlink(&original.path, &document.path)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        documents.push(document);
+    }
+    documents.push(original);
+    loaded.view.documents = documents;
+    loaded.view.shown = 0;
+    loaded.view.workspace = super::super::Workspace::Analyze;
+    rig.session.investigation_opened(loaded, Instant::now());
+    rig.idle("the first copy");
+    rig.window.global::<Investigation>().invoke_go(index);
+    deliver(rig);
+    for copy in 0..3 {
+        rig.settle("a check of the next copy", |s| {
+            s.canvas_generation().is_some()
+        });
+        unreadable_first_copy(rig);
+        if copy < 2 {
+            rig.session.analysis_input(Input::Show(0));
+            rig.session.analysis_input(Input::Close);
+        }
     }
 }
 

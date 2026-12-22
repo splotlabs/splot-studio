@@ -103,7 +103,9 @@ without `--buffer` omits this check. No result certifies full AV2 conformance.
 In **Analyze → Statistics**, select **Coding Tools**. Choose a tool, the coded
 frames and the block costs. Studio reads all selected frames and shows the
 progress. Select **Stop** to keep the frames read so far. After a stop or
-a failure, select **Continue** to read the rest.
+a failed read, select **Continue** to read the rest. If the engine refuses to
+continue, the earlier results are lost. Select **Run Again** to read all
+selected frames again.
 Select a hit to see its coded frame, first output and block location.
 Use **Timeline** to select the exact coded frame. For a displayed output,
 use **Block** to see the picture or **Symbols** to open the entropy inspector.
@@ -119,9 +121,9 @@ splot-studio-engine analyze clip.ivf --statistics --first 0 --frames 100 --cost-
 The CLI uses the default operating point. Each query requires a complete
 verified timeline. It reads each coded frame from `--first` to the end of the
 stream, or as many as `--frames` gives. `--cost-pages` gives the number of
-entropy pages to read, or `all`. The default is zero pages. Each block needs
-one replay from the start of the file, so use a page limit to reduce the
-work. An incomplete estimate cannot satisfy a cost threshold.
+entropy pages to read, or `all`. The default is zero pages. Each page needs
+one replay from the start of the file, and a block can need more than one page.
+Use a page limit to reduce the work. An incomplete estimate cannot satisfy a cost threshold.
 
 The filter selects matching blocks. All captured leaves contribute to the
 totals. Omit the filter to match every captured coding leaf. Supply one

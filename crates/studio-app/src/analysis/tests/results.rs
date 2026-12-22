@@ -7,7 +7,7 @@
 use studio_domain::statistics::{HitPage, Statistics};
 
 use super::super::evidence::{Pick, Source};
-use super::super::memory::MAX_RESULT_BYTES;
+use super::super::memory::{FINDING_BYTES, MAX_RESULT_BYTES};
 use super::super::statistics::{History, Query, View};
 use super::stopped::{failure, pending_statistics, statistics_reply};
 use super::*;
@@ -323,7 +323,7 @@ fn hidden_findings_without_room_are_freed_and_keep_the_selection() {
 
     // Studio cannot read a report from Jobs again.
     analysis.documents[0].evidence.source = Source::Attached;
-    assert_eq!(releases(&hide(&mut analysis)), 0);
+    let _ = hide(&mut analysis);
     assert_eq!(analysis.documents[0].evidence.findings.len(), 3);
 }
 
@@ -357,6 +357,73 @@ fn findings_freed_between_two_pages_are_read_again() {
         assert_eq!(evidence.findings.len(), total as usize);
         assert_eq!(evidence.findings_error, None);
     }
+}
+
+/// The engine has the whole report before the first page arrives here.
+#[test]
+fn results_count_until_the_engine_confirms_their_release() {
+    let (mut analysis, _) = identified();
+    let validate = analysis.input(Input::Validate)[0].clone();
+    let page = analysis.event(validate.request_id, validation_reply(3));
+    let _ = analysis.event(page[0].request_id, failure(AnalysisFailure::Io));
+    assert!(doc(&analysis).evidence.findings_error.is_some());
+    assert_eq!(doc(&analysis).evidence.findings.len(), 0);
+
+    let trim = |analysis: &mut Analysis| {
+        let mut out = Vec::new();
+        analysis.trim_results(0, &mut out);
+        out
+    };
+    let release = hide(&mut analysis);
+    assert_eq!(releases(&release), 1);
+    assert_eq!(trim(&mut analysis), [], "one release at a time");
+    // The queue of the engine is full.
+    let _ = analysis.event(
+        release[0].request_id,
+        failure(AnalysisFailure::LimitReached),
+    );
+    let again = trim(&mut analysis);
+    assert_eq!(releases(&again), 1);
+    let _ = analysis.event(again[0].request_id, Event::AnalysisReleased { document: 1 });
+    assert_eq!(trim(&mut analysis), []);
+    // The failed page does not stop a new read.
+    let _ = analysis.input(Input::ChooseTask(AnalyzeTask::Findings.as_index()));
+    let effects = show_first(&mut analysis);
+    answer_findings(&mut analysis, &validation(&effects), 3);
+    assert_eq!(doc(&analysis).evidence.findings.len(), 3);
+}
+
+#[test]
+fn reports_from_jobs_open_only_while_the_budget_has_room() {
+    use studio_domain::validation::{Finding, Severity};
+
+    let finding = Finding {
+        rule_id: String::new(),
+        severity: Severity::Error,
+        message: String::new(),
+        spec_section: None,
+        file_offset: None,
+        stream_offset: None,
+        bit_offset: None,
+        extended_layer_id: None,
+    };
+    let (mut analysis, _) = opened(4);
+    analysis.documents[0].evidence.source = Source::Attached;
+    analysis.documents[0].evidence.findings =
+        vec![finding.clone(); MAX_RESULT_BYTES / FINDING_BYTES];
+    let mut report = super::bookmark::batch_report(PathBuf::from("/media/other.obu"));
+    report.findings = vec![finding];
+
+    assert_eq!(analysis.open_batch_result(report.clone()), []);
+    assert_eq!(analysis.documents.len(), 1);
+    assert!(
+        analysis
+            .notice_line()
+            .is_some_and(|why| why.contains("Close a file"))
+    );
+    let _ = analysis.input(Input::Close);
+    assert_ne!(analysis.open_batch_result(report), []);
+    assert_eq!(analysis.documents.len(), 1);
 }
 
 #[test]

@@ -642,7 +642,7 @@ fn a_legacy_view_cannot_restore_an_unverified_trial_by_time_and_size() {
     assert_eq!(restored.selected, Some(250));
 }
 
-fn batch_report(path: PathBuf) -> crate::batch::Report {
+pub(super) fn batch_report(path: PathBuf) -> crate::batch::Report {
     let (mut source, _) = opened(40);
     load_fixture_findings(&mut source);
     crate::batch::Report {

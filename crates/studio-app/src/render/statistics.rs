@@ -367,7 +367,7 @@ fn costs(report: &Statistics) -> String {
         "No priced operations".into()
     };
     format!(
-        "{:?} · {value} · {priced} of {observed} operations priced · {} block costs. No block allocation for shared syntax, padding or termination.",
+        "{:?} · {value} · {priced} of {observed} operations priced · {} cost pages. No block allocation for shared syntax, padding or termination.",
         report.cost_coverage(),
         report.pages
     )

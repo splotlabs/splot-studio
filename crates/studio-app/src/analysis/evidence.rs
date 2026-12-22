@@ -133,17 +133,26 @@ pub(crate) struct Evidence {
 }
 
 impl Evidence {
-    /// Frees the findings, also while their pages arrive, and keeps the
-    /// summary. Returns whether there were any.
-    pub(super) fn free(&mut self) -> bool {
-        let none = self.findings.is_empty() && !self.findings_loading;
-        if self.source == Source::Attached || none {
-            return false;
+    /// Frees the findings, also while their pages arrive or after a page
+    /// failed, and keeps the summary.
+    pub(super) fn free(&mut self) {
+        if self.source == Source::Attached || self.validation.is_none() || self.findings_total == 0
+        {
+            return;
         }
         self.findings = Vec::new();
         self.findings_loading = false;
+        self.findings_error = None;
         self.source = Source::Freed;
-        true
+    }
+
+    /// The findings of a report from Jobs, which this document cannot read again.
+    pub(super) fn attached_findings(&self) -> usize {
+        if self.source == Source::Attached {
+            self.findings.len()
+        } else {
+            0
+        }
     }
 
     pub(crate) fn selected_finding(&self) -> Option<(usize, &Finding)> {
@@ -170,16 +179,6 @@ impl Evidence {
                 .validation
                 .as_ref()
                 .is_some_and(|(current, _)| *current == report)
-    }
-
-    /// How many findings need memory. The engine has them all before the pages
-    /// arrive here.
-    pub(super) fn held_findings(&self) -> usize {
-        if self.findings_loading {
-            usize::try_from(self.findings_total).unwrap_or(usize::MAX)
-        } else {
-            self.findings.len()
-        }
     }
 
     /// Whether the list has all findings of its report.

@@ -229,7 +229,7 @@ impl Scenario {
             ui.set_can_cancel(true);
             ui.set_costs_choice(2);
             ui.set_progress(0.25);
-            ui.set_status("Read 150 of 600 coded frames · 42,000 block costs".into());
+            ui.set_status("Read 150 of 600 coded frames · 42,000 cost pages".into());
         }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();

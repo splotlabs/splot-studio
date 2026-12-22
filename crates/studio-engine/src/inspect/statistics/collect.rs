@@ -53,6 +53,9 @@ impl<'a> Reducer<'a> {
         coverage: BlockCoverage,
         records: &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal> {
+        // One temporal unit can have many frames, and a frame without costs
+        // starts no replay that gives way.
+        self.cancel.give_way();
         self.reading.settle();
         let row = self.read_frame(ordinal, frame, enabled, coverage, records)?;
         self.reading.report.frames.push(row);
@@ -403,6 +406,38 @@ mod tests {
         )?;
         task.reading.report.end = StatisticsEnd::CaptureStopped;
         Ok(task.reading.report)
+    }
+
+    #[test]
+    fn a_frame_without_costs_waits_for_other_evidence() -> Result<(), Refusal> {
+        let (mut doc, mut query) = fixture()?;
+        query.key.policy.cost_pages = Some(0);
+        let mut task = super::super::prepare(doc.document_mut(), query, None)?;
+        let cancel = Cancellation::default();
+        task.list(&cancel)?;
+        let (ordinal, frame, enabled) = task.frames[0];
+        cancel.foreground.set(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let cancel = &cancel;
+            let reading = &mut task.reading;
+            scope.spawn(move || {
+                let mut progress = |_: &Statistics, _| {};
+                let read = Reducer::new(None, reading, cancel, &mut progress).frame(
+                    ordinal,
+                    frame,
+                    enabled,
+                    BlockCoverage::Complete,
+                    &mut std::iter::empty(),
+                );
+                let _ = tx.send(read.is_ok());
+            });
+            let early = rx.recv_timeout(std::time::Duration::from_millis(300));
+            cancel.foreground.set(false);
+            assert!(early.is_err(), "the frame did not wait");
+            assert_eq!(rx.recv(), Ok(true));
+        });
+        Ok(())
     }
 
     #[test]

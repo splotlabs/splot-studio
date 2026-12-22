@@ -228,10 +228,10 @@ impl View {
         }
     }
 
-    /// Frees the results. Returns whether there were any.
-    pub(super) fn free(&mut self) -> bool {
+    /// Frees the results, if there are any.
+    pub(super) fn free(&mut self) {
         let Some(report) = self.report.take() else {
-            return false;
+            return;
         };
         self.page = None;
         self.job = None;
@@ -243,7 +243,6 @@ impl View {
             self.notice.clear();
             self.resume = Resume::Again;
         }
-        true
     }
 }
 
@@ -454,7 +453,7 @@ impl Analysis {
                     view.notice =
                         format!("Read {} of {} coded frames", count(frames), count(selected));
                     if pages > 0 {
-                        let _ = write!(view.notice, " · {} block costs", count(pages));
+                        let _ = write!(view.notice, " · {} cost pages", count(pages));
                     }
                 }
             }
