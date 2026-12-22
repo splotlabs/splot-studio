@@ -102,7 +102,9 @@ fn run_session<W: Write + Send>(
             .name("studio-inspect".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(scope, move || {
-                thread::scope(|scope| work(&queue, &replies, shared, scope));
+                crate::job::run_or_exit(|| {
+                    thread::scope(|scope| work(&queue, &replies, shared, scope));
+                });
             });
         let read = match work {
             Ok(work) => {
@@ -117,7 +119,7 @@ fn run_session<W: Write + Send>(
                 shared.recorded.notify_all();
                 // The validation producer may still send a result through the queue.
                 let _ = requests.send((0, 0, Request::ReaderStopped));
-                // The work body has no panics to report.
+                // The work body returns on this request. A panic ends the process.
                 let _ = work.join();
                 read
             }

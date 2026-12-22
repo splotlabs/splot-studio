@@ -4,7 +4,7 @@
 //! Derive filmstrip cells from native outputs without delaying presentation.
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
 
 use super::{Display, DocumentPicture, FrameSource, render_frame};
@@ -70,11 +70,15 @@ impl Writer {
         }
         // A slow cache can miss a cell. It must never stall the playback clock.
         if let Some((sender, _)) = &self.worker {
-            let _ = sender.try_send(Cell {
+            let sent = sender.try_send(Cell {
                 cache: Arc::clone(cache),
                 grain,
                 picture: Arc::clone(picture),
             });
+            if matches!(sent, Err(TrySendError::Disconnected(_))) {
+                // The thread panicked. The next picture starts a new one.
+                self.worker = None;
+            }
         }
     }
 }

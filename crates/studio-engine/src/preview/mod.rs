@@ -109,12 +109,12 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
         let work = thread::Builder::new()
             .name("studio-preview".to_owned())
             .stack_size(JOB_STACK_BYTES)
-            .spawn_scoped(scope, || work(&shared));
+            .spawn_scoped(scope, || crate::job::run_or_exit(|| work(&shared)));
         let read = match work {
             Ok(work) => {
                 let read = serve(input, &shared);
                 shared.close();
-                // The work body returns on close; it has no panics to report.
+                // The work body returns on close. A panic ends the process.
                 let _ = work.join();
                 read
             }
