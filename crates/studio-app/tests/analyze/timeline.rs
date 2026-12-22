@@ -171,22 +171,30 @@ fn check_table(rig: &mut Rig) {
     rig.window.global::<TimelineUi>().invoke_layout(true, true);
     rig.idle("the table shown");
     assert!(rig.window.global::<TimelineUi>().get_show_table());
-    rig.tab_to(Key::Return, |input| {
-        matches!(
-            input,
-            Input::TimelineSelect(studio_domain::timeline::TimelineTarget::Coded { .. })
-        )
+    // The table is one Tab stop, and the arrow keys select its rows.
+    let selected = |rig: &Rig| rig.window.global::<TimelineUi>().get_selected_row();
+    let reached = (0..40).any(|_| {
+        rig.press(Key::Tab);
+        super::accessibility::focused(&rig.window, "Pictures in this range")
     });
-    rig.inputs
-        .borrow_mut()
-        .retain(|input| matches!(input, Input::TimelineSelect(_)));
+    assert!(reached, "Tab does not reach the table");
+    let before = selected(rig);
+    rig.inputs.borrow_mut().clear();
+    rig.press(Key::DownArrow);
+    assert!(matches!(
+        rig.inputs.borrow().as_slice(),
+        [Input::TimelineStep(1)]
+    ));
     rig.idle("an exact row selected from the table");
-    assert!(rig.window.global::<TimelineUi>().get_selected());
+    assert_eq!(selected(rig), before + 1);
     rig.snapshot(
         ColorScheme::Light,
         1.0,
         "timeline-table-keyboard-light-1x.ppm",
     );
+    rig.press(Key::UpArrow);
+    rig.idle("the row above selected from the table");
+    assert_eq!(selected(rig), before);
     rig.window.global::<TimelineUi>().invoke_layout(true, false);
     rig.idle("the table hidden");
 }

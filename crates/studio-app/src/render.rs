@@ -20,6 +20,7 @@ mod experiment;
 mod investigation;
 pub(crate) mod layers;
 mod metrics;
+pub(crate) mod picture;
 mod references;
 pub(crate) mod scopes;
 pub(crate) mod semantic;
@@ -32,6 +33,7 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use studio_domain::job::FailureCode;
+use studio_domain::preview::OutputEvent;
 use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Phase};
@@ -45,12 +47,13 @@ use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::ui::{
     AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, Playback, QueueRow, RowState, SourceView, StageState, Tone, ViewMode,
-    WorkspaceView,
+    JobRow, JobView, Notice, Playback, QueueRow, RowState, Share, SourceView, StageState, Tone,
+    ViewMode, WorkspaceView,
 };
 use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
+pub(crate) use block_overlay::bind_drawing as bind_block_drawing;
 pub use compare::{
     render_canvases, render_compare, render_compare_actions, render_first_difference,
 };
@@ -60,10 +63,15 @@ pub use experiment::render_experiment;
 pub(crate) use experiment::{quality_name, quality_text};
 pub use investigation::render_investigation;
 pub use metrics::render_metrics;
+pub use picture::render_picture;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
 const SHEET_FILES: usize = 5;
+
+/// What Blocks and Stages say when the engine finds no frame at the
+/// selected element, such as a temporal delimiter.
+const NO_CODED_PICTURE: &str = "The selected element starts no picture. Step to a picture, or select a tile group in Bitstream.";
 
 /// Pushes the whole state into the window.
 ///
@@ -261,10 +269,7 @@ fn render_source(window: &AppWindow, state: &AppState, selected: Option<&Item>) 
     let rows: Vec<Fact> = facts
         .map_or_else(Vec::new, present::facts)
         .into_iter()
-        .map(|(label, value)| Fact {
-            label: label.into(),
-            value: value.into(),
-        })
+        .map(|(label, value)| picture::fact(label, value))
         .collect();
     window.set_source_facts(model(rows));
     let summary = facts.map_or_else(String::new, |f| {
@@ -527,6 +532,39 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
     });
 }
 
+/// Where the shown picture is in the file.
+fn render_output(playback: &Playback<'_>, output: Option<OutputEvent>) {
+    let offset = |offset: Option<u64>| {
+        offset
+            .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
+            .into()
+    };
+    playback.set_output_unit(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "byte 0x{:X} · {}",
+                    event.unit_offset,
+                    present::bytes(event.unit_len)
+                )
+            })
+            .into(),
+    );
+    playback.set_output_coded(offset(output.and_then(|event| event.coded_offset)));
+    playback.set_output_showing(offset(output.and_then(|event| event.showing_offset)));
+    playback.set_output_sequence(offset(output.and_then(|event| event.sequence_offset)));
+    playback.set_output_layers(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "Layers · extended {} · embedded {} · temporal {}",
+                    event.extended_layer, event.embedded_layer, event.temporal_layer
+                )
+            })
+            .into(),
+    );
+}
+
 pub(crate) fn render_stage(
     window: &AppWindow,
     state: &AppState,
@@ -570,9 +608,11 @@ pub(crate) fn render_stage(
         playback.set_position(view.position as f32);
         playback.set_frame_text(view.frame_text.into());
         playback.set_time_text(view.time_text.into());
+        playback.set_can_retry(view.can_retry);
         playback.set_can_play(view.can_play);
         playback.set_playing(view.playing);
         playback.set_play_note(view.play_note.into());
+        playback.set_assumes_rate(view.assumes_rate);
         playback.set_seek_error(view.seek_error.into());
         playback.set_can_compare(view.can_compare);
         playback.set_comparing(view.comparing);
@@ -580,31 +620,7 @@ pub(crate) fn render_stage(
         playback.set_native_on(view.native_on);
         playback.set_decode_work(view.decode_work.into());
         render_viewer(&playback, view.viewer);
-        let offset = |offset: Option<u64>| {
-            offset
-                .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
-                .into()
-        };
-        playback.set_output_unit(
-            view.output
-                .map_or_else(String::new, |event| {
-                    format!("byte 0x{:X} ({} bytes)", event.unit_offset, event.unit_len)
-                })
-                .into(),
-        );
-        playback.set_output_coded(offset(view.output.and_then(|event| event.coded_offset)));
-        playback.set_output_showing(offset(view.output.and_then(|event| event.showing_offset)));
-        playback.set_output_sequence(offset(view.output.and_then(|event| event.sequence_offset)));
-        playback.set_output_layers(
-            view.output
-                .map_or_else(String::new, |event| {
-                    format!(
-                        "Layers · extended {} · embedded {} · temporal {}",
-                        event.extended_layer, event.embedded_layer, event.temporal_layer
-                    )
-                })
-                .into(),
-        );
+        render_output(&playback, view.output);
     }
     if dirty.thumbs {
         if state.workspace() == Workspace::Encode {
@@ -829,6 +845,30 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
         window.set_focused_job_action(SharedString::default());
         window.set_jobs_rescue_focus_seq(window.get_jobs_rescue_focus_seq().wrapping_add(1));
     }
+}
+
+/// The nonzero parts of a whole, in the order of `parts`. `text` gets the amount and
+/// the percentage of a part.
+fn shares(parts: &[(&str, u64)], text: impl Fn(u64, String) -> String) -> Vec<Share> {
+    let total: u64 = parts.iter().map(|(_, amount)| amount).sum();
+    parts
+        .iter()
+        .filter(|(_, amount)| *amount > 0)
+        .map(|(label, amount)| {
+            // A bar and a whole percent need no more than this precision.
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let fraction = (*amount as f64 / total as f64) as f32;
+            let percent = match u128::from(*amount) * 100 / u128::from(total) {
+                0 => "under 1%".to_owned(),
+                whole => format!("{whole}%"),
+            };
+            Share {
+                label: (*label).into(),
+                value: text(*amount, percent).into(),
+                fraction,
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {

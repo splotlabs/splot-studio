@@ -49,16 +49,30 @@ impl ViewerTool {
     }
 }
 
-/// Steps through [`ZOOMS`] by a signed delta (`-1` or `+1`).
+/// The next of [`ZOOMS`] that shows the picture larger (`+1`) or smaller
+/// (`-1`), or `current` when there is none. Fit has the scale at which `frame`
+/// fills `stage`, which can be larger than 1:1.
 #[must_use]
-pub fn step_zoom(current: u8, delta: i32) -> u8 {
-    let index = ZOOMS.iter().position(|&z| z == current).unwrap_or(0);
-    let next = match delta.cmp(&0) {
-        std::cmp::Ordering::Less => index.saturating_sub(1),
-        std::cmp::Ordering::Greater => (index + 1).min(ZOOMS.len() - 1),
-        std::cmp::Ordering::Equal => index,
-    };
-    ZOOMS[next]
+pub(crate) fn step_zoom(
+    current: u8,
+    delta: i32,
+    frame: Option<(u32, u32)>,
+    stage: PictureBox,
+) -> u8 {
+    let fit = frame.map_or(0.0, |(width, height)| {
+        let axis = |pixels: u16, samples: u32| f64::from(pixels) / f64::from(samples.max(1));
+        axis(stage.width, width).min(axis(stage.height, height))
+    });
+    let scale = |zoom: u8| if zoom == 0 { fit } else { f64::from(zoom) };
+    let by_scale = |a: &u8, b: &u8| scale(*a).total_cmp(&scale(*b));
+    let from = scale(current);
+    let zooms = ZOOMS.into_iter();
+    match delta.cmp(&0) {
+        std::cmp::Ordering::Less => zooms.filter(|zoom| scale(*zoom) < from).max_by(by_scale),
+        std::cmp::Ordering::Greater => zooms.filter(|zoom| scale(*zoom) > from).min_by(by_scale),
+        std::cmp::Ordering::Equal => None,
+    }
+    .unwrap_or(current)
 }
 
 /// Computes the clamped top-left crop origin `(ox, oy)` for a zoomed view so
@@ -431,6 +445,11 @@ pub(super) struct Viewer {
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
     scope: Option<scopes::Scope>,
+    /// The plane whose measurement the user cancelled. It waits for Measure.
+    pub(super) scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
+    /// The plane and the region of the last measurement. A resize ends a
+    /// measurement, and the next one takes the same region.
+    scope_region: Option<(studio_domain::preview::scopes::ScopeQuery, SampleRect)>,
     sample: Option<Sample>,
     sample_error: String,
 }
@@ -697,11 +716,20 @@ impl Preview {
         }
     }
 
+    /// The zoom that one step in the direction of `delta` gives.
+    fn next_zoom(&self, delta: i32) -> u8 {
+        let frame = self.shown.as_ref().map(|shown| {
+            let header = &shown.picture.header;
+            (header.frame_width, header.frame_height)
+        });
+        step_zoom(self.viewer.zoom, delta, frame, self.viewport)
+    }
+
     pub(super) fn zoom_step(&mut self, delta: i32) {
         if self.document_id().is_none() {
             return;
         }
-        let next = step_zoom(self.viewer.zoom, delta);
+        let next = self.next_zoom(delta);
         if next != self.viewer.zoom {
             self.playing = false;
             let anchor = self.current_zoom_anchor();
@@ -713,7 +741,7 @@ impl Preview {
         if self.document_id().is_none() {
             return;
         }
-        let next = step_zoom(self.viewer.zoom, step);
+        let next = self.next_zoom(step);
         if next == self.viewer.zoom {
             return;
         }
@@ -1224,8 +1252,8 @@ impl Preview {
                     PictureView::Native { .. } => 1,
                     PictureView::Zoom { factor, .. } => i32::from(factor),
                 }),
-            can_zoom_out: zoom_index > 0,
-            can_zoom_in: zoom_index + 1 < ZOOMS.len(),
+            can_zoom_out: self.next_zoom(-1) != self.viewer.zoom,
+            can_zoom_in: self.next_zoom(1) != self.viewer.zoom,
             canvas: self.viewer.canvas.is_some(),
             grain: self.viewer.options.grain == GrainPolicy::Apply,
             sample_plane: plane_label(sample_plane),
@@ -1494,14 +1522,30 @@ mod tests {
     }
 
     #[test]
-    fn step_zoom_walks_supported_factors_and_clamps() {
-        assert_eq!(step_zoom(0, -1), 0);
-        assert_eq!(step_zoom(0, 1), 1);
-        assert_eq!(step_zoom(1, 1), 2);
-        assert_eq!(step_zoom(8, 1), 16);
-        assert_eq!(step_zoom(16, 1), 16);
-        assert_eq!(step_zoom(16, -1), 8);
-        assert_eq!(step_zoom(1, -1), 0);
+    fn step_zoom_always_enlarges_or_reduces_the_painted_picture() {
+        let stage = PictureBox::clamped(1280, 720);
+        let step = |zoom, delta, frame| step_zoom(zoom, delta, Some(frame), stage);
+        // Fit reduces a large picture, so 1:1 is the next larger scale.
+        let large = (2560, 1440);
+        assert_eq!(step(0, 1, large), 1);
+        assert_eq!(step(1, -1, large), 0);
+        assert_eq!(step(0, -1, large), 0);
+        // Fit shows these pictures at 5 and at exactly 2 screen pixels per
+        // sample. 1:1 is smaller than both.
+        let small = (256, 144);
+        assert_eq!(step(0, 1, small), 8);
+        assert_eq!(step(8, -1, small), 0);
+        assert_eq!(step(0, -1, small), 4);
+        assert_eq!(step(4, 1, small), 0);
+        let double = (640, 360);
+        assert_eq!(step(0, 1, double), 4);
+        assert_eq!(step(0, -1, double), 1);
+        for frame in [large, small, double] {
+            assert_eq!(step(16, 1, frame), 16);
+            assert_eq!(step(4, 0, frame), 4);
+        }
+        // The size of the picture is not known yet.
+        assert_eq!(step_zoom(0, 1, None, stage), 1);
     }
 
     #[test]

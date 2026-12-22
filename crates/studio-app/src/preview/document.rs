@@ -384,23 +384,23 @@ impl Preview {
         if self.viewer.canvas.is_some() {
             return "Select a sample to show its source. Use Back to return.".into();
         }
-        if let Some(shown) = &self.shown {
-            let header = &shown.picture.header;
-            if header.time.is_some_and(|time| time.den > 0)
-                || header
-                    .output
-                    .as_ref()
-                    .and_then(|output| output.interval)
-                    .is_some_and(|time| time.num > 0 && time.den > 0)
-            {
-                return String::new();
-            }
-            return "Studio assumes 30 fps for playback. Stream timing is unavailable.".into();
+        if self.assumes_rate() {
+            return "Studio assumes 30 fps where the stream gives no time.".into();
         }
-        if self.stage_failure.is_some() {
-            return String::new();
-        }
-        "Playback uses 30 fps if stream timing is unavailable.".into()
+        String::new()
+    }
+
+    /// The stream gives neither a time nor an interval for the shown output.
+    pub(super) fn assumes_rate(&self) -> bool {
+        self.viewer.canvas.is_none()
+            && self.shown.as_ref().is_some_and(|shown| {
+                let header = &shown.picture.header;
+                header.time.is_none_or(|time| time.den == 0)
+                    && header
+                        .output
+                        .and_then(|output| output.interval)
+                        .is_none_or(|time| time.num == 0 || time.den == 0)
+            })
     }
 
     /// Pauses Analyze playback while the user examines linked bytes.

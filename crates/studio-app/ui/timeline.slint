@@ -18,6 +18,19 @@ export struct TimelineBar {
     marker: string,
 }
 
+// One row of the frame table: one picture, or a group after zooming out.
+export struct TimelineRow {
+    label: string,
+    coded: string,
+    output: string,
+    time: string,
+    bytes: string,
+    quantizer: string,
+    keyframe: bool,
+    selected: bool,
+    detail: string,
+}
+
 export global TimelineUi {
     in property <bool> available;
     in property <bool> expanded;
@@ -44,6 +57,10 @@ export global TimelineUi {
     in property <string> count;
     in property <string> total;
     in property <[TimelineBar]> bars;
+    in property <[TimelineRow]> rows;
+    // A row holds more than one picture.
+    in property <bool> grouped;
+    in property <int> selected-row: -1;
     in-out property <string> export-status;
     in-out property <bool> exporting;
 
@@ -191,6 +208,155 @@ export component TimelineGraph inherits EventGraph {
     accessible-description: TimelineUi.scope;
 }
 
+component TableText inherits Text {
+    in property <bool> strong;
+    color: Tokens.text;
+    font-size: Tokens.type-caption * 1rem;
+    font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
+    vertical-alignment: center;
+    overflow: elide;
+    accessible-role: none;
+}
+
+component TableColumns inherits HorizontalLayout {
+    in property <TimelineRow> facts;
+    in property <bool> strong;
+    // Which columns fit; the row's accessible label always has every fact.
+    in property <bool> narrow;
+    padding-left: Tokens.space-2;
+    padding-right: Tokens.space-2;
+    spacing: Tokens.space-2;
+
+    TableText { width: 84px; text: root.facts.label; strong: root.strong; }
+    if !root.narrow: TableText { width: 84px; text: root.facts.keyframe ? "◆ Keyframe" : ""; strong: root.strong; color: Tokens.keyframe; }
+    TableText { width: 84px; horizontal-alignment: right; text: root.facts.bytes; strong: root.strong; }
+    if !root.narrow: TableText { width: 64px; horizontal-alignment: right; text: root.facts.coded; strong: root.strong; }
+    TableText { width: 64px; horizontal-alignment: right; text: root.facts.output; strong: root.strong; }
+    TableText { width: 112px; horizontal-alignment: right; text: root.facts.time; strong: root.strong; }
+    if !root.narrow: TableText { width: 112px; horizontal-alignment: right; text: root.facts.quantizer; strong: root.strong; }
+    Rectangle { horizontal-stretch: 1; min-width: 0px; }
+}
+
+// The pictures of the graph as rows, one Tab stop. Up and Down select.
+component TimelineTable inherits PressFocus {
+    private property <int> selected: TimelineUi.selected-row;
+    private property <length> row-height: Tokens.dense-row-height;
+    private property <bool> narrow: root.width < 680px;
+    accessible-role: list;
+    accessible-label: "Pictures in this range";
+    accessible-description: "Up and Down select a picture. Page Up and Page Down change the range.";
+
+    function reveal() {
+        if root.selected >= 0 && table-scroll.visible-height > 0px {
+            let top = root.selected * root.row-height;
+            if top + table-scroll.content-y < 0px {
+                table-scroll.content-y = -top;
+            } else if top + root.row-height + table-scroll.content-y > table-scroll.visible-height {
+                table-scroll.content-y = table-scroll.visible-height - top - root.row-height;
+            }
+        }
+    }
+    changed selected => { root.reveal(); }
+
+    key-pressed(event) => {
+        if event.text == Key.UpArrow || event.text == Key.DownArrow {
+            root.keyboard-used();
+            TimelineUi.step(event.text == Key.UpArrow ? -1 : 1);
+            return accept;
+        }
+        if event.text == Key.PageUp || event.text == Key.PageDown {
+            root.keyboard-used();
+            TimelineUi.pan(event.text == Key.PageUp ? -1 : 1);
+            return accept;
+        }
+        reject
+    }
+
+    VerticalLayout {
+        Rectangle {
+            vertical-stretch: 0;
+            height: root.row-height;
+            background: Tokens.raised;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+
+            TableColumns {
+                narrow: root.narrow;
+                strong: true;
+                facts: {
+                    label: TimelineUi.grouped ? "Pictures" : "Picture",
+                    bytes: "Bytes",
+                    coded: "Coded",
+                    output: "Output",
+                    time: "Time",
+                    quantizer: "Quantizer",
+                };
+            }
+        }
+
+        table-scroll := ScrollContainer {
+            vertical-stretch: 1;
+            min-height: 0px;
+            horizontal-scrollbar-policy: always-off;
+            pad-top: 0px;
+            pad-left: 0px;
+            pad-right: 0px;
+            pad-bottom: 0px;
+            content-spacing: 0px;
+
+            VerticalLayout {
+                width: table-scroll.visible-width;
+                height: self.preferred-height;
+
+                for row[index] in TimelineUi.rows: Rectangle {
+                    height: root.row-height;
+                    background: row.selected ? Tokens.row-selected
+                        : hit.has-hover ? Tokens.row-hover
+                        : Math.mod(index, 2) == 1 ? Tokens.zebra
+                        : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.label + ". " + row.detail;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.selected;
+                    accessible-item-index: index;
+                    accessible-item-count: TimelineUi.rows.length;
+                    accessible-action-default => { TimelineUi.pick(index); }
+
+                    if row.selected: Rectangle {
+                        x: 0;
+                        width: 3px;
+                        height: parent.height;
+                        background: Tokens.accent;
+                    }
+
+                    hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.pointer-used();
+                            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            TimelineUi.pick(index);
+                        }
+                    }
+
+                    TableColumns {
+                        narrow: root.narrow;
+                        facts: row;
+                        strong: row.selected;
+                    }
+                }
+            }
+        }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small;
+    }
+}
 
 export component TimelinePane inherits VerticalLayout {
     in property <bool> active;
@@ -268,9 +434,9 @@ export component TimelinePane inherits VerticalLayout {
                     spacing: Tokens.space-1;
                     SelectField {
                         compact: true;
-                        min-width: 108px;
-                        preferred-width: 128px;
-                        max-width: 136px;
+                        min-width: 136px;
+                        preferred-width: 144px;
+                        max-width: 152px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
                         label: "Timeline order";
@@ -473,42 +639,11 @@ export component TimelinePane inherits VerticalLayout {
                     }
                 }
 
-                if TimelineUi.show-table && TimelineUi.bars.length > 0: timeline-table-scroll := ScrollContainer {
+                if TimelineUi.show-table && TimelineUi.rows.length > 0: TimelineTable {
                     vertical-stretch: root.full-view ? 1 : 0;
-                    min-height: 114px;
-                    preferred-height: 114px;
-                    max-height: root.full-view ? 10000px : 114px;
-                    accessible-role: list;
-                    accessible-label: "Exact timeline buckets";
-                    horizontal-scrollbar-policy: always-off;
-                    pad-top: 0px;
-                    pad-left: 0px;
-                    pad-right: 0px;
-                    pad-bottom: 0px;
-                    content-spacing: 0px;
-
-                    table-rows := VerticalLayout {
-                        width: timeline-table-scroll.visible-width;
-                        height: self.preferred-height;
-                        padding: Tokens.space-1;
-                        spacing: 2px;
-                        for bucket[index] in TimelineUi.bars: HorizontalLayout {
-                            spacing: Tokens.space-2;
-                            ActionButton {
-                                compact: true;
-                                active: bucket.selected;
-                                min-width: 96px;
-                                text: bucket.label;
-                                description: bucket.detail;
-                                clicked => { TimelineUi.pick(index); }
-                            }
-                            Caption {
-                                horizontal-stretch: 1;
-                                text: bucket.detail;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
+                    min-height: 5 * Tokens.dense-row-height;
+                    preferred-height: 5 * Tokens.dense-row-height;
+                    max-height: root.full-view ? 10000px : 5 * Tokens.dense-row-height;
                 }
 
                 if TimelineUi.selection-detail != "": Label {

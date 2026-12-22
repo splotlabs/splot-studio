@@ -42,9 +42,12 @@
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
+//! `analyze-tab-summary`, `-block`, `-transform`, `-layers`, `-refs`, `-blocks`,
+//! `-stages` and `-entropy` show one Inspect tab on the second picture of a
+//! small stream, or of the file in `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
-//! `analyze-entropy` reads the selected coding block with the same fixture.
+//! `analyze-entropy` reads the selected coding block. Add `long` to show the last symbol.
 //! `analyze-entropy-state` selects the first adaptive Y coefficient read.
 //! Add `long` to compare a trace with one altered Q15 cutoff.
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
@@ -110,10 +113,27 @@ const TRUNCATED: [u8; 11] = [
     0x01, 0x08, 0x04, 0x04, 0xAA, 0xBB, 0xCC, 0x83, 0x01, 0x64, 0x5A,
 ];
 
+/// The Inspect tab of the `analyze-tab-*` scenarios.
+fn inspect_tab(name: &str) -> Option<i32> {
+    match name.strip_prefix("analyze-tab-")? {
+        "summary" | "block" | "transform" => Some(0),
+        "layers" => Some(3),
+        "refs" => Some(4),
+        "blocks" => Some(5),
+        "stages" => Some(6),
+        "entropy" => Some(7),
+        _ => None,
+    }
+}
+
 fn overlay_mode(name: &str) -> Option<i32> {
     match name {
-        "analyze-overlay" | "analyze-entropy" | "analyze-entropy-state" => Some(1),
-        "analyze-transforms" => Some(2),
+        "analyze-overlay"
+        | "analyze-entropy"
+        | "analyze-entropy-state"
+        | "analyze-tab-block"
+        | "analyze-tab-entropy" => Some(1),
+        "analyze-transforms" | "analyze-tab-transform" => Some(2),
         "analyze-quantizer" => Some(3),
         _ => None,
     }
@@ -244,6 +264,18 @@ impl Scenario {
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
             self.playback(stage_size(window), name)?;
+            if inspect_tab(name).is_some() {
+                self.session.preview_input(preview::Input::Step(1));
+                self.settle()?;
+                self.wait_until(|session| {
+                    session
+                        .preview()
+                        .view()
+                        .picture
+                        .is_some_and(|picture| picture.header.frame == 1)
+                        && !session.analysis().waiting()
+                })?;
+            }
             if name == "analyze-canvas-pair" {
                 return self.render_canvas_pair(window);
             }
@@ -279,28 +311,11 @@ impl Scenario {
                 self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
             }
             if let Some(mode) = mode {
-                self.session
-                    .block_overlay_input(BlockOverlayInput::Mode(mode));
+                self.pick_block(window, name, mode)?;
+            }
+            if let Some(tab) = inspect_tab(name) {
+                self.input(Input::ChooseInspectDetail(tab));
                 self.settle()?;
-                let point = if name == "analyze-entropy-state" {
-                    2
-                } else {
-                    33
-                };
-                self.session.block_overlay_input(BlockOverlayInput::Pick {
-                    x: point,
-                    y: point,
-                    width: 100,
-                    height: 100,
-                });
-                self.settle()?;
-                studio_app::render_analysis(window, self.session.analysis());
-                let overlay = window.global::<studio_app::BlockOverlay>();
-                if overlay.get_row_count() == 0 {
-                    return Err(
-                        "The decoder did not return overlay records for this fixture.".into(),
-                    );
-                }
             }
             if matches!(name, "analyze-entropy" | "analyze-entropy-state") {
                 self.entropy(window, name == "analyze-entropy-state", long)?;
@@ -340,7 +355,37 @@ impl Scenario {
         Ok(())
     }
 
+    fn pick_block(
+        &mut self,
+        window: &studio_app::AppWindow,
+        name: &str,
+        mode: i32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.session
+            .block_overlay_input(BlockOverlayInput::Mode(mode));
+        self.settle()?;
+        let point = if name == "analyze-entropy-state" {
+            2
+        } else {
+            33
+        };
+        self.session.block_overlay_input(BlockOverlayInput::Pick {
+            x: point,
+            y: point,
+            width: 100,
+            height: 100,
+        });
+        self.settle()?;
+        studio_app::render_analysis(window, self.session.analysis());
+        let overlay = window.global::<studio_app::BlockOverlay>();
+        if overlay.get_row_count() == 0 {
+            return Err("The decoder did not return overlay records for this fixture.".into());
+        }
+        Ok(())
+    }
+
     fn paint_preview(&self, window: &studio_app::AppWindow) {
+        studio_app::render_picture(window, self.session.analysis(), self.session.preview());
         studio_app::render_preview(
             window,
             self.session.state(),
@@ -452,19 +497,22 @@ impl Scenario {
         &mut self,
         window: &studio_app::AppWindow,
         adaptive: bool,
-        compare: bool,
+        long: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let compare = adaptive && long;
         self.input(Input::EvidenceView(7));
         self.input(Input::Entropy(EntropyInput::Read));
         self.settle()?;
-        if adaptive && compare {
+        if compare {
             self.divergence()?;
         } else if adaptive {
             self.input(Input::Entropy(EntropyInput::Pick(6)));
+        } else if long {
+            self.input(Input::Entropy(EntropyInput::Move(i32::MAX)));
         }
         studio_app::render_analysis(window, self.session.analysis());
         let entropy = window.global::<studio_app::EntropyView>();
-        if adaptive && compare && !entropy.get_comparison().contains("ordinal 6 (all_zero)") {
+        if compare && !entropy.get_comparison().contains("ordinal 6 (all_zero)") {
             return Err("Missing entropy difference at ordinal 6.".into());
         }
         if adaptive && !entropy.get_copied_symbol().contains("[31530]\t[31684]") {
@@ -475,10 +523,24 @@ impl Scenario {
             )
             .into());
         }
-        if entropy.get_count() == 0 {
+        if slint::Model::row_count(&entropy.get_rows()) == 0 {
             return Err(format!("No captured entropy symbols. {}", entropy.get_status()).into());
         }
-        if adaptive {
+        if long
+            && !adaptive
+            && usize::try_from(entropy.get_selected()).ok()
+                != slint::Model::row_count(&entropy.get_rows()).checked_sub(1)
+        {
+            return Err("The last symbol is not selected.".into());
+        }
+        if long && !adaptive {
+            show_inspector(window);
+            match window.window().size().width {
+                460 => scroll_inspector(window, 220., 300., 220.),
+                760 => scroll_inspector(window, 650., 210., 220.),
+                _ => scroll_inspector(window, 1180., 300., 220.),
+            }
+        } else if adaptive {
             show_inspector(window);
             match window.window().size().width {
                 460 if compare => scroll_inspector(window, 220., 300., 101.),
@@ -656,6 +718,11 @@ impl Scenario {
             ))?
         } else if let Some(path) = std::env::var_os("STUDIO_PLAYBACK_FIXTURE") {
             PathBuf::from(path)
+        } else if inspect_tab(name).is_some() {
+            self.file(
+                "four pictures.ivf",
+                include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-4frame-dct-adst-tools-off-200x104.ivf"),
+            )?
         } else {
             self.file(
                 "playback-fixture.ivf",
@@ -934,7 +1001,9 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-benchmark"
         | "analyze-focus-viewer"
         | "analyze-statistics" => {}
-        name if overlay_mode(name).is_some() || stage_scenario(name) => {}
+        name if overlay_mode(name).is_some()
+            || stage_scenario(name)
+            || inspect_tab(name).is_some() => {}
         name if canvas_scenario(name) || name.starts_with("analyze-results") => {
             scenario.session.start_hello(
                 studio_domain::protocol::BuildIdentity {
@@ -1104,6 +1173,7 @@ fn thumbnails_ready(preview: &preview::Preview) -> bool {
 
 fn playback_scenario(name: &str) -> bool {
     canvas_scenario(name)
+        || inspect_tab(name).is_some()
         || matches!(
             name,
             "analyze-playback"

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! A point pick that waits for its capture when the picture of the same
-//! output is replaced, as a stage resize does.
+//! A point pick that waits for the records of its frame while the picture of
+//! the same output is replaced, as a stage resize does.
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::{
@@ -17,6 +17,8 @@ use studio_domain::preview::{
 };
 
 use super::*;
+use crate::analysis::InspectDetail;
+use crate::analysis::block_overlay::Mode;
 use crate::preview::{BlockPicture, BlockViewport};
 
 const POINT: SamplePoint = SamplePoint {
@@ -49,8 +51,8 @@ const OTHER: BlockId = BlockId {
     },
 };
 
-/// Answers the point capture `request` of output 1 with the block `id`.
-fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u64, id: BlockId) {
+/// Answers the capture `request` of the frame of output 1.
+fn answer(analysis: &mut Analysis, (request, query): (u64, BlockQuery), document: u64) {
     let evidence = BlockEvidence {
         query,
         frame: Some(BlockFrame {
@@ -64,29 +66,25 @@ fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u6
         }),
         replayed_through: 18,
         coverage: BlockCoverage::Complete,
-        records: vec![BlockRecord {
-            id,
-            visible: Some(id.coded),
-            parent: None,
-            data: BlockData::Coding {
-                prediction: None,
-                segment: 0,
-                qindex: 64,
-                has_chroma: true,
-            },
-        }],
+        records: [ID, OTHER]
+            .map(|id| BlockRecord {
+                id,
+                visible: Some(id.coded),
+                parent: None,
+                data: BlockData::Coding {
+                    prediction: None,
+                    segment: 0,
+                    qindex: 64,
+                    has_chroma: true,
+                },
+            })
+            .into(),
         coefficients: None,
         stages: Vec::new(),
         operation: None,
         entropy: None,
     };
-    let _ = analysis.event(
-        request,
-        Event::AnalysisBlocksReady {
-            document,
-            evidence: Box::new(evidence),
-        },
-    );
+    let _ = analysis.block_list(request, document, BlockList::new(Box::new(evidence)));
 }
 
 /// The picture of output `ordinal` in a stage that paints `width` columns.
@@ -148,16 +146,13 @@ pub(super) fn picture(analysis: &Analysis, ordinal: u64, width: u16) -> BlockPic
     }
 }
 
-/// The point captures that `effects` ask for: the request and its query.
-fn point_captures(effects: &[Effect]) -> Vec<(u64, BlockQuery)> {
+/// The frame captures that `effects` ask for: the request and its query.
+fn captures(effects: &[Effect]) -> Vec<(u64, BlockQuery)> {
     effects
         .iter()
         .filter_map(|effect| match &effect.command {
-            Command::AnalysisBlocks { query, .. }
-                if query.region.is_some_and(|region| {
-                    (region.x, region.y, region.width, region.height) == (POINT.x, POINT.y, 1, 1)
-                }) =>
-            {
+            Command::AnalysisBlocks { query, .. } => {
+                assert_eq!((query.region, query.detail), (None, None));
                 Some((effect.request_id, *query))
             }
             _ => None,
@@ -177,36 +172,48 @@ fn verified() -> Analysis {
     analysis
 }
 
-/// An open document, and the pending capture of a mismatch pick in it.
-fn picked() -> (Analysis, BlockPicture) {
+/// An open document, the picture of a mismatch pick in it, and the one capture
+/// that the pick waits for.
+fn picked() -> (Analysis, BlockPicture, (u64, BlockQuery)) {
     let mut analysis = verified();
     let wide = picture(&analysis, 1, 64);
     let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    assert_eq!(point_captures(&effects).len(), 1);
+    let [capture] = captures(&effects)[..] else {
+        unreachable!("the pick needs one capture: {effects:?}");
+    };
+    assert_eq!(analysis.selected_block(), None);
+    (analysis, wide, capture)
+}
+
+/// [`picked`] after the records of the frame came.
+pub(super) fn answered() -> (Analysis, BlockPicture) {
+    let (mut analysis, wide, capture) = picked();
+    answer(&mut analysis, capture, wide.document);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
     (analysis, wide)
 }
 
 /// An open document, and the request id of the pending capture of a
 /// mismatch pick in it.
 pub(super) fn pending_pick() -> (Analysis, u64) {
-    let mut analysis = verified();
-    let picture = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(picture), POINT, None);
-    let [(request, _)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
+    let (analysis, _, (request, _)) = picked();
     (analysis, request)
+}
+
+/// The user picks `point` in `picture`.
+fn pick(analysis: &mut Analysis, picture: BlockPicture, point: (u32, u32)) -> Vec<Effect> {
+    let input = BlockOverlayInput::Pick {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+    analysis.change_overlay(input, Some(picture), Some(point), None)
 }
 
 #[test]
 fn query_history_keeps_only_the_block_of_the_selected_document() {
-    let mut analysis = verified();
-    let wide = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
+    let (mut analysis, wide) = answered();
     let _ = analysis.sync_overlay(None);
     let selected = analysis.overlay.selected;
     assert!(selected.is_some());
@@ -237,63 +244,143 @@ fn query_history_keeps_only_the_block_of_the_selected_document() {
 }
 
 #[test]
-fn a_pending_pick_selects_its_block_after_a_stage_resize() {
-    let (mut analysis, _) = picked();
+fn one_capture_answers_a_pick_across_a_stage_resize() {
     // The preview has no inspectable picture while it reads the new size.
-    assert_eq!(point_captures(&analysis.sync_overlay(None)), []);
+    let (mut analysis, _, capture) = picked();
+    assert_eq!(analysis.sync_overlay(None), []);
     let narrow = picture(&analysis, 1, 32);
-    let effects = analysis.sync_overlay(Some(narrow));
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick is not sent again: {effects:?}");
-    };
-    answer(&mut analysis, request, query, narrow.document, ID);
+    assert_eq!(analysis.sync_overlay(Some(narrow)), []);
+    answer(&mut analysis, capture, narrow.document);
     assert_eq!(analysis.selected_block(), Some((9, ID)));
-    // The pick is done. A later picture of the output does not send it again.
-    let _ = analysis.sync_overlay(None);
-    let wide = picture(&analysis, 1, 64);
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+
+    // The records come before the picture of the new size.
+    let (mut analysis, _, capture) = picked();
+    assert_eq!(analysis.sync_overlay(None), []);
+    answer(&mut analysis, capture, narrow.document);
+    assert_eq!(analysis.selected_block(), None);
+    assert_eq!(analysis.sync_overlay(Some(narrow)), []);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+
+    // Only the view of the picture changes, as a pan and a zoom do.
+    let (mut analysis, _, capture) = picked();
+    assert_eq!(analysis.sync_overlay(Some(narrow)), []);
+    answer(&mut analysis, capture, narrow.document);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
 }
 
 #[test]
-fn a_pending_pick_goes_with_the_picture_when_only_its_view_changes() {
-    let (mut analysis, _) = picked();
+fn the_records_of_a_frame_serve_each_view_and_each_map_of_the_structure() {
+    let (mut analysis, wide) = answered();
     let narrow = picture(&analysis, 1, 32);
-    assert_eq!(
-        point_captures(&analysis.sync_overlay(Some(narrow))).len(),
-        1
-    );
+    for picture in [None, Some(narrow), None, Some(wide)] {
+        assert_eq!(analysis.sync_overlay(picture), []);
+    }
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    for mode in [1, 3, 4, 5] {
+        let input = BlockOverlayInput::Mode(mode);
+        assert_eq!(analysis.change_overlay(input, Some(wide), None, None), []);
+        assert_eq!(analysis.overlay.listing().map(|list| list.len()), Some(2));
+    }
+    // Transforms and another output are other evidence.
+    let effects = analysis.change_overlay(BlockOverlayInput::Mode(2), Some(wide), None, None);
+    assert_eq!(captures(&effects).len(), 1);
+    let other = picture(&analysis, 2, 64);
+    assert_eq!(captures(&analysis.sync_overlay(Some(other))).len(), 1);
+}
+
+#[test]
+fn a_stopped_or_failed_capture_waits_for_the_user() {
+    let failure = |document| Event::AnalysisFailed {
+        document,
+        code: studio_domain::analysis::AnalysisFailure::Io,
+        message: "The read failed.".into(),
+        file: None,
+    };
+    for stop in [true, false] {
+        let (mut analysis, wide, capture) = picked();
+        if stop {
+            let effects = analysis.change_overlay(BlockOverlayInput::Stop, Some(wide), None, None);
+            assert!(matches!(
+                commands(&effects)[..],
+                [Command::AnalysisCancelBlocks { blocks, .. }] if *blocks == capture.0
+            ));
+        } else {
+            let _ = analysis.event(capture.0, failure(wide.document));
+        }
+        let notice = analysis.overlay.notice.clone().unwrap_or_default();
+        assert!(notice.contains(if stop { "stopped" } else { "The read failed." }));
+        // A pan does not read again, and it does not hide the reason.
+        let narrow = picture(&analysis, 1, 32);
+        for picture in [None, Some(narrow), Some(wide)] {
+            assert_eq!(analysis.sync_overlay(picture), []);
+        }
+        assert_eq!(analysis.overlay.notice.as_ref(), Some(&notice));
+        assert!(analysis.overlay.map().is_none() && !analysis.overlay.busy());
+        // A late answer has no owner.
+        answer(&mut analysis, capture, wide.document);
+        assert!(analysis.overlay.map().is_none());
+        // A pick reads the frame again and gets its block.
+        let effects = pick(&mut analysis, wide, (25, 9));
+        let [again] = captures(&effects)[..] else {
+            unreachable!("the pick needs a capture: {effects:?}");
+        };
+        answer(&mut analysis, again, wide.document);
+        assert_eq!(analysis.selected_block(), Some((9, OTHER)));
+    }
 }
 
 #[test]
 fn a_stop_or_another_output_discards_a_held_pick() {
-    let (mut analysis, wide) = picked();
+    let (mut analysis, wide, _) = picked();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.change_overlay(BlockOverlayInput::Stop, None, None, None);
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    assert_eq!(analysis.sync_overlay(Some(wide)), []);
 
-    let (mut analysis, wide) = picked();
+    let (mut analysis, wide, _) = picked();
     let other = picture(&analysis, 2, 64);
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(other))), []);
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    assert_eq!(captures(&analysis.sync_overlay(Some(other))).len(), 1);
+    let [again] = captures(&analysis.sync_overlay(Some(wide)))[..] else {
+        unreachable!("the first frame is read again");
+    };
+    answer(&mut analysis, again, wide.document);
+    assert_eq!(analysis.selected_block(), None);
 
     // The user moved to another output before a picture of it came.
-    let (mut analysis, wide) = picked();
+    let (mut analysis, wide, capture) = picked();
     let _ = analysis.sync_overlay(None);
-    let _ = analysis.forget_held_pick();
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    analysis.forget_held_pick();
+    let _ = analysis.sync_overlay(Some(wide));
+    answer(&mut analysis, capture, wide.document);
     assert_eq!(analysis.selected_block(), None);
 }
 
 /// Review of #383: navigation forgets the pick before the preview sync
-/// removes the picture. The sync must not hold the pending pick again, or a
-/// return to the output replays it.
+/// removes the picture. A return to the output must not replay it.
 #[test]
 fn navigation_before_the_sync_discards_a_pending_pick() {
-    let (mut analysis, wide) = picked();
-    let _ = analysis.forget_held_pick();
+    let (mut analysis, wide, capture) = picked();
+    analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
-    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    let _ = analysis.sync_overlay(Some(wide));
+    answer(&mut analysis, capture, wide.document);
     assert_eq!(analysis.selected_block(), None);
+}
+
+#[test]
+fn playback_stops_the_capture_and_a_pause_reads_the_frame() {
+    let (mut analysis, wide, capture) = picked();
+    let _ = analysis.sync_overlay(None);
+    let mut stopped = Vec::new();
+    analysis.cancel_overlay(&mut stopped);
+    assert!(matches!(
+        commands(&stopped)[..],
+        [Command::AnalysisCancelBlocks { blocks, .. }] if *blocks == capture.0
+    ));
+    let [again] = captures(&analysis.sync_overlay(Some(wide)))[..] else {
+        unreachable!("the pause reads the frame");
+    };
+    answer(&mut analysis, again, wide.document);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
 }
 
 /// Issue #395: the capture answers after the user asked for another output
@@ -301,15 +388,8 @@ fn navigation_before_the_sync_discards_a_pending_pick() {
 /// that the pick selected, so a return to the output does not show it.
 #[test]
 fn leaving_the_output_removes_the_block_of_an_answered_pick() {
-    let mut analysis = verified();
-    let wide = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
-    assert_eq!(analysis.selected_block(), Some((9, ID)));
-    let _ = analysis.forget_held_pick();
+    let (mut analysis, wide) = answered();
+    analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), None);
@@ -319,35 +399,11 @@ fn leaving_the_output_removes_the_block_of_an_answered_pick() {
 /// the jump stays when the user leaves the output.
 #[test]
 fn leaving_the_output_keeps_a_block_selected_by_hand() {
-    let mut analysis = verified();
-    let wide = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
-    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let (mut analysis, wide) = answered();
     // The user picks a point of the other block.
-    let pick = BlockOverlayInput::Pick {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-    };
-    let effects = analysis.change_overlay(pick, Some(wide), Some((25, 9)), None);
-    let [(request, query)] = effects
-        .iter()
-        .filter_map(|effect| match &effect.command {
-            Command::AnalysisBlocks { query, .. } => Some((effect.request_id, *query)),
-            _ => None,
-        })
-        .collect::<Vec<_>>()[..]
-    else {
-        unreachable!("the hand pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, OTHER);
+    assert_eq!(pick(&mut analysis, wide, (25, 9)), []);
     assert_eq!(analysis.selected_block(), Some((9, OTHER)));
-    let _ = analysis.forget_held_pick();
+    analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), Some((9, OTHER)));
@@ -358,30 +414,13 @@ fn leaving_the_output_keeps_a_block_selected_by_hand() {
 /// the user leaves the output.
 #[test]
 fn leaving_the_output_keeps_a_hand_pick_at_the_point_of_the_jump() {
-    let mut analysis = verified();
-    let wide = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
-    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let (mut analysis, wide) = answered();
     let _ = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
     assert_eq!(analysis.selected_block(), None);
-    let pick = BlockOverlayInput::Pick {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-    };
-    let effects = analysis.change_overlay(pick, Some(wide), Some((POINT.x, POINT.y)), None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the hand pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
+    let _ = pick(&mut analysis, wide, (POINT.x, POINT.y));
     let hand = analysis.saved_block("test");
     assert!(hand.is_some());
-    let _ = analysis.forget_held_pick();
+    analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.saved_block("test"), hand);
@@ -393,29 +432,134 @@ fn leaving_the_output_keeps_a_hand_pick_at_the_point_of_the_jump() {
 /// leaving the output keeps it.
 #[test]
 fn leaving_the_output_keeps_a_hand_pick_of_the_jump_block() {
-    let mut analysis = verified();
-    let wide = picture(&analysis, 1, 64);
-    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
-    let [(request, query)] = point_captures(&effects)[..] else {
-        unreachable!("the pick sent no capture: {effects:?}");
-    };
-    answer(&mut analysis, request, query, wide.document, ID);
-    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let (mut analysis, wide) = answered();
     let _ = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
     let _ = analysis.change_overlay(BlockOverlayInput::Mode(5), Some(wide), None, None);
-    let pick = BlockOverlayInput::Pick {
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-    };
-    let effects = analysis.change_overlay(pick, Some(wide), Some((POINT.x, POINT.y)), None);
-    if let [(request, query)] = point_captures(&effects)[..] {
-        answer(&mut analysis, request, query, wide.document, ID);
-    }
+    let _ = pick(&mut analysis, wide, (POINT.x, POINT.y));
     assert_eq!(analysis.selected_block(), Some((9, ID)));
-    let _ = analysis.forget_held_pick();
+    analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), Some((9, ID)));
+}
+
+#[test]
+fn layers_of_the_shown_picture_load_without_a_selection() {
+    let mut analysis = verified();
+    assert!(doc(&analysis).selected().is_none());
+    let picture = picture(&analysis, 2, 64);
+    let _ = analysis.sync_shown_picture(Some(picture));
+    let located = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect.command,
+                    Command::AnalysisLocate {
+                        target: LocateTarget::Offset { offset: 18 },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let detail = crate::analysis::InspectDetail::Layers.as_index();
+    let mut shown = analysis.input(Input::ChooseInspectDetail(detail));
+    analysis.load_shown_detail(&mut shown);
+    assert_eq!(located(&shown), 1, "the element of the picture");
+    // An element that is not there is not asked for again and again.
+    let mut again = Vec::new();
+    analysis.load_shown_detail(&mut again);
+    assert_eq!(located(&again), 0);
+}
+
+#[test]
+fn another_document_shows_the_open_inspect_tab() {
+    let mut analysis = verified();
+    let second = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
+    Engine { rows: stream(6) }.settle(&mut analysis, second);
+    if let Phase::Open(summary) = &mut analysis.documents[1].phase {
+        summary.digest = Some(Box::new(SourceDigest {
+            sha256: String::new(),
+            bytes: summary.fingerprint.len,
+        }));
+    }
+    for (first, detail) in [
+        (0, InspectDetail::Blocks),
+        (1, InspectDetail::Stages),
+        (0, InspectDetail::References),
+        (1, InspectDetail::Entropy),
+        (0, InspectDetail::Layers),
+    ] {
+        let _ = analysis.input(Input::Show(first));
+        let _ = analysis.input(Input::ChooseInspectDetail(detail.as_index()));
+        let _ = analysis.input(Input::Show(1 - first));
+        let effects = analysis.sync_shown_picture(Some(picture(&analysis, 1, 64)));
+        let shown = doc(&analysis);
+        if detail == InspectDetail::Layers {
+            assert!(shown.layers.shown);
+        } else {
+            assert!(!shown.layers.shown);
+            assert_eq!(shown.evidence.tab, detail.as_index(), "{detail:?}");
+        }
+        if detail == InspectDetail::Blocks {
+            assert_eq!(captures(&effects).len(), 1, "the tab reads the frame");
+        }
+    }
+}
+
+#[test]
+fn the_overlay_stays_off_when_the_user_turns_it_off_in_entropy() {
+    let (mut analysis, wide) = answered();
+    let detail = InspectDetail::Entropy.as_index();
+    let _ = analysis.input(Input::ChooseInspectDetail(detail));
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(0), Some(wide), None, None);
+    let mut out = Vec::new();
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(analysis.overlay.mode, Mode::Off);
+    assert_eq!(captures(&out), []);
+    // The panel opens with a block again.
+    let _ = analysis.input(Input::ChooseInspectDetail(detail));
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(analysis.overlay.mode, Mode::Partitions);
+}
+
+#[test]
+fn the_overlay_and_the_blocks_panel_share_the_records_of_a_frame() {
+    let (mut analysis, wide) = answered();
+    let _ = analysis.sync_shown_picture(Some(wide));
+    let mut out = analysis.input(Input::ChooseInspectDetail(InspectDetail::Blocks.as_index()));
+    analysis.load_shown_detail(&mut out);
+    assert_eq!(captures(&out), [], "the overlay has the records");
+    assert!(doc(&analysis).block_map().is_some());
+
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(0), Some(wide), None, None);
+    let _ = analysis.input(Input::ChooseInspectDetail(InspectDetail::Blocks.as_index()));
+    let on = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
+    assert_eq!(captures(&on), [], "the panel has the records");
+    assert!(analysis.overlay.map().is_some());
+}
+
+#[test]
+fn the_next_picture_keeps_the_settings_of_the_stages() {
+    let mut analysis = verified();
+    let _ = analysis.sync_shown_picture(Some(picture(&analysis, 1, 64)));
+    let _ = analysis.input(Input::ChooseInspectDetail(InspectDetail::Stages.as_index()));
+    let stages = &mut analysis.documents[0].stages;
+    (stages.plane, stages.origin, stages.selections) = (1, (8, 16), [2, 5]);
+    stages.include_grain = true;
+    let _ = analysis.sync_shown_picture(Some(picture(&analysis, 2, 64)));
+    let stages = &doc(&analysis).stages;
+    assert_eq!(
+        (stages.plane, stages.origin, stages.selections),
+        (1, (8, 16), [2, 5])
+    );
+    assert!(stages.include_grain);
+    assert!(stages.evidence.is_none());
+    // The timeline and the list go through the same path for a new element.
+    let before = doc(&analysis).coded_offset();
+    let _ = analysis.input(Input::RowClicked(3));
+    assert_ne!(doc(&analysis).coded_offset(), before);
+    let stages = &doc(&analysis).stages;
+    assert_eq!((stages.plane, stages.selections), (1, [2, 5]));
 }

@@ -4,11 +4,12 @@
 //! Derive filmstrip cells from native outputs without delaying presentation.
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::thread;
 
 use super::{Display, DocumentPicture, FrameSource, render_frame};
 use crate::inspect::document::Thumbnails;
+use crate::stream::Enclosing;
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureHeader, PictureOptions, PictureSurface, PictureView,
 };
@@ -69,11 +70,15 @@ impl Writer {
         }
         // A slow cache can miss a cell. It must never stall the playback clock.
         if let Some((sender, _)) = &self.worker {
-            let _ = sender.try_send(Cell {
+            let sent = sender.try_send(Cell {
                 cache: Arc::clone(cache),
                 grain,
                 picture: Arc::clone(picture),
             });
+            if matches!(sent, Err(TrySendError::Disconnected(_))) {
+                // The thread panicked. The next picture starts a new one.
+                self.worker = None;
+            }
         }
     }
 }
@@ -150,8 +155,14 @@ impl Scan {
         });
         let span = offset
             .checked_sub(start)
-            .filter(|delta| *delta < len as u64 && len <= crate::stream::MAX_UNIT_BYTES)
-            .and_then(|delta| i64::try_from((delta << 32) | len as u64).ok())
+            .and_then(|before| {
+                Enclosing {
+                    before,
+                    len: len as u64,
+                    shared: len != unit.bytes.len(),
+                }
+                .to_duration()
+            })
             .ok_or("Invalid packet span for the document output.")?;
         Ok(splot_decode::DataProps::default()
             .with_user_data(offset)

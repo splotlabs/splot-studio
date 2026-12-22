@@ -39,7 +39,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
         },
     );
     assert!(view(rig).get_can_capture());
-    assert!(!view(rig).get_has_evidence());
+    assert!(view(rig).get_has_evidence(), "read without a click");
 
     view(rig).invoke_choose_grain(true);
     rig.idle("the optional grain policy");
@@ -106,7 +106,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
 
     rig.session.analysis_input(Input::GoTo("2217".into()));
     rig.idle("the second coded frame");
-    assert!(!view(rig).get_has_evidence());
+    assert!(view(rig).get_has_evidence(), "read without a click");
     rig.session.analysis_input(Input::Stage(StageInput::Capture(
         0,
         "0".into(),

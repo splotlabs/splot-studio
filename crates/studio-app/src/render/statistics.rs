@@ -84,12 +84,12 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<StatisticsUi>();
     let view = analysis.shown().map(|doc| &doc.timeline().statistics);
     ui.set_shown(view.is_some_and(|view| view.visible));
-    ui.set_available(view.is_some_and(|view| view.key.is_some()));
     let Some(view) = view.filter(|view| view.visible) else {
         clear(&ui);
         return;
     };
     ui.set_busy(view.pending.is_some());
+    ui.set_can_run(view.key.is_some() && view.pending.is_none() && view.report.is_none());
     ui.set_can_cancel(view.running() && !view.stopping);
 
     let Some(key) = &view.key else {

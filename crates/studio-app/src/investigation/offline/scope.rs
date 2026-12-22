@@ -89,7 +89,7 @@ pub(super) fn capture(
     };
     let selection = doc.layer_decode_selection();
     let location = ScopeLocation::new(*query, selection, data)?;
-    let (summary, range) = measurement(query, data);
+    let (title, summary, range) = measurement(query, data);
     let output = query.output;
     let byte = |v: Option<u64>| v.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     let _ = writeln!(
@@ -116,7 +116,7 @@ pub(super) fn capture(
     }
     let _ = writeln!(
         text,
-        "HDR declarations\n{}\nMeasured native codes · Visible plane coordinates from zero\n{summary}\n{range}\nHistogram and column extrema SHA-256 {}\nNo display calibration, tone mapping or luminance conversion.\n",
+        "HDR declarations\n{}\nMeasured native codes · Visible plane coordinates from zero\n{title}\n{summary}\n{range}\nHistogram and column extrema SHA-256 {}\nNo display calibration, tone mapping or luminance conversion.\n",
         declarations(data),
         location.signal_sha256
     );

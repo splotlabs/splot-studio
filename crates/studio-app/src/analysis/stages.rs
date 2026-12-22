@@ -110,6 +110,22 @@ impl Default for Stages {
 }
 
 impl Stages {
+    /// The choices of the user, without anything that was read.
+    pub(super) fn settings(&self) -> Self {
+        Self {
+            selections: self.selections,
+            mode: self.mode,
+            gain: self.gain,
+            zoom: self.zoom,
+            pan: self.pan,
+            sample: self.sample,
+            origin: self.origin,
+            plane: self.plane,
+            include_grain: self.include_grain,
+            ..Self::default()
+        }
+    }
+
     pub(crate) const fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -405,14 +421,42 @@ impl Analysis {
         let request = self.send(document, Asked::Blocks(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
+        let settings = self.documents[at].stages.settings();
+        let columns = x..x.saturating_add(STAGE_SIDE);
+        let rows = y..y.saturating_add(STAGE_SIDE);
         self.documents[at].stages = Stages {
             pending: Some(request),
             origin: (x, y),
-            sample: Some((x, y)),
+            sample: settings
+                .sample
+                .filter(|(x, y)| columns.contains(x) && rows.contains(y))
+                .or(Some((x, y))),
             plane,
             include_grain,
-            ..Stages::default()
+            ..settings
         };
+    }
+
+    /// Captures at the selected block, or at the chosen origin, once.
+    pub(super) fn load_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let stages = &doc.stages;
+        if stages.evidence.is_some()
+            || stages.failure.is_some()
+            || stages.input_error.is_some()
+            || stages.explanation.is_some()
+            || stages.replay.is_some()
+            || doc.locating.is_some()
+        {
+            return;
+        }
+        let (plane, grain) = (stages.plane, stages.include_grain);
+        // The block origin is in luma coordinates.
+        let (x, y) = self
+            .stage_block_origin(doc)
+            .filter(|_| plane == 0 && stages.origin == (0, 0))
+            .unwrap_or(stages.origin);
+        self.capture_stages(at, plane, &x.to_string(), &y.to_string(), grain, out);
     }
 
     fn stop_stages(&mut self, at: usize, out: &mut Vec<Effect>) {

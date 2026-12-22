@@ -9,12 +9,10 @@ use studio_domain::blocks::{
     BlockVector, IntraAngleDelta, IntraPredictor,
 };
 
-use super::model;
+use super::{model, picture::fact};
 use crate::analysis::{Analysis, BlockMotionInput, Input, SelectedMotion};
 use crate::preview::{BlockViewport, Preview};
-use crate::ui::{
-    AppWindow, BlockMotionView, MotionGlyph, MotionRegion, PredictionFact, PredictorRow,
-};
+use crate::ui::{AppWindow, BlockMotionView, Fact, MotionGlyph, MotionRegion, PredictorRow};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let motion = window.global::<BlockMotionView>();
@@ -57,17 +55,15 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_can_show_overlay(!vectors.is_empty() || copy_source.width > 0.0);
     view.set_vectors(model(vectors));
     view.set_copy_source(copy_source);
-    let has_frame = matches!(selected.prediction, Some(BlockPrediction::Inter { references, .. })
-        if references.iter().any(|reference| matches!(reference, Some(BlockReference::Frame { .. }))));
     let references = &selected.document.references;
-    let need_references = has_frame && selected.references.is_none();
-    view.set_can_inspect_references(need_references && !references.busy());
+    let need_references = selected.uses_frames() && selected.references.is_none();
+    view.set_can_inspect_references(
+        need_references && !references.busy() && references.notice().is_some(),
+    );
     let message = if need_references && references.busy() {
         "Reading reference slots…"
     } else if need_references {
-        references
-            .notice()
-            .unwrap_or("Read the coded frame's input slots to locate its reference pictures.")
+        references.notice().unwrap_or("")
     } else {
         selected.document.reference_preview_notice().unwrap_or("")
     };
@@ -289,7 +285,7 @@ fn predictors(selected: &SelectedMotion<'_>) -> Vec<PredictorRow> {
 pub(super) fn facts(
     prediction: Option<&BlockPrediction>,
     motion: Option<BlockMotion>,
-) -> Vec<PredictionFact> {
+) -> Vec<Fact> {
     let mut rows = Vec::new();
     match prediction {
         Some(BlockPrediction::Intra { luma, chroma }) => {
@@ -373,13 +369,6 @@ pub(super) fn facts(
         None => rows.push(fact("Prediction", "Unavailable")),
     }
     rows
-}
-
-fn fact(label: &str, value: impl Into<slint::SharedString>) -> PredictionFact {
-    PredictionFact {
-        label: label.into(),
-        value: value.into(),
-    }
 }
 
 fn intra(predictor: &IntraPredictor) -> String {

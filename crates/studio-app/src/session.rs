@@ -925,13 +925,22 @@ impl Session {
         };
         let picture = block_picture
             .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
+        if self.preview.is_playing() {
+            // A capture for the output that playback leaves must not compete
+            // with the decoder of the pictures.
+            self.analysis.cancel_overlay(&mut effects);
+        }
         effects.extend(self.analysis.sync_overlay(picture));
-        self.analysis.sync_entropy(&mut effects);
+        self.analysis.load_shown_detail(&mut effects);
         if !effects.is_empty() {
             self.send_inspect(effects);
         }
         self.analysis.discard_other_motion_preview();
         self.sync_reference_preview();
+        if self.state.workspace() == Workspace::Analyze && self.analysis.shows_scopes() {
+            let effects = self.preview.load_scope();
+            self.send_preview(effects);
+        }
     }
 
     /// Applies an action for the displayed block overlay.
@@ -957,7 +966,7 @@ impl Session {
             None
         };
         let mut effects = self.analysis.change_overlay(input, picture, point, view);
-        self.analysis.sync_entropy(&mut effects);
+        self.analysis.load_shown_detail(&mut effects);
         self.send_inspect(effects);
         self.preview_outcome()
     }
@@ -1380,6 +1389,11 @@ impl Session {
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
+            Delivery::Blocks {
+                request_id,
+                document,
+                list,
+            } => self.analysis.block_list(request_id, document, list),
             Delivery::Event(envelope) => {
                 if let Event::AnalysisLocated { document, .. } = &envelope.body {
                     located = Some((*document, envelope.request_id));
@@ -1518,7 +1532,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => return nothing,
@@ -1600,7 +1615,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => {
@@ -1673,7 +1689,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return Outcome::nothing();
             }
             Delivery::Pictures(slot) => match slot.take() {
@@ -1908,7 +1925,16 @@ impl Session {
             role,
             self.inspect_data_dir.as_deref(),
             self.filmstrip_dir.as_deref(),
-            move |delivery| post(route, delivery),
+            move |delivery| {
+                // Only Analyze shows maps. This runs on the engine's reader
+                // thread, so that the UI thread does not sort the records.
+                let delivery = if matches!(route, Route::Inspect(_)) {
+                    delivery.with_block_map()
+                } else {
+                    delivery
+                };
+                post(route, delivery);
+            },
         )
         .map_err(|e| e.to_string())
     }

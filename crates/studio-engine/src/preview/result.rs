@@ -33,7 +33,7 @@ use crate::inspect::document::{HashReader, Thumbnails};
 use crate::output::FileId;
 use crate::source::{self, FileChangeStamp, Selection};
 use crate::stream::{
-    self, MAX_DOCUMENT_UNITS as MAX_UNITS, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS,
+    self, Enclosing, MAX_DOCUMENT_UNITS as MAX_UNITS, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS,
 };
 
 /// Maximum read between cancellation checks while feeding a temporal unit.
@@ -115,11 +115,13 @@ impl DocumentPicture {
         };
         let provenance = picture.provenance();
         let props = picture.props();
-        // Preview submits a complete packet. A split index submission also
-        // records its offset inside that packet in the high word.
-        let span = props.duration.unsigned_abs();
-        let delta = span >> 32;
-        let unit_len = span & u64::from(u32::MAX);
+        // Preview submits a complete packet. The index submits each temporal
+        // unit of it.
+        let Enclosing {
+            before: delta,
+            len: unit_len,
+            shared,
+        } = Enclosing::from_duration(props.duration);
         let unit_offset = props
             .user_data
             .checked_sub(delta)
@@ -134,7 +136,8 @@ impl DocumentPicture {
                 "The decoder returned an invalid display location.",
             ));
         }
-        let time = ivf_time_base.and_then(|(num, den)| {
+        // The packet time belongs to a picture only when the packet holds one unit.
+        let time = ivf_time_base.filter(|_| !shared).and_then(|(num, den)| {
             let pts = u64::from_ne_bytes(props.pts.to_ne_bytes());
             Some(MediaTime {
                 num: pts.checked_mul(u64::from(num))?,

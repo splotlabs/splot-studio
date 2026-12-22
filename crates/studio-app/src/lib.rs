@@ -92,7 +92,7 @@ pub use render::{
     render, render_analysis, render_canvases, render_compare, render_compare_actions,
     render_compare_pictures, render_counters, render_decisions, render_experiment,
     render_filmstrip, render_first_difference, render_investigation, render_jobs, render_metrics,
-    render_preview, render_trace,
+    render_picture, render_preview, render_trace,
 };
 pub use ui::{
     AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
@@ -100,9 +100,9 @@ pub use ui::{
     CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
     EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
     FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
-    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, Playback, Property, QueueRow,
-    ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector, StageState,
-    StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
+    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, Playback, Property,
+    QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
+    StageState, StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, EncoderDecisions,
@@ -393,6 +393,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     window.set_workspace_labels(labels(
         &workspace::Workspace::OFFERED.map(workspace::Workspace::label),
     ));
+    render::bind_block_drawing(&window);
     render::render_analysis(&window, &analysis::Analysis::new());
     render::render_filmstrip(&window, &preview::Preview::new());
     render::render_compare(&window, &compare::Compare::default());
@@ -493,6 +494,10 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
     global.on_edit_offset({
         let send = send.clone();
         move |offset| send(Input::Offset(i64::from(offset)))
+    });
+    window.global::<ComparePictures>().on_align_by_order({
+        let send = send.clone();
+        move || send(Input::Offset(0))
     });
     global.on_set_grain({
         let send = send.clone();
@@ -1042,6 +1047,8 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_show(on(Input::Show));
     global.on_row_clicked(on(Input::RowClicked));
     global.on_scroll(on(Input::Scroll));
+    global.on_fit_rows(on(Input::NavigatorRows));
+    global.on_fit_evidence_rows(on(Input::EvidenceRows));
     global.on_byte_clicked(on(Input::ByteClicked));
     global.on_type_filter(on(Input::TypeFilter));
     global.on_layer_filter(on(Input::LayerFilter));

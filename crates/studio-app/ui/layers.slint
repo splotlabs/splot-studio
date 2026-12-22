@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, NumericText, ScrollContainer, SegmentedStepper } from "controls.slint";
+import { ActionButton, Caption, Disclosure, NumericText, PanelHeadline, ScrollContainer, SegmentedStepper } from "controls.slint";
 import { Analysis } from "analyze-state.slint";
 import { Scopes } from "scopes.slint";
 import { Tokens } from "tokens.slint";
@@ -17,6 +17,10 @@ export struct LayerDetail {
 
 export global Layers {
     in property <bool> shown;
+    // The answer in plain words, above the exact records.
+    in property <string> title;
+    in property <string> summary;
+    in-out property <bool> details-open;
     in property <string> status;
     in property <string> request;
     in property <string> decode;
@@ -37,29 +41,37 @@ export global Layers {
 export component LayerPanel inherits VerticalLayout {
     spacing: Tokens.space-2;
 
-    Caption {
-        text: Layers.status;
-        accessible-live-region: polite;
-    }
+    VerticalLayout {
+        vertical-stretch: 0;
+        padding-top: 4px;
+        padding-left: 4px;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-1;
 
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        Caption {
-            horizontal-stretch: 1;
-            text: Layers.request;
-            vertical-alignment: center;
+        PanelHeadline {
+            title: Layers.title;
+            detail: Layers.summary;
         }
-        if Layers.can-reset: ActionButton {
-            compact: true;
-            text: "Use Stream Default";
-            description: "Request the default decoder operating point";
-            clicked => { Layers.reset-point(); }
+        if Layers.can-reset: HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                compact: true;
+                text: "Use Stream Default";
+                description: "Request the default decoder operating point";
+                clicked => { Layers.reset-point(); }
+            }
         }
-    }
-
-    Caption {
-        text: Layers.decode;
-        accessible-live-region: polite;
+        Disclosure {
+            text: "Technical details";
+            open <=> Layers.details-open;
+        }
+        if Layers.details-open: VerticalLayout {
+            padding-left: Tokens.space-3 + Tokens.space-1;
+            spacing: 2px;
+            Caption { text: Layers.status; wrap: word-wrap; }
+            Caption { text: Layers.request; wrap: word-wrap; }
+            Caption { text: Layers.decode; wrap: word-wrap; }
+        }
     }
 
     if Layers.rows.length > 0: scroller := ScrollContainer {
@@ -85,6 +97,7 @@ export component LayerPanel inherits VerticalLayout {
         VerticalLayout {
             width: scroller.visible-width;
             padding: Tokens.space-1;
+            padding-right: Tokens.space-3;
             spacing: Tokens.space-2;
             if Layers.has-hdr: findings := ActionButton {
                 compact: true;

@@ -452,6 +452,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
+    a_copy_keeps_the_exact_text(&window, &clipboard);
     probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
@@ -1172,6 +1173,36 @@ fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
         .dispatch_event(WindowEvent::CloseRequested);
     assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
     assert!(studio.window().window().is_visible());
+    files_open_in_the_workspace_that_reads_them();
+}
+
+/// Also where the text looks like markup.
+fn a_copy_keeps_the_exact_text(window: &AppWindow, clipboard: &RefCell<String>) {
+    let exact = "# *a* _b_ `c` [l](u) <b> &amp; \\ {x}\n\n  - 1.\tβ\n> q  \n";
+    window.invoke_copy_text(exact.into());
+    assert_eq!(*clipboard.borrow(), exact);
+}
+
+fn files_open_in_the_workspace_that_reads_them() {
+    use studio_app::WorkspaceView::{Analyze, Encode};
+
+    for (files, expected) in [
+        (vec!["clip.y4m"], Encode),
+        (vec!["clip.ivf"], Analyze),
+        (vec!["clip.y4m", "CLIP.OBU"], Analyze),
+    ] {
+        let studio = studio_app::build_with_engine(
+            studio_app::Prepared {
+                instance: None,
+                journal: None,
+                startup: studio_app::state::Startup::default(),
+            },
+            files.iter().map(Into::into).collect(),
+            Err("No engine for this test.".into()),
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(studio.window().get_workspace(), expected, "{files:?}");
+    }
 }
 
 fn bookmark_notes_at_the_scroll_boundary(window: &AppWindow) {

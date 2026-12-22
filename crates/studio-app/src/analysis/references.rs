@@ -26,7 +26,7 @@ pub(super) struct History {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct References {
-    pending: Option<(u64, ReferenceQuery)>,
+    pub(super) pending: Option<(u64, ReferenceQuery)>,
     evidence: Option<Box<ReferenceEvidence>>,
     extracting: bool,
     plan: Option<Box<ExtractionPlan>>,
@@ -109,6 +109,14 @@ impl References {
                 _ => format!("Studio could not read the reference state. {message}"),
             });
         }
+    }
+
+    /// Nothing was asked for since the frame changed.
+    pub(super) const fn wanted(&self) -> bool {
+        self.pending.is_none()
+            && self.evidence.is_none()
+            && self.plan.is_none()
+            && self.notice.is_none()
     }
 }
 

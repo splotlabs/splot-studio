@@ -548,13 +548,14 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
     let other = scratch.0.join("SDR beside HDR.ivf");
     fs::write(&other, CONTENT).unwrap_or_else(|error| unreachable!("{error}"));
     rig.session.analysis_input(Input::Open(vec![other]));
-    rig.idle("the second document without layer inspection");
+    rig.idle("the layers of the second document");
     let panel = rig.window.global::<Layers>();
-    assert_eq!(rig.global().get_inspect_detail(), 0);
-    assert!(!panel.get_shown());
+    assert_eq!(rig.global().get_inspect_detail(), 3);
+    assert!(panel.get_shown());
     assert!(!panel.get_has_hdr());
-    assert_eq!(panel.get_rows().row_count(), 0);
-    assert!(panel.get_status().is_empty() && panel.get_page().is_empty());
+    assert!(panel.get_rows().iter().all(|row| {
+        !row.label.contains("Mastering display") && !row.context.contains("embedded layer 1")
+    }));
     rig.session.analysis_input(Input::Close);
     rig.idle("the first document with HDR metadata");
     let panel = rig.window.global::<Layers>();
@@ -638,6 +639,10 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     rig.press(Key::Return);
     rig.idle("native scope inspector");
     assert_eq!(rig.global().get_inspect_detail(), 8);
+    wait_picture(rig);
+    let whole = rig.window.global::<Scopes>();
+    assert_eq!(whole.get_bins().row_count(), 1024, "read without a click");
+    assert_eq!((whole.get_columns(), whole.get_rows()), (64, 64));
     let request = PreviewInput::MeasureScope(SampleRect {
         x: 3,
         y: 5,
@@ -667,7 +672,8 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
         .preview_input(PreviewInput::Surface(PictureSurface::U));
     wait_picture(rig);
     let ui = rig.window.global::<Scopes>();
-    assert_eq!(ui.get_bins().row_count(), 0);
+    assert_eq!(ui.get_bins().row_count(), 1024);
+    assert_eq!(ui.get_columns(), 32, "the whole chroma plane");
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
@@ -698,6 +704,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
         }),
         "The link from Layers must be reachable by keyboard"
     );
+    check_scope_ring(rig);
     rig.press(Key::Return);
     rig.idle("the HDR output scopes");
     assert_eq!(rig.global().get_inspect_detail(), 8);
@@ -717,7 +724,11 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     check_scope_html(scratch, &html);
     rig.session.preview_input(PreviewInput::SeekOutput(8));
     wait_picture(rig);
-    assert_eq!(rig.window.global::<Scopes>().get_bins().row_count(), 0);
+    let reset = rig.window.global::<Scopes>();
+    assert_eq!(reset.get_display(), "Output 8");
+    assert_eq!(reset.get_bins().row_count(), 1024);
+    assert!(!reset.get_declarations().contains("MaxCLL 900"));
+    assert!(!reset.get_repeated());
     rig.session.preview_input(request);
     wait_picture(rig);
     let declarations = rig.window.global::<Scopes>().get_declarations();
@@ -754,6 +765,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
         }),
         "The declarations must be reachable by keyboard"
     );
+    check_scope_ring(rig);
     rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
@@ -769,6 +781,16 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
+}
+
+fn check_scope_ring(rig: &Rig) {
+    rig.animate();
+    let (_, top, _, bottom) = rig.ring();
+    // The compact button is 28 px high. The ring extends 3 px on each side.
+    assert!(
+        bottom + 1 - top >= 34,
+        "Clipped focus ring at {top}..{bottom}"
+    );
 }
 
 fn check_replaced_report(rig: &mut Rig, first: &std::path::Path, second: &std::path::Path) {
@@ -812,10 +834,9 @@ fn check_scope_html(scratch: &Scratch, html: &str) {
         "Output 4",
         "MaxCLL 900",
         "OBU at byte 817",
-        "(38, 4) · 4 × 5",
-        "All 20 samples",
-        "Min 16  ·  Max 1004",
-        "1 below  ·  7 above",
+        "20 Y samples, 4 × 5 at (38, 4)",
+        "Values from 16 to 1004",
+        "1 below, 7 above",
     ] {
         assert!(html.contains(expected), "missing {expected}");
     }
@@ -856,13 +877,13 @@ fn check_hdr_scope(rig: &Rig, repeated: bool) {
             "scope-match-dark.ppm",
         );
     }
+    assert_eq!(ui.get_title(), "Values from 16 to 1004");
     assert!(
-        ui.get_summary()
-            .contains("(38, 4) · 4 × 5 · All 20 samples"),
+        ui.get_summary().contains("20 Y samples, 4 × 5 at (38, 4)"),
         "{}",
         ui.get_summary()
     );
-    assert!(ui.get_range_note().contains("1 below  ·  7 above"));
+    assert!(ui.get_range_note().contains("1 below, 7 above"));
     assert!(
         ui.get_declarations().contains("MaxCLL 900")
             && ui.get_declarations().contains("OBU at byte 817"),

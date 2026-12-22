@@ -141,6 +141,17 @@ fn settle_scroll() {
     }
 }
 
+fn scroll_inspector(rig: &Rig, delta_y: f32) {
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(785.0, 330.0),
+            delta_x: 0.0,
+            delta_y,
+        });
+    settle_scroll();
+}
+
 fn accessible_button(rig: &Rig, label: &str) -> ItemRc {
     let native = rig.window.window();
     let size = native.size();
@@ -954,25 +965,21 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
     assert_eq!(rig.session.analysis().selected_block(), None);
     assert_eq!(rig.session.analysis().selected_block_rect(), None);
     render(rig);
-    let stopped = "Block capture stopped.";
+    let stopped = "Block capture stopped. Select a point in the picture to read the frame again.";
     assert_eq!(rig.window.global::<BlockOverlay>().get_status(), stopped);
     // The status is in the Summary inspector below the sample. The wheel
     // scrolls the inspector until the status is on screen.
-    let native = rig.window.window();
     let status = (0..30).find_map(|_| {
         let shown = accessible_text(rig, stopped);
         if shown.is_none() {
-            native.dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(785.0, 330.0),
-                delta_x: 0.0,
-                delta_y: -60.0,
-            });
-            settle_scroll();
+            scroll_inspector(rig, -60.0);
         }
         shown
     });
     let status = status.unwrap_or_else(|| unreachable!("The stop status is not on screen"));
     assert!(status.geometry().size.width > 0.0 && status.geometry().size.height > 0.0);
+    // The panel keeps its place: go back to the sample for the later jumps.
+    scroll_inspector(rig, 5000.0);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
         HANDOFF
@@ -996,8 +1003,13 @@ fn at_block_capture(rig: &mut Rig, act: impl FnOnce(&mut Rig)) {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
         let evidence = matches!(route, Route::Inspect(_))
-            && matches!(&delivery, Delivery::Event(envelope)
-                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
+            && match &delivery {
+                Delivery::Blocks { .. } => true,
+                Delivery::Event(envelope) => {
+                    matches!(envelope.body, Event::AnalysisBlocksReady { .. })
+                }
+                _ => false,
+            };
         if evidence && let Some(act) = act.take() {
             act(rig);
         }

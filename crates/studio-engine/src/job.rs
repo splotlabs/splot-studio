@@ -179,6 +179,18 @@ fn claim_publication(job: &JobSpec, source: &Source, control: &dyn Control) -> R
     }
 }
 
+/// The exit status of a process whose work thread panicked.
+const PANICKED: i32 = 70;
+
+/// Runs the work thread of a preview or inspect process. A panic ends the
+/// process. Its input loop would otherwise accept requests that no thread
+/// answers. The app sees the end and starts the process again.
+pub(crate) fn run_or_exit(work: impl FnOnce()) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        std::process::exit(PANICKED);
+    }
+}
+
 /// Starts `body` on a thread with [`JOB_STACK_BYTES`] of stack.
 ///
 /// # Errors
@@ -909,6 +921,27 @@ mod tests {
     use super::*;
 
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    /// Runs itself again as a child, because a panic must end the process.
+    #[test]
+    fn a_work_thread_that_panics_ends_the_process() -> TestResult {
+        const CHILD: &str = "SPLOT_STUDIO_TEST_PANICKED_WORK";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::spawn(|| run_or_exit(|| unreachable!("the work failed")));
+            std::thread::sleep(Duration::from_secs(60));
+        }
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "job::tests::a_work_thread_that_panics_ends_the_process",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        assert_eq!(status.code(), Some(PANICKED));
+        Ok(())
+    }
 
     fn job() -> TestResult<(tempfile::TempDir, JobSpec)> {
         job_with(30, 1)

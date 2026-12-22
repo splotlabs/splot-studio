@@ -115,4 +115,5 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_marker_y(y);
     global.set_spoken(view.spoken.into());
     global.set_can_retry(view.can_retry);
+    global.set_can_assume(view.can_assume);
 }

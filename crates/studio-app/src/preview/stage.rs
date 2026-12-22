@@ -9,9 +9,10 @@ use super::{Preview, Subject, ViewerView, text};
 use crate::engine::Picture;
 
 /// What the picture area is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum StageState {
     /// No file: the drop zone.
+    #[default]
     None,
     /// Waiting for a picture; a quiet placeholder.
     Loading,
@@ -22,7 +23,7 @@ pub enum StageState {
 }
 
 /// The picture area as the window draws it: one flag per control.
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct StageView {
     /// What it shows.
@@ -49,12 +50,16 @@ pub struct StageView {
     pub frame_text: String,
     /// `0:00.40`, or empty when the time is not known.
     pub time_text: String,
+    /// The preview process failed, so asking again can bring the picture.
+    pub can_retry: bool,
     /// Play is offered.
     pub can_play: bool,
     /// Playing now.
     pub playing: bool,
     /// The timing assumption or a playback problem.
     pub play_note: String,
+    /// The shown output of a document has no time, so playback assumes one.
+    pub assumes_rate: bool,
     /// Why Analyze could not use the entered output number.
     pub seek_error: String,
     /// The current file scan or decode work in Analyze.
@@ -80,30 +85,10 @@ impl Preview {
     #[must_use]
     pub fn view(&self) -> StageView {
         let mut view = StageView {
-            state: StageState::None,
-            picture: None,
-            native: false,
-            badge: String::new(),
-            hint: String::new(),
-            message: String::new(),
-            transport: false,
-            navigable: false,
-            frames: 0,
-            position: 0,
-            frame_text: String::new(),
-            time_text: String::new(),
-            can_play: false,
             playing: self.playing,
-            play_note: String::new(),
-            seek_error: String::new(),
-            decode_work: String::new(),
-            output: None,
-            viewer: ViewerView::default(),
-            can_compare: false,
             comparing: self.comparing,
-            can_native: false,
             native_on: self.native.is_some(),
-            accessible: String::new(),
+            ..StageView::default()
         };
         let Some(subject) = &self.scene.stage else {
             return view;
@@ -158,7 +143,9 @@ impl Preview {
             self.document_view(&mut view);
             self.viewer_view(&mut view);
         }
+        view.can_retry = self.process_failed && view.state == StageState::Unavailable;
         view.can_play = view.navigable && self.can_play();
+        view.assumes_rate = document && self.assumes_rate();
         view.play_note = if document {
             self.document_play_note()
         } else if !view.navigable || view.can_play || self.playing {

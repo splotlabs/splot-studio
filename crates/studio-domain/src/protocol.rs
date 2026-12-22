@@ -26,6 +26,7 @@ use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
     SourceDigest,
 };
+use crate::blocks::wire::{read_records, write_records};
 use crate::blocks::{BlockEvidence, BlockQuery, CcsoBranch, ResidualInput, SampleOperation};
 use crate::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, VmafCapability, VmafRuntimeIdentity,
@@ -60,7 +61,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 79;
+pub const PROTOCOL_VERSION: u32 = 80;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -99,6 +100,9 @@ pub enum ProtocolError {
     /// The decoder stage samples disagree with their declared scope or format.
     #[error("invalid decoder stage samples")]
     InvalidStageSamples,
+    /// The block records disagree with their query or are not well formed.
+    #[error("invalid decoder block records")]
+    InvalidBlockRecords,
     /// The body is not a message this build understands.
     #[error("malformed or unknown message: {0}")]
     Malformed(#[from] serde_json::Error),
@@ -1678,14 +1682,54 @@ fn write_header<T: Serialize>(
     Ok(())
 }
 
-/// Writes an inspect event, followed by any exact stage samples.
+/// Writes an inspect event, followed by the records of a block map, by the
+/// symbols of an entropy capture or by any exact stage samples.
 ///
 /// # Errors
-/// Returns an error for invalid stage data, an oversized header, or an I/O failure.
+/// Returns an error for invalid records or stage data, an oversized header, or
+/// an I/O failure.
 pub fn write_inspect_event(
     writer: &mut impl Write,
     envelope: &Envelope<Event>,
 ) -> Result<(), ProtocolError> {
+    if let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
+        && evidence.query.kind.has_list()
+    {
+        if !evidence.matches(evidence.query) {
+            return Err(ProtocolError::InvalidBlockRecords);
+        }
+        // This kind has no evidence other than its list.
+        let header = crate::blocks::BlockEvidence {
+            query: evidence.query,
+            frame: evidence.frame,
+            coverage: evidence.coverage,
+            replayed_through: evidence.replayed_through,
+            records: Vec::new(),
+            coefficients: None,
+            stages: Vec::new(),
+            operation: None,
+            entropy: evidence
+                .entropy
+                .as_ref()
+                .map(crate::blocks::EntropyEvidence::without_symbols),
+        };
+        write_header(
+            writer,
+            &Envelope::new(
+                envelope.request_id,
+                Event::AnalysisBlocksReady {
+                    document: *document,
+                    evidence: Box::new(header),
+                },
+            ),
+        )?;
+        match &evidence.entropy {
+            Some(capture) => write_records(writer, &capture.symbols)?,
+            None => write_records(writer, &evidence.records)?,
+        }
+        writer.flush()?;
+        return Ok(());
+    }
     if let Event::AnalysisBlocksReady { evidence, .. } = &envelope.body
         && (!evidence.stages.is_empty()
             || evidence.operation.is_some()
@@ -1710,41 +1754,7 @@ pub fn write_inspect_event(
         writer.flush()?;
         return Ok(());
     }
-    let result = write_message(writer, envelope);
-    if let Err(ProtocolError::InvalidLength { len }) = result
-        && let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
-        && evidence.entropy.is_some()
-        && evidence.matches(evidence.query)
-    {
-        // A length refusal writes no bytes. Keep whole operations and the
-        // original end ordinal so Read Next can resume at the same boundary.
-        let mut page = evidence.clone();
-        if let Some(entropy) = &mut page.entropy {
-            let mut size = len as usize;
-            if page.coverage == crate::blocks::BlockCoverage::Complete {
-                size -= serde_json::to_vec(&page.coverage)?.len();
-                page.coverage = crate::blocks::BlockCoverage::Truncated;
-                size += serde_json::to_vec(&page.coverage)?.len();
-            }
-            while size > MAX_MESSAGE_BYTES as usize && entropy.symbols.len() > 1 {
-                let Some(last) = entropy.symbols.pop() else {
-                    break;
-                };
-                size -= serde_json::to_vec(&last)?.len() + 1;
-            }
-        }
-        return write_message(
-            writer,
-            &Envelope::new(
-                envelope.request_id,
-                Event::AnalysisBlocksReady {
-                    document: *document,
-                    evidence: page,
-                },
-            ),
-        );
-    }
-    result
+    write_message(writer, envelope)
 }
 
 fn append_inputs(bytes: &mut Vec<u8>, operation: &SampleOperation) {
@@ -1939,12 +1949,15 @@ const fn invalid_pair(bytes: usize) -> ProtocolError {
 pub type EventFrame = (Envelope<Event>, Option<Vec<u8>>);
 
 /// Reads one event and its binary payload, if any.
-/// Read engine output with this function to consume picture and stage samples. `Ok(None)` is a clean end of stream.
+/// Read engine output with this function to consume pictures, block records,
+/// entropy symbols and stage samples. `Ok(None)` is a clean end of stream.
 ///
 /// # Errors
 /// Returns [`ProtocolError::InvalidPicture`] before allocating for a picture
 /// whose size is out of range, [`ProtocolError::InvalidStageSamples`] for
-/// invalid stage data, or [`ProtocolError::Truncated`] for an incomplete payload.
+/// invalid stage data, [`ProtocolError::InvalidBlockRecords`] for records that
+/// their query cannot return, or [`ProtocolError::Truncated`] for an
+/// incomplete payload.
 /// For other errors see [`read_message`].
 pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, ProtocolError> {
     let Some(mut envelope) = read_message::<Event>(reader)? else {
@@ -1954,6 +1967,19 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
         let lengths = evidence
             .stage_lengths()
             .ok_or(ProtocolError::InvalidStageSamples)?;
+        if evidence.query.kind.has_list() {
+            // `stage_lengths` checked the query and thus its budget.
+            let limit = evidence.query.max_events;
+            match &mut evidence.entropy {
+                Some(capture) if capture.symbols.is_empty() => {
+                    capture.symbols = read_records(reader, limit)?;
+                }
+                None if evidence.records.is_empty() => {
+                    evidence.records = read_records(reader, limit)?;
+                }
+                _ => return Err(ProtocolError::InvalidBlockRecords),
+            }
+        }
         for (stage, count) in evidence.stages.iter_mut().zip(lengths) {
             let mut raw = vec![0; count * 4];
             read_payload(reader, &mut raw)?;
@@ -1999,7 +2025,7 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
     Ok(Some((envelope, Some(pixels))))
 }
 
-fn read_payload(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(), ProtocolError> {
+pub(crate) fn read_payload(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(), ProtocolError> {
     reader.read_exact(bytes).map_err(|e| match e.kind() {
         io::ErrorKind::UnexpectedEof => ProtocolError::Truncated,
         _ => ProtocolError::Io(e),

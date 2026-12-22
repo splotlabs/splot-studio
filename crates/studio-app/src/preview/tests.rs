@@ -421,6 +421,56 @@ fn a_dead_engine_is_restarted_a_bounded_number_of_times() {
 }
 
 #[test]
+fn a_preview_that_gave_up_starts_again_on_retry_or_another_file() {
+    for (subject, document) in [
+        (source_subject(1, "a.y4m"), false),
+        (document_subject(1), true),
+    ] {
+        let gave_up = || {
+            let (mut preview, _) = shown(subject.clone());
+            for _ in 0..=MAX_DEATHS {
+                preview.process_ended("signal: 9 (SIGKILL)", false);
+            }
+            let view = preview.view();
+            assert_eq!(view.state, StageState::Unavailable, "{}", view.message);
+            assert!(view.can_retry, "{}", view.message);
+            preview
+        };
+        let mut preview = gave_up();
+        let again = preview.input(Input::Retry);
+        assert!(matches!(only(&again).command, Command::Picture { .. }));
+        let view = preview.view();
+        assert!(!view.can_retry);
+        assert_ne!(view.state, StageState::Unavailable, "{}", view.message);
+        // A source picture has the full number of restarts again. A document
+        // picture never starts again on its own, so it offers Retry again.
+        let after = preview.process_ended("exit status: 101", false);
+        if document {
+            none(after);
+            assert!(preview.view().can_retry);
+        } else {
+            only(&after);
+        }
+
+        let mut preview = gave_up();
+        let other = preview.sync(stage(source_subject(2, "b.y4m")));
+        let pictures = other
+            .iter()
+            .filter(|effect| matches!(effect.command, Command::Picture { .. }));
+        assert_eq!(pictures.count(), 1, "{other:?}");
+        assert_ne!(preview.view().state, StageState::Unavailable);
+    }
+    // A file that cannot be shown is not a failure of the process.
+    let (mut preview, effects) = shown(source_subject(1, "a.y4m"));
+    let Command::Picture { generation, .. } = only(&effects).command else {
+        unreachable!()
+    };
+    preview.unavailable(generation, PictureFailure::Unreadable, "bad file", None);
+    assert!(!preview.view().can_retry);
+    none(preview.input(Input::Retry));
+}
+
+#[test]
 fn an_incompatible_or_missing_engine_gives_up_at_once() {
     let (mut preview, _) = shown(source_subject(1, "a.y4m"));
     none(preview.process_ended("protocol 4", true));
@@ -1251,6 +1301,7 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     assert!(view.can_play);
     assert_eq!(view.time_text, "");
     assert!(view.play_note.contains("assumes 30 fps"));
+    assert!(view.assumes_rate);
     let seek = only(&preview.input(Input::SeekOutput(99))).request_id;
     none(preview.unavailable(seek, PictureFailure::OutOfRange, "output absent", None));
     assert_eq!(preview.view().frames, 0);
@@ -1261,6 +1312,7 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     preview.picture(output_picture(request, 1, interval));
     let view = preview.view();
     assert_eq!(view.play_note, "");
+    assert!(!view.assumes_rate);
     assert_eq!(view.time_text, "");
     let play = only(&preview.input(Input::PlayPause)).request_id;
     preview.picture(output_picture(play, 4, interval));

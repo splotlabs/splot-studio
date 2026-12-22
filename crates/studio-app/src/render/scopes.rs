@@ -8,6 +8,7 @@ use studio_domain::preview::GrainPolicy;
 use studio_domain::preview::scopes::{ScopeQuery, SignalScope};
 
 use super::{AppWindow, Preview, model};
+use crate::present;
 use crate::ui::{ScopeBar, ScopeColumn, Scopes};
 
 const GROUPS: usize = 128;
@@ -27,13 +28,9 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         ui.set_rows(i32::try_from(area.height).unwrap_or_default());
         ui.set_first(i32::try_from(area.x).unwrap_or_default());
         ui.set_start_row(i32::try_from(area.y).unwrap_or_default());
-        let coverage = if preview.scope_partial() {
-            " · Partial source scan"
-        } else {
-            ""
-        };
         ui.set_display(format!("Output {}", q.output.ordinal.saturating_add(1)).into());
-        ui.set_identity(format!("{}{coverage}", identity(&q)).into());
+        ui.set_partial(preview.scope_partial());
+        ui.set_identity(identity(&q).into());
     }
     let Some((id, query, result)) = preview.scope_result() else {
         if !ui.get_result_id().is_empty() {
@@ -42,6 +39,7 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
             ui.set_declarations("".into());
             ui.set_showing_byte("".into());
             ui.set_range_note("".into());
+            ui.set_title("".into());
             ui.set_summary("".into());
             ui.set_error("".into());
             ui.set_bins(model(Vec::new()));
@@ -55,6 +53,7 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
     if ui.get_result_id() == key.as_str() {
         return;
     }
+    ui.set_title("".into());
     ui.set_summary("".into());
     ui.set_error("".into());
     match result {
@@ -115,7 +114,7 @@ pub(crate) fn declarations(data: &SignalScope) -> String {
     text
 }
 
-pub(crate) fn measurement(query: &ScopeQuery, data: &SignalScope) -> (String, String) {
+pub(crate) fn measurement(query: &ScopeQuery, data: &SignalScope) -> (String, String, String) {
     let r = query.region;
     let count = u64::from(r.width) * u64::from(r.height);
     let low = data
@@ -128,31 +127,41 @@ pub(crate) fn measurement(query: &ScopeQuery, data: &SignalScope) -> (String, St
         .iter()
         .rposition(|&n| n > 0)
         .unwrap_or_default();
-    let coverage = if count == 1 {
-        "1 sample".to_owned()
+    let title = if low == high {
+        format!("Every value is {low}")
     } else {
-        format!("All {count} samples")
+        format!("Values from {low} to {high}")
     };
+    let samples = if count == 1 { "sample" } else { "samples" };
     let summary = format!(
-        "({}, {}) · {} × {} · {coverage}\nMin {low}  ·  Max {high}",
-        r.x, r.y, r.width, r.height
+        "{} {:?} {samples}, {} × {} at ({}, {}). Codes go from 0 to {}.",
+        present::count(count),
+        query.plane,
+        r.width,
+        r.height,
+        r.x,
+        r.y,
+        data.histogram.len() - 1
     );
     let note = query
         .nominal()
         .and_then(|range| {
             let [below, above] = data.outside(range.clone())?;
             Some(format!(
-                "Nominal {}–{}  ·  {below} below  ·  {above} above",
+                "Nominal range {}–{}: {} below, {} above.",
                 range.start(),
-                range.end()
+                range.end(),
+                present::count(below),
+                present::count(above)
             ))
         })
-        .unwrap_or_else(|| "Nominal range unknown. No range counts.".into());
-    (summary, note)
+        .unwrap_or_else(|| "The stream does not state its nominal range.".into());
+    (title, summary, note)
 }
 
 fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
-    let (summary, note) = measurement(query, data);
+    let (title, summary, note) = measurement(query, data);
+    ui.set_title(title.into());
     ui.set_summary(summary.into());
     ui.set_declarations(declarations(data).into());
     ui.set_showing_byte(
@@ -200,7 +209,13 @@ fn plot(ui: &Scopes<'_>, data: &SignalScope) {
             })
             .collect(),
     ));
-    ui.set_histogram_note(format!("0–{last} · {codes} codes per bar · Peak {peak} samples").into());
+    ui.set_histogram_note(
+        format!(
+            "0–{last} · {codes} codes per bar · Peak {} samples",
+            present::count(peak)
+        )
+        .into(),
+    );
     let width = data.columns.len().div_ceil(GROUPS);
     let columns = data
         .columns

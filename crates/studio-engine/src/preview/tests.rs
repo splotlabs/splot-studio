@@ -1659,6 +1659,17 @@ fn a_reversed_pts_does_not_delay_later_pictures() {
 }
 
 #[test]
+fn a_known_time_ends_the_drift_of_pictures_without_one() {
+    let mut clock = DocumentClock::default();
+    let at = |num| Some(MediaTime { num, den: 1 });
+    assert_eq!(clock.advance(0, at(0), None), Duration::ZERO);
+    assert_eq!(clock.advance(1, None, None), ASSUMED_INTERVAL);
+    assert_eq!(clock.advance(1, None, None), ASSUMED_INTERVAL * 2);
+    assert_eq!(clock.advance(2, at(1), None), Duration::from_secs(1));
+    assert_eq!(clock.advance(3, at(2), None), Duration::from_secs(2));
+}
+
+#[test]
 fn document_clock_uses_exact_pts_or_signaled_intervals() {
     let ms = |num| Some(MediaTime { num, den: 1000 });
     let mut ivf = DocumentClock::default();

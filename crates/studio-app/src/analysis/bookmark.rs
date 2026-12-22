@@ -71,7 +71,7 @@ impl Analysis {
             evidence.rule_query.clear();
             evidence.layer = 0;
             evidence.severity = 0;
-            evidence.first = index / super::evidence::VIEW_ROWS * super::evidence::VIEW_ROWS;
+            evidence.first = index;
             self.pick_evidence(at, index, &mut out);
         }
         out

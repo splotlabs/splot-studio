@@ -46,6 +46,7 @@ import {
     Legend,
     NavRow,
     NavStep,
+    PictureFacts,
     Property,
     Steps,
 } from "analyze-state.slint";
@@ -61,6 +62,7 @@ export {
     Legend,
     NavRow,
     NavStep,
+    PictureFacts,
     Property,
 }
 
@@ -69,14 +71,16 @@ export {
 // holds the selection and Right its first OBU. The wheel and the bar on the
 // right scroll.
 component Navigator inherits KeyboardFocus {
-    in property <length> row-height: 24px;
+    in property <length> row-height: 38px;
     property <int> visible-rows: Analysis.visible-rows;
 
     property <int> count: Analysis.rows.length;
     property <length> track: root.visible-rows * root.row-height;
     property <length> thumb: Analysis.total-rows <= root.visible-rows ? root.track
         : max(24px, root.track * root.visible-rows / Analysis.total-rows);
-    height: root.track;
+    property <int> fitting-rows: max(1, floor(root.height / root.row-height));
+    init => { Analysis.fit-rows(root.fitting-rows); }
+    changed fitting-rows => { Analysis.fit-rows(root.fitting-rows); }
     accessible-role: list;
     accessible-label: "Elements";
     accessible-description: Analysis.rows-line + ". Up and Down select, Left selects the packet that holds the selection.";
@@ -152,37 +156,43 @@ component Navigator inherits KeyboardFocus {
             padding-right: Tokens.space-2;
             spacing: Tokens.space-2;
 
-            Text {
+            VerticalLayout {
                 horizontal-stretch: 1;
-                text: row.loaded ? row.title : "Loading…";
-                color: row.loaded ? Tokens.text : Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
-                font-weight: row.selected ? Tokens.weight-semibold : Tokens.weight-regular;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
-            }
+                alignment: center;
 
-            if row.detail != "": Text {
-                horizontal-stretch: 0;
-                text: row.detail;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                vertical-alignment: center;
-                accessible-role: none;
-            }
+                Text {
+                    text: row.loaded ? row.title : "Loading…";
+                    color: row.loaded ? Tokens.text : Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: row.selected ? Tokens.weight-semibold : Tokens.weight-regular;
+                    overflow: elide;
+                    accessible-role: none;
+                }
 
-            // As wide as the offset needs (16 hex digits at most), so it is
-            // never cut; the title gives up the room.
-            Text {
-                width: max(48px, self.preferred-width);
-                text: row.offset;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                font-family: "monospace";
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                accessible-role: none;
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.detail;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-micro * 1rem;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    // As wide as the offset needs (16 hex digits at most), so
+                    // it is never cut; the detail gives up the room.
+                    Text {
+                        width: self.preferred-width;
+                        text: row.offset;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-micro * 1rem;
+                        font-family: "monospace";
+                        horizontal-alignment: right;
+                        accessible-role: none;
+                    }
+                }
             }
         }
     }
@@ -352,9 +362,10 @@ component Inspector inherits KeyboardFocus {
 
 // One page of the active evidence list. Rust owns its selection and paging.
 component EvidenceList inherits PressFocus {
+    in property <length> row-height;
     callback copy(string);
 
-    height: max(26px, Analysis.evidence-rows.length * 26px);
+    height: max(root.row-height, Analysis.evidence-rows.length * root.row-height);
     accessible-role: list;
     accessible-label: Analysis.evidence-tab == 1 ? "Syntax observations" : "Validation findings";
     accessible-description: Analysis.evidence-page-label + ". Use the arrow keys to choose a row.";
@@ -383,8 +394,8 @@ component EvidenceList inherits PressFocus {
 
     for row[i] in Analysis.evidence-rows: Rectangle {
         x: 0;
-        y: i * 26px;
-        height: 26px;
+        y: i * root.row-height;
+        height: root.row-height;
         width: root.width;
         border-radius: 3px;
         background: row.selected ? Tokens.row-selected
@@ -450,6 +461,7 @@ component EvidencePane inherits VerticalLayout {
     in property <int> search-focus-seq: 0;
     callback copy(string);
     property <bool> findings: Analysis.evidence-tab == 2;
+    property <length> row-height: 26px;
     spacing: Tokens.space-2;
 
     changed search-focus-seq => {
@@ -482,9 +494,8 @@ component EvidencePane inherits VerticalLayout {
 
         if root.findings: ActionButton {
             compact: true;
-            primary: !Analysis.validation-running;
             enabled: !Analysis.reading;
-            text: Analysis.validation-running ? "Cancel" : "Validate";
+            text: Analysis.validation-running ? "Cancel" : "Validate Again";
             description: Analysis.validation-running ? "Stop stream validation." : "Run validation on this stream.";
             clicked => {
                 if Analysis.validation-running {
@@ -546,6 +557,10 @@ component EvidencePane inherits VerticalLayout {
     }
 
     ScrollContainer {
+        // A page fills the pane. A small pane scrolls a page of eight rows.
+        property <int> fitting: max(8, floor(self.height / root.row-height));
+        init => { Analysis.fit-evidence-rows(self.fitting); }
+        changed fitting => { Analysis.fit-evidence-rows(self.fitting); }
         vertical-stretch: 1;
         min-height: root.findings && References.can-reduce ? clamp(Analysis.evidence-rows.length * Tokens.row-height, Tokens.row-height, 96px) : 96px;
         pad-top: 0px;
@@ -558,6 +573,7 @@ component EvidencePane inherits VerticalLayout {
             alignment: start;
 
             if Analysis.evidence-rows.length > 0: EvidenceList {
+                row-height: root.row-height;
                 copy(text) => {
                     root.copy(text);
                 }
@@ -853,6 +869,7 @@ component NavigatorPane inherits PanelCard {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
+                height: parent.height;
             }
         }
     }
@@ -1852,13 +1869,7 @@ export component AnalyzeView inherits Rectangle {
             vertical-stretch: 0;
             spacing: Tokens.space-2;
 
-            Caption {
-                horizontal-stretch: 1;
-                text: Analysis.summary-line + (Analysis.outcome-line != "" ? " · " + Analysis.outcome-line : "");
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
-            }
+            Rectangle { }
 
             ActionButton {
                 compact: true;

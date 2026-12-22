@@ -3,21 +3,24 @@
 
 //! Presents entropy observations without converting them into file-byte claims.
 
-use std::collections::BTreeMap;
+use std::any::Any;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model, ModelRc, ModelTracker};
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, EntropyCoding, EntropyEvidence,
-    EntropyScope, EntropySymbol, IntraPredictor, MICROBITS_PER_BIT,
+    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRect, EntropyCoding,
+    EntropyEvidence, EntropyScope, EntropySymbol, IntraPredictor, MICROBITS_PER_BIT,
 };
 
 use super::{blocks::rect, model};
+use crate::analysis::block_overlay::Mode;
 use crate::analysis::entropy::{
-    Entropy, EntropyInput, PAGE_ROWS, coding_name as coding, operation,
+    Entropy, EntropyCapture, EntropyInput, OVERHEAD, coding_name as coding, cost_text, operation,
 };
 use crate::analysis::{Analysis, Input};
-use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView};
+use crate::present;
+use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView, Share};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<EntropyView>();
@@ -48,26 +51,24 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let view = window.global::<EntropyView>();
     let selection = analysis.entropy_selection();
     let state = selection.and_then(|selection| analysis.entropy_for(selection));
-    let report = state.and_then(|state| state.evidence.as_deref());
-    let entropy = report.and_then(|report| report.entropy.as_ref());
+    let capture = state.and_then(|state| state.capture.as_ref());
+    let report = capture.map(|capture| capture.evidence());
+    let entropy = capture.and_then(|capture| capture.page());
     let selection_scope = selection.map(|selection| selection.scope);
     let scope = state.and_then(|state| state.scope).or(selection_scope);
     let busy = state.is_some_and(Entropy::busy);
     let stopping = state.is_some_and(|state| state.stopping);
-    let filtered = state.map_or_else(Vec::new, |state| state.filtered());
-    let selected = state.map_or(0, |state| state.selected);
-    let first = state.map_or(0, Entropy::first);
-    let symbol = filtered.get(selected).copied();
+    let symbol = state.and_then(Entropy::selected_symbol);
     let overlay = analysis.overlay();
     let tool_stats = selection
-        .filter(|selection| overlay.cache.frame() == Some(selection.frame))
+        .filter(|selection| overlay.map().and_then(|map| map.frame()) == Some(selection.frame))
         .and_then(|_| prediction_stats(overlay))
         .unwrap_or_else(|| {
             "Choose a coding block in the Tool Use overlay to see captured prediction counts."
                 .to_owned()
         });
     let status = if let Some(report) = report {
-        report_status(report, filtered.is_empty())
+        report_status(report, symbol.is_none())
     } else if let Some(notice) = state.and_then(|state| state.notice.as_deref()) {
         notice.to_owned()
     } else if stopping {
@@ -75,23 +76,19 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else if busy {
         "Decoding the selected frame and its prerequisites…".to_owned()
     } else if selection.is_some() {
-        "Read entropy symbols for this selection. Studio may decode earlier frames.".to_owned()
+        String::new()
     } else {
         "Select a coding block or transform in the picture overlay.".to_owned()
     };
+    let (title, mut summary) = headline(capture.map(|c| &**c), scope, busy, &status);
+    if capture.is_none() && scope.is_none() && !busy && overlay.mode == Mode::Off {
+        "Turn on Partitions above the picture, then click a block.".clone_into(&mut summary);
+    }
+    view.set_title(title.into());
+    view.set_summary(summary.into());
     view.set_status(status.into());
     view.set_scope(scope.map_or_else(String::new, scope_text).into());
-    view.set_accounting(
-        report
-            .zip(entropy)
-            .map_or_else(String::new, |(report, entropy)| {
-                totals(
-                    entropy,
-                    report.coverage == BlockCoverage::Complete && entropy.start == 0,
-                )
-            })
-            .into(),
-    );
+    view.set_accounting(capture.map_or("", |capture| &capture.accounting).into());
     view.set_statistics(
         if scope.is_some() {
             tool_stats.as_str()
@@ -112,9 +109,23 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_busy(busy);
     let file_busy = trace_controls(&view, analysis, state);
     let busy = busy || file_busy;
-    set_clipboard(&view, report, symbol, digest, &tool_stats);
+    set_clipboard(&view, capture, symbol, digest, tool_stats);
     let selected_transform = matches!(selection_scope, Some(EntropyScope::Transform(_)));
-    view.set_can_read(selection.is_some() && !busy && (!showing_transform || selected_transform));
+    // The first page of the selection is already on screen unless the user
+    // moved on, or the read stopped or failed.
+    let first_page = scope == selection_scope
+        && report.is_some_and(|report| {
+            !matches!(
+                report.coverage,
+                BlockCoverage::Cancelled
+                    | BlockCoverage::DecodeFailed
+                    | BlockCoverage::AllocationFailed
+            )
+        })
+        && entropy.is_none_or(|entropy| entropy.start == 0);
+    view.set_can_read(
+        selection.is_some() && !busy && !first_page && (!showing_transform || selected_transform),
+    );
     view.set_can_read_block((showing_transform || selected_transform) && !busy);
     view.set_can_read_next(!busy && state.and_then(Entropy::next_start).is_some());
     view.set_read_label(
@@ -133,18 +144,153 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     view.set_stopping(stopping);
     view.set_query(state.map_or("", |state| state.search.as_str()).into());
     view.set_kind(state.map_or(0, |state| state.kind));
-    view.set_first(i32::try_from(first).unwrap_or_default());
-    view.set_count(i32::try_from(filtered.len()).unwrap_or_default());
-    view.set_page_size(i32::try_from(PAGE_ROWS).unwrap_or_default());
-    view.set_rows(model(
-        filtered
-            .into_iter()
-            .enumerate()
-            .skip(first)
-            .take(PAGE_ROWS)
-            .map(|(index, symbol)| symbol_row(symbol, index == selected))
-            .collect(),
-    ));
+    show_rows(&view, state);
+}
+
+/// Gives the list its symbols. They change only with the capture or a filter.
+fn show_rows(view: &EntropyView<'_>, state: Option<&Entropy>) {
+    let next = state.and_then(|state| {
+        Some(Rows {
+            capture: state.capture.clone()?,
+            symbols: state.rows.clone(),
+        })
+    });
+    let shown = view.get_rows();
+    let shown = shown.as_any().downcast_ref::<Rows>();
+    let unchanged = match (shown, &next) {
+        (Some(shown), Some(next)) => {
+            Arc::ptr_eq(&shown.capture, &next.capture) && Arc::ptr_eq(&shown.symbols, &next.symbols)
+        }
+        (shown, next) => shown.is_none() && next.is_none(),
+    };
+    if !unchanged {
+        view.set_shares(model(
+            next.as_ref().map_or_default(|rows| shares(&rows.capture)),
+        ));
+        let [ordinal, value, cost] = next
+            .as_ref()
+            .map_or_default(|rows| rows.capture.widest.clone());
+        view.set_widest_ordinal(ordinal.into());
+        view.set_widest_value(value.into());
+        view.set_widest_cost(cost.into());
+        view.set_matches(state.map_or_default(matches).into());
+        view.set_rows(next.map_or_default(ModelRc::new));
+    }
+    view.set_selected(state.map_or(0, |state| i32::try_from(state.selected).unwrap_or_default()));
+    view.set_reveal(state.map_or(0, |state| state.reveal));
+}
+
+/// How many symbols a filter keeps.
+fn matches(state: &Entropy) -> String {
+    if state.capture.is_none() || (state.kind == 0 && state.search.trim().is_empty()) {
+        return String::new();
+    }
+    match state.rows.len() {
+        // The status says so.
+        0 => String::new(),
+        1 => "1 symbol matches the filters.".to_owned(),
+        count => format!(
+            "{} symbols match the filters.",
+            present::count(count as u64)
+        ),
+    }
+}
+
+/// One row for each listed symbol. A block can have tens of thousands, so a row
+/// gets its text when the list shows it.
+struct Rows {
+    capture: Arc<EntropyCapture>,
+    symbols: Arc<[u32]>,
+}
+
+impl Model for Rows {
+    type Data = EntropyTableRow;
+
+    fn row_count(&self) -> usize {
+        self.symbols.len()
+    }
+
+    fn row_data(&self, index: usize) -> Option<EntropyTableRow> {
+        let at = *self.symbols.get(index)? as usize;
+        self.capture.symbols().get(at).map(symbol_row)
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        // The symbols never change. Another capture or filter replaces them.
+        &()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn shares(capture: &EntropyCapture) -> Vec<Share> {
+    let costs: Vec<_> = capture
+        .costs
+        .iter()
+        .map(|(name, cost)| (name.as_str(), *cost))
+        .collect();
+    super::shares(&costs, |cost, _| whole_bits(cost))
+}
+
+/// The answer in plain words. Problems replace it with their own text.
+fn headline(
+    capture: Option<&EntropyCapture>,
+    scope: Option<EntropyScope>,
+    busy: bool,
+    status: &str,
+) -> (String, String) {
+    let at = |rect: BlockRect| {
+        format!(
+            "{} × {} at ({}, {})",
+            rect.width, rect.height, rect.x, rect.y
+        )
+    };
+    let place = scope.map_or_else(String::new, |scope| match scope {
+        EntropyScope::Block(id) => format!("In the coding block {}", at(id.coded)),
+        EntropyScope::Transform(id) => {
+            let plane = super::block_overlay::plane_name(id.plane);
+            format!("In the {plane} transform {}", at(id.coded))
+        }
+    });
+    let Some((capture, entropy)) = capture.and_then(|c| Some((c, c.page()?))) else {
+        return if busy {
+            ("Reading symbols…".to_owned(), place)
+        } else if scope.is_none() {
+            (
+                "Choose a block".to_owned(),
+                "Click a block in the picture to see the symbols that code it.".to_owned(),
+            )
+        } else {
+            ("The symbols are not read".to_owned(), status.to_owned())
+        };
+    };
+    let count = entropy.symbols.len();
+    let noun = if count == 1 { "symbol" } else { "symbols" };
+    let mut title = format!("{} {noun}", present::count(count as u64));
+    if capture.microbits > 0 {
+        let _ = write!(title, ", about {}", whole_bits(capture.microbits));
+    }
+    let coverage = capture.evidence().coverage;
+    if coverage == BlockCoverage::Truncated && entropy.start == 0 {
+        return (
+            title,
+            format!("{place}. These are the first symbols. Read Next Symbols shows more."),
+        );
+    }
+    if coverage != BlockCoverage::Complete || entropy.start > 0 {
+        return (title, format!("{place}. {status}"));
+    }
+    (title, place)
+}
+
+fn whole_bits(microbits: u64) -> String {
+    match (microbits + u64::from(MICROBITS_PER_BIT) / 2) / u64::from(MICROBITS_PER_BIT) {
+        0 => "under 1 bit".to_owned(),
+        1 => "1 bit".to_owned(),
+        bits => format!("{} bits", present::count(bits)),
+    }
 }
 
 fn trace_controls(view: &EntropyView<'_>, analysis: &Analysis, state: Option<&Entropy>) -> bool {
@@ -162,12 +308,12 @@ fn trace_controls(view: &EntropyView<'_>, analysis: &Analysis, state: Option<&En
 /// The same scope, coverage, units and selected symbol as the inspector.
 pub(crate) fn report_selection(analysis: &Analysis) -> Option<String> {
     let state = analysis.entropy_for(analysis.entropy_selection()?)?;
-    let report = state.evidence.as_deref()?;
+    let report = state.capture.as_deref()?.evidence();
     let Some(capture) = report.entropy.as_ref() else {
         return Some(report_status(report, false));
     };
     let mut text = copy_header(report, capture, None);
-    if let Some(symbol) = state.filtered().get(state.selected) {
+    if let Some(symbol) = state.selected_symbol() {
         text.push_str(&symbol_tsv(symbol));
     }
     if !state.comparison.is_empty() && analysis.trace_available() {
@@ -217,7 +363,7 @@ fn report_status(report: &BlockEvidence, nothing_shown: bool) -> String {
     status
 }
 
-fn symbol_row(symbol: &EntropySymbol, selected: bool) -> EntropyTableRow {
+fn symbol_row(symbol: &EntropySymbol) -> EntropyTableRow {
     let operation = operation(symbol);
     let cost = cost_text(symbol.estimated_microbits);
     EntropyTableRow {
@@ -230,7 +376,6 @@ fn symbol_row(symbol: &EntropySymbol, selected: bool) -> EntropyTableRow {
         )
         .into(),
         cost: cost.into(),
-        selected,
     }
 }
 
@@ -287,116 +432,7 @@ fn coverage_status(coverage: BlockCoverage, count: usize, start: u64) -> String 
     }
 }
 
-fn cost_text(cost: Option<u32>) -> String {
-    cost.map_or_else(
-        || "Unavailable".to_owned(),
-        |cost| format_bits(u64::from(cost)),
-    )
-}
-
-fn format_bits(microbits: u64) -> String {
-    let unit = u64::from(MICROBITS_PER_BIT);
-    format!("{}.{:06}", microbits / unit, microbits % unit)
-}
-
 const STATE_NOTE: &str = "Logical state at the operation boundaries. Negative bits left indicate padding. Implementation registers are unavailable.";
-const OVERHEAD: &str = "Other shared syntax, headers, termination and wrapper overhead have no cost allocation in this view.";
-
-fn totals(evidence: &EntropyEvidence, complete: bool) -> String {
-    let symbols = &evidence.symbols;
-    let mut kinds = BTreeMap::<&str, (usize, usize, u64)>::new();
-    let mut syntax = BTreeMap::<&str, usize>::new();
-    let mut total = 0;
-    let mut known = 0;
-    let mut shared = 0;
-    let mut shared_cost = 0;
-    let mut shared_known = 0;
-    for row in symbols {
-        *syntax
-            .entry(row.syntax.as_deref().unwrap_or("Unavailable"))
-            .or_default() += 1;
-        if matches!(evidence.scope, EntropyScope::Transform(_))
-            && row.is_shared_between_transforms()
-        {
-            shared += 1;
-            if let Some(cost) = row.estimated_microbits {
-                shared_cost += u64::from(cost);
-                shared_known += 1;
-            }
-            continue;
-        }
-        let kind = kinds.entry(coding(row.coding)).or_default();
-        kind.0 += 1;
-        if let Some(cost) = row.estimated_microbits {
-            kind.1 += 1;
-            kind.2 += u64::from(cost);
-            total += u64::from(cost);
-            known += 1;
-        }
-    }
-    let captured_start = symbols.first().map_or(evidence.start, |row| row.ordinal);
-    let captured_end = symbols
-        .last()
-        .and_then(EntropySymbol::end_ordinal)
-        .unwrap_or(captured_start);
-    let span = format!(
-        "Captured scope ordinals [{captured_start}, {captured_end}). Observed end ordinal {}.",
-        evidence.end_ordinal,
-    );
-    // A stopped capture or a later part holds only some owner symbols. Its sum is a lower bound.
-    let owner = if complete {
-        "symbols for this owner."
-    } else {
-        "captured symbols. The capture is partial, so this sum is a lower bound for this owner."
-    };
-    let mut text = if known == 0 {
-        format!("Estimated cost for this owner is unavailable. {span}\n")
-    } else {
-        format!(
-            "{} estimated bits from {known} of {} {owner} {span}\n",
-            format_bits(total),
-            symbols.len() - shared
-        )
-    };
-    if shared > 0 {
-        let cost = if shared_known == 0 {
-            "Estimated cost is unavailable.".to_owned()
-        } else {
-            format!(
-                "{} estimated bits from {shared_known} of these symbols.",
-                format_bits(shared_cost)
-            )
-        };
-        let _ = writeln!(text, "{shared} shared U/V symbols. {cost}");
-    }
-    let _ = write!(
-        text,
-        "Tile payload {} bytes. This exact count covers the whole tile.\nLiteral span unavailable. The tile cursor does not identify symbol bytes.\n{OVERHEAD}",
-        evidence.tile_payload_bytes,
-    );
-    for (kind, (count, known, cost)) in kinds {
-        let cost = if known == 0 {
-            "cost unavailable".to_owned()
-        } else {
-            format!(
-                "{} estimated bits from the {known} with a known cost",
-                format_bits(cost)
-            )
-        };
-        let _ = write!(text, "\n{kind}. {count} captured, {cost}.");
-    }
-    if !syntax.is_empty() {
-        text.push_str(if complete {
-            "\nCaptured syntax counts"
-        } else {
-            "\nCaptured syntax counts. The capture is partial."
-        });
-        for (name, count) in syntax {
-            let _ = write!(text, "\n{name}  {count}");
-        }
-    }
-    text
-}
 
 fn symbol_detail(symbol: &EntropySymbol) -> String {
     let kind = coding(symbol.coding);
@@ -578,39 +614,40 @@ fn symbol_tsv(symbol: &EntropySymbol) -> String {
 
 fn set_clipboard(
     view: &EntropyView<'_>,
-    report: Option<&BlockEvidence>,
+    capture: Option<&Arc<EntropyCapture>>,
     symbol: Option<&EntropySymbol>,
     digest: Option<&str>,
-    statistics: &str,
+    statistics: String,
 ) {
-    let Some((report, evidence)) =
-        report.and_then(|report| Some((report, report.entropy.as_ref()?)))
-    else {
-        view.set_copied_capture("".into());
+    let Some((capture, page)) = capture.and_then(|capture| Some((capture, capture.page()?))) else {
+        view.set_has_capture(false);
+        view.on_capture_text(slint::SharedString::default);
         view.set_copied_symbol("".into());
         return;
     };
-    let mut text = copy_header(report, evidence, digest);
+    let header = copy_header(capture.evidence(), page, digest);
     view.set_copied_symbol(
         symbol
             .map_or_else(String::new, |symbol| {
-                format!("{text}{}\n", symbol_tsv(symbol))
+                format!("{header}{}\n", symbol_tsv(symbol))
             })
             .into(),
     );
-    for symbol in &evidence.symbols {
-        let _ = writeln!(text, "{}", symbol_tsv(symbol));
-    }
-    if !view.get_comparison().is_empty() {
-        let _ = writeln!(
-            text,
-            "\nEntropy trace comparison\n{}",
-            view.get_comparison()
-        );
-    }
-    let _ = writeln!(text, "\nCapture accounting\n{}", view.get_accounting());
-    let _ = writeln!(text, "\nCaptured tool statistics\n{statistics}");
-    view.set_copied_capture(text.into());
+    view.set_has_capture(true);
+    // The text of all symbols can be large, so only a copy makes it.
+    let (capture, comparison) = (Arc::clone(capture), view.get_comparison());
+    view.on_capture_text(move || {
+        let mut text = header.clone();
+        for symbol in capture.symbols() {
+            let _ = writeln!(text, "{}", symbol_tsv(symbol));
+        }
+        if !comparison.is_empty() {
+            let _ = writeln!(text, "\nEntropy trace comparison\n{comparison}");
+        }
+        let _ = writeln!(text, "\nCapture accounting\n{}", capture.accounting);
+        let _ = writeln!(text, "\nCaptured tool statistics\n{statistics}");
+        text.into()
+    });
 }
 
 fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option<String> {
@@ -625,9 +662,10 @@ fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option
     let mut count = 0;
     let mut unknown = 0;
     let mut tools = [0; 7];
-    for record in overlay.cache.records() {
+    let map = overlay.map()?;
+    for record in map.records() {
         if let Some(vp) = viewport_rect
-            && crate::analysis::block_cache::intersect_rect(record.id.coded, vp).is_none()
+            && record.id.coded.intersection(vp).is_none()
         {
             continue;
         }
@@ -685,7 +723,7 @@ fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option
     if count == 0 {
         return None;
     }
-    let coverage = if overlay.uncovered_in_viewport().is_empty() {
+    let coverage = if map.coverage() == BlockCoverage::Complete {
         "Complete"
     } else {
         "Partial"
@@ -712,93 +750,10 @@ fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option
 
 #[cfg(test)]
 mod tests {
-    use studio_domain::blocks::{BlockId, BlockRect, BlockTree};
-
     use super::*;
 
-    fn symbol(ordinal: u64, estimated_microbits: Option<u32>) -> EntropySymbol {
-        EntropySymbol {
-            ordinal,
-            transform: None,
-            syntax: None,
-            context: None,
-            coding: EntropyCoding::Cdf,
-            value: 0,
-            bypass_bits: None,
-            before: studio_domain::blocks::EntropyState {
-                range: 32768,
-                value: 0,
-                max_bits: 601,
-                consumed_bits: 15,
-            },
-            after: studio_domain::blocks::EntropyState {
-                range: 32768,
-                value: 0,
-                max_bits: 599,
-                consumed_bits: 17,
-            },
-            normalization_bits: 2,
-            cdf_after: None,
-            cdf: None,
-            estimated_microbits,
-            range: 32768,
-            interval: 16384,
-        }
-    }
-
-    fn evidence(symbols: Vec<EntropySymbol>) -> EntropyEvidence {
-        EntropyEvidence {
-            schema: studio_domain::blocks::ENTROPY_SCHEMA,
-            spec: "1.0.0".to_owned(),
-            codec_revision: "test".to_owned(),
-            scope: EntropyScope::Block(BlockId {
-                tile: 0,
-                tree: BlockTree::Shared,
-                coded: BlockRect {
-                    x: 0,
-                    y: 0,
-                    width: 8,
-                    height: 8,
-                },
-            }),
-            start: 0,
-            tile_payload_bytes: 77,
-            end_ordinal: 9,
-            symbols,
-        }
-    }
-
     #[test]
-    fn cost_sums_are_exact_in_microbits_and_name_their_coverage() {
-        assert_eq!(format_bits(1_500_000), "1.500000");
-        assert_eq!(format_bits(999_999), "0.999999");
-
-        // 1 + 0.25 bits. The third symbol has no estimate and adds nothing.
-        let capture = evidence(vec![
-            symbol(0, Some(1_000_000)),
-            symbol(1, Some(250_000)),
-            symbol(2, None),
-        ]);
-        let complete = totals(&capture, true);
-        assert!(
-            complete.starts_with("1.250000 estimated bits from 2 of 3 symbols for this owner."),
-            "{complete}"
-        );
-        assert!(complete.contains("Captured scope ordinals [0, 3). Observed end ordinal 9."));
-        assert!(
-            complete.contains("Tile payload 77 bytes. This exact count covers the whole tile.")
-        );
-        assert!(!complete.contains("partial"));
-
-        let partial = totals(&capture, false);
-        assert!(
-            partial.starts_with("1.250000 estimated bits from 2 of 3 captured symbols."),
-            "{partial}"
-        );
-        assert!(partial.contains("this sum is a lower bound for this owner"));
-        assert!(partial.contains("Captured syntax counts. The capture is partial."));
-
-        // The count of a later part must not read as the count of the scope.
+    fn the_status_of_a_later_part_names_its_start() {
         assert_eq!(
             coverage_status(BlockCoverage::Complete, 3, 96),
             "Symbols from ordinal 96. 3 captured symbols to the end of this scope."
@@ -807,11 +762,5 @@ mod tests {
             coverage_status(BlockCoverage::Complete, 3, 0),
             "3 captured symbols in this scope."
         );
-
-        let mut later = evidence(vec![symbol(5, Some(1_000_000))]);
-        later.start = 5;
-        assert!(totals(&later, false).contains("Captured scope ordinals [5, 6)."));
-        later.symbols.clear();
-        assert!(totals(&later, false).contains("Captured scope ordinals [5, 5)."));
     }
 }

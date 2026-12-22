@@ -9,11 +9,16 @@ use studio_domain::syntax::{SyntaxEvent, SyntaxSpan, SyntaxStatus, SyntaxValue};
 use studio_domain::validation::{Finding, Severity, ValidationCompletion};
 
 use super::model;
-use crate::analysis::evidence::{Evidence, VIEW_ROWS};
+use crate::analysis::evidence::Evidence;
 use crate::present::analysis::plural;
 use crate::ui::{Analysis, EvidenceRow};
 
-pub(super) fn render(global: &Analysis<'_>, evidence: &Evidence, selection_pending: bool) {
+pub(super) fn render(
+    global: &Analysis<'_>,
+    evidence: &Evidence,
+    selection_pending: bool,
+    page_rows: usize,
+) {
     global.set_evidence_tab(evidence.tab);
     global.set_evidence_query(evidence.query().into());
     global.set_evidence_rule_query(evidence.rule_query.as_str().into());
@@ -36,8 +41,8 @@ pub(super) fn render(global: &Analysis<'_>, evidence: &Evidence, selection_pendi
     };
     let selected = evidence.selected_index();
     let selected_position = selected.and_then(|index| indices.binary_search(&index).ok());
-    let start = evidence.first.min(indices.len());
-    let end = (start + VIEW_ROWS).min(indices.len());
+    let start = evidence.page_start(page_rows).min(indices.len());
+    let end = (start + page_rows).min(indices.len());
     global.set_evidence_can_prev(start > 0);
     global.set_evidence_can_next(end < indices.len());
     global.set_finding_can_prev(
@@ -168,7 +173,7 @@ fn findings_status(evidence: &Evidence) -> String {
     }
     let Some((_, report)) = &evidence.validation else {
         return evidence.findings_error.as_ref().map_or_else(
-            || "Validate this stream to inspect findings.".to_owned(),
+            || "Studio checks the stream when it has read the whole file.".to_owned(),
             |error| format!("Validation failed. {error}"),
         );
     };

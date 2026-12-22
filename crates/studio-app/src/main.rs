@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! `splot-studio [FILE]...`: opens the Splot Studio window with its list of
-//! files from last time, adding each FILE exactly as if it had been picked
-//! in the Open dialog. Only one instance runs per user; a second one says
-//! so and quits.
+//! files from last time. An AV2 stream (`.ivf` or `.obu`) opens in Analyze.
+//! Each other FILE is added to Encode exactly as if it had been picked in
+//! the Open dialog. Only one instance runs per user; a second one says so
+//! and quits.
 //!
 //! `splot-studio --version` prints the build identity, protocol version and
 //! processor floor without opening a window.
@@ -128,6 +129,18 @@ fn explicit_non_wgpu(backend: &str) -> bool {
     )
 }
 
+/// Keep native DirectX diagnostics in the standalone GPU test. The adapter
+/// probe and the window must both use the same instance settings.
+fn configure_windows_graphics(settings: &mut slint::wgpu_30::WGPUSettings) -> bool {
+    use slint::wgpu_30::wgpu::{Backends, InstanceFlags};
+    let layers = InstanceFlags::VALIDATION | InstanceFlags::GPU_BASED_VALIDATION;
+    if settings.backends.contains(Backends::DX12) && settings.instance_flags.intersects(layers) {
+        settings.instance_flags.remove(layers);
+        return true;
+    }
+    false
+}
+
 /// Prefer the faster adapter for video. Keep the default settings for
 /// notices and explicit renderer choices unless DirectX needs a restriction.
 fn select_renderer(video: bool) -> Result<(), slint::PlatformError> {
@@ -144,38 +157,22 @@ fn select_renderer(video: bool) -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     let mut settings = WGPUSettings::default();
-    #[cfg(windows)]
-    let missing_tools = {
-        let diagnostics =
-            wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION;
-        if settings.backends.contains(wgpu::Backends::DX12)
-            && settings.instance_flags.intersects(diagnostics)
-            && let Err(error) = studio_app::dll_search::load_graphics_diagnostics()
-        {
-            eprintln!("{APP_NAME}: DirectX validation is unavailable in System32: {error}");
-            settings.instance_flags.remove(diagnostics);
-            true
-        } else {
-            false
-        }
-    };
-    #[cfg(not(windows))]
-    let missing_tools = false;
+    let restricted = cfg!(windows) && configure_windows_graphics(&mut settings);
     if prefer_gpu {
         settings.power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
         // Slint's WebGL2 defaults disable the compute pass used by planar playback.
         settings.device_required_limits = wgpu::Limits::downlevel_defaults();
         settings.device_memory_hints = wgpu::MemoryHints::Performance;
-    } else if !missing_tools {
+    } else if !restricted {
         return Ok(());
     }
     if let Err(error) = slint::BackendSelector::new()
         .require_wgpu_30(WGPUConfiguration::Automatic(settings))
         .select()
     {
-        if missing_tools {
-            // A default probe would request the unavailable debug layers again.
+        if restricted {
+            // A default probe would restore the original instance flags.
             eprintln!("{APP_NAME}: using software rendering after GPU selection failed: {error}");
             return slint::BackendSelector::new()
                 .renderer_name("software".into())
@@ -201,5 +198,33 @@ fn explicit_renderers_bypass_the_wgpu_probe_only_when_they_select_another_api() 
     }
     for name in ["", "winit", "winit-femtovg-wgpu", "unknown"] {
         assert!(!explicit_non_wgpu(name), "{name}");
+    }
+}
+
+#[test]
+fn windows_graphics_preserves_the_adapter_and_indirect_checks() {
+    use slint::wgpu_30::{
+        WGPUSettings,
+        wgpu::{Backends, InstanceFlags},
+    };
+    let keep = InstanceFlags::DEBUG | InstanceFlags::VALIDATION_INDIRECT_CALL;
+    let native = InstanceFlags::VALIDATION;
+    let gpu = InstanceFlags::GPU_BASED_VALIDATION;
+    for (backends, extra, restricted) in [
+        (Backends::DX12, native, true),
+        (Backends::DX12, gpu, true),
+        (Backends::DX12 | Backends::VULKAN, native | gpu, true),
+        (Backends::DX12, InstanceFlags::empty(), false),
+        (Backends::VULKAN, native | gpu, false),
+    ] {
+        let mut settings = WGPUSettings::default();
+        settings.backends = backends;
+        settings.instance_flags = keep | extra;
+        assert_eq!(configure_windows_graphics(&mut settings), restricted);
+        assert_eq!(settings.backends, backends);
+        assert_eq!(
+            settings.instance_flags,
+            if restricted { keep } else { keep | extra }
+        );
     }
 }

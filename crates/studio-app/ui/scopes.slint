@@ -3,7 +3,7 @@
 
 import { Analysis } from "analyze-state.slint";
 import { Tokens } from "tokens.slint";
-import { ActionButton, Caption, Label, MicroText, NumberStepper, NumericText, ScrollContainer, TextField } from "controls.slint";
+import { ActionButton, Caption, Disclosure, MicroText, NumberStepper, NumericText, PanelHeadline, ScrollContainer, SectionTitle, TextField } from "controls.slint";
 
 export struct ScopeBar { low: float, high: float }
 export struct ScopeColumn { low: int, high: int }
@@ -16,10 +16,13 @@ export global Scopes {
     in property <string> declarations;
     in property <string> showing-byte;
     in property <bool> repeated;
+    in property <bool> partial;
     in property <int> columns;
     in property <int> rows;
     in property <string> result-id;
     in property <string> error;
+    // The answer in plain words. The identity is below, in About these values.
+    in property <string> title;
     in property <string> summary;
     in property <string> range-note;
     in property <string> histogram-note;
@@ -99,6 +102,7 @@ export component ScopePane inherits ScrollContainer {
     property <bool> editing;
     property <string> result: Scopes.result-id;
     changed result => { root.editing = false; }
+    property <bool> details-open;
     property <bool> show-result: !root.editing && Scopes.summary != "";
     vertical-stretch: 1;
     min-height: 96px;
@@ -113,24 +117,34 @@ export component ScopePane inherits ScrollContainer {
         height: self.preferred-height;
         spacing: Tokens.space-2;
         alignment: start;
+        PanelHeadline {
+            title: !Scopes.available ? "Scopes need a decoded plane"
+                : Scopes.running ? "Measuring…"
+                : root.show-result ? Scopes.title
+                : root.editing ? "Choose an area"
+                : Scopes.error != "" ? "Not measured"
+                : "See how the samples are spread";
+            detail: !Scopes.available ? "Pause on a decoded output. Select Y, U or V for native diagnostics."
+                : root.show-result ? Scopes.display + " · " + Scopes.summary : Scopes.error;
+        }
         HorizontalLayout {
+            alignment: start;
             spacing: Tokens.space-1;
-            Label { text: "Scopes"; vertical-alignment: center; horizontal-stretch: 1; }
-            if root.show-result && Scopes.available: ActionButton {
-                text: "Edit Region";
-                compact: true;
-                clicked => { root.editing = true; }
-            }
             ActionButton {
                 text: "Summary";
                 description: "Return to the sample and bitstream links.";
                 compact: true;
                 clicked => { root.back(); }
             }
+            if root.show-result && Scopes.available: ActionButton {
+                text: "Edit Region";
+                compact: true;
+                clicked => { root.editing = true; }
+            }
         }
-        Caption { text: Scopes.available ? Scopes.identity : "Pause on a decoded output. Select Y, U or V for native diagnostics."; }
         if Scopes.available: VerticalLayout {
             spacing: Tokens.space-2;
+            if Scopes.partial: Caption { text: "Partial source scan. The report omits this measurement."; }
             if !root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
                 HorizontalLayout {
@@ -153,26 +167,35 @@ export component ScopePane inherits ScrollContainer {
                     }
                 }
             }
-            if Scopes.error != "": Caption { text: Scopes.error; }
-            if Scopes.running: Caption { text: "Measuring native samples…"; }
             if root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
                 if Scopes.repeated: Caption { text: "The measurement matches the report. Check the HDR status below."; }
-                NumericText { text: Scopes.summary; wrap: word-wrap; }
                 Caption { text: Scopes.range-note; }
-                Label { text: "Histogram"; }
+                SectionTitle { text: "How often each value occurs"; }
                 SignalPlot { bars: Scopes.histogram; }
                 MicroText { text: Scopes.histogram-note; }
                 Readout { histogram: true; }
-                Label { text: "Waveform"; }
+                SectionTitle { text: "Lowest to highest value in each column"; }
                 SignalPlot { bars: Scopes.waveform; }
                 MicroText { text: Scopes.waveform-note; }
                 Readout {}
-                Label { text: "HDR declarations"; }
+                SectionTitle { text: "HDR declarations"; }
                 Caption { text: Scopes.declarations; wrap: word-wrap; }
                 if Scopes.showing-byte != "": ActionButton {
                     compact: true;
                     text: "Show " + Scopes.display + " in Layers";
+                    changed ring => {
+                        if self.ring {
+                            // Tab reveals the button. Leave room for its outer focus ring.
+                            let top = self.absolute-position.y - root.absolute-position.y;
+                            let bottom = top + self.height + Tokens.space-2;
+                            if top < Tokens.space-2 {
+                                root.content-y += Tokens.space-2 - top;
+                            } else if bottom > root.visible-height {
+                                root.content-y -= bottom - root.visible-height;
+                            }
+                        }
+                    }
                     description: "Inspect the display OBU at byte " + Scopes.showing-byte + ". " + Scopes.declarations;
                     clicked => {
                         Analysis.go-to(Scopes.showing-byte);
@@ -180,7 +203,14 @@ export component ScopePane inherits ScrollContainer {
                     }
                 }
             }
-            Caption { text: "Native codes only. No HDR display or luminance conversion. Unknown color and transfer codes stay uninterpreted."; }
+            Disclosure {
+                text: "About these values";
+                open <=> root.details-open;
+            }
+            if root.details-open: Caption {
+                text: Scopes.identity + "\nNative codes only. No HDR display, luminance conversion or tone mapping. Unknown transfer and color codes stay uninterpreted.";
+                wrap: word-wrap;
+            }
         }
     }
 }

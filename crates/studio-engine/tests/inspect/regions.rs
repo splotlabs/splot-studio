@@ -8,7 +8,6 @@ use std::error::Error;
 use std::path::Path;
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRect, BlockReference, BlockTree,
-    MAX_BLOCK_RECORDS,
 };
 use studio_domain::compare::headers::{HeaderReport, HeaderRole};
 use studio_domain::compare::regions::{
@@ -351,12 +350,27 @@ fn incomplete_dense_capture_and_stale_or_cancelled_pairs_never_match() -> TestRe
     let (ids, mut events) = pair.read(request.commands())?;
     let sources = &pair.report.sources;
     let map = request.compare(sources, ids, events.clone(), || false)?;
+    // The region has more blocks than the bits of one machine word.
     assert!(
         map.captures()
             .iter()
-            .all(|e| e.coverage == BlockCoverage::Truncated
-                && e.records.len() <= MAX_BLOCK_RECORDS as usize)
+            .all(|e| e.coverage == BlockCoverage::Complete && e.records.len() > 64)
     );
+    assert_ne!(map.regions(), []);
+    assert!(map.regions().iter().all(|r| {
+        r.a.is_some()
+            && r.a == r.b
+            && matches!(
+                r.correspondence,
+                Correspondence::Paired {
+                    geometry: Relation::Same,
+                    ..
+                }
+            )
+    }));
+    let mut truncated = events.clone();
+    evidence(&mut truncated[1])?.coverage = BlockCoverage::Truncated;
+    let map = request.compare(sources, ids, truncated, || false)?;
     assert_ne!(map.regions(), []);
     assert!(
         map.regions()
