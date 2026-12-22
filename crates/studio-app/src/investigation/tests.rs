@@ -805,8 +805,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
 
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
-    let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 11] = [
+    let limit: [&dyn Fn(&mut Value); 10] = [
         &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
@@ -819,7 +818,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
                 json!("AB".repeat(32));
         },
         &|v| v["view"]["documents"][0]["read"]["digest"]["sha256"] = json!("../".repeat(21) + "x"),
-        &|v| v["view"]["documents"] = docs(17),
         &|v| v["codec_revision"] = long(65),
     ];
     for (at, change) in limit.into_iter().enumerate() {
@@ -842,6 +840,8 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     // The limits are inclusive.
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
     assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
+    let many = vec![document(&dir.path("a.ivf"), JournalOrigin::File); 40];
+    assert!(edit(&|v| v["view"]["documents"] = json!(many)).is_ok());
 
     let large = vec![b' '; usize::try_from(MAX_FILE_BYTES)? + 1];
     assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));

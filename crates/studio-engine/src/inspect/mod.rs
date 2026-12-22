@@ -74,9 +74,6 @@ use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
 use crate::{output, source};
 
-/// Documents open at once; another open is refused until one is closed.
-pub const MAX_DOCUMENTS: usize = 4;
-
 /// Analysis requests waiting for the work thread.
 pub const REQUEST_BACKLOG: usize = 64;
 
@@ -1559,8 +1556,6 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let source = &source;
         let opened = if cancelled() {
             Err(cancelled_open())
-        } else if self.documents.len() >= MAX_DOCUMENTS {
-            Err(open_limit())
         } else if progressive {
             Document::open_progressive(source, expected, cancelled)
         } else {
@@ -1966,13 +1961,6 @@ fn scan_pending() -> Refusal {
     Refusal::new(
         AnalysisFailure::InvalidRequest,
         "Wait for the document scan to finish.",
-    )
-}
-
-fn open_limit() -> Refusal {
-    Refusal::new(
-        AnalysisFailure::LimitReached,
-        format!("Close a document before opening more than {MAX_DOCUMENTS} documents."),
     )
 }
 

@@ -104,8 +104,9 @@ pub use layers::LayerInput;
 
 use crate::recovery::RestoredView;
 
-/// Documents open at once: the inspect process keeps at most four.
-pub const MAX_DOCUMENTS: usize = 4;
+/// Files read at once when many are opened together. Studio reads each other
+/// file when it is shown, so that no open fills the request queue of the engine.
+pub const FILES_READ_TOGETHER: usize = 4;
 
 /// Rows the navigator shows until the view reports its height.
 pub const DEFAULT_ROWS: u64 = 12;
@@ -451,10 +452,9 @@ impl Analysis {
         Self::default()
     }
 
-    /// The documents of the last session, not read yet, with the shown
-    /// one shown. At most [`MAX_DOCUMENTS`] are kept, each file and origin
-    /// once; the notice says how many were not, and when the view could
-    /// not be read at all.
+    /// The documents of the last session, not read yet, with the shown one
+    /// shown. Each file and origin is kept once; the notice says how many
+    /// were not kept, and when the view could not be read at all.
     #[must_use]
     pub fn restored(view: RestoredView) -> Self {
         let mut analysis = Self::default();
@@ -498,14 +498,13 @@ impl Analysis {
             let twin = documents
                 .iter()
                 .any(|d| d.path == saved.path && d.origin == saved.origin);
-            if !twin && documents.len() < MAX_DOCUMENTS {
-                documents.push(Document::new(saved.path, saved.origin, saved.restore));
-            } else {
+            if twin {
                 dropped += 1;
+            } else {
+                documents.push(Document::new(saved.path, saved.origin, saved.restore));
             }
         }
-        let why = "a path written on another kind of system, a second copy of a document, or \
-                   more than four";
+        let why = "a path written on another kind of system, or a second copy of a document";
         self.notice = match (unreadable, dropped) {
             (Some(copy), _) => Some(format!(
                 "The documents of {from} could not be read, so none was restored. \
@@ -1226,8 +1225,10 @@ impl Analysis {
                 self.cancel_blocks(self.shown, out);
             }
             self.cancel_stages(self.shown, out);
+            self.documents[self.shown].left = self.next_request;
         }
         self.shown = at;
+        self.trim_hidden_blocks(blocks::MAX_HIDDEN_RECORDS);
     }
 
     fn show_document(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -1408,17 +1409,13 @@ impl Analysis {
             self.show_document(at, out);
             return;
         }
-        if self.documents.len() >= MAX_DOCUMENTS {
-            self.notice = Some(format!(
-                "At most {MAX_DOCUMENTS} documents can be open. Close one to open {}.",
-                crate::present::file_name(&path)
-            ));
-            return;
-        }
         self.notice = None;
         self.documents.push(Document::new(path, origin, None));
         self.show_document(self.documents.len() - 1, out);
-        self.read(self.shown, out);
+        let reading = |doc: &&Document| doc.phase == Phase::Opening;
+        if self.documents.iter().filter(reading).count() < FILES_READ_TOGETHER {
+            self.read(self.shown, out);
+        }
     }
 
     /// Starts a new read of document `at` with a new engine id. Everything
@@ -1505,7 +1502,7 @@ impl Analysis {
         }
         // A cancelled read keeps what it read, so the engine holds it until
         // it is closed. The close waits behind the open in the engine's
-        // queue, so the slot is free before any later open.
+        // queue, so the engine lets go of the file.
         if doc.in_engine() {
             self.release(doc.id, doc.evidence.running, out);
         }

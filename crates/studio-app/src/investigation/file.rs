@@ -95,9 +95,6 @@ pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
 pub(super) const READ_CHUNK_BYTES: usize = 16 << 10;
 
-/// The most documents a file can list. The workspace restores four.
-const MAX_DOCUMENTS: usize = 16;
-
 /// The most options the encode job of one comparison side can record.
 const MAX_OPTIONS: usize = 4096;
 
@@ -746,9 +743,6 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         return Err(FileError::Limit("a version text that is too long"));
     }
     let view = &file.view;
-    if view.documents.len() > MAX_DOCUMENTS {
-        return Err(FileError::Limit("too many streams"));
-    }
     let tabs = 0..=crate::analysis::DETAILS_TABS;
     if !view
         .documents

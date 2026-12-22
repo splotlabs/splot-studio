@@ -252,7 +252,7 @@ impl Session {
         };
         if !pair.reopening
             || pair.readings.is_some()
-            || pair.attempted.len() >= crate::analysis::MAX_DOCUMENTS
+            || pair.attempted.len() >= self.analysis.documents().len()
         {
             return false;
         }

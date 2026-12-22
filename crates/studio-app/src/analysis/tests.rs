@@ -1047,15 +1047,19 @@ fn closing_while_opening_cancels_and_closes_and_drops_the_late_open() {
 }
 
 #[test]
-fn at_most_four_documents_are_open() {
+fn many_documents_open_and_the_shown_one_is_read() {
     let mut analysis = Analysis::new();
-    let paths: Vec<PathBuf> = (0..5)
+    let paths: Vec<PathBuf> = (0..200)
         .map(|i| PathBuf::from(format!("/media/{i}.obu")))
         .collect();
     let effects = analysis.input(Input::Open(paths));
-    assert_eq!(effects.len(), MAX_DOCUMENTS);
-    assert_eq!(analysis.documents().len(), MAX_DOCUMENTS);
-    assert!(analysis.notice().is_some_and(|n| n.contains("4.obu")));
+    assert_eq!(effects.len(), FILES_READ_TOGETHER);
+    assert_eq!(analysis.documents().len(), 200);
+    assert_eq!(analysis.notice(), None);
+    assert_eq!(analysis.shown_index(), 199);
+    assert_eq!(analysis.read_shown().len(), 1);
+    let _ = analysis.input(Input::Show(100));
+    assert_eq!(analysis.read_shown().len(), 1);
 }
 
 #[test]
@@ -1399,24 +1403,10 @@ fn a_caution_never_hides_a_refusal() {
         file: None,
     }));
     engine.settle(&mut analysis, effects);
-    for i in 0..3 {
-        let effects = analysis.input(Input::Open(vec![PathBuf::from(format!("/media/{i}.obu"))]));
-        engine.settle(&mut analysis, effects);
-    }
-    analysis.input(Input::Show(0));
     assert!(
         analysis
             .notice_line()
             .is_some_and(|n| n.contains("conversion wrote 5"))
-    );
-    // A fifth document is refused: that is what the workspace says.
-    analysis.input(Input::Open(vec![PathBuf::from("/media/fifth.obu")]));
-    assert!(
-        analysis
-            .notice_line()
-            .is_some_and(|n| n.contains("fifth.obu")),
-        "{:?}",
-        analysis.notice_line()
     );
     // A problem of the shown document's last request comes first.
     let effects = analysis.input(Input::ByteClicked(3));

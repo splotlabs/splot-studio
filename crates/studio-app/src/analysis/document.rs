@@ -330,6 +330,9 @@ pub struct Document {
     /// The canonical path of the file that the last open of the engine
     /// read. Every fact of the read is about this file.
     pub(super) file: Option<WirePath>,
+    /// The last request before another document was shown. It orders the
+    /// documents by when they were last shown.
+    pub(super) left: u64,
 }
 
 impl Document {
@@ -376,6 +379,7 @@ impl Document {
             relinking: None,
             output_target: None,
             auto_init: AutoInit::Pending,
+            left: 0,
             user_selected: false,
             playback: ViewerVisibility::Unset,
             shown_picture: None,

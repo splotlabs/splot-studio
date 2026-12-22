@@ -1219,32 +1219,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_analyze_workspace_keeps_the_trial_panel_open() {
-        use crate::analysis;
-        let dir = Scratch::new("trial-capacity");
-        let mut s = session(Some(crate::experiment::tests::curves(&dir.0, 800)));
-        let paths = (0..analysis::MAX_DOCUMENTS)
-            .map(|i| dir.path(&format!("other-{i}.obu")))
-            .collect();
-        let _ = s.analysis.input(analysis::Input::Open(paths));
-        let shown = s.analysis.shown_index();
-        let now = Instant::now();
-        s.lab.shown = true;
-        let _ = s.experiment_input(Input::Select(0), now);
-        for input in [Input::AnalyzePoint, Input::Analyze] {
-            let _ = s.experiment_input(input, now);
-            assert!(s.experiment().shown());
-            assert!(
-                s.experiment()
-                    .notice()
-                    .is_some_and(|(why, error)| error && why.contains("Close one"))
-            );
-            assert_eq!(s.analysis.shown_index(), shown);
-            assert_ne!(s.state().workspace(), Workspace::Analyze);
-        }
-    }
-
-    #[test]
     fn a_different_open_stream_cannot_take_the_place_of_a_saved_trial() {
         use crate::analysis;
         let dir = Scratch::new("held-trial");
