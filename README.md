@@ -436,6 +436,9 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
+Use the [display probe](./docs/HDR_DISPLAY.md) to check a monitor and the
+Slint texture import path. The probe does not enable HDR output.
+
 Pull requests run the fast Studio gate and the CLI investigation example in
 parallel on Linux. Changes to Cargo dependencies, the Rust toolchain, or Cargo
 configuration also run the Linux archive smoke test. The gate
