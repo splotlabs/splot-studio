@@ -234,7 +234,9 @@ impl Preview {
 
     pub(super) fn cancel_document_work(&mut self) -> Vec<Effect> {
         if self.viewer.pending_sample().is_some() {
-            return self.cancel_sample();
+            let mut out = self.cancel_sample();
+            out.extend(self.pump());
+            return out;
         }
         self.cancel_document_decode()
     }

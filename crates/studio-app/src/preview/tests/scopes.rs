@@ -195,35 +195,45 @@ fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() 
 }
 
 #[test]
-fn thumbnails_wait_for_measurement_and_invalid_input_stops_the_old_request() {
-    let subject = document_subject(7);
-    let (mut preview, opening) = shown(subject.clone());
-    preview.picture(output_picture(only(&opening).request_id, 0, None));
+fn thumbnails_resume_after_both_cancel_controls_and_invalid_input() {
     let region = SampleRect {
         x: 0,
         y: 0,
         width: 16,
         height: 16,
     };
-    let effects = preview.input(Input::MeasureScope(region));
-    let id = only(&effects).request_id;
-    none(preview.sync(Scene {
-        stage: Some(subject),
-        thumbs: vec![(1, source("next.y4m"))],
-    }));
-    assert_eq!(preview.scope_job(), Some(id));
-    let effects = preview.input(Input::MeasureScope(SampleRect {
-        height: 0,
-        ..region
-    }));
-    let [stop, poster] = effects.as_slice() else {
-        unreachable!("Expected a stop before the queued thumbnail.")
-    };
-    assert_eq!(stop.request_id, id);
-    assert!(matches!(stop.command, Command::StopPlayback));
-    assert_eq!(requested(poster).3, THUMB);
-    assert!(!preview.scope_running());
-    assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
-    preview.picture(answer(poster));
-    assert!(preview.thumbnail(1).is_some());
+    for cancel in [
+        Input::CancelDecode,
+        Input::CancelScope,
+        Input::MeasureScope(SampleRect {
+            height: 0,
+            ..region
+        }),
+    ] {
+        let subject = document_subject(7);
+        let (mut preview, opening) = shown(subject.clone());
+        preview.picture(output_picture(only(&opening).request_id, 0, None));
+        let effects = preview.input(Input::MeasureScope(region));
+        let id = only(&effects).request_id;
+        none(preview.sync(Scene {
+            stage: Some(subject),
+            thumbs: vec![(1, source("next.y4m"))],
+        }));
+        assert_eq!(preview.scope_job(), Some(id));
+        let effects = preview.input(cancel);
+        let [stop, poster] = effects.as_slice() else {
+            unreachable!("Expected a stop before the queued thumbnail.")
+        };
+        assert_eq!(stop.request_id, id);
+        assert!(matches!(stop.command, Command::StopPlayback));
+        assert_eq!(requested(poster).3, THUMB);
+        assert!(!preview.scope_running());
+        if matches!(cancel, Input::MeasureScope(_)) {
+            assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
+        } else {
+            assert!(preview.scope_result().is_none());
+        }
+        preview.picture(answer(poster));
+        assert!(preview.thumbnail(1).is_some());
+    }
 }

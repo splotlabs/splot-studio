@@ -542,7 +542,8 @@ impl Preview {
             }
             Input::Seek(frame) => self.seek(frame),
             Input::SeekOutput(output) => self.seek_output(output),
-            Input::CancelDecode => return self.cancel_document_work(),
+            Input::CancelScope if !self.scope_running() => return Vec::new(),
+            Input::CancelDecode | Input::CancelScope => return self.cancel_document_work(),
             Input::Surface(surface) => {
                 self.choose_surface(surface);
                 self.clear_filmstrip_failures();
@@ -583,14 +584,6 @@ impl Preview {
                 return out;
             }
             Input::MeasureScope(region) => return self.measure_scope(region),
-            Input::CancelScope => {
-                if !self.scope_running() {
-                    return Vec::new();
-                }
-                let mut out = self.cancel_sample();
-                out.extend(self.pump());
-                return out;
-            }
             Input::ReadSample { x, y } => {
                 let mut out = Vec::new();
                 if self.playing {
