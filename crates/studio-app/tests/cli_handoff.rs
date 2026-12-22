@@ -842,7 +842,7 @@ fn regression_panel(
         assert!(policy.contains(text), "{policy}");
     }
     let row = panel.get_result_detail();
-    assert_eq!(panel.get_result_record(), "Output A 1 · Output B 1");
+    assert_eq!(panel.get_result_record(), "Output A 2 · Output B 2");
     assert_eq!(panel.get_result_position(), "2 of 2");
     assert!(row.contains("Y · SSE 1 · 4096 samples"), "{row}");
 
