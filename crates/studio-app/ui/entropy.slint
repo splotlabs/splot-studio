@@ -91,7 +91,7 @@ component NumberCell inherits Cell {
 
 component SymbolTable inherits VerticalLayout {
     callback copy(string);
-    // Whole rows in view.
+    // The target page size before the native scroll view applies its insets.
     in property <int> page: 5;
     property <length> row-height: Tokens.dense-row-height;
     // The widest text sets the width, so no font cuts a number.
@@ -126,7 +126,7 @@ component SymbolTable inherits VerticalLayout {
         property <int> count: EntropyView.rows.length;
         property <int> first: max(0, floor(-scroll.content-y / root.row-height));
         property <int> reveal: EntropyView.reveal;
-        height: min(self.count, root.page) * root.row-height;
+        height: max(Tokens.control-height, min(self.count, root.page) * root.row-height);
         accessible-role: list;
         accessible-label: "Captured entropy symbols";
         accessible-description: "Use the arrow keys to select a symbol. Use Page Up or Page Down to move by a page. Use Home or End to select the first or the last symbol.";
@@ -135,7 +135,7 @@ component SymbolTable inherits VerticalLayout {
 
         function show-selected() {
             let top = EntropyView.selected * root.row-height;
-            scroll.content-y = clamp(scroll.content-y, -top, self.height - top - root.row-height);
+            scroll.content-y = clamp(scroll.content-y, -top, scroll.visible-height - top - root.row-height);
         }
 
         key-pressed(event) => {
@@ -158,6 +158,7 @@ component SymbolTable inherits VerticalLayout {
             width: 100%;
             height: 100%;
             content-height: symbols.count * root.row-height;
+            changed visible-height => { symbols.show-selected(); }
 
             // Only the rows in view exist, so a block can have any number of symbols.
             for slot in min(root.page + 1, max(0, symbols.count - symbols.first)): Rectangle {

@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 
 use slint::platform::Key;
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
 use slint::{ComponentHandle, Model, SharedString};
 use studio_app::EntropyView;
 use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input};
@@ -343,32 +342,7 @@ fn assert_selected(rig: &mut Rig, index: usize) {
         "{detail}"
     );
 
-    let inner = WindowInner::from_pub(rig.window.window());
-    let root = ItemRc::new_root(inner.component());
-    let find = |label: &str| {
-        super::accessibility::find_accessible_item(&root, &|_, name| name == label)
-            .unwrap_or_else(|| unreachable!("{label} is not in view"))
-    };
-    let span = |item: &ItemRc| {
-        let top = item.map_to_window(item.geometry().origin).y;
-        (top, top + item.geometry().height())
-    };
-    let list = find("Captured entropy symbols");
-    let item = find(&row.accessible);
-    let ((above, below), (top, bottom)) = (span(&list), span(&item));
-    assert!(
-        above <= top && bottom <= below,
-        "{top}..{bottom} in {above}..{below}"
-    );
-    let selected = |item: &ItemRc| {
-        item.accessible_string_property(AccessibleStringProperty::ItemSelected)
-            .is_some_and(|value| value == "true")
-    };
-    assert!(selected(&item));
-    let other = super::accessibility::find_accessible_item(&list, &|other, name| {
-        row.accessible != name && selected(other)
-    });
-    assert!(other.is_none(), "two selected rows");
+    super::accessibility::assert_visible_symbol(&rig.window, &row.accessible);
 }
 
 /// Stop shows a stopping state at once, then a stopped result, and the

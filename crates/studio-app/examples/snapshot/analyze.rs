@@ -46,7 +46,7 @@
 //! small stream, or of the file in `STUDIO_PLAYBACK_FIXTURE`.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.
-//! `analyze-entropy` reads the selected coding block with the same fixture.
+//! `analyze-entropy` reads the selected coding block. Add `long` to show the last symbol.
 //! `analyze-entropy-state` selects the first adaptive Y coefficient read.
 //! Add `long` to compare a trace with one altered Q15 cutoff.
 //! `analyze-stage-region` shows a signed residual at a chroma tile seam.
@@ -515,19 +515,22 @@ impl Scenario {
         &mut self,
         window: &studio_app::AppWindow,
         adaptive: bool,
-        compare: bool,
+        long: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let compare = adaptive && long;
         self.input(Input::EvidenceView(7));
         self.input(Input::Entropy(EntropyInput::Read));
         self.settle()?;
-        if adaptive && compare {
+        if compare {
             self.divergence()?;
         } else if adaptive {
             self.input(Input::Entropy(EntropyInput::Pick(6)));
+        } else if long {
+            self.input(Input::Entropy(EntropyInput::Move(i32::MAX)));
         }
         studio_app::render_analysis(window, self.session.analysis());
         let entropy = window.global::<studio_app::EntropyView>();
-        if adaptive && compare && !entropy.get_comparison().contains("ordinal 6 (all_zero)") {
+        if compare && !entropy.get_comparison().contains("ordinal 6 (all_zero)") {
             return Err("Missing entropy difference at ordinal 6.".into());
         }
         if adaptive && !entropy.get_copied_symbol().contains("[31530]\t[31684]") {
@@ -541,7 +544,21 @@ impl Scenario {
         if slint::Model::row_count(&entropy.get_rows()) == 0 {
             return Err(format!("No captured entropy symbols. {}", entropy.get_status()).into());
         }
-        if adaptive {
+        if long
+            && !adaptive
+            && usize::try_from(entropy.get_selected()).ok()
+                != slint::Model::row_count(&entropy.get_rows()).checked_sub(1)
+        {
+            return Err("The last symbol is not selected.".into());
+        }
+        if long && !adaptive {
+            show_inspector(window);
+            match window.window().size().width {
+                460 => scroll_inspector(window, 220., 300., 220.),
+                760 => scroll_inspector(window, 650., 210., 220.),
+                _ => scroll_inspector(window, 1180., 300., 220.),
+            }
+        } else if adaptive {
             show_inspector(window);
             match window.window().size().width {
                 460 if compare => scroll_inspector(window, 220., 300., 101.),
