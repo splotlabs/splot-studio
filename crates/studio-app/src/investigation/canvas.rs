@@ -154,7 +154,7 @@ impl CanvasPair {
                     .map_or_else(|| "none".into(), |byte| byte.to_string());
                 let _ = writeln!(
                     text,
-                    "        {} · Stream {} · Embedded {} · Temporal {} · Output {} (from zero) · Coded {} · Display {} · Sequence {} · Configuration {config}",
+                    "        {} · Stream {} · Embedded {} · Temporal {} · Output index {} (from zero) · Coded {} · Display {} · Sequence {} · Configuration {config}",
                     if layer.mask { "Mask" } else { "Texture" },
                     l.extended,
                     l.embedded,

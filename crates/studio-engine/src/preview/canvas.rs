@@ -49,7 +49,7 @@ pub(super) fn show(
         .is_none_or(|c| c.opening != entry.opening || c.key != key)
     {
         *cached = None;
-        let (file, len) = open.canvas_file()?;
+        let (file, len) = open.replay_file()?;
         let image = canvas::render(file, len, *selection, key, &|| context.superseded());
         context.check()?;
         open.check()?;
@@ -187,7 +187,7 @@ fn read(
     let Target::Result(open) = &mut target else {
         return Err(invalid());
     };
-    let (file, len) = open.canvas_file()?;
+    let (file, len) = open.replay_file()?;
     let result = canvas::render(file, len, selection, request.key, &|| context.superseded())
         .and_then(|image| image.reading(request.key, point));
     context.check()?;

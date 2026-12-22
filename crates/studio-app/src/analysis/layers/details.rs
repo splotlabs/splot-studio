@@ -25,7 +25,7 @@ pub(crate) struct Detail {
     clippy::too_many_lines,
     reason = "Each wire fact has a distinct set of display fields."
 )]
-pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
+pub(crate) fn detail_rows(row: LayerRow) -> Vec<Detail> {
     let scope = scope_name(row.scope);
     let target_name = |embedded, temporal| match row.scope {
         LayerScope::Global => scope.clone(),
@@ -165,6 +165,7 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             details.push(item);
         }
         LayerFact::AtlasOutput { id, layout, configuration, segment, label, output, layers, coded, sequence } => {
+            let output = crate::present::number(output);
             let identity = format!("Extended layer {} · Embedded {} · Temporal {}", layers.extended, layers.embedded, layers.temporal);
             details.push(detail(format!("Output {output} · Atlas {id}"),
                 with_codes(&identity, &[optional("Segment", segment), optional("Label", label)]), &scope, row.origin));

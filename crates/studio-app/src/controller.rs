@@ -55,6 +55,7 @@ use crate::{APP_NAME, present, reveal};
 pub struct Controller {
     window: slint::Weak<AppWindow>,
     session: RefCell<Session>,
+    graphics: crate::graphics::Watch,
     video_gpu: RefCell<Option<playback::VideoGpu>>,
     video_image: RefCell<Option<playback::FrameImage>>,
     playback_slot: RefCell<Option<(Route, Delivery)>>,
@@ -268,6 +269,7 @@ impl Controller {
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
+            graphics: crate::graphics::Watch::default(),
             video_gpu: RefCell::default(),
             video_image: RefCell::default(),
             playback_slot: RefCell::default(),
@@ -1290,6 +1292,15 @@ impl Controller {
         if spawned.is_err() {
             self.dispatch(Intent::DestinationPicked(None));
         }
+    }
+
+    pub(crate) const fn graphics(&self) -> &crate::graphics::Watch {
+        &self.graphics
+    }
+
+    /// Whether this process replaces one that lost the graphics device.
+    pub(crate) fn restarted(&self) -> bool {
+        self.session.borrow().state().graphics_lost().is_some()
     }
 
     /// Cleans up when Studio drops before the normal close path.

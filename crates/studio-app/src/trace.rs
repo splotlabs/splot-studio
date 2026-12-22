@@ -17,7 +17,7 @@ use studio_domain::trace::{
     TraceRefusal, TraceRequest, TraceStatus, TraceStop, TraceSummary,
 };
 
-use crate::present::{bytes_exact, count};
+use crate::present::{bytes_exact, count, number};
 use crate::queue::ItemId;
 
 const MIB: u64 = 1024 * 1024;
@@ -50,7 +50,7 @@ pub const FIELDS: [(&str, &str, &str); 5] = [
     (
         "first_frame",
         "First frame",
-        "The input index of the first traced frame. The first frame of the source is 0.",
+        "The number of the first traced frame. The first frame of the source is 1.",
     ),
     (
         "frame_count",
@@ -74,7 +74,7 @@ pub const FIELDS: [(&str, &str, &str); 5] = [
 #[must_use]
 pub fn field_text(request: &TraceRequest, id: &str) -> String {
     match id {
-        "first_frame" => request.first_frame.to_string(),
+        "first_frame" => number(request.first_frame).to_string(),
         "frame_count" => request.frame_count.to_string(),
         "region" => request.region.map_or_else(String::new, |region| {
             format!(
@@ -97,8 +97,10 @@ pub fn edit(mut request: TraceRequest, id: &str, text: &str) -> Result<TraceRequ
     match id {
         "first_frame" => {
             request.first_frame = text
-                .parse()
-                .map_err(|_| "Enter the index of the first frame: 0 or more.")?;
+                .parse::<u64>()
+                .ok()
+                .and_then(|number| number.checked_sub(1))
+                .ok_or("Enter the number of the first frame: 1 or more.")?;
         }
         "frame_count" => {
             request.frame_count = text
@@ -334,12 +336,12 @@ fn plural(n: u64, one: &str, many: &str) -> String {
 pub(crate) fn scope(request: &TraceRequest) -> String {
     let last = request.first_frame + (request.frame_count - 1);
     let frames = if request.frame_count == 1 {
-        format!("Input frame {}", count(request.first_frame))
+        format!("Input frame {}", count(number(request.first_frame)))
     } else {
         format!(
             "Input frames {} to {}",
-            count(request.first_frame),
-            count(last)
+            count(number(request.first_frame)),
+            count(number(last))
         )
     };
     let region = request.region.map_or_else(

@@ -535,7 +535,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     assert!(
         rig.metrics()
             .get_selection()
-            .starts_with("Selected pair 5 of 5. Picture 4 of side A and picture 4 of side B."),
+            .starts_with("Selected pair 5 of 5. Picture 5 of side A and picture 5 of side B."),
         "{}",
         rig.metrics().get_selection()
     );
@@ -554,7 +554,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.metrics().invoke_select(2);
     rig.settle("the table row", ANSWER_TIMEOUT, |_| true);
     assert_eq!(rig.metrics().get_selection(), by_graph);
-    assert!(by_graph.contains("Picture 2 of side A and picture 2 of side B."));
+    assert!(by_graph.contains("Picture 3 of side A and picture 3 of side B."));
     // The picture views show the same aligned pair.
     assert_eq!(rig.session.compare_position(), Some(pair(2, 2)));
     press_focus_keeps_compare_scroll(&mut rig);
@@ -640,7 +640,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     assert_eq!(frames.len(), table.len());
     for ((frame, shown), row) in frames.iter().zip(&table).zip(&rows) {
         assert_eq!((&frame["a"], &frame["b"]), (&row.a.into(), &row.b.into()));
-        assert_eq!(shown.a, row.a.to_string());
+        assert_eq!(shown.a, (row.a + 1).to_string());
         assert_eq!(frame["y"]["sse"], row.sse[0]);
         assert_eq!(shown.y, two_decimals(&frame["y"]["psnr_db"]));
         assert_eq!(shown.u, two_decimals(&frame["u"]["psnr_db"]));

@@ -208,7 +208,7 @@ fn known_patterns_give_exact_differences_at_edges_and_in_chroma() -> TestResult 
                 };
                 for (x, y) in coordinates((width, height)) {
                     let (va, vb) = expected(x, y);
-                    let exact = i32::from(va) - i32::from(vb);
+                    let exact = i32::from(vb) - i32::from(va);
                     assert_eq!(
                         rows.sample(ra, rb, point(plane, x, y), true)?,
                         Ok((Some(va), Some(vb), Some(exact))),
@@ -243,7 +243,7 @@ fn known_patterns_give_exact_differences_at_edges_and_in_chroma() -> TestResult 
                 let want: Vec<u8> = coordinates((width, height))
                     .flat_map(|(x, y)| {
                         let (va, vb) = expected(x, y);
-                        [absolute_byte(i32::from(va) - i32::from(vb), depth); 3]
+                        [absolute_byte(i32::from(vb) - i32::from(va), depth); 3]
                     })
                     .collect();
                 assert_eq!(pixels, want, "{colorspace} {plane:?} frames {fa} and {fb}");
@@ -284,7 +284,7 @@ fn stream_differences_match_reference_output_at_both_depths() -> TestResult {
                 let (width, height) = I420[index];
                 let exact = |x: usize, y: usize| {
                     let at = y * width + x;
-                    i32::from(pa[index][at]) - i32::from(pb[index][at])
+                    i32::from(pb[index][at]) - i32::from(pa[index][at])
                 };
                 for (x, y) in [
                     (0, 0),
@@ -333,7 +333,7 @@ fn the_amplification_changes_the_picture_and_not_the_values() -> TestResult {
     let exact: Vec<i32> = pa[0]
         .iter()
         .zip(&pb[0])
-        .map(|(a, b)| i32::from(*a) - i32::from(*b))
+        .map(|(a, b)| i32::from(*b) - i32::from(*a))
         .collect();
     assert!(exact.iter().any(|d| *d > 0) && exact.iter().any(|d| *d < 0));
     let mut grey = |signed, gain| -> Fallible<Vec<u8>> {
@@ -351,7 +351,7 @@ fn the_amplification_changes_the_picture_and_not_the_values() -> TestResult {
     };
     let (plain, amplified) = (grey(true, 1)?, grey(true, 64)?);
     for ((difference, plain), amplified) in exact.iter().zip(&plain).zip(&amplified) {
-        // Mid grey is zero. A lighter pixel means side A is larger. At ×1 a
+        // Mid grey is zero. A lighter pixel means side B is larger. At ×1 a
         // small 10-bit difference can round to mid grey.
         match difference.signum() {
             0 => assert_eq!((*plain, *amplified), (128, 128)),
@@ -416,7 +416,7 @@ fn chroma_edges_of_an_odd_four_two_two_stream_agree_with_single_samples() -> Tes
         };
         let (sa, sb) = (single(&a, 0)?, single(&b, 2)?);
         assert_eq!((va, vb), (Some(sa), Some(sb)), "{at:?}");
-        assert_eq!(difference, Some(i32::from(sa) - i32::from(sb)), "{at:?}");
+        assert_eq!(difference, Some(i32::from(sb) - i32::from(sa)), "{at:?}");
     }
     for outside in [point(SamplePlane::U, 67, 0), point(SamplePlane::Y, 134, 0)] {
         let refused = rows.sample(ra, rb, outside, true)?;
@@ -1114,7 +1114,7 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
         assert!(pixels.is_none());
         let expected_a = markers_10[5];
         let expected_b = reference_luma_sample(&ivf_10, 5, 20, 8, ten_bit)?;
-        let expected_diff = i32::from(expected_a) - i32::from(expected_b);
+        let expected_diff = i32::from(expected_b) - i32::from(expected_a);
         assert_eq!(
             answer.body,
             Event::CompareSample {

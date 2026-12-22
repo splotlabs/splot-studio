@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ActionButton, Caption, Disclosure, ListRow, NumericText, PanelHeadline, RowList, ScrollContainer } from "controls.slint";
+import { Analysis } from "analyze-state.slint";
+import { Scopes } from "scopes.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -148,6 +150,17 @@ export component LayerPanel inherits ScrollContainer {
                 text: "Show Metadata Findings";
                 description: "Open metadata findings for the whole stream. Run validation if necessary.";
                 clicked => { Layers.metadata-findings(); }
+            }
+        }
+
+        if Layers.has-hdr && Scopes.available: HorizontalLayout {
+            alignment: start;
+
+            ActionButton {
+                compact: true;
+                text: "Scopes for " + Scopes.display;
+                description: Scopes.identity + ". Measure the displayed picture and check its HDR declarations.";
+                clicked => { Analysis.choose-inspect-detail(8); }
             }
         }
 

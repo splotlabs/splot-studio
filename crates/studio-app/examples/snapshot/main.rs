@@ -539,6 +539,7 @@ fn restored_scenario(now: Instant) -> AppState {
     let mut state = AppState::new(Startup {
         recovered: Some(recovered),
         problem: None,
+        graphics: None,
     });
     state.apply(Intent::EngineAnswered(Ok(capabilities(true))), now);
     state
@@ -1033,7 +1034,7 @@ fn populate_decisions(window: &studio_app::AppWindow) {
     };
     dec.set_codings(list(2, &|at| {
         (
-            format!("Input frame {at} · coding {at} · attempt 0"),
+            format!("Input frame {0} · coding {0} · attempt 0", at + 1),
             format!("Attempt 0 · {} bits", 384_960 - 265_728 * at),
         )
     }));

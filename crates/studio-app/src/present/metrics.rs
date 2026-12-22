@@ -14,7 +14,7 @@ use studio_domain::compare::metrics::{
 };
 use studio_domain::compare::{ComparisonSession, DescribeInput, InputIdentity};
 
-use super::{chroma, file_name};
+use super::{chroma, file_name, number};
 use crate::compare::{Compare, Status};
 use crate::metrics::{Measurement, MetricChoice, Metrics, Phase, SavedMetrics};
 
@@ -44,9 +44,9 @@ pub struct ValueText {
 /// One measured pair in the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameText {
-    /// The output ordinal of side A.
+    /// The output number of side A.
     pub a: String,
-    /// The output ordinal of side B.
+    /// The output number of side B.
     pub b: String,
     /// The scores of Y, U, V and all planes.
     pub values: [String; 4],
@@ -253,14 +253,14 @@ fn frame(row: &MetricRow, format: &PictureFormat, vmaf_model: Option<VmafModel>)
         let score = vmaf_text(vmaf.value());
         let label = format!(
             "Picture {} of side A and picture {} of side B. {} (luma Y): {score}. Y PSNR: {}.",
-            row.a,
-            row.b,
+            number(row.a),
+            number(row.b),
             model.name(),
             psnr_words(y_psnr),
         );
         return FrameText {
-            a: row.a.to_string(),
-            b: row.b.to_string(),
+            a: number(row.a).to_string(),
+            b: number(row.b).to_string(),
             values: [psnr_text(y_psnr), "–".to_owned(), "–".to_owned(), score],
             mse: mse_text(&scores.all),
             label,
@@ -274,14 +274,15 @@ fn frame(row: &MetricRow, format: &PictureFormat, vmaf_model: Option<VmafModel>)
         });
         let mut description = format!(
             "Picture {} of side A and picture {} of side B. {label} of all planes: {all}.",
-            row.a, row.b
+            number(row.a),
+            number(row.b)
         );
         for (plane, score) in PLANES.iter().zip([&y, &u, &v]).take(format.planes()) {
             let _ = write!(description, " {plane}: {score}.");
         }
         return FrameText {
-            a: row.a.to_string(),
-            b: row.b.to_string(),
+            a: number(row.a).to_string(),
+            b: number(row.b).to_string(),
             values: [y, u, v, all],
             mse: String::new(),
             label: description,
@@ -299,8 +300,8 @@ fn frame(row: &MetricRow, format: &PictureFormat, vmaf_model: Option<VmafModel>)
     let all = scores.all.psnr(peak);
     let mut label = format!(
         "Picture {} of side A and picture {} of side B. PSNR of all planes: {}.",
-        row.a,
-        row.b,
+        number(row.a),
+        number(row.b),
         psnr_words(all)
     );
     for (at, name) in PLANES.iter().enumerate().take(format.planes()) {
@@ -308,8 +309,8 @@ fn frame(row: &MetricRow, format: &PictureFormat, vmaf_model: Option<VmafModel>)
     }
     let _ = write!(label, " MSE of all planes: {}.", mse_text(&scores.all));
     FrameText {
-        a: row.a.to_string(),
-        b: row.b.to_string(),
+        a: number(row.a).to_string(),
+        b: number(row.b).to_string(),
         values: [
             psnr_text(plane(0)),
             psnr_text(plane(1)),

@@ -168,6 +168,7 @@ fn export_rig(journal_path: PathBuf) -> Result<Rig, Box<dyn std::error::Error>> 
         Loaded::Found(queue) => AppState::new(Startup {
             recovered: Some(recover(queue, &RealDisk)),
             problem: None,
+            graphics: None,
         }),
         _ => return Err("Cannot restore the export queue.".into()),
     };
@@ -552,7 +553,7 @@ fn check_extract(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn st
         .find(|job| job.kind == "Extract AV2" && job.detail.contains("clip.ivf"))
         .ok_or("Missing extract job")?;
     assert_eq!(row.state, "Completed", "{}", row.detail);
-    assert!(row.detail.contains("Source output 2 maps to output 2"));
+    assert!(row.detail.contains("Source output 3 maps to output 3"));
     assert!(row.detail.contains("clip.ivf.mapping.json"));
     assert_eq!(std::fs::read(destination)?, bytes);
     assert_eq!(std::fs::read(source)?, bytes);

@@ -489,6 +489,7 @@ impl Analysis {
         if doc.playback == super::document::ViewerVisibility::Unset && doc.output_target.is_none() {
             if doc.selected.is_none() && doc.locating.is_none() {
                 doc.playback = super::document::ViewerVisibility::Open;
+                doc.auto_init = super::document::AutoInit::SelectFirstPicture;
             } else {
                 doc.auto_init = super::document::AutoInit::SyncSelectionWhenIndexed;
             }
@@ -515,6 +516,9 @@ impl Analysis {
         let next = picture
             .filter(|p| p.document == self.documents[at].id)
             .map(|p| (p.selection, p.output));
+        if let Some((_, output)) = next {
+            self.select_first_picture(at, output.ordinal, &mut out);
+        }
         let prev_offset = self.documents[at].coded_offset();
         if self.documents[at].shown_picture == next {
             return out;
@@ -533,6 +537,26 @@ impl Analysis {
         }
         self.load_shown_detail(&mut out);
         out
+    }
+
+    /// Selects the picture that a new file opens on, as a step to it does.
+    /// The user's own selection ends the wait.
+    fn select_first_picture(&mut self, at: usize, output: u64, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.auto_init != super::document::AutoInit::SelectFirstPicture
+            || doc.timeline.scan().is_none()
+        {
+            return;
+        }
+        doc.auto_init = super::document::AutoInit::Done;
+        if doc.selected.is_none()
+            && doc.locating.is_none()
+            && doc.output_target.is_none()
+            && doc.timeline.selection().is_none()
+            && !doc.timeline.selection_pending()
+        {
+            self.sync_timeline_output(at, output, out);
+        }
     }
 
     /// Asks for what the shown panel displays and the engine has not sent.

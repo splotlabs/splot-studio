@@ -48,7 +48,7 @@ fn the_table_the_aggregate_and_the_selection_show_the_same_values() {
 
     // Row 0: Y has MSE 1, so 20 log10(255). All planes: SSE 13 over 6 samples.
     let first = &shown.frames[0];
-    assert_eq!((first.a.as_str(), first.b.as_str()), ("0", "0"));
+    assert_eq!((first.a.as_str(), first.b.as_str()), ("1", "1"));
     assert_eq!(first.values, ["48.13", "38.59", "∞", "44.77"]);
     assert_eq!(first.mse, "2.167");
     // The identical pair has no finite PSNR.
@@ -86,7 +86,7 @@ fn the_table_the_aggregate_and_the_selection_show_the_same_values() {
     let shown = view(&compare, &metrics);
     assert_eq!(
         shown.selection,
-        "Selected pair 3 of 3. Picture 2 of side A and picture 2 of side B. \
+        "Selected pair 3 of 3. Picture 3 of side A and picture 3 of side B. \
          PSNR of all planes: 42.69 dB. Y: 42.11 dB. U: 48.13 dB. V: 42.11 dB. MSE of all planes: 3.500."
     );
     assert_eq!(

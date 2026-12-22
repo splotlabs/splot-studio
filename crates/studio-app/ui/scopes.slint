@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+import { Analysis } from "analyze-state.slint";
 import { Tokens } from "tokens.slint";
 import { ActionButton, Caption, Disclosure, MicroText, NumberStepper, NumericText, PanelHeadline, ScrollContainer, SectionTitle, TextField } from "controls.slint";
 
@@ -11,6 +12,11 @@ export global Scopes {
     in property <bool> available;
     in property <bool> running;
     in property <string> identity;
+    in property <string> display;
+    in property <string> declarations;
+    in property <string> showing-byte;
+    in property <bool> repeated;
+    in property <bool> partial;
     in property <int> columns;
     in property <int> rows;
     in property <string> result-id;
@@ -94,6 +100,8 @@ component RegionField inherits VerticalLayout {
 export component ScopePane inherits ScrollContainer {
     callback back();
     property <bool> editing;
+    property <string> result: Scopes.result-id;
+    changed result => { root.editing = false; }
     property <bool> details-open;
     property <bool> show-result: !root.editing && Scopes.summary != "";
     vertical-stretch: 1;
@@ -117,7 +125,7 @@ export component ScopePane inherits ScrollContainer {
                 : Scopes.error != "" ? "Not measured"
                 : "See how the samples are spread";
             detail: !Scopes.available ? "Pause on a decoded output. Select Y, U or V for native diagnostics."
-                : root.show-result ? Scopes.summary : Scopes.error;
+                : root.show-result ? Scopes.display + " · " + Scopes.summary : Scopes.error;
         }
         HorizontalLayout {
             alignment: start;
@@ -136,6 +144,7 @@ export component ScopePane inherits ScrollContainer {
         }
         if Scopes.available: VerticalLayout {
             spacing: Tokens.space-2;
+            if Scopes.partial: Caption { text: "Partial source scan. The report omits this measurement."; }
             if !root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
                 HorizontalLayout {
@@ -160,6 +169,7 @@ export component ScopePane inherits ScrollContainer {
             }
             if root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
+                if Scopes.repeated: Caption { text: "The measurement matches the report. Check the HDR status below."; }
                 Caption { text: Scopes.range-note; }
                 SectionTitle { text: "How often each value occurs"; }
                 SignalPlot { bars: Scopes.histogram; }
@@ -169,13 +179,36 @@ export component ScopePane inherits ScrollContainer {
                 SignalPlot { bars: Scopes.waveform; }
                 MicroText { text: Scopes.waveform-note; }
                 Readout {}
+                SectionTitle { text: "HDR declarations"; }
+                Caption { text: Scopes.declarations; wrap: word-wrap; }
+                if Scopes.showing-byte != "": ActionButton {
+                    compact: true;
+                    text: "Show " + Scopes.display + " in Layers";
+                    changed ring => {
+                        if self.ring {
+                            // Tab reveals the button. Leave room for its outer focus ring.
+                            let top = self.absolute-position.y - root.absolute-position.y;
+                            let bottom = top + self.height + Tokens.space-2;
+                            if top < Tokens.space-2 {
+                                root.content-y += Tokens.space-2 - top;
+                            } else if bottom > root.visible-height {
+                                root.content-y -= bottom - root.visible-height;
+                            }
+                        }
+                    }
+                    description: "Inspect the display OBU at byte " + Scopes.showing-byte + ". " + Scopes.declarations;
+                    clicked => {
+                        Analysis.go-to(Scopes.showing-byte);
+                        Analysis.evidence-view(3);
+                    }
+                }
             }
             Disclosure {
                 text: "About these values";
                 open <=> root.details-open;
             }
             if root.details-open: Caption {
-                text: Scopes.identity + "\nNative code values only. No luminance conversion or tone mapping.";
+                text: Scopes.identity + "\nNative codes only. No HDR display, luminance conversion or tone mapping. Unknown transfer and color codes stay uninterpreted.";
                 wrap: word-wrap;
             }
         }

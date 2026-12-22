@@ -484,7 +484,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     );
     assert_eq!(global.get_codings().position, "Row 1 of 2");
     let first = global.get_codings().rows.row_data(0);
-    assert!(first.is_some_and(|row| row.label == "Input frame 0 · coding 0 · attempt 0"));
+    assert!(first.is_some_and(|row| row.label == "Input frame 1 · coding 1 · attempt 0"));
     assert!(global.get_superblocks().total > 0 && global.get_events().total > 0);
     let coding = global.get_coding_facts();
     assert!(

@@ -253,7 +253,7 @@ impl Session {
             .decisions
             .codings
             .current()
-            .map_or_default(|coding| text::coding_row(coding).label);
+            .map_or_default(text::saved_coding);
         if let Some(superblock) = self.decisions.superblocks.current() {
             element = format!(
                 "{element} · superblock {}",

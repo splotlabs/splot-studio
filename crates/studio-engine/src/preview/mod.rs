@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use studio_domain::number;
 
 use studio_domain::compare::{
     ComparePlayRequest, PairContent, PairHeader, PairPlaybackEndReason, PairPlaybackState, Side,
@@ -1278,7 +1279,11 @@ impl Target {
             Some((at, decoded)) if at == index => Ok(decoded),
             Some((at, _)) => Err(Stopped::unavailable(
                 PictureFailure::Unreadable,
-                format!("The decoder returned output {at}. Expected output {index}."),
+                format!(
+                    "The decoder returned output {}. Expected output {}.",
+                    number(at),
+                    number(index)
+                ),
             )),
             None => Err(out_of_range(index, self.frame_count())),
         }
@@ -1728,6 +1733,7 @@ impl Previews {
         let SignalScope {
             mut histogram,
             columns,
+            ..
         } = crate::picture::scopes::measure(&frame, query.plane, query.region, &|| {
             context.superseded()
         })
@@ -1742,7 +1748,17 @@ impl Previews {
                 "Cannot measure this plane or region.",
             ),
         })?;
-        let open = &open(&mut self.targets, &mut self.cache, target, context)?.target;
+        let open = &mut open(&mut self.targets, &mut self.cache, target, context)?.target;
+        let mut hdr = match (target, &mut *open) {
+            (PictureTarget::Document { selection, .. }, Target::Result(input)) => {
+                input.replay_file().ok().and_then(|(file, len)| {
+                    crate::inspect::layers::output_hdr(file, len, *selection, query.output, &|| {
+                        context.superseded()
+                    })
+                })
+            }
+            _ => None,
+        };
         for (index, chunk) in columns.chunks(PAGE_COLUMNS).enumerate() {
             context.check()?;
             open.check_document()?;
@@ -1753,6 +1769,7 @@ impl Previews {
                     Stopped::unavailable(PictureFailure::Unsupported, "The plane is too wide.")
                 })?,
                 page: SignalScope {
+                    hdr: hdr.take(),
                     histogram: std::mem::take(&mut histogram),
                     columns: chunk.to_vec(),
                 },
@@ -2192,6 +2209,7 @@ fn render_frame(
 }
 
 fn out_of_range(index: u64, count: Option<u64>) -> Stopped {
+    let index = number(index);
     Stopped::unavailable(
         PictureFailure::OutOfRange,
         match count {

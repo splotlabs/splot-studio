@@ -510,7 +510,14 @@ pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> (String, Stri
             let _ = write!(text, "{plane} · SSE {errors} · {samples} samples");
         }
     }
-    (format!("Output A {} · Output B {}", row.a, row.b), text)
+    (
+        format!(
+            "Output A {} · Output B {}",
+            crate::present::number(row.a),
+            crate::present::number(row.b)
+        ),
+        text,
+    )
 }
 
 fn append_structural_scores(text: &mut String, scores: StructuralScores) {

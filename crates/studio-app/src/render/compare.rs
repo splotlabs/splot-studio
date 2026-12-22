@@ -9,6 +9,7 @@ use slint::{ComponentHandle, SharedString};
 use super::model;
 use crate::compare::{Compare, OperationKind, SideActions};
 use crate::present::compare::{self as text, SideText, State};
+use crate::present::number;
 use crate::session::Session;
 use crate::ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
 
@@ -58,7 +59,7 @@ fn actions(actions: &SideActions) -> CompareActions {
     }
     CompareActions {
         analyze_text: match &actions.analyze {
-            Ok(output) => format!("Open Output {output} in Analyze").into(),
+            Ok(output) => format!("Open Output {} in Analyze", number(*output)).into(),
             Err(_) => "Open in Analyze".into(),
         },
         can_analyze: actions.analyze.is_ok(),
@@ -194,8 +195,8 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
                 Side::B => sample.output_b,
             };
             format!(
-                "First difference · Side {side}, Output {} (index {output}) · {location}",
-                output.saturating_add(1)
+                "First difference · Side {side}, Output {} · {location}",
+                number(output)
             )
         });
         let mut coverage = format!(
@@ -213,8 +214,9 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
         DifferenceDetails {
             location: location.into(),
             outputs: format!(
-                "A output {}, B output {} (zero-based)",
-                sample.output_a, sample.output_b
+                "Output {} of A, output {} of B",
+                number(sample.output_a),
+                number(sample.output_b)
             )
             .into(),
             sample_a: sample.a.to_string().into(),

@@ -259,6 +259,8 @@ pub(super) enum AutoInit {
     Pending,
     Done,
     SyncSelectionWhenIndexed,
+    /// Nothing is selected yet. The first shown picture becomes the selection.
+    SelectFirstPicture,
 }
 
 /// One open, opening or failed document.

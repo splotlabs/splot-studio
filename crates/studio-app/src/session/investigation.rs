@@ -429,6 +429,7 @@ impl Session {
                     offset: Some(offset),
                     finding: None,
                     sample: None,
+                    scope: None,
                     operation: None,
                 });
             }

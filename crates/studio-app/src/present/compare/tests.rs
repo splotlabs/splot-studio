@@ -429,9 +429,9 @@ fn refusals_faults_and_segments_are_said_in_words() {
     assert_eq!(
         view.segments,
         [
-            "A 0 to 1: no match in side B",
-            "A 2 to 5 matches B 0 to 3",
-            "B 4 to 6: no match in side A"
+            "A 1 to 2: no match in side B",
+            "A 3 to 6 matches B 1 to 4",
+            "B 5 to 7: no match in side A"
         ]
     );
 
@@ -445,7 +445,7 @@ fn refusals_faults_and_segments_are_said_in_words() {
     )
     .segments;
     assert_eq!(lines.len(), SEGMENT_LINES + 1);
-    assert_eq!(lines[0], "A 0 matches B 0");
+    assert_eq!(lines[0], "A 1 matches B 1");
     assert!(lines[SEGMENT_LINES].ends_with("more segments are not listed."));
 }
 

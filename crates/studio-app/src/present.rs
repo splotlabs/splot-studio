@@ -18,6 +18,7 @@ use studio_domain::job::{
     Check, CheckKind, CheckOutcome, ChromaLayout, Disclosure, Failure, FailureCode, Omissions,
     Rational, SourceFacts, SourceReader, Stage, VideoTrack,
 };
+pub use studio_domain::number;
 use studio_domain::protocol::{Capabilities, MediaToolOrigin};
 use studio_domain::settings::OutputKind;
 

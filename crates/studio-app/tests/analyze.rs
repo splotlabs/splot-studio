@@ -1435,7 +1435,7 @@ fn preview_extraction(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("verify extraction");
     let panel = rig.window.global::<studio_app::References>();
     assert!(
-        panel.get_range().contains("Keep units 0–2"),
+        panel.get_range().contains("Keep unit indices 0–2"),
         "{}",
         panel.get_status()
     );

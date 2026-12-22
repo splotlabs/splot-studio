@@ -20,12 +20,16 @@ use crate::preview::Preview;
 use crate::publish::{Saved, new_file};
 
 mod crop;
+mod scope;
+pub(crate) use scope::ScopeLocation;
 
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 
 fn report_schema(locator: Option<&Locator>) -> u32 {
-    if locator.is_some_and(|l| l.operation.is_some()) {
+    if locator.is_some_and(|l| l.scope.is_some()) {
         SCHEMA
+    } else if locator.is_some_and(|l| l.operation.is_some()) {
+        2
     } else {
         1
     }
@@ -54,6 +58,8 @@ pub struct Locator {
     pub(crate) sample: Option<SampleLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) operation: Option<Box<crate::analysis::SavedOperation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) scope: Option<Box<ScopeLocation>>,
 }
 
 /// Coordinates for a fresh read of a visible plane.
@@ -71,9 +77,34 @@ pub struct SampleLocation {
 }
 
 impl Locator {
+    pub(crate) fn replayable_operation(&self) -> Option<&crate::analysis::SavedOperation> {
+        self.operation
+            .as_deref()
+            .filter(|op| op.compatible(Some(&self.codec)))
+    }
+
+    pub(crate) fn same_target(&self, other: &Self, action: Visit) -> bool {
+        self.source == other.source
+            && self.codec == other.codec
+            && match action {
+                Visit::Relink => true,
+                Visit::Finding => self.finding == other.finding,
+                Visit::Element => {
+                    self.offset == other.offset
+                        && self.replayable_operation() == other.replayable_operation()
+                }
+                Visit::Sample => self.sample == other.sample,
+                Visit::Scope => self.scope == other.scope,
+            }
+    }
+
     fn check(&self) -> Result<(), FileError> {
         if !file::valid_digest(&self.source)
             || !task_result::valid_revision(&self.codec)
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| !scope.valid(self.source.bytes))
             || self.operation.as_ref().is_some_and(|op| {
                 op.codec != self.codec || self.offset.is_none_or(|o| !op.valid(o))
             })
@@ -215,13 +246,14 @@ impl Report {
             if let Some((index, item)) = doc.evidence.selected_finding() {
                 finding = Some((index, sha256(&serde_json::to_vec(item)?)));
             }
+            let scope = scope::capture(&mut text, doc, preview)?;
             let sample = preview
                 .report_sample(doc)
                 .map(|(output, point, grain, depth, value)| {
                     let selection = doc.layer_decode_selection();
                     let _ = writeln!(
                         text,
-                        "Native {depth}-bit sample. Output {output}, {:?} ({}, {}) = {value}. \
+                        "Native {depth}-bit sample. Output index {output} (from zero), {:?} ({}, {}) = {value}. \
                      Film grain {grain:?}. Layers {selection:?}.",
                         point.plane, point.x, point.y
                     );
@@ -250,7 +282,7 @@ impl Report {
                 let _ = writeln!(text, "Selected element at file byte {byte}.");
             }
             if let (Some(source), Some(codec)) = (doc.digest(), codec)
-                && (offset.is_some() || sample.is_some() || finding.is_some())
+                && (offset.is_some() || sample.is_some() || finding.is_some() || scope.is_some())
             {
                 locator = Some(Locator {
                     source: source.clone(),
@@ -258,6 +290,7 @@ impl Report {
                     offset,
                     finding,
                     sample,
+                    scope,
                     operation,
                 });
             }
@@ -425,12 +458,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Opened, FileError> {
     }
     let locator = if (1..=SCHEMA).contains(&schema) {
         let footer: Footer = serde_json::from_str(json)?;
-        if schema < 2
-            && footer
-                .locator
-                .as_ref()
-                .is_some_and(|l| l.operation.is_some())
-        {
+        if schema < report_schema(footer.locator.as_ref()) {
             return Err(invalid());
         }
         if checksum(body, &notes, footer.locator.as_ref())? != footer.checksum {
@@ -537,14 +565,16 @@ pub enum Visit {
     Finding,
     /// Request a new read of a native sample.
     Sample,
+    /// Repeat a native measurement and compare its evidence.
+    Scope,
 }
 
-/// A navigation request with a local path and the expected source identity.
+/// A navigation request bound to the selected report evidence and the local path.
 #[derive(Debug)]
 pub struct Check {
     pub(crate) action: Visit,
     pub(crate) path: std::path::PathBuf,
-    pub(crate) source: SourceDigest,
+    pub(crate) locator: Box<Locator>,
 }
 
 /// A request whose local file matched the expected SHA-256.
@@ -557,7 +587,7 @@ impl Check {
     /// # Errors
     /// Returns the reason the source is unavailable or different.
     pub fn run(self, cancel: &dyn Fn() -> bool) -> Result<Checked, super::RelinkError> {
-        super::verify_source(&self.path, &self.source, cancel)?;
+        super::verify_source(&self.path, &self.locator.source, cancel)?;
         Ok(Checked(self))
     }
 }
@@ -597,6 +627,7 @@ mod tests {
                 offset: Some(1),
                 finding: None,
                 sample: None,
+                scope: None,
                 operation: None,
             }),
         };
@@ -604,6 +635,8 @@ mod tests {
         report.save(&dir.path("second.html"), None)?;
         let html = fs::read_to_string(&path)?;
         assert_eq!(html, fs::read_to_string(dir.path("second.html"))?);
+        assert!(report.save(&path, None).is_err());
+        assert_eq!(html, fs::read_to_string(&path)?);
         assert!(html.contains("&lt;img src='https://invalid'&gt; &amp; &lt;/pre&gt;"));
         assert_eq!(html.matches("</template>").count(), 1);
         assert_eq!(load(&path)?.notes, report.notes);
@@ -617,7 +650,7 @@ mod tests {
         let older = parse(html.as_bytes())?;
         assert_eq!(older.schema, 1);
         assert_eq!(older.source(), report.locator.as_ref().map(|l| &l.source));
-        let newer = parse(html.replace("\"schema\":1", "\"schema\":3").as_bytes())?;
+        let newer = parse(html.replace("\"schema\":1", "\"schema\":4").as_bytes())?;
         assert_eq!(newer.notes, report.notes);
         assert!(newer.source().is_none());
         assert!(newer.for_source(None, None).is_err());

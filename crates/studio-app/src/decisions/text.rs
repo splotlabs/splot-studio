@@ -20,7 +20,7 @@ use studio_domain::trace::{TraceStatus, TraceSummary};
 
 use super::{Decisions, Listing};
 use crate::investigation::{MAX_LABEL, clean};
-use crate::present::count;
+use crate::present::{count, number};
 
 /// A label and a value.
 pub type Fact = (&'static str, String);
@@ -77,9 +77,20 @@ const fn frame_type(kind: TraceFrameType) -> &'static str {
 fn coding_title(coding: &TraceCoding) -> String {
     format!(
         "Input frame {} · coding {} · attempt {}",
-        count(coding.frame.display_index),
-        count(coding.frame.coding_index),
+        count(number(coding.frame.display_index)),
+        count(number(coding.frame.coding_index)),
         coding.frame.attempt
+    )
+}
+
+/// The name of a frame coding in a saved bookmark. Bookmarks from before
+/// protocol 80 counted from 0, so this name states its base.
+#[must_use]
+pub fn saved_coding(coding: &TraceCoding) -> String {
+    let frame = &coding.frame;
+    format!(
+        "Input frame index {} · coding index {} (from zero) · attempt {}",
+        frame.display_index, frame.coding_index, frame.attempt
     )
 }
 

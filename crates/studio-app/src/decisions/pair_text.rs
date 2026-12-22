@@ -10,11 +10,12 @@ use studio_domain::trace::pair::{Correspondence, MatchPage, Side};
 use studio_domain::trace::query::TraceEventRow;
 use studio_domain::trace::record::{TraceCommittedData, TraceEvent, TraceStage};
 
-fn delta(value: Change) -> String {
-    match value {
-        Change::Decrease(n) => format!("−{n}"),
-        Change::Same => "0".into(),
-        Change::Increase(n) => format!("+{n}"),
+/// The change from A to B. The engine gives it from the selected side.
+fn delta(value: Change, selected: Side) -> String {
+    match (value, selected) {
+        (Change::Same, _) => "0".into(),
+        (Change::Increase(n), Side::A) | (Change::Decrease(n), Side::B) => format!("+{n}"),
+        (Change::Decrease(n), Side::A) | (Change::Increase(n), Side::B) => format!("−{n}"),
     }
 }
 
@@ -35,7 +36,11 @@ fn status(s: Status) -> &'static str {
 
 fn decision(row: TraceEventRow) -> String {
     let choice = match row.event {
-        TraceEvent::Frame(f) => format!("Frame {} · attempt {}", f.display_index, f.attempt),
+        TraceEvent::Frame(f) => format!(
+            "Frame {} · attempt {}",
+            crate::present::number(f.display_index),
+            f.attempt
+        ),
         TraceEvent::Superblock(s) => text::block(&s.block),
         TraceEvent::Mode(m) => format!(
             "{} · {}",
@@ -72,7 +77,11 @@ fn estimates(page: &MatchPage, facts: &mut Vec<Fact>) {
         return;
     };
     let d = hit.difference;
-    let [a, b] = d.status;
+    let delta = |value| delta(value, page.query.side);
+    let [a, b] = match (page.query.side, d.status) {
+        (Side::A, status) => status,
+        (Side::B, [b, a]) => [a, b],
+    };
     let label = match d.choice_changed {
         Some(true) => "Different recorded choices",
         Some(false) => "Same recorded choice",
@@ -178,7 +187,8 @@ fn output_facts(pair: &Browser, page: &MatchPage, facts: &mut Vec<Fact>) {
                 label,
                 format!(
                     "Frame {} · attempt {} · {range}",
-                    c.frame.display_index, c.frame.attempt
+                    crate::present::number(c.frame.display_index),
+                    c.frame.attempt
                 ),
             ));
         }
@@ -220,11 +230,6 @@ pub(crate) fn differences(pair: &Browser) -> Vec<Fact> {
         return Vec::new();
     };
     let mut facts = Vec::new();
-    let direction = if page.query.side == Side::A {
-        "B minus A"
-    } else {
-        "A minus B"
-    };
     let kind = match page.correspondence {
         Correspondence::Matched => {
             "Matched by source frame and recorded stage. Block trials require the same tree and node. Final blocks can overlap."
@@ -237,7 +242,7 @@ pub(crate) fn differences(pair: &Browser) -> Vec<Fact> {
             "Replaced attempt. No committed bytes or block evidence for this attempt."
         }
     };
-    facts.push(("Basis", format!("{direction} · {kind}")));
+    facts.push(("Basis", format!("B − A · {kind}")));
     estimates(page, &mut facts);
     if page.incompatible_modes > 0 {
         facts.push((
@@ -250,6 +255,7 @@ pub(crate) fn differences(pair: &Browser) -> Vec<Fact> {
     }
     observations(page, &mut facts);
     if let Some(d) = page.allocation {
+        let delta = |value| delta(value, page.query.side);
         facts.push((
             "Frame change",
             format!(

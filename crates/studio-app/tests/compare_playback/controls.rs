@@ -299,15 +299,15 @@ impl Rig {
         ]);
         self.next_pair(3, false);
         assert_eq!(self.area().get_arrangement(), CompareArrangement::Wipe);
-        assert!(self.area().get_first_label().ends_with("output 3"));
-        assert!(self.area().get_second_label().ends_with("output 3"));
+        assert!(self.area().get_first_label().ends_with("output 4"));
+        assert!(self.area().get_second_label().ends_with("output 4"));
         self.picture_inputs
             .borrow_mut()
             .extend([self.mode_input("Side by Side"), PictureInput::Seek(7)]);
         self.next_pair(7, true);
         assert_eq!(self.area().get_arrangement(), CompareArrangement::Two);
-        assert!(self.area().get_first_label().ends_with("output 7"));
-        assert!(self.area().get_second_label().ends_with("output 7"));
+        assert!(self.area().get_first_label().ends_with("output 8"));
+        assert!(self.area().get_second_label().ends_with("output 8"));
         self.picture_inputs
             .borrow_mut()
             .push(self.mode_input("Difference"));

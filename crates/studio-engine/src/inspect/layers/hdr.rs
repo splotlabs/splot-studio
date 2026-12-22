@@ -50,7 +50,11 @@ pub(super) fn fact(
     {
         return None;
     }
-    Some(LayerFact::Hdr {
+    Some(declarations(metadata, embedded, temporal))
+}
+
+pub(super) fn declarations(metadata: HdrMetadata, embedded: u8, temporal: u8) -> LayerFact {
+    LayerFact::Hdr {
         embedded,
         temporal,
         content_light: field(metadata.content_light, HdrDeclaration::light_bounds),
@@ -58,7 +62,7 @@ pub(super) fn fact(
             coordinates: display.chromaticities(),
             luminance: display.luminance_codes(),
         }),
-    })
+    }
 }
 
 fn relevant<V>(state: &HdrStatus<V>) -> bool {

@@ -539,12 +539,12 @@ fn happy_path(rig: &Rig, depth: u8) {
     // timeline, and output 4 selected.
     let b = rig.compare().get_b_actions();
     assert!(b.can_analyze && b.can_reuse, "{}", b.reason);
-    assert_eq!(b.analyze_text, "Open Output 4 in Analyze");
+    assert_eq!(b.analyze_text, "Open Output 5 in Analyze");
     rig.compare().invoke_analyze(1);
     assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
     let timeline = window.global::<TimelineUi>();
     rig.until("output 4 in Analyze", JOB_TIMEOUT, |_| {
-        timeline.get_selection_detail().contains("Output 4")
+        timeline.get_selection_detail().contains("Output 5")
     });
     let analyze = window.global::<Analysis>();
     assert_eq!(analyze.get_documents().row_count(), 1);
@@ -585,11 +585,11 @@ fn happy_path(rig: &Rig, depth: u8) {
     // Open in Analyze again: the open document and its timeline, at once.
     rig.pictures().invoke_seek(6);
     rig.until("row 7", ANSWER_TIMEOUT, |rig| {
-        shown(rig) && rig.compare().get_b_actions().analyze_text == "Open Output 6 in Analyze"
+        shown(rig) && rig.compare().get_b_actions().analyze_text == "Open Output 7 in Analyze"
     });
     rig.compare().invoke_analyze(1);
     rig.until("output 6 in Analyze", ANSWER_TIMEOUT, |_| {
-        timeline.get_selection_detail().contains("Output 6")
+        timeline.get_selection_detail().contains("Output 7")
     });
     assert_eq!(analyze.get_documents().row_count(), 1);
     window.invoke_workspace_chosen(2);
@@ -1512,7 +1512,7 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
     rig.until("the picture of the trial in Analyze", JOB_TIMEOUT, |_| {
         timeline
             .get_selection_detail()
-            .contains(&format!(" Output {lowest} "))
+            .contains(&format!(" Output {} ", lowest + 1))
     });
 
     // Clone Settings: Encode takes the settings of the trial. The
@@ -1806,7 +1806,7 @@ fn open_curve_points(
         window
             .global::<TimelineUi>()
             .get_selection_detail()
-            .contains(&format!(" Output {lowest} "))
+            .contains(&format!(" Output {} ", lowest + 1))
     });
     assert!(
         window

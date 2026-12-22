@@ -11,7 +11,7 @@ use studio_domain::layers::{
 use super::{Analysis, Asked, Command, Document, Effect, Event, Input};
 
 mod details;
-pub(crate) use details::{Detail, selection_name};
+pub(crate) use details::{Detail, detail_rows, selection_name};
 
 pub(super) const TAB: i32 = 3;
 

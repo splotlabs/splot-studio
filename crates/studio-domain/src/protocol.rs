@@ -61,7 +61,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 79;
+pub const PROTOCOL_VERSION: u32 = 81;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1110,7 +1110,7 @@ pub enum Event {
         a: Option<u16>,
         /// The sample of side B, when the request named side B.
         b: Option<u16>,
-        /// The sample of side A minus the sample of side B, when asked for.
+        /// The sample of side B minus the sample of side A, when asked for.
         difference: Option<i32>,
     },
     /// Progress while the preview worker prepares a document picture.

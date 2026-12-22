@@ -49,7 +49,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                     ..
                 } => {
                     let output =
-                        output.map_or_else(String::new, |n| format!(" \u{b7} output {n}"));
+                        output.map_or_else(String::new, |n| format!(" \u{b7} output {}", crate::present::number(n)));
                     let usable = document_of(session.analysis(), &mark.target).is_some();
                     (
                         format!("{name} \u{b7} {element} \u{b7} byte {}{output}", offset(*byte)),
@@ -240,5 +240,6 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
     global.set_has_report_finding(target.is_ok_and(|(_, l)| l.finding.is_some()));
     global.set_report_operation(can_replay);
     global.set_has_report_element(target.is_ok_and(|(_, l)| l.offset.is_some()));
+    global.set_has_report_scope(target.is_ok_and(|(_, l)| l.scope.is_some()));
     global.set_has_report_sample(target.is_ok_and(|(_, l)| l.sample.is_some()));
 }

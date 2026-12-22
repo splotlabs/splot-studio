@@ -27,6 +27,7 @@ fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
     let mut query = **query;
     assert_eq!(query.nominal(), None);
     let page = SignalScope {
+        hdr: None,
         histogram: vec![u32::MAX; 1024],
         columns: vec![[1023, 1023]; PAGE_COLUMNS],
     };
@@ -41,6 +42,7 @@ fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
     );
     assert!(write_message(&mut Vec::new(), &envelope).is_ok());
     let mut valid = SignalScope {
+        hdr: None,
         histogram: vec![0; 1024],
         columns: vec![[940, 940]],
     };
@@ -115,6 +117,7 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
         query,
         0,
         SignalScope {
+            hdr: None,
             histogram,
             columns: vec![[64, 64]; PAGE_COLUMNS],
         },
@@ -125,6 +128,7 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
         query,
         u32::try_from(PAGE_COLUMNS).unwrap_or_default(),
         SignalScope {
+            hdr: None,
             histogram: vec![],
             columns: vec![[64, 64]; 3840 - PAGE_COLUMNS],
         },
@@ -182,12 +186,26 @@ fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() 
         query,
         0,
         SignalScope {
+            hdr: None,
             histogram,
             columns: vec![[64, 64]],
         },
     );
     assert!(preview.scope_partial());
     assert!(matches!(preview.scope_result(), Some((_, _, Ok(_)))));
+    let mut analysis = crate::analysis::Analysis::new();
+    analysis.input(crate::analysis::Input::Open(vec![abs("/clip.obu")]));
+    let report = crate::investigation::offline::Report::capture(
+        String::new(),
+        &crate::investigation::Record::default(),
+        &analysis,
+        &preview,
+        None,
+        None,
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(report.text().contains("Partial source scan"));
+    assert!(!report.text().contains("Histogram and column extrema"));
     let verified = preview.sync(stage(full));
     preview.picture(output_picture(only(&verified).request_id, 0, None));
     assert!(!preview.scope_partial());
@@ -236,6 +254,60 @@ fn thumbnails_resume_after_both_cancel_controls_and_invalid_input() {
         preview.picture(answer(poster));
         assert!(preview.thumbnail(1).is_some());
     }
+}
+
+#[test]
+fn report_replay_refuses_changed_graphs_declarations_and_identity() {
+    use crate::investigation::offline::ScopeLocation;
+    use studio_domain::layers::{HdrField, LayerFact, LayerRow, LayerScope};
+    use studio_domain::preview::scopes::SignalScope;
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let mut query = preview.scope_query().unwrap_or_else(|| unreachable!());
+    query.region = SampleRect {
+        x: 0,
+        y: 0,
+        width: 2,
+        height: 1,
+    };
+    let mut data = SignalScope {
+        hdr: Some(Box::new(LayerRow {
+            origin: Some(22),
+            scope: LayerScope::Extended { id: 0 },
+            fact: LayerFact::Hdr {
+                embedded: 0,
+                temporal: 1,
+                content_light: HdrField::Absent,
+                mastering_display: HdrField::Absent,
+            },
+        })),
+        histogram: vec![0; 1024],
+        columns: vec![[16, 16], [1004, 1004]],
+    };
+    data.histogram[16] = 1;
+    data.histogram[1004] = 1;
+    let saved = ScopeLocation::new(query, LayerDecodeSelection::Default, &data)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let mut reversed = data.clone();
+    reversed.columns.reverse();
+    let mut missing = data.clone();
+    missing.hdr = None;
+    let mut other = data.clone();
+    if let Some(row) = &mut other.hdr {
+        row.origin = Some(21);
+    }
+    for page in [reversed, missing, other] {
+        let request = preview.start_scope(query.region, Some(Box::new(saved.clone())));
+        preview.scope_answer(only(&request).request_id, &query, 0, page);
+        assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
+        assert!(!preview.scope_repeated());
+    }
+    let mut wrong = saved;
+    wrong.query.output.ordinal = 1;
+    none(preview.start_scope(query.region, Some(Box::new(wrong))));
+    assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
+    query.region.x = u32::MAX;
+    assert!(!valid_scope(&query));
 }
 
 #[test]
