@@ -5,8 +5,10 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use slint::wgpu_30::{TextureImportError, WGPUConfiguration, wgpu};
@@ -17,8 +19,9 @@ use studio_app::NoticeWindow;
 #[cfg(test)]
 mod signal;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Support {
+    #[default]
     Unknown,
     Unsupported,
     Supported,
@@ -134,9 +137,51 @@ fn import(device: &wgpu::Device, format: wgpu::TextureFormat) -> Support {
     }
 }
 
-fn texture_support(api: &GraphicsAPI<'_>) -> [Support; 2] {
+#[derive(Default)]
+struct Imports {
+    lost: Arc<AtomicBool>,
+    formats: [Support; 2],
+}
+
+impl Imports {
+    fn probe(device: &wgpu::Device) -> Self {
+        // Device loss bypasses error scopes. A late callback belongs only
+        // to the setup that registered it, never to the next device.
+        let mut probe = Self::default();
+        let lost = Arc::clone(&probe.lost);
+        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
+        let formats = [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba16Float,
+        ]
+        .map(|format| import(device, format));
+
+        // Destruction can defer the callback until the queue drains.
+        // Leave both readings unknown if that cannot be checked now.
+        if !probe.lost.load(Ordering::Acquire)
+            && matches!(
+                device.poll(wgpu::PollType::Poll),
+                Ok(wgpu::PollStatus::QueueEmpty)
+            )
+            && !probe.lost.load(Ordering::Acquire)
+        {
+            probe.formats = formats;
+        }
+        probe
+    }
+
+    fn current(&self) -> [Support; 2] {
+        if self.lost.load(Ordering::Acquire) {
+            [Support::Unknown; 2]
+        } else {
+            self.formats
+        }
+    }
+}
+
+fn texture_support(api: &GraphicsAPI<'_>) -> Imports {
     let GraphicsAPI::WGPU30 { device, .. } = api else {
-        return [Support::Unknown; 2];
+        return Imports::default();
     };
     let info = device.adapter_info();
     let driver = if info.driver.is_empty() {
@@ -148,11 +193,7 @@ fn texture_support(api: &GraphicsAPI<'_>) -> [Support; 2] {
         "GPU {}, backend {:?}, driver {driver}",
         info.name, info.backend
     );
-    [
-        wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureFormat::Rgba16Float,
-    ]
-    .map(|format| import(device, format))
+    Imports::probe(device)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -183,14 +224,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = slint::quit_event_loop();
     });
     // A sleeping display can report an NSScreen before Slint creates a device.
-    let imports = Rc::new(Cell::new([Support::Unknown; 2]));
+    let imports = Rc::new(RefCell::new(Imports::default()));
     if !software {
         let active = Rc::clone(&imports);
         window
             .window()
             .set_rendering_notifier(move |state, api| match state {
-                RenderingState::RenderingSetup => active.set(texture_support(api)),
-                RenderingState::RenderingTeardown => active.set([Support::Unknown; 2]),
+                RenderingState::RenderingSetup => *active.borrow_mut() = texture_support(api),
+                RenderingState::RenderingTeardown => *active.borrow_mut() = Imports::default(),
                 _ => {}
             })?;
     }
@@ -203,7 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(window) = weak.upgrade() {
                 sample(window.window());
                 if !software {
-                    let [rgba, half] = imports.get();
+                    let [rgba, half] = imports.borrow().current();
                     println!("Slint image import. Rgba8Unorm {rgba:?}, Rgba16Float {half:?}.");
                 }
             }
@@ -268,16 +309,45 @@ fn ready<T>(future: impl Future<Output = T>) -> Result<T, &'static str> {
     }
 }
 
+#[cfg(test)]
+fn test_device() -> Result<(wgpu::Device, wgpu::Queue), Box<dyn std::error::Error>> {
+    let instance = wgpu::Instance::default();
+    let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))??;
+    Ok(ready(
+        adapter.request_device(&wgpu::DeviceDescriptor::default()),
+    )??)
+}
+
 #[test]
 #[ignore = "requires a wgpu adapter"]
 fn texture_validation_error_allows_later_probes() -> Result<(), Box<dyn std::error::Error>> {
     use wgpu::TextureFormat::{Bc1RgbaUnorm, Rgba8Unorm, Rgba16Float};
-    let instance = wgpu::Instance::default();
-    let adapter = ready(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))??;
-    let (device, _queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor::default()))??;
+    let (device, _queue) = test_device()?;
     // A 1 × 1 texture does not fit a BC1 block.
     assert_eq!(import(&device, Bc1RgbaUnorm), Support::Unknown);
     assert_eq!(import(&device, Rgba8Unorm), Support::Supported);
     assert_eq!(import(&device, Rgba16Float), Support::Unsupported);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn device_loss_invalidates_imports() -> Result<(), Box<dyn std::error::Error>> {
+    let (old, _old_queue) = test_device()?;
+    let previous = Imports::probe(&old);
+    let known = [Support::Supported, Support::Unsupported];
+    assert_eq!(previous.current(), known);
+
+    let (device, _queue) = test_device()?;
+    let next = Imports::probe(&device);
+    old.destroy();
+    old.poll(wgpu::PollType::Poll)?;
+    assert_eq!(previous.current(), [Support::Unknown; 2]);
+    assert_eq!(next.current(), known);
+
+    // Probe a device that cannot create either texture.
+    let (destroyed, _queue) = test_device()?;
+    destroyed.destroy();
+    assert_eq!(Imports::probe(&destroyed).current(), [Support::Unknown; 2]);
     Ok(())
 }

@@ -14,7 +14,7 @@ cargo run --locked -p studio-app --example display_probe
 cargo run --locked -p studio-app --example display_probe -- --software
 cargo run --locked -p studio-app --example display_probe -- --watch
 cargo test --locked -p studio-app --example display_probe
-cargo test --locked -p studio-app --example display_probe texture_validation -- --ignored
+cargo test --locked -p studio-app --example display_probe -- --ignored
 ```
 
 The [probe](../crates/studio-app/examples/display_probe/main.rs) opens
@@ -38,9 +38,12 @@ Press Escape to stop early. Changes between samples can go undetected.
   and a half-float texture on the window's device. The result describes only
   [Slint image import](https://docs.slint.dev/latest/docs/rust/slint/wgpu_30/enum.TextureImportError).
   The software path has no GPU import. Before setup and after teardown,
-  the result is unknown. A texture creation error also gives unknown.
-  The last test needs a GPU adapter. It checks recovery after a validation error.
-  A sleeping display can still report screen limits.
+  the result is unknown. A texture creation error gives unknown for that
+  format. Device loss invalidates both results. If the device queue is
+  still busy at setup, both results stay unknown until a new setup.
+  The last command needs a GPU adapter. It checks validation recovery
+  and destroys test devices before and after the probe. It does not
+  reset the driver. A sleeping display can still report screen limits.
   Device support alone cannot qualify the compositor.
 - **Studio.** The [playback shader](../crates/studio-app/src/controller/playback.wgsl)
   writes RGBA8. The [CPU transform](../crates/studio-engine/src/picture.rs)
