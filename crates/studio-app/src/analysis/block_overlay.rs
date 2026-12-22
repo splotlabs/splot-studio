@@ -713,6 +713,43 @@ impl Analysis {
         out
     }
 
+    fn set_overlay_mode(
+        &mut self,
+        mode: Mode,
+        picture: Option<BlockPicture>,
+        out: &mut Vec<Effect>,
+    ) {
+        if mode != Mode::Off {
+            self.workbench.task = super::AnalyzeTask::Inspect;
+            if self.workbench.inspect_detail != super::InspectDetail::Entropy {
+                self.workbench.inspect_detail = super::InspectDetail::Summary;
+            }
+            self.workbench.inspector_open = true;
+        }
+        if self.overlay.mode != mode {
+            // A change of the map also reads an incomplete frame again.
+            let kept = self.overlay.busy()
+                || self
+                    .overlay
+                    .map()
+                    .is_some_and(|map| map.coverage() == BlockCoverage::Complete);
+            let replace = self.overlay.mode == Mode::Off
+                || mode == Mode::Off
+                || self.overlay.mode.kind() != mode.kind()
+                || !kept;
+            self.overlay.mode = mode;
+            self.overlay.clear_selection();
+            self.overlay.notice = None;
+            if replace {
+                self.cancel_overlay(out);
+                self.overlay.clear_picture();
+            } else {
+                self.cancel_coefficients(out);
+            }
+            out.extend(self.sync_overlay(picture));
+        }
+    }
+
     pub(crate) fn change_overlay(
         &mut self,
         input: BlockOverlayInput,
@@ -725,36 +762,7 @@ impl Analysis {
         self.overlay.held_pick = None;
         match input {
             BlockOverlayInput::Mode(index) => {
-                let mode = Mode::from_index(index);
-                if mode != Mode::Off {
-                    self.workbench.task = super::AnalyzeTask::Inspect;
-                    if self.workbench.inspect_detail != super::InspectDetail::Entropy {
-                        self.workbench.inspect_detail = super::InspectDetail::Summary;
-                    }
-                    self.workbench.inspector_open = true;
-                }
-                if self.overlay.mode != mode {
-                    // A change of the map also reads an incomplete frame again.
-                    let kept = self.overlay.busy()
-                        || self
-                            .overlay
-                            .map()
-                            .is_some_and(|map| map.coverage() == BlockCoverage::Complete);
-                    let replace = self.overlay.mode == Mode::Off
-                        || mode == Mode::Off
-                        || self.overlay.mode.kind() != mode.kind()
-                        || !kept;
-                    self.overlay.mode = mode;
-                    self.overlay.clear_selection();
-                    self.overlay.notice = None;
-                    if replace {
-                        self.cancel_overlay(&mut out);
-                        self.overlay.clear_picture();
-                    } else {
-                        self.cancel_coefficients(&mut out);
-                    }
-                    out.extend(self.sync_overlay(picture));
-                }
+                self.set_overlay_mode(Mode::from_index(index), picture, &mut out);
             }
             BlockOverlayInput::Plane(index) => {
                 self.overlay.plane = match index {
