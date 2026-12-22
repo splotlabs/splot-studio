@@ -53,7 +53,7 @@ impl Crop {
             rgb.extend_from_slice(pixels.as_bytes().get(start..start + width * 3)?);
         }
         let caption = format!(
-            "Rendered RGB8 crop of decoded output {}. Surface {:?}. {} × {} px at ({left}, {top}) \
+            "Rendered RGB8 crop of decoded output index {} (from zero). Surface {:?}. {} × {} px at ({left}, {top}) \
              in the {w} × {h} preview. View {:?}. Report display 4×. No difference gain. {} {} \
              SHA-256 of row-major RGB8 bytes: {}",
             sample.output,

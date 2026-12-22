@@ -454,7 +454,7 @@ fn parse_sample_values(lines: &[String]) -> (Option<i32>, Option<i32>, Option<i3
             rest.split_whitespace().next()?.parse::<i32>().ok()
         })
     };
-    (num("A = "), num("B = "), num("A − B = "))
+    (num("A = "), num("B = "), num("B − A = "))
 }
 
 #[test]
@@ -519,7 +519,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
         assert!(b_val.is_some(), "{label}: missing B sample: {lines:?}");
         assert_eq!(
             diff_val,
-            a_val.zip(b_val).map(|(a, b)| a - b),
+            a_val.zip(b_val).map(|(a, b)| b - a),
             "{label}: paused sample difference must be exact: {lines:?}"
         );
 

@@ -138,9 +138,9 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Res
     assert!(next.detail.contains("overlaps 2 B records"));
     assert!(
         next.detail
-            .contains(&format!("A · Output 0 · OBU byte {byte}"))
+            .contains(&format!("A · Output 1 · OBU byte {byte}"))
     );
-    assert!(next.detail.contains("B · Output 0 · OBU byte 60"));
+    assert!(next.detail.contains("B · Output 1 · OBU byte 60"));
     inspect(rig, Action::Locate);
     rig.settle("selected region", ANSWER_TIMEOUT, |s| {
         !pictures::view(s.compare_pictures()).sample_copy.is_empty()

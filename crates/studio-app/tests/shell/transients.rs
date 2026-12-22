@@ -357,8 +357,10 @@ fn curve_table_scroll(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let (_, top, _, bottom) =
             find_item_rect(window, &label, true, Some(AccessibleRole::ListItem))
                 .unwrap_or_else(|| unreachable!("{label} is outside the viewport"));
+        // The sums of the layout positions round differently for each font.
+        let rounding = 0.01;
         assert!(
-            top >= header && bottom <= panel,
+            top + rounding >= header && bottom <= panel + rounding,
             "{label}: {top}..{bottom} outside {header}..{panel}"
         );
     }

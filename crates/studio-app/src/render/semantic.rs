@@ -188,7 +188,7 @@ fn cells(text: &mut String, result: &CoefficientComparison) {
         } => {
             let _ = writeln!(
                 text,
-                "{} changed cells in the {width}×{height} grid · B minus A",
+                "{} changed cells in the {width}×{height} grid · B − A",
                 differences.len()
             );
             for change in differences {
@@ -262,7 +262,7 @@ fn describe(selection: Selection, evidence: &Evidence) -> (String, String, Strin
         let _ = writeln!(
             detail,
             "{side} · Output {} · OBU byte {} · Coded byte {} · X{}/M{}/T{} · {:?}",
-            header.entry.ordinal,
+            crate::present::number(header.entry.ordinal),
             obu.header.offset,
             header.entry.coded_offset,
             obu.extended_layer_id.value,

@@ -527,17 +527,17 @@ impl Previews {
                 self.pair.check_reference_domains()?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
-                let (minuend, subtrahend) = planes(&first, &second, plane)?;
+                let (plane_a, plane_b) = planes(&first, &second, plane)?;
                 let rendered = picture::render_difference(
-                    minuend,
-                    subtrahend,
+                    plane_a,
+                    plane_b,
                     first.bit_depth,
                     shown,
                     display.view,
                     display.size,
                 )
                 .ok_or_else(|| incomparable("The planes of the sides have different sizes."))?;
-                let (width, height) = minuend.size();
+                let (width, height) = plane_a.size();
                 header.difference = Some(DifferenceHeader {
                     plane,
                     bit_depth: first.bit_depth,
@@ -613,8 +613,8 @@ impl Previews {
             self.pair.check_reference_domains()?;
             let first = self.pair.frame(Side::A)?;
             let second = self.pair.frame(Side::B)?;
-            let (minuend, subtrahend) = planes(&first, &second, point.plane)?;
-            picture::difference(minuend, subtrahend, point.x, point.y)
+            let (plane_a, plane_b) = planes(&first, &second, point.plane)?;
+            picture::difference(plane_a, plane_b, point.x, point.y)
         } else {
             None
         };
@@ -1166,17 +1166,17 @@ impl Previews {
                 self.pair.check_reference_domains()?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
-                let (minuend, subtrahend) = planes(&first, &second, plane)?;
+                let (plane_a, plane_b) = planes(&first, &second, plane)?;
                 let rendered = picture::render_difference(
-                    minuend,
-                    subtrahend,
+                    plane_a,
+                    plane_b,
                     first.bit_depth,
                     shown,
                     display.view,
                     display.size,
                 )
                 .ok_or_else(|| incomparable("The planes of the sides have different sizes."))?;
-                let (width, height) = minuend.size();
+                let (width, height) = plane_a.size();
                 let header = PairHeader {
                     generation: context.generation,
                     row: Some(row),

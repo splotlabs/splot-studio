@@ -51,6 +51,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use studio_domain::number;
 
 use studio_domain::compare::{
     ComparePlayRequest, PairContent, PairHeader, PairPlaybackEndReason, PairPlaybackState, Side,
@@ -1278,7 +1279,11 @@ impl Target {
             Some((at, decoded)) if at == index => Ok(decoded),
             Some((at, _)) => Err(Stopped::unavailable(
                 PictureFailure::Unreadable,
-                format!("The decoder returned output {at}. Expected output {index}."),
+                format!(
+                    "The decoder returned output {}. Expected output {}.",
+                    number(at),
+                    number(index)
+                ),
             )),
             None => Err(out_of_range(index, self.frame_count())),
         }
@@ -2192,6 +2197,7 @@ fn render_frame(
 }
 
 fn out_of_range(index: u64, count: Option<u64>) -> Stopped {
+    let index = number(index);
     Stopped::unavailable(
         PictureFailure::OutOfRange,
         match count {

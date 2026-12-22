@@ -17,7 +17,7 @@ use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 
-use super::{bytes, chroma, file_name, frame_rate};
+use super::{bytes, chroma, file_name, frame_rate, number};
 use crate::analysis::layers::selection_name;
 use crate::compare::{Compare, OperationKind, ReadProgress, Status};
 
@@ -617,10 +617,11 @@ fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
 }
 
 fn range(first: u64, count: u64) -> String {
+    let from = number(first);
     if count == 1 {
-        first.to_string()
+        from.to_string()
     } else {
-        format!("{first} to {}", first + count - 1)
+        format!("{from} to {}", first + count)
     }
 }
 

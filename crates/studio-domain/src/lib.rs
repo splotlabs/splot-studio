@@ -37,3 +37,10 @@ pub mod task;
 pub mod timeline;
 pub mod trace;
 pub mod validation;
+
+/// The number of the picture or frame at a zero-based index. A number that a
+/// person reads starts at 1. Only a value named index starts at 0.
+#[must_use]
+pub const fn number(index: u64) -> u64 {
+    index.saturating_add(1)
+}

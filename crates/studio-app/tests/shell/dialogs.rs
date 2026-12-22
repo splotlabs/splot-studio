@@ -688,7 +688,7 @@ fn extraction_controls(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             press(window, Key::Return);
             assert_eq!(action.take(), Some(step), "Return to {label}");
         }
-        panel.set_range("Keep units 0–2".into());
+        panel.set_range("Keep unit indices 0–2".into());
         panel.set_previous(true);
         panel.set_next(true);
     }

@@ -119,8 +119,8 @@
         "light",
         "analyze-blocks-8bit"
       ],
-      "sha256": "3d1fd05a0a3b6428988e7bbbb32ceee2311c6d451c6580456ca04ffba5e3ecda",
-      "bytes": 101749
+      "sha256": "c8530ad57605076249f7e230cd5a28ad46af8ea0a1e5b9b93d42d426429ed4ad",
+      "bytes": 101565
     },
     {
       "id": "analyze-blocks-8bit-dark",
@@ -134,8 +134,8 @@
         "dark",
         "analyze-blocks-8bit"
       ],
-      "sha256": "4f304f2ed6dce733f01e0ff471114d3753f28c5053c51810c6420f30a23ab605",
-      "bytes": 102020
+      "sha256": "7c8548bfe18db6cffcf0bfd935f449bf2b3ed7d76444032b07f482175787ea38",
+      "bytes": 101818
     },
     {
       "id": "compare-ready-light",
@@ -149,8 +149,8 @@
         "light",
         "compare-ready"
       ],
-      "sha256": "4d55214115bcbd7ec5e8222c9dbf3c308ec4b1d94ae57cfad64671af31741b35",
-      "bytes": 76222
+      "sha256": "d3d77d3ca3a1b52ca73c496fd5f8e9b9d6e893f5fd8e3638ee7ec215792b82d0",
+      "bytes": 74890
     },
     {
       "id": "compare-ready-dark",
@@ -164,8 +164,8 @@
         "dark",
         "compare-ready"
       ],
-      "sha256": "c3b5f8775b7882c5007e4f350a8324a5c85548830af83fecda4882bf338aac84",
-      "bytes": 76366
+      "sha256": "17a06f1cf1dca94efca9696d0f1b7619186446688ac1027ff0588503db4099eb",
+      "bytes": 75064
     },
     {
       "id": "encode-empty-light",

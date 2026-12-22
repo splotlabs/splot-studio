@@ -3,6 +3,7 @@
 
 //! Document view transforms and exact sample queries.
 
+use crate::present::number;
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
     CanvasInputs, CanvasKey, CanvasSource, DocumentPictureInfo, GrainPolicy, PictureBox,
@@ -1285,7 +1286,7 @@ impl Preview {
                     source.layers.extended,
                     source.layers.embedded,
                     source.layers.temporal,
-                    source.output.saturating_add(1),
+                    number(source.output),
                     source.coded
                 );
             } else if let CanvasInputs::Blend {

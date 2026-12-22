@@ -155,7 +155,11 @@ fn details(
         if scope.include_grain { "on" } else { "off" }
     );
     if let Some(output) = doc.coded_timeline().and_then(|s| s.output_ordinal) {
-        let _ = write!(view.provenance, "\nOutput {output}");
+        let _ = write!(
+            view.provenance,
+            "\nOutput {}",
+            crate::present::number(output)
+        );
     }
     if let Some(i) = doc.stages.trail.read {
         let term = view.operands.get(i)?;

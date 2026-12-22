@@ -344,7 +344,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     );
     assert_eq!(
         (rig.field("first_frame"), rig.field("frame_count")),
-        ("0".into(), "1".into())
+        ("1".into(), "1".into())
     );
     rig.global()
         .invoke_edit("frame_count".into(), "none".into());
@@ -385,7 +385,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
         ("max_events", "40"),
         ("region", ""),
         ("frame_count", "2"),
-        ("first_frame", "0"),
+        ("first_frame", "1"),
     ] {
         let edit = Input::Edit {
             id: id.into(),
@@ -434,7 +434,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     );
     assert!(global.get_status_problem());
     assert_eq!(global.get_verdict(), "");
-    assert_eq!(rig.fact("Scope"), "Input frames 0 to 1. Whole picture.");
+    assert_eq!(rig.fact("Scope"), "Input frames 1 to 2. Whole picture.");
     assert_eq!(rig.fact("Limits"), "40 events, 4 MiB of event memory");
     assert!(
         rig.fact("Events")

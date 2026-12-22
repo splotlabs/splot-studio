@@ -307,9 +307,9 @@ impl Session {
         let coverage = result.coverage;
         let conclusion = match &result.outcome {
             ScanOutcome::FirstMismatch { sample } => format!(
-                "First differing output sample. A output {}, B output {} (zero-based). {:?} ({}, {}). A {}, B {}, B−A {:+}.",
-                sample.output_a,
-                sample.output_b,
+                "First differing output sample. Output {} of A, output {} of B. {:?} ({}, {}). A {}, B {}, B − A {:+}.",
+                crate::present::number(sample.output_a),
+                crate::present::number(sample.output_b),
                 sample.point.plane,
                 sample.point.x,
                 sample.point.y,

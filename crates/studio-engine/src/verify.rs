@@ -128,7 +128,7 @@ fn framing(
                         }
                         n => Err(format!("holds {n} temporal units")),
                     })
-                    .map_err(|detail| format!("IVF frame {index} {detail}"))
+                    .map_err(|detail| format!("IVF frame {} {detail}", index + 1))
             }
             (OutputKind::Av2AnnexB, StreamUnit::AnnexBObu { offset, bytes }) => {
                 units.push_all(bytes, offset)

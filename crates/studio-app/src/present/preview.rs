@@ -4,6 +4,7 @@
 //! Display text for the picture area. The side label is always taken from
 //! the picture's own origin, so a source picture can never read as a result.
 
+use crate::present::number;
 use std::fmt::Write as _;
 
 use studio_domain::preview::{
@@ -136,8 +137,8 @@ pub(crate) const fn matrix(matrix: ColorMatrix) -> &'static str {
 /// `117 of 300`, one-based; `117` when the count is unknown.
 pub(crate) fn number_of(frame: u64, frames: Option<u64>) -> String {
     match frames {
-        Some(n) => format!("{} of {n}", frame.saturating_add(1)),
-        None => frame.saturating_add(1).to_string(),
+        Some(n) => format!("{} of {n}", number(frame)),
+        None => number(frame).to_string(),
     }
 }
 
@@ -145,8 +146,8 @@ pub(crate) fn number_of(frame: u64, frames: Option<u64>) -> String {
 #[must_use]
 pub fn frame_of(frame: u64, frames: Option<u64>) -> String {
     match frames {
-        Some(n) => format!("{} / {n}", frame.saturating_add(1)),
-        None => frame.saturating_add(1).to_string(),
+        Some(n) => format!("{} / {n}", number(frame)),
+        None => number(frame).to_string(),
     }
 }
 
