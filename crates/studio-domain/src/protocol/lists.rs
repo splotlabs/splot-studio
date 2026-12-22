@@ -6,7 +6,8 @@
 
 use std::io::{Read, Write};
 
-use super::{Command, Envelope, Event, ProtocolError, write_header};
+use super::frame::write_header;
+use super::{Command, Envelope, Event, ProtocolError};
 use crate::blocks::wire::{read_records, write_records};
 use crate::compare::metrics::{MAX_METRIC_PAIRS, MetricRequest};
 use crate::compare::{Clock, MAX_ALIGNMENT_SEGMENTS, MAX_CLOCK_RUNS, Mapping};

@@ -72,6 +72,7 @@ pub use buffer::{BufferInput, BufferLink};
 mod bytes;
 mod coefficients;
 mod document;
+mod memory;
 pub(crate) mod statistics;
 pub use statistics::{CodingReport, FrameRange, StatisticsInput};
 mod timeline_links;
@@ -1231,7 +1232,7 @@ impl Analysis {
             self.documents[self.shown].left = self.next_request;
         }
         self.shown = at;
-        self.trim_hidden_blocks(blocks::MAX_HIDDEN_RECORDS);
+        self.trim_results(memory::MAX_RESULT_BYTES, out);
     }
 
     fn show_document(&mut self, at: usize, out: &mut Vec<Effect>) {
@@ -2105,7 +2106,7 @@ impl Analysis {
             }
             Asked::Evidence(request) => doc.evidence.fail(request_id, request, message),
             Asked::Buffer => doc.timeline.buffer.fail(message),
-            Asked::Statistics => doc.timeline.statistics.fail(request_id, code, message),
+            Asked::Statistics => doc.timeline.statistics.fail(request_id, message),
             Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),
             Asked::Layers(request) => doc.layers.fail(request_id, request, message),
             Asked::Extraction(_) | Asked::References(_) => {

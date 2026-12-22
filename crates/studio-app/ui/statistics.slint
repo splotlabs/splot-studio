@@ -126,6 +126,9 @@ export component StatisticsPane inherits PanelCard {
                 clicked => { StatisticsUi.cancel(); }
             }
         }
+        if StatisticsUi.costs-choice == 2: Caption {
+            text: "All block costs decodes the stream again from its start for each block. This is slow on a long stream.";
+        }
         if StatisticsUi.can-cancel: Bar {
             known: true;
             fraction: StatisticsUi.progress;

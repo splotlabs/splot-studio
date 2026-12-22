@@ -140,7 +140,9 @@ use a filter. A JSON report has at most 16 MiB. For a long stream, use
 `--first` and `--frames` to write one report for each part.
 Use `--hit N` to select a retained match and its page of up to 16 locations.
 Hit indices and coded ordinals start at zero. Check `coverage`, `hit_coverage`
-and `cost_coverage` separately. A partial result gives exit code 4. After a
+and `cost_coverage` separately. Coverage is that of the frames that `--first`
+and `--frames` select. A TIP or bridge frame has no coded blocks, so it is
+complete with zero blocks. A partial result gives exit code 4. After a
 failure, `end.failed.message` gives the reason, and the report holds the
 frames read before it. Never add the whole-file byte counts from different
 ranges.

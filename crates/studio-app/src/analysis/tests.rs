@@ -1458,6 +1458,7 @@ mod held_pick;
 mod layers;
 mod lifecycle;
 mod limits;
+mod results;
 mod stopped;
 
 #[test]
@@ -1554,12 +1555,16 @@ fn load_fixture_findings(analysis: &mut Analysis) {
 /// Validates the document and reads `total` findings. Only the first one has
 /// no location.
 fn load_findings(analysis: &mut Analysis, total: u32) {
+    let validate = analysis.input(Input::Validate);
+    answer_findings(analysis, &validate[0], total);
+}
+
+fn answer_findings(analysis: &mut Analysis, validate: &Effect, total: u32) {
     use studio_domain::validation::{
         Finding, Severity, VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary,
     };
 
-    let validate = analysis.input(Input::Validate);
-    let report = validate[0].request_id;
+    let report = validate.request_id;
     let mut page = analysis.event(
         report,
         Event::AnalysisValidated {
@@ -2418,7 +2423,7 @@ fn cancelled_query_keeps_its_neighbours_in_full_history() {
         doc.at = at;
         let mut origin = doc.history[at].clone();
         origin.statistics = Some(statistics::History::Query {
-            job: 1,
+            query: statistics::Query::default(),
             selected: 2,
             playback: true,
         });

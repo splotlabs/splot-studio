@@ -88,6 +88,37 @@ fn each_picture_has_a_bar_until_the_graph_is_full() {
     assert_eq!(analysis.input(Input::TimelineBars(1_200)), []);
 }
 
+/// The graph has more room, but the engine refuses the new range. The next
+/// answer must not send the same request again.
+#[test]
+fn a_failed_refit_waits_for_another_width() {
+    let (mut analysis, _) = opened(40);
+    let effects = analysis.input(Input::TimelineBuild);
+    let scan = effects[0].request_id;
+    let effects = analysis.event(scan, timeline_finished());
+    let _ = answer(&mut analysis, scan, &effects);
+    let effects = analysis.input(Input::TimelineRange {
+        view: TimelineView::Coded,
+        first: 0,
+        limit: 99_000,
+    });
+    let _ = answer(&mut analysis, scan, &effects);
+    let effects = analysis.input(Input::TimelineBars(400));
+    assert_eq!(asked(&effects), (0, 99_000, 400));
+    let refused = Event::Error {
+        code: studio_domain::protocol::ErrorCode::Busy,
+        message: "The inspection queue is full.".into(),
+    };
+    assert_eq!(analysis.event(effects[0].request_id, refused), []);
+    assert_eq!(analysis.input(Input::TimelineBars(400)), []);
+    assert_eq!(
+        doc(&analysis).timeline().notice(),
+        Some("The inspection queue is full.")
+    );
+    let effects = analysis.input(Input::TimelineBars(500));
+    assert_eq!(asked(&effects), (0, 99_000, 500));
+}
+
 #[test]
 fn every_finding_of_a_long_report_can_be_read_and_filtered() {
     let (mut analysis, engine) = opened(4);

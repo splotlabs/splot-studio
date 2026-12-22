@@ -16,10 +16,6 @@ use super::{Analysis, Asked, Document, Effect};
 
 pub(crate) const TAB: i32 = 5;
 
-/// The block records kept for the documents not shown: as many as one frame
-/// can have. A dropped map is read again when its document is shown.
-pub(super) const MAX_HIDDEN_RECORDS: usize = MAX_BLOCK_RECORDS as usize;
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Blocks {
     pending: Option<u64>,
@@ -185,23 +181,6 @@ impl Analysis {
             self.stop_request(request);
         }
         self.documents[at].blocks = Blocks::default();
-    }
-
-    /// Keeps the block maps of the documents shown last, within `limit`
-    /// records, so that any number of documents can be open.
-    pub(super) fn trim_hidden_blocks(&mut self, limit: usize) {
-        let mut hidden: Vec<_> = (0..self.documents.len())
-            .filter(|&at| at != self.shown)
-            .collect();
-        hidden.sort_by_key(|&at| std::cmp::Reverse(self.documents[at].left));
-        let mut records = 0;
-        for at in hidden {
-            let blocks = &mut self.documents[at].blocks;
-            records += blocks.map.as_ref().map_or(0, |map| map.records().len());
-            if records > limit {
-                blocks.map = None;
-            }
-        }
     }
 
     /// Drops what was read of the last frame. The same area of the next frame

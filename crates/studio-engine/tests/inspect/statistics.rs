@@ -83,8 +83,10 @@ fn read(engine: &mut Inspect, query: &StatisticsQuery) -> Result<Statistics, Box
                 frames,
                 selected,
                 pages,
+                records,
+                frame_records,
             } => {
-                assert!(frames <= selected);
+                assert!(frames <= selected && records <= frame_records);
                 assert!(previous.is_none_or(|(f, p)| f <= frames && p <= pages));
                 previous = Some((frames, pages));
             }
@@ -96,6 +98,17 @@ fn read(engine: &mut Inspect, query: &StatisticsQuery) -> Result<Statistics, Box
             other => return Err(format!("Unexpected statistics reply {other:?}").into()),
         }
     }
+}
+
+/// A stream with [`TEN`] `count` times: two frames and eight blocks for each.
+fn repeat(path: &Path, count: u32) -> TestResult {
+    let source = fs::read(fixture(TEN))?;
+    let mut data = source[..32].to_vec();
+    data[24..28].copy_from_slice(&(2 * count).to_le_bytes());
+    for _ in 0..count {
+        data.extend_from_slice(&source[32..]);
+    }
+    Ok(fs::write(path, data)?)
 }
 
 #[test]
@@ -197,6 +210,7 @@ fn range_and_cost_limits_leave_uncaptured_evidence_explicit() -> TestResult {
     let first = read(&mut engine, &q)?;
     assert_eq!(first.end, StatisticsEnd::EndOfRange);
     assert_eq!(first.pages, 1);
+    assert_eq!(first.coverage(), StatisticsCoverage::Complete);
     assert_eq!(first.cost_coverage(), StatisticsCoverage::Partial);
     assert!(first.frames[0].cost.observed > 0);
     assert!(first.frames[0].complete_costs < 6);
@@ -313,13 +327,7 @@ fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
 fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("repeat.ivf");
-    let source = fs::read(fixture(TEN))?;
-    let mut data = source[..32].to_vec();
-    data[24..28].copy_from_slice(&128_u32.to_le_bytes());
-    for _ in 0..64 {
-        data.extend_from_slice(&source[32..]);
-    }
-    fs::write(&path, data)?;
+    repeat(&path, 64)?;
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &path)?;
     cancel_range(&mut engine, &q)?;
@@ -346,7 +354,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
     }
     #[cfg(unix)]
     {
-        fs::write(&path, &source)?;
+        fs::copy(fixture(TEN), &path)?;
         assert!(matches!(
             engine.ask(command(&q))?,
             Event::AnalysisFailed {
@@ -366,7 +374,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
 }
 
 #[test]
-fn separate_layers_and_unavailable_bridge_keep_their_own_scope() -> TestResult {
+fn separate_layers_and_a_bridge_without_blocks_keep_their_own_scope() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
     q.key.policy.cost_pages = Some(0);
@@ -392,9 +400,126 @@ fn separate_layers_and_unavailable_bridge_keep_their_own_scope() -> TestResult {
     let q = open(&mut engine, &fixture("syn-bridge-celu-64x64.ivf"))?;
     let stats = read(&mut engine, &q)?;
     assert_eq!((stats.coded, stats.outputs), (3, 2));
-    assert_eq!(stats.frames[1].coverage, BlockCoverage::Unavailable);
-    assert_eq!(stats.coverage(), StatisticsCoverage::Partial);
-    assert_eq!(stats.cost_coverage(), StatisticsCoverage::Partial);
+    // A bridge frame has only a header, so its zero blocks are all blocks.
+    assert_eq!(stats.frames[1].coverage, BlockCoverage::Complete);
+    assert_eq!(stats.frames[1].blocks, 0);
+    assert_eq!(stats.coverage(), StatisticsCoverage::Complete);
+    assert_eq!(stats.cost_coverage(), StatisticsCoverage::Complete);
+    Ok(())
+}
+
+/// The job reads more entropy pages than the 256 of a former run, and other
+/// evidence of the document does not wait for it.
+#[test]
+fn other_evidence_is_read_during_a_long_cost_job() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("long.ivf");
+    repeat(&path, 40)?;
+    let mut engine = Inspect::spawn()?;
+    let q = open(&mut engine, &path)?;
+    let job = engine.send(vec![command(&q)])?[0];
+    let mut inside = false;
+    loop {
+        let Event::StatisticsProgress {
+            pages,
+            records,
+            frame_records,
+            ..
+        } = engine.next()?.body
+        else {
+            return Err("The job ended before the block map was requested.".into());
+        };
+        // The progress counts inside a frame.
+        inside |= 0 < records && records < frame_records;
+        if pages > 0 {
+            break;
+        }
+    }
+    let blocks = engine.send(vec![Command::AnalysisBlocks {
+        document: 1,
+        query: studio_domain::blocks::BlockQuery {
+            coded_offset: 70,
+            selection: q.key.selection,
+            kind: studio_domain::blocks::BlockEvidenceKind::Partitions,
+            region: None,
+            detail: None,
+            max_events: studio_domain::blocks::MAX_BLOCK_RECORDS,
+            max_bytes: studio_domain::blocks::MAX_BLOCK_BYTES,
+        },
+    }])?[0];
+    let mut answered = false;
+    let report = loop {
+        let reply = engine.next()?;
+        match reply.body {
+            Event::StatisticsProgress {
+                records,
+                frame_records,
+                ..
+            } => inside |= 0 < records && records < frame_records,
+            Event::AnalysisBlocksReady { evidence, .. } => {
+                assert_eq!(reply.request_id, blocks);
+                assert_eq!(evidence.coverage, BlockCoverage::Complete);
+                answered = true;
+            }
+            Event::StatisticsReady { report } => {
+                assert_eq!(reply.request_id, job);
+                break report;
+            }
+            other => return Err(format!("Unexpected reply {other:?}").into()),
+        }
+    };
+    assert!(answered, "The block map waited for the statistics.");
+    assert!(inside);
+    assert_eq!(report.end, StatisticsEnd::EndOfStream);
+    assert_eq!((report.frames.len(), report.pages), (80, 320));
+    assert_eq!(report.cost_coverage(), StatisticsCoverage::Complete);
+    let [first, second] = [&report.frames[..2], &report.frames[78..]]
+        .map(|frames| frames.iter().map(|f| f.cost).collect::<Vec<_>>());
+    assert_eq!(first, second);
+    Ok(())
+}
+
+#[test]
+fn a_release_frees_the_matches_and_the_findings() -> TestResult {
+    let mut engine = Inspect::spawn()?;
+    let mut q = open(&mut engine, &fixture(EIGHT))?;
+    q.key.filter = Some(studio_domain::statistics::BlockFilter::default());
+    let job = engine.next_id;
+    read(&mut engine, &q)?;
+    let validation = engine.next_id;
+    assert!(matches!(
+        engine.ask(Command::AnalysisValidate {
+            document: 1,
+            settings: studio_domain::validation::ValidationSettings::default(),
+        })?,
+        Event::AnalysisValidated { .. }
+    ));
+    let reads = [
+        Command::StatisticsPage {
+            document: 1,
+            job,
+            first: 0,
+            count: 1,
+        },
+        Command::AnalysisFindings {
+            document: 1,
+            validation,
+            first: 0,
+            count: 1,
+        },
+    ];
+    for read in reads.clone() {
+        assert!(!matches!(engine.ask(read)?, Event::AnalysisFailed { .. }));
+    }
+    assert_eq!(
+        engine.ask(Command::AnalysisRelease { document: 1 })?,
+        Event::AnalysisReleased { document: 1 }
+    );
+    for read in reads {
+        assert!(matches!(engine.ask(read)?, Event::AnalysisFailed { .. }));
+    }
+    // The same query is read again.
+    assert_eq!(read(&mut engine, &q)?.frames.len(), 2);
     Ok(())
 }
 

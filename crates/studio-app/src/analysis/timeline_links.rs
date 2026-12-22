@@ -56,15 +56,8 @@ impl TimelineRange {
 pub(super) enum Request {
     Build(LayerDecodeSelection),
     Cancel,
-    Range {
-        scan: u64,
-        range: TimelineRange,
-        bars: u32,
-    },
-    Locate {
-        scan: u64,
-        target: TimelineTarget,
-    },
+    Range { scan: u64, range: TimelineRange },
+    Locate { scan: u64, target: TimelineTarget },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +78,7 @@ pub struct Timeline {
     cancelling: bool,
     outcome: Option<ScanOutcome>,
     range: TimelineRange,
-    /// Bars that the page can have.
+    /// Bars that the last request asked for, also when it failed.
     page_bars: u32,
     reading: Option<u64>,
     refresh_after_finish: bool,
@@ -185,8 +178,7 @@ impl Timeline {
         self.revision
     }
 
-    /// Whether the page has another number of bars than a graph with room
-    /// for `bars` shows.
+    /// Whether a page with `bars` bars would differ from the last request.
     fn refits(&self, bars: u32) -> bool {
         self.page.as_ref().is_some_and(|page| {
             let rows = page.total.saturating_sub(page.first).min(self.range.limit);
@@ -560,7 +552,7 @@ impl Analysis {
         let bars = self.graph_bars();
         let id = self.send(
             doc.id,
-            Asked::Timeline(Request::Range { scan, range, bars }),
+            Asked::Timeline(Request::Range { scan, range }),
             out,
             |document| Command::AnalysisTimeline {
                 document,
@@ -571,7 +563,9 @@ impl Analysis {
                 buckets: bars,
             },
         );
-        self.documents[at].timeline.reading = Some(id);
+        let timeline = &mut self.documents[at].timeline;
+        timeline.reading = Some(id);
+        timeline.page_bars = bars;
     }
 
     fn request_timeline_target(
@@ -644,7 +638,7 @@ impl Analysis {
                 self.finish_timeline_scan(at, id, *summary, out);
             }
             (
-                Request::Range { scan, range, bars },
+                Request::Range { scan, range },
                 Event::AnalysisTimeline {
                     scan: answered,
                     page,
@@ -663,7 +657,6 @@ impl Analysis {
                     && page.decode_selection == selection
                 {
                     timeline.page = Some(page);
-                    timeline.page_bars = bars;
                     self.show_timeline_page(at, out);
                 } else {
                     timeline.notice =

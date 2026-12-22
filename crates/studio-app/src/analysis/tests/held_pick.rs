@@ -227,7 +227,8 @@ fn a_hidden_document_drops_its_blocks_over_the_budget_and_reads_them_again() {
     let _ = analysis.input(Input::Show(2));
 
     // Two records in each map. The document shown last keeps its map.
-    analysis.trim_hidden_blocks(3);
+    let three = 3 * size_of::<studio_domain::blocks::BlockRecord>();
+    analysis.trim_results(three, &mut Vec::new());
     let kept = [0, 1].map(|at| analysis.documents[at].blocks.map.is_some());
     assert_eq!(kept, [false, true]);
     // The overlay can have the records too. Without it, they are read again.

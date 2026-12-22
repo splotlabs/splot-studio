@@ -8,11 +8,13 @@ mod hits;
 pub(super) use hits::Index;
 
 use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
+use splot_core::types::ObuType;
 use std::fs::File;
+use std::io::Seek;
 use std::time::Instant;
 
 use studio_domain::analysis::{AnalysisFailure, ScanOutcome};
-use studio_domain::blocks::BlockFrame;
+use studio_domain::blocks::{BlockCoverage, BlockFrame};
 use studio_domain::identity::{
     IDENTITY_SCHEMA, IdentityCompletion, IdentityKind, IdentityRow, IdentitySummary,
     MAX_IDENTITY_PAGE,
@@ -24,6 +26,8 @@ use studio_domain::statistics::{
 };
 use studio_domain::timeline::TimelineView;
 
+use super::document::evidence::{Structure, observe};
+use super::identity::IdentityIndex;
 use super::{Cancellation, Document, Refusal, blocks};
 use crate::source;
 
@@ -55,7 +59,15 @@ fn verify(doc: &Document, query: &StatisticsQuery) -> Result<IdentitySummary, Re
     Ok(scan)
 }
 
-type Totals = (ToolCounts, ToolCounts, ToolCounts, Costs, Option<HitCounts>);
+/// The totals of a report that a frame adds to.
+#[derive(Debug, Default)]
+struct Totals {
+    trees: [ToolCounts; 3],
+    costs: Costs,
+    hits: Option<HitCounts>,
+    records: u64,
+    pages: u64,
+}
 
 /// What a job has read so far. A resumed job goes on with it.
 #[derive(Debug)]
@@ -69,7 +81,13 @@ struct Reading {
 impl Reading {
     fn settle(&mut self) {
         let r = &self.report;
-        self.settled = (r.shared, r.luma, r.chroma, r.costs, r.hits);
+        self.settled = Totals {
+            trees: [r.shared, r.luma, r.chroma],
+            costs: r.costs,
+            hits: r.hits,
+            records: r.records,
+            pages: r.pages,
+        };
     }
 
     fn finished_frames(&self) -> u64 {
@@ -92,7 +110,11 @@ impl Reading {
     /// Takes back the counts of a frame that the job did not finish.
     fn roll_back(&mut self) {
         let r = &mut *self.report;
-        (r.shared, r.luma, r.chroma, r.costs, r.hits) = self.settled;
+        let settled = &self.settled;
+        [r.shared, r.luma, r.chroma] = settled.trees;
+        (r.costs, r.hits) = (settled.costs, settled.hits);
+        // The page limit of the policy counts only the pages of counted frames.
+        (r.records, r.pages) = (settled.records, settled.pages);
         let retained = r.hits.map_or(0, |hits| hits.retained);
         self.hits
             .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
@@ -104,6 +126,9 @@ pub(super) struct Task {
     reading: Box<Reading>,
     input: File,
     entropy: Option<File>,
+    identities: IdentityIndex,
+    structure: Structure,
+    /// The selected frames that the reading does not have.
     frames: Vec<(u64, BlockFrame, SequenceFlags)>,
 }
 
@@ -133,15 +158,14 @@ pub(super) fn prepare(
 ) -> Result<Box<Task>, Refusal> {
     let scan = verify(doc, &query)?;
     let key = &query.key;
-    let policy = key.policy;
-    let selected = policy.selected(scan.coded).unwrap_or_default();
-    let read = match resume {
-        Some(job) => doc.statistics(job, Some(&query))?.reading.finished_frames(),
-        None => 0,
-    };
-    let frames = frames(doc, key, read..selected)?;
+    if let Some(job) = resume {
+        doc.statistics(job, Some(&query))?;
+    }
+    let identities = doc.identity_index(key.scan)?.clone();
+    let structure = doc.structure();
     let input = doc.open_evidence_source()?;
-    let entropy = policy
+    let entropy = key
+        .policy
         .reads_costs()
         .then(|| doc.open_evidence_source())
         .transpose()?;
@@ -179,56 +203,64 @@ pub(super) fn prepare(
         reading,
         input,
         entropy,
-        frames,
+        identities,
+        structure,
+        frames: Vec::new(),
     }))
 }
 
-/// The identities of a part of the selected frames.
-fn frames(
-    doc: &mut Document,
-    key: &StatisticsKey,
-    selected: std::ops::Range<u64>,
-) -> Result<Vec<(u64, BlockFrame, SequenceFlags)>, Refusal> {
-    let mut frames: Vec<(u64, BlockFrame, SequenceFlags)> = Vec::new();
-    let mut page: Vec<IdentityRow> = Vec::new();
-    let mut first = 0;
-    for index in selected {
-        let ordinal = key.policy.first + index * u64::from(key.policy.stride);
-        if page.is_empty() || ordinal - first >= page.len() as u64 {
-            first = ordinal;
-            page = doc
-                .identity_page(key.scan, IdentityKind::Coded, first, MAX_IDENTITY_PAGE)?
-                .rows;
-        }
-        let row = usize::try_from(ordinal - first)
-            .ok()
-            .and_then(|at| page.get(at));
-        let Some(&IdentityRow::Coded {
-            coded_offset,
-            sequence_offset,
-            layers,
-        }) = row
-        else {
-            return Err(invalid("The coded frame is missing from this scan."));
-        };
-        let enabled = match frames.last() {
-            Some((_, previous, flags)) if previous.sequence_offset == sequence_offset => *flags,
-            _ => collect::flags(doc, sequence_offset)?,
-        };
-        frames.push((
-            ordinal,
-            BlockFrame {
+impl Task {
+    /// Finds the frames that are not read yet. A long stream needs many reads
+    /// of the index, so this is part of the job.
+    fn list(&mut self, cancel: &Cancellation) -> Result<(), Refusal> {
+        let key = &self.query.key;
+        let selected = key.policy.selected(self.reading.report.coded);
+        let mut page: Vec<IdentityRow> = Vec::new();
+        let mut first = 0;
+        for index in self.reading.report.frames.len() as u64..selected.unwrap_or_default() {
+            let ordinal = key.policy.first + index * u64::from(key.policy.stride);
+            if page.is_empty() || ordinal - first >= page.len() as u64 {
+                cancel.give_way();
+                if cancel.is_set() {
+                    return Ok(());
+                }
+                first = ordinal;
+                page = self
+                    .identities
+                    .page(IdentityKind::Coded, first, MAX_IDENTITY_PAGE)?
+                    .rows;
+            }
+            let row = usize::try_from(ordinal - first)
+                .ok()
+                .and_then(|at| page.get(at));
+            let Some(&IdentityRow::Coded {
                 coded_offset,
                 sequence_offset,
                 layers,
-            },
-            enabled,
-        ));
+            }) = row
+            else {
+                return Err(invalid("The coded frame is missing from this scan."));
+            };
+            let enabled = match self.frames.last() {
+                Some((_, previous, flags)) if previous.sequence_offset == sequence_offset => *flags,
+                _ => {
+                    let header = self.structure.obu(sequence_offset)?;
+                    collect::flags(&observe(&mut self.input, key.digest.bytes, &header)?)
+                }
+            };
+            self.frames.push((
+                ordinal,
+                BlockFrame {
+                    coded_offset,
+                    sequence_offset,
+                    layers,
+                },
+                enabled,
+            ));
+        }
+        self.input.rewind().map_err(|e| collect::failed_input(&e))
     }
-    Ok(frames)
-}
 
-impl Task {
     pub(super) fn run(mut self, cancel: &Cancellation, mut progress: impl FnMut(Event)) -> Outcome {
         let mut last = None;
         let result = self.collect(cancel, |event| {
@@ -270,16 +302,22 @@ impl Task {
         cancel: &Cancellation,
         mut progress: impl FnMut(Event),
     ) -> Result<(), Refusal> {
-        let read = self.reading.report.frames.len() as u64;
-        let selected = read + self.frames.len() as u64;
-        let mut update = |frames, pages| {
+        let report = &self.reading.report;
+        let selected = report.key.policy.selected(report.coded);
+        let mut update = |report: &Statistics, (records, frame_records)| {
             progress(Event::StatisticsProgress {
-                frames,
-                selected,
-                pages,
+                frames: report.frames.len() as u64,
+                selected: selected.unwrap_or_default(),
+                pages: report.pages,
+                records,
+                frame_records,
             });
         };
-        update(read, self.reading.report.pages);
+        update(report, (0, 0));
+        self.list(cancel)?;
+        if cancel.is_set() {
+            return Ok(());
+        }
         let offsets = self
             .frames
             .iter()
@@ -291,14 +329,15 @@ impl Task {
             cancel,
             &mut update,
         );
-        let mut selected = self.frames.iter().copied();
+        let mut frames = self.frames.iter().copied();
+        let structure = &self.structure;
         blocks::walk(
             &self.input,
             &self.query.key,
             offsets,
             cancel,
-            |frame, coverage, records| {
-                let Some((ordinal, expected, enabled)) = selected.next() else {
+            |frame, mut coverage, records| {
+                let Some((ordinal, expected, enabled)) = frames.next() else {
                     return Err(invalid("The decoder returned an extra frame."));
                 };
                 if frame != expected {
@@ -306,10 +345,22 @@ impl Task {
                         "The captured frame does not match the selected identity.",
                     ));
                 }
+                if coverage == BlockCoverage::Unavailable
+                    && has_no_blocks(structure.obu(frame.coded_offset)?.obu_type)
+                {
+                    coverage = BlockCoverage::Complete;
+                }
                 reducer.frame(ordinal, frame, enabled, coverage, records)
             },
         )
     }
+}
+
+/// These OBUs have only a frame header (AV2 section 5.2.1). The decoder makes
+/// the whole picture from its references.
+fn has_no_blocks(obu_type: u8) -> bool {
+    let kind = ObuType::from_raw(obu_type);
+    kind.is_tip_frame() || kind.is_sef() || kind == ObuType::BridgeFrame
 }
 
 fn account(doc: &Document, key: &StatisticsKey) -> Result<FileAccounting, Refusal> {

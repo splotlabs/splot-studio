@@ -22,7 +22,7 @@ pub(in crate::inspect) fn walk(
     mut visit: impl FnMut(
         BlockFrame,
         BlockCoverage,
-        &mut dyn Iterator<Item = Result<BlockRecord, Refusal>>,
+        &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let (Some(count), Some(&target)) = (NonZeroUsize::new(targets.len()), targets.last()) else {

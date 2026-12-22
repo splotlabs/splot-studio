@@ -153,6 +153,7 @@ enum Request {
     TraceRead(TraceQuery),
     TracePair(Box<PairRequest>),
     TracePairRead(PairQuery),
+    Release,
     Close,
     ClearCache,
 }
@@ -563,6 +564,7 @@ struct Shared<W> {
     recorded: Condvar,
     /// The input ended or the output failed. Cancel all pending operations.
     stopped: Arc<AtomicBool>,
+    foreground: Arc<Foreground>,
     #[cfg(test)]
     reference_read_gate: Option<cancellation_tests::ReferenceReadGate>,
 }
@@ -591,6 +593,10 @@ enum Pending {
 }
 
 impl Pending {
+    fn is_statistics(self) -> bool {
+        matches!(self, Self::Statistics { .. })
+    }
+
     fn belongs_to(self, member: u64) -> bool {
         match self {
             Self::Buffer { document, .. }
@@ -669,17 +675,57 @@ impl Ledger {
     }
 }
 
-#[derive(Clone)]
+/// Says whether an evidence read other than statistics is under way.
+#[derive(Default)]
+struct Foreground {
+    busy: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Foreground {
+    fn busy(&self) -> MutexGuard<'_, bool> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, busy: bool) {
+        *self.busy() = busy;
+        self.changed.notify_all();
+    }
+
+    /// Lets a paused read see that it was cancelled.
+    fn wake(&self) {
+        // The lock makes sure that the read does not miss the signal.
+        drop(self.busy());
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Cancellation {
     stopped: Arc<AtomicBool>,
     requested: Arc<AtomicBool>,
+    /// Never busy for a read that does not give way.
+    foreground: Arc<Foreground>,
 }
 
 impl Cancellation {
     pub(crate) fn for_export(requested: Arc<AtomicBool>) -> Self {
         Self {
-            stopped: Arc::default(),
             requested,
+            ..Self::default()
+        }
+    }
+
+    /// Pauses a statistics read while other evidence is read, and keeps the
+    /// state of its decoder.
+    fn give_way(&self) {
+        let mut busy = self.foreground.busy();
+        while *busy && !self.is_set() {
+            busy = self
+                .foreground
+                .changed
+                .wait(busy)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -698,6 +744,7 @@ impl<W: Write> Shared<W> {
             ledger: Mutex::new(Ledger::default()),
             recorded: Condvar::new(),
             stopped: Arc::default(),
+            foreground: Arc::default(),
             #[cfg(test)]
             reference_read_gate: None,
         }
@@ -813,6 +860,7 @@ impl<W: Write> Shared<W> {
         } else {
             refusal(ErrorCode::WrongState, "The operation is no longer pending.")
         };
+        self.foreground.wake();
         // Serialize the acknowledgement with the terminal response.
         self.send(id, reply);
         drop(ledger);
@@ -945,6 +993,11 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                     id,
                     refusal(ErrorCode::Busy, "The inspection queue is full."),
                 );
+            }
+        }
+        Command::AnalysisRelease { document } => {
+            if requests.try_send((id, document, Request::Release)).is_err() {
+                busy(shared, id, document);
             }
         }
         Command::AnalysisClose { document } => {
@@ -1395,20 +1448,16 @@ fn work<'scope, W: Write + Send>(
         metrics: metrics::Archive::default(),
         scans: VecDeque::new(),
         waiting: VecDeque::new(),
-        active: None,
+        active: Vec::new(),
     };
     let mut burst = 0;
     let mut reader_stopped = false;
     loop {
-        let ready = if scheduler.active.is_none() {
-            scheduler.waiting.pop_front()
-        } else {
-            None
-        };
+        let ready = scheduler.next_waiting();
         let request = if ready.is_some() {
             ready
         } else if scheduler.scans.is_empty() {
-            if reader_stopped && scheduler.active.is_none() {
+            if reader_stopped && scheduler.active.is_empty() {
                 break;
             }
             queue.recv().ok()
@@ -1447,12 +1496,39 @@ struct Scheduler<'scope, 'env, W> {
     metrics: metrics::Archive,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
-    active: Option<(Pending, thread::ScopedJoinHandle<'scope, ()>)>,
+    /// At most one statistics read of each document, and one other read.
+    active: Vec<(u64, Pending, thread::ScopedJoinHandle<'scope, ()>)>,
 }
 
 impl<W: Write + Send> Scheduler<'_, '_, W> {
     fn document_index(&self, document: u64) -> Option<usize> {
         self.documents.iter().position(|(id, _)| *id == document)
+    }
+
+    /// Statistics can take minutes, so other evidence never waits for them.
+    fn is_blocked(&self, operation: Pending) -> bool {
+        self.active.iter().any(|(_, active, _)| {
+            !active.is_statistics()
+                || matches!(operation, Pending::Statistics { document, .. } if active.belongs_to(document))
+        })
+    }
+
+    fn next_waiting(&mut self) -> Option<Queued> {
+        let ready = self.waiting.iter().position(|(id, document, request)| {
+            matches!(request, Request::Evidence(request) if !self.is_blocked(request.pending(*document, *id)))
+        })?;
+        self.waiting.remove(ready)
+    }
+
+    /// Pauses the statistics while other evidence is read or waits.
+    fn update_foreground(&self) {
+        let waits = |(id, document, request): &Queued| matches!(request, Request::Evidence(request) if !request.pending(*document, *id).is_statistics());
+        self.shared.foreground.set(
+            self.active
+                .iter()
+                .any(|(_, active, _)| !active.is_statistics())
+                || self.waiting.iter().any(waits),
+        );
     }
 
     fn handle(&mut self, (id, document, request): Queued) {
@@ -1507,10 +1583,12 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     let answer = self.fail_document(document, error);
                     settle_evidence(shared, id, operation, answer, None);
                 }
+                self.update_foreground();
                 return;
             }
             Request::EvidenceDone(result) => {
                 self.finish_evidence(id, document, result);
+                self.update_foreground();
                 return;
             }
             Request::ReaderStopped => return,
@@ -1520,6 +1598,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Request::ClearCache => match document::clear_cache() {
                 Ok(()) => Event::AnalysisCacheCleared,
                 Err(error) => refusal(ErrorCode::WrongState, error.message),
+            },
+            Request::Release => match self.document_index(document) {
+                Some(at) => {
+                    self.documents[at].1.document_mut().release_results();
+                    Event::AnalysisReleased { document }
+                }
+                None => failed(document, unknown_document(document), None),
             },
             Request::Close => {
                 if let Some(at) = self.document_index(document) {
@@ -1692,7 +1777,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         {
             return Err(scan_pending());
         }
-        if self.active.is_some() {
+        let operation = request.pending(document, id);
+        if self.is_blocked(operation) {
             if self.waiting.len() >= REQUEST_BACKLOG {
                 return Err(Refusal::new(
                     AnalysisFailure::LimitReached,
@@ -1704,7 +1790,6 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             return Ok(());
         }
 
-        let operation = request.pending(document, id);
         let task = request.prepare(self.documents[at].1.document_mut(), id)?;
         let requested = self
             .shared
@@ -1720,6 +1805,11 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let cancellation = Cancellation {
             stopped: Arc::clone(&self.shared.stopped),
             requested,
+            foreground: if operation.is_statistics() {
+                Arc::clone(&self.shared.foreground)
+            } else {
+                Arc::default()
+            },
         };
         let replies = self.replies;
         let shared = self.shared;
@@ -1743,14 +1833,15 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     format!("Cannot start the evidence thread. {error}"),
                 )
             })?;
-        self.active = Some((operation, job));
+        self.active.push((id, operation, job));
         Ok(())
     }
 
     fn finish_evidence(&mut self, id: u64, document: u64, result: EvidenceResult) {
-        let Some((operation, job)) = self.active.take() else {
+        let Some(at) = self.active.iter().position(|(active, ..)| *active == id) else {
             return;
         };
+        let (_, operation, job) = self.active.swap_remove(at);
         let _ = job.join();
         let result = self
             .document_index(document)
@@ -1780,11 +1871,12 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
 
     fn remove_document(&mut self, at: usize, document: u64, reason: &Refusal) {
         self.documents.remove(at);
-        if let Some((operation, _)) = &self.active
-            && operation.belongs_to(document)
-        {
-            self.shared.ledger().cancel(*operation);
+        for (_, operation, _) in &self.active {
+            if operation.belongs_to(document) {
+                self.shared.ledger().cancel(*operation);
+            }
         }
+        self.shared.foreground.wake();
         abandon_scan(
             self.shared,
             &mut self.scans,

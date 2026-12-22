@@ -94,13 +94,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     };
     ui.set_busy(view.pending.is_some());
     ui.set_can_cancel(view.running() && !view.stopping);
-    let (read, selected) = view.progress;
-    #[allow(clippy::cast_precision_loss)]
-    ui.set_progress(if selected == 0 {
-        0.0
-    } else {
-        read as f32 / selected as f32
-    });
+    ui.set_progress(view.fraction());
 
     let Some(key) = &view.key else {
         clear(&ui);
@@ -123,21 +117,22 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_can_resume(view.pending.is_none() && resumable);
     ui.set_can_run(view.pending.is_none() && (resumable || view.frames != FrameRange::All));
     let id = format!(
-        "{}-{}-{}",
+        "{}-{}-{}-{}",
         key.document,
         key.scan,
-        view.job.unwrap_or_default()
+        view.job.unwrap_or_default(),
+        view.running()
     );
     if ui.get_report_id() != id {
         ui.set_report_id(id.into());
         ui.set_export_status(SharedString::new());
-        describe(&ui, report);
+        describe(&ui, report, view.running());
     }
     matches(&ui, view);
 }
 
 /// Sets the texts that need each frame of the report.
-fn describe(ui: &StatisticsUi<'_>, report: &Statistics) {
+fn describe(ui: &StatisticsUi<'_>, report: &Statistics, running: bool) {
     let key = &report.key;
     let tool = key.filter.and_then(|f| f.tool);
     let frames = format!(
@@ -146,6 +141,7 @@ fn describe(ui: &StatisticsUi<'_>, report: &Statistics) {
         count(report.coded)
     );
     let end = match &report.end {
+        _ if running => format!("Shows the first {frames}."),
         StatisticsEnd::EndOfStream if key.policy.first == 0 => format!("Read {frames}."),
         StatisticsEnd::EndOfStream | StatisticsEnd::EndOfRange => {
             format!("Read {frames}, from coded frame {}.", key.policy.first)

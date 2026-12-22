@@ -629,6 +629,7 @@ fn stop_and_continue(rig: &mut Rig) {
         let ui = rig.window.global::<StatisticsUi>();
         assert!(!ui.get_busy() && ui.get_can_resume());
         assert!(ui.get_result().contains("Stopped after"));
+        assert!(ui.get_result().contains("Select Continue"));
         assert!(ui.get_costs().contains("microbits"));
         let report = saved(rig);
         assert_eq!(report["statistics"]["end"], "cancelled");
@@ -641,13 +642,19 @@ fn stop_and_continue(rig: &mut Rig) {
         assert!(ui.get_retained() > 0 && ui.get_hits().row_count() > 0);
         before = frames;
         if step == 0 {
+            rig.window.global::<StatisticsUi>().invoke_timeline();
+            rig.idle("the frame of the match");
+            rig.session
+                .analysis_input(Input::Statistics(StatisticsInput::Toggle));
             rig.window.global::<StatisticsUi>().invoke_resume();
-            assert!(
-                rig.window
-                    .global::<StatisticsUi>()
-                    .get_result()
-                    .contains("Stopped after")
-            );
+            let ui = rig.window.global::<StatisticsUi>();
+            assert!(ui.get_result().contains("Shows the first"));
+            assert!(!ui.get_result().contains("Select Continue"));
+            // Back to the match does not disturb the capture.
+            rig.session.analysis_input(Input::Back);
+            rig.window.window().request_redraw();
+            let ui = rig.window.global::<StatisticsUi>();
+            assert!(ui.get_shown() && ui.get_busy() && ui.get_can_cancel());
             rig.settle("the next costs", |session| {
                 session
                     .analysis()

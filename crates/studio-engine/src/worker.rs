@@ -234,6 +234,7 @@ fn serve<'scope>(
             | Command::AnalysisOpenProgressive { .. }
             | Command::ReadBenchmark { .. }
             | Command::AnalysisClearCache
+            | Command::AnalysisRelease { .. }
             | Command::AnalysisBuffer { .. }
             | Command::AnalysisBufferPage { .. }
             | Command::AnalysisCancelBuffer { .. }

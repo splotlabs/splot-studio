@@ -226,9 +226,9 @@ fn layer_boundary_all_hits_and_expired_result_ids() -> TestResult {
     assert_eq!(page(&mut engine, job, 156, 2)?, boundary);
     q.key.policy.frames = NonZeroU64::new(1);
     let next = engine.next_id;
-    let partial = read(&mut engine, &q)?;
-    assert_eq!(partial.hit_coverage(), StatisticsCoverage::Partial);
-    assert_eq!(partial.hits.ok_or("Missing counts")?.examined, 157);
+    let range = read(&mut engine, &q)?;
+    assert_eq!(range.hit_coverage(), StatisticsCoverage::Complete);
+    assert_eq!(range.hits.ok_or("Missing counts")?.examined, 157);
     assert!(matches!(
         engine.ask(request(job, 0, 1))?,
         Event::AnalysisFailed {

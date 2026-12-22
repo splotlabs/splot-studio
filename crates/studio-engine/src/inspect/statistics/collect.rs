@@ -6,7 +6,7 @@
 
 use std::fs::File;
 use std::io::Seek;
-use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
+use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockCoverage, BlockData, BlockEvidenceKind, BlockFrame, BlockId, BlockPrediction, BlockQuery,
     BlockRecord, BlockTransformId, BlockTree, EntropyBoundary, EntropyEvidence, EntropyScope,
@@ -14,17 +14,19 @@ use studio_domain::blocks::{
 };
 use studio_domain::preview::SamplePlane;
 use studio_domain::statistics::{
-    BlockHit, Cost, Costs, FrameStatistics, SequenceFlags, ToolCounts,
+    BlockHit, Cost, Costs, FrameStatistics, SequenceFlags, Statistics, ToolCounts,
 };
-use studio_domain::syntax::{SyntaxEvent, SyntaxValue};
+use studio_domain::syntax::{SyntaxEvent, SyntaxEvidence, SyntaxValue};
 
-use super::{Cancellation, Document, Reading, Refusal, blocks, invalid};
+use super::{Cancellation, Reading, Refusal, blocks, invalid};
 
 pub(super) struct Reducer<'a> {
     entropy: Option<&'a mut File>,
     reading: &'a mut Reading,
     cancel: &'a Cancellation,
-    progress: &'a mut dyn FnMut(u64, u64),
+    progress: &'a mut dyn FnMut(&Statistics, (u64, u64)),
+    /// How many records of the frame are read, and how many it has.
+    records: (u64, u64),
 }
 
 impl<'a> Reducer<'a> {
@@ -32,13 +34,14 @@ impl<'a> Reducer<'a> {
         entropy: Option<&'a mut File>,
         reading: &'a mut Reading,
         cancel: &'a Cancellation,
-        progress: &'a mut dyn FnMut(u64, u64),
+        progress: &'a mut dyn FnMut(&Statistics, (u64, u64)),
     ) -> Self {
         Self {
             entropy,
             reading,
             cancel,
             progress,
+            records: (0, 0),
         }
     }
 
@@ -48,13 +51,14 @@ impl<'a> Reducer<'a> {
         frame: BlockFrame,
         enabled: SequenceFlags,
         coverage: BlockCoverage,
-        records: &mut dyn Iterator<Item = Result<BlockRecord, Refusal>>,
+        records: &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<(), Refusal> {
         self.reading.settle();
         let row = self
             .read_frame(ordinal, frame, enabled, coverage, records)
             .inspect_err(|_| self.reading.roll_back())?;
         self.reading.report.frames.push(row);
+        self.records = (0, 0);
         self.update();
         Ok(())
     }
@@ -65,7 +69,7 @@ impl<'a> Reducer<'a> {
         frame: BlockFrame,
         enabled: SequenceFlags,
         coverage: BlockCoverage,
-        records: &mut dyn Iterator<Item = Result<BlockRecord, Refusal>>,
+        records: &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
     ) -> Result<FrameStatistics, Refusal> {
         let mut row = FrameStatistics {
             ordinal,
@@ -80,6 +84,7 @@ impl<'a> Reducer<'a> {
             complete_costs: 0,
             cost: Cost::default(),
         };
+        self.records = (0, records.len() as u64);
         for record in records {
             if self.cancel.is_set() {
                 break;
@@ -87,6 +92,7 @@ impl<'a> Reducer<'a> {
             let record = record?;
             let report = &mut *self.reading.report;
             report.records += 1;
+            self.records.0 += 1;
             let BlockData::Coding {
                 has_chroma,
                 prediction,
@@ -131,8 +137,7 @@ impl<'a> Reducer<'a> {
     }
 
     fn update(&mut self) {
-        let report = &self.reading.report;
-        (self.progress)(report.frames.len() as u64, report.pages);
+        (self.progress)(&self.reading.report, self.records);
     }
 
     fn read_cost(
@@ -219,16 +224,14 @@ impl<'a> Reducer<'a> {
     }
 }
 
-fn failed_input(error: &std::io::Error) -> Refusal {
+pub(super) fn failed_input(error: &std::io::Error) -> Refusal {
     Refusal::new(
         AnalysisFailure::Io,
         format!("Cannot read the entropy input. {error}"),
     )
 }
 
-pub(super) fn flags(doc: &mut Document, offset: u64) -> Result<SequenceFlags, Refusal> {
-    let (_, row) = doc.locate(RowFilter::default(), LocateTarget::Offset { offset })?;
-    let trace = doc.observe_syntax(row.index)?;
+pub(super) fn flags(trace: &SyntaxEvidence) -> SequenceFlags {
     let flag = |key| {
         let mut matches = trace.events.iter().filter_map(|event| match event {
             SyntaxEvent::Signaled {
@@ -241,11 +244,11 @@ pub(super) fn flags(doc: &mut Document, offset: u64) -> Result<SequenceFlags, Re
         let value = matches.next()?;
         matches.next().is_none().then_some(value)
     };
-    Ok(SequenceFlags {
+    SequenceFlags {
         cfl: flag("enable_cfl_intra"),
         bawp: flag("enable_bawp"),
         adaptive_mvd: flag("enable_adaptive_mvd"),
-    })
+    }
 }
 
 fn count(t: &mut ToolCounts, has_chroma: bool, prediction: Option<&BlockPrediction>) {
@@ -348,15 +351,16 @@ mod tests {
     use super::*;
     use studio_domain::blocks::{BlockRect, EntropyCoding};
 
-    use super::super::tests::{fixture, running};
-    use studio_domain::statistics::{Statistics, StatisticsCoverage, StatisticsEnd};
+    use super::super::tests::fixture;
+    use studio_domain::statistics::{StatisticsCoverage, StatisticsEnd};
 
     fn partial_range() -> Result<Box<Statistics>, Refusal> {
         let (mut doc, mut query) = fixture()?;
         query.key.policy.cost_pages = Some(0);
         let mut task = super::super::prepare(doc.document_mut(), query, None)?;
-        let cancel = running();
-        let mut progress = |_, _| {};
+        let cancel = Cancellation::default();
+        task.list(&cancel)?;
+        let mut progress = |_: &Statistics, _| {};
         let mut reducer = Reducer::new(None, &mut task.reading, &cancel, &mut progress);
         let mut records = [None, Some(BlockPrediction::IntraBlockCopy)]
             .into_iter()

@@ -361,6 +361,7 @@ fn feed(
         MAX_UNIT_BYTES,
     );
     while !capture.is_finished() && !cancelled() {
+        cancellation.give_way();
         let unit = match reader.next_temporal_unit() {
             Ok(unit) => unit,
             Err(_) if cancelled() => break,
@@ -783,8 +784,8 @@ mod tests {
             false,
             query,
             Cancellation {
-                stopped: Arc::default(),
                 requested: Arc::clone(&requested),
+                ..Cancellation::default()
             },
         )
         .map_err(|error| error.message)?;

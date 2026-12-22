@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
@@ -314,11 +313,7 @@ fn decoder_evidence(
     };
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    let cancellation = Cancellation {
-        stopped: Arc::default(),
-        requested: Arc::default(),
-    };
-    Ok(replay(file, len, false, query, cancellation).map_err(|error| error.message)?)
+    Ok(replay(file, len, false, query, Cancellation::default()).map_err(|error| error.message)?)
 }
 
 /// The offsets in `range` of the file at which the decoder finds a coded frame.

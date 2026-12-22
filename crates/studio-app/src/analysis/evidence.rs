@@ -114,12 +114,29 @@ pub(crate) struct Evidence {
     pub(super) selected: Option<Pick>,
     trace: Option<u64>,
     findings_total: u64,
+    /// The report comes from Jobs. This document cannot read it again.
+    pub(super) attached: bool,
+    /// The findings were freed. They are read again when they are shown.
+    freed: bool,
+    /// The freed report that the running check reads again.
+    replaces: Option<u64>,
     syntax_request: Option<(u64, u64)>,
     depth: i32,
     matches: RefCell<Matches>,
 }
 
 impl Evidence {
+    /// Frees the findings and keeps the summary. Returns whether there were any.
+    pub(super) fn free(&mut self) -> bool {
+        if self.attached || self.findings.is_empty() {
+            return false;
+        }
+        self.findings = Vec::new();
+        self.findings_loading = false;
+        self.freed = true;
+        true
+    }
+
     pub(crate) fn selected_finding(&self) -> Option<(usize, &Finding)> {
         let pick @ Pick::Finding { index, .. } = self.selected? else {
             return None;
@@ -466,6 +483,8 @@ impl Analysis {
                 evidence.findings_loading = next < total;
                 if next < total {
                     self.findings_page(at, report, next, out);
+                } else {
+                    self.trim_results(super::memory::MAX_RESULT_BYTES, out);
                 }
             }
             (Request::Cancel, Event::CancelRequested) => {}
@@ -529,6 +548,10 @@ impl Analysis {
         }
         evidence.validation = Some((id, summary));
         evidence.findings_total = total;
+        if let Some(old) = evidence.replaces.take() {
+            self.renumber_findings(at, old, id);
+        }
+        let evidence = &mut self.documents[at].evidence;
         if total > u64::from(MAX_VALIDATION_FINDINGS) {
             evidence.findings_error =
                 Some("The engine supplied an invalid finding count.".to_owned());
@@ -537,6 +560,20 @@ impl Analysis {
         evidence.findings_loading = total > 0;
         if evidence.findings_loading {
             self.findings_page(at, id, 0, out);
+        }
+    }
+
+    /// The same check of the same bytes gives the same findings, so the
+    /// selections in report `old` are valid in report `new`.
+    fn renumber_findings(&mut self, at: usize, old: u64, new: u64) {
+        let doc = &mut self.documents[at];
+        let places = doc.history.iter_mut().map(|place| &mut place.evidence);
+        for pick in places.chain([&mut doc.evidence.selected]).flatten() {
+            if let Pick::Finding { report, .. } = pick
+                && *report == old
+            {
+                *report = new;
+            }
         }
     }
 
@@ -574,7 +611,7 @@ impl Analysis {
         let evidence = &doc.evidence;
         if evidence.tab == 2
             && evidence.running.is_none()
-            && evidence.validation.is_none()
+            && (evidence.validation.is_none() || evidence.freed)
             && evidence.findings_error.is_none()
             && doc.digest().is_some()
         {
@@ -594,12 +631,17 @@ impl Analysis {
             return;
         }
         doc.evidence.tab = 2;
-        doc.evidence.first = 0;
-        doc.evidence.validation = None;
+        let freed = std::mem::take(&mut doc.evidence.freed);
+        let last = doc.evidence.validation.take();
+        doc.evidence.replaces = last.map(|(report, _)| report).filter(|_| freed);
+        if !freed {
+            doc.evidence.first = 0;
+        }
+        doc.evidence.attached = false;
         doc.evidence.findings.clear();
         doc.evidence.findings_loading = false;
         doc.evidence.findings_error = None;
-        if matches!(doc.evidence.selected, Some(Pick::Finding { .. })) {
+        if !freed && matches!(doc.evidence.selected, Some(Pick::Finding { .. })) {
             doc.evidence.selected = None;
         }
         let id = self.send(

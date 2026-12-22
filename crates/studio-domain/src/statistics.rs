@@ -279,8 +279,8 @@ pub struct Statistics {
     pub hits: Option<HitCounts>,
 }
 
-/// Coverage of the coded range from the first requested ordinal to the end.
-/// A partial range may itself be sampled. The key always gives the stride.
+/// Coverage of the coded range that the request selects. A partial range may
+/// itself be sampled. The key always gives the range and the stride.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatisticsCoverage {
@@ -290,7 +290,7 @@ pub enum StatisticsCoverage {
     Partial,
     /// All selected observations at a stride greater than one.
     Sampled,
-    /// All observations from the requested start.
+    /// All observations of the selected frames.
     Complete,
 }
 
@@ -320,14 +320,17 @@ impl Statistics {
                 .all(|(frame, ordinal)| frame.ordinal == ordinal)
     }
 
-    /// Structural coverage, including unavailable bridge frames.
+    /// Coverage of the selected range. A frame without coded blocks is
+    /// complete.
     #[must_use]
     pub fn coverage(&self) -> StatisticsCoverage {
-        if self.end != StatisticsEnd::EndOfStream
-            || self
-                .frames
-                .iter()
-                .any(|f| f.coverage != BlockCoverage::Complete)
+        if !matches!(
+            self.end,
+            StatisticsEnd::EndOfStream | StatisticsEnd::EndOfRange
+        ) || self
+            .frames
+            .iter()
+            .any(|f| f.coverage != BlockCoverage::Complete)
         {
             StatisticsCoverage::Partial
         } else if self.key.policy.stride > 1 {
@@ -462,7 +465,7 @@ impl HitPage {
 pub struct StatisticsExport<'a> {
     /// Scope, actual bytes, observations and reproduction policy.
     pub statistics: &'a Statistics,
-    /// Structural coverage from the requested start.
+    /// Structural coverage of the selected range.
     pub coverage: StatisticsCoverage,
     /// Coverage of estimates for observed block operations.
     pub cost_coverage: StatisticsCoverage,
@@ -487,7 +490,7 @@ impl Statistics {
             hit_coverage: self.hit_coverage(),
             page,
             selected: page.map(|_| selected),
-            accounting: "Whole file bytes = wrapper + prefixes + headers + payloads + unclassified. Assigned and unassigned OBU bytes split headers and payloads. Costs estimate observed block operations in millionths of a bit. Bypass widths overlap these costs. Shared syntax, padding and termination have no block allocation. Coverage starts at the requested coded ordinal. Only the displayed page of locators is included.",
+            accounting: "Whole file bytes = wrapper + prefixes + headers + payloads + unclassified. Assigned and unassigned OBU bytes split headers and payloads. Costs estimate observed block operations in millionths of a bit. Bypass widths overlap these costs. Shared syntax, padding and termination have no block allocation. Coverage is that of the selected coded frames. Only the displayed page of locators is included.",
         }
     }
 }

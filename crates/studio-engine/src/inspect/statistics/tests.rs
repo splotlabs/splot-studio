@@ -54,20 +54,13 @@ pub(super) fn fixture() -> Result<(OpeningDocument<'static>, Box<StatisticsQuery
     Ok((opened, Box::new(StatisticsQuery { path, key })))
 }
 
-pub(super) fn running() -> Cancellation {
-    Cancellation {
-        stopped: std::sync::Arc::default(),
-        requested: std::sync::Arc::default(),
-    }
-}
-
 /// Reads costs until `stop` pages are counted, and then cancels.
-fn read_until(task: Box<Task>, stop: u64) -> Outcome {
-    let cancel = running();
+fn read_until(mut task: Box<Task>, stop: u64) -> Result<Outcome, Refusal> {
+    let cancel = Cancellation::default();
+    task.list(&cancel)?;
     let requested = std::sync::Arc::clone(&cancel.requested);
-    let mut task = task;
-    let mut update = |_, pages| {
-        if pages >= stop {
+    let mut update = |report: &Statistics, _| {
+        if report.pages >= stop {
             requested.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     };
@@ -90,18 +83,27 @@ fn read_until(task: Box<Task>, stop: u64) -> Outcome {
     );
     assert!(result.is_ok());
     task.reading.report.end = StatisticsEnd::Cancelled;
-    Outcome {
+    Ok(Outcome {
         query: task.query,
         reading: task.reading,
-    }
+    })
 }
 
 #[test]
 fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
+    // With one page, the stopped frame used up the page. It must be free again.
+    for cost_pages in [None, Some(1)] {
+        resume_inside_a_frame(cost_pages)?;
+    }
+    Ok(())
+}
+
+fn resume_inside_a_frame(cost_pages: Option<u64>) -> Result<(), Refusal> {
     let (mut doc, mut query) = fixture()?;
+    query.key.policy.cost_pages = cost_pages;
     query.key.filter = Some(BlockFilter::default());
     let doc = doc.document_mut();
-    let whole = prepare(doc, query.clone(), None)?.run(&running(), |_| {});
+    let whole = prepare(doc, query.clone(), None)?.run(&Cancellation::default(), |_| {});
     let (Event::StatisticsReady { report: whole }, index) = whole.finish(doc, 3)? else {
         return Err(invalid("Missing the whole report."));
     };
@@ -110,7 +112,7 @@ fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
     assert_eq!(whole.end, StatisticsEnd::EndOfStream);
 
     // The stop is inside the first frame, after one of its two blocks.
-    let stopped = read_until(prepare(doc, query.clone(), None)?, 1);
+    let stopped = read_until(prepare(doc, query.clone(), None)?, 1)?;
     let (Event::StatisticsReady { report }, index) = stopped.finish(doc, 4)? else {
         return Err(invalid("Missing the stopped report."));
     };
@@ -122,16 +124,17 @@ fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
     doc.keep_statistics(index);
 
     let mut other = query.clone();
-    other.key.policy.cost_pages = Some(1);
+    other.key.policy.cost_pages = Some(2);
     for (job, query) in [(9, query.clone()), (4, other)] {
         assert!(prepare(doc, query, Some(job)).is_err());
     }
-    let resumed = prepare(doc, query, Some(4))?.run(&running(), |_| {});
+    let resumed = prepare(doc, query, Some(4))?.run(&Cancellation::default(), |_| {});
     let (Event::StatisticsReady { report }, index) = resumed.finish(doc, 5)? else {
         return Err(invalid("Missing the resumed report."));
     };
     assert_eq!(report.frames, whole.frames);
     assert_eq!(report.costs, whole.costs);
+    assert_eq!((report.pages, report.records), (whole.pages, whole.records));
     assert_eq!(report.hits, whole.hits);
     assert_eq!((report.shared, report.luma), (whole.shared, whole.luma));
     assert_eq!(report.end, StatisticsEnd::EndOfStream);
@@ -140,25 +143,80 @@ fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
     Ok(())
 }
 
+/// A paused job keeps its place, and a cancel reaches it.
+#[test]
+fn a_paused_job_waits_for_other_evidence_or_a_cancel() -> Result<(), Refusal> {
+    for cancelled in [false, true] {
+        let (mut doc, query) = fixture()?;
+        let doc = doc.document_mut();
+        let shared = Shared::new(Vec::new());
+        let operation = Pending::Statistics {
+            document: 1,
+            job: 3,
+        };
+        shared.ledger().queue(operation);
+        shared.foreground.set(true);
+        let cancel = Cancellation {
+            requested: shared
+                .ledger()
+                .flag(operation)
+                .cloned()
+                .ok_or_else(|| invalid("Missing job."))?,
+            foreground: std::sync::Arc::clone(&shared.foreground),
+            ..Cancellation::default()
+        };
+        let task = prepare(doc, query, None)?;
+        // The job lists the frames itself, not the scheduler.
+        assert_eq!(task.frames, []);
+        let (tx, rx) = mpsc::channel();
+        let job = thread::spawn(move || {
+            let _ = tx.send(task.run(&cancel, |_| {}));
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err()
+        );
+        if cancelled {
+            shared.cancel(4, operation);
+        } else {
+            shared.foreground.set(false);
+        }
+        let outcome = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| invalid("The job still waits."))?;
+        let _ = job.join();
+        let report = outcome.reading.report;
+        let (end, frames) = if cancelled {
+            (StatisticsEnd::Cancelled, 0)
+        } else {
+            (StatisticsEnd::EndOfStream, 2)
+        };
+        assert_eq!((report.end, report.frames.len()), (end, frames));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_failed_job_keeps_the_frames_before_the_failure() -> Result<(), Refusal> {
     let (mut doc, query) = fixture()?;
     let doc = doc.document_mut();
     let mut task = prepare(doc, query.clone(), None)?;
-    // The second frame is not the one that the decoder will return.
-    task.frames[1].1.sequence_offset += 1;
-    let (Event::StatisticsReady { report }, index) = task.run(&running(), |_| {}).finish(doc, 3)?
+    // This input ends inside the packet of the second frame.
+    let io = |error: std::io::Error| collect::failed_input(&error);
+    let mut cut = tempfile::tempfile().map_err(io)?;
+    std::io::copy(&mut std::io::Read::take(&task.input, 112), &mut cut).map_err(io)?;
+    task.input = cut;
+    let (Event::StatisticsReady { report }, index) =
+        task.run(&Cancellation::default(), |_| {}).finish(doc, 3)?
     else {
         return Err(invalid("Missing the failed report."));
     };
     assert_eq!(report.frames.len(), 1);
     assert_eq!(report.resumes_at(), Some(1));
-    assert!(
-        matches!(&report.end, StatisticsEnd::Failed { message } if message.contains("does not match"))
-    );
+    assert!(matches!(&report.end, StatisticsEnd::Failed { message } if !message.is_empty()));
     doc.keep_statistics(index);
     let (Event::StatisticsReady { report }, _) = prepare(doc, query, Some(3))?
-        .run(&running(), |_| {})
+        .run(&Cancellation::default(), |_| {})
         .finish(doc, 4)?
     else {
         return Err(invalid("Missing the resumed report."));
@@ -194,7 +252,7 @@ fn close_precedes_settlement_even_when_the_evidence_thread_finishes() -> Result<
             metrics: crate::inspect::metrics::Archive::default(),
             scans: std::collections::VecDeque::new(),
             waiting: std::collections::VecDeque::new(),
-            active: None,
+            active: Vec::new(),
         };
         scheduler.handle((
             3,
@@ -204,7 +262,7 @@ fn close_precedes_settlement_even_when_the_evidence_thread_finishes() -> Result<
                 resume: None,
             }),
         ));
-        assert!(scheduler.active.is_some());
+        assert!(!scheduler.active.is_empty());
         // Hold the worker's result in the channel until the read and close settle.
         scheduler.handle((4, 1, Request::Inspect(Query::Bytes { offset: 0, len: 1 })));
         scheduler.handle((5, 1, Request::Close));
@@ -248,12 +306,12 @@ fn cancellation_before_collection_and_after_collection_have_distinct_coverage()
         };
         shared.ledger().queue(operation);
         let cancel = Cancellation {
-            stopped: std::sync::Arc::clone(&shared.stopped),
             requested: shared
                 .ledger()
                 .flag(operation)
                 .cloned()
                 .ok_or_else(|| invalid("Missing job."))?,
+            ..Cancellation::default()
         };
         let task = prepare(doc.document_mut(), query, None)?;
         if early {
