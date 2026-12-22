@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,9 +20,8 @@ use studio_app::NoticeWindow;
 #[cfg(test)]
 mod signal;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Support {
-    #[default]
     Unknown,
     Unsupported,
     Supported,
@@ -137,8 +137,8 @@ fn import(device: &wgpu::Device, format: wgpu::TextureFormat) -> Support {
     }
 }
 
-#[derive(Default)]
 struct Imports {
+    device: wgpu::Device,
     lost: Arc<AtomicBool>,
     formats: [Support; 2],
 }
@@ -147,41 +147,47 @@ impl Imports {
     fn probe(device: &wgpu::Device) -> Self {
         // Device loss bypasses error scopes. A late callback belongs only
         // to the setup that registered it, never to the next device.
-        let mut probe = Self::default();
-        let lost = Arc::clone(&probe.lost);
-        device.set_device_lost_callback(move |_, _| lost.store(true, Ordering::Release));
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&lost);
+        device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Release));
         let formats = [
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureFormat::Rgba16Float,
         ]
         .map(|format| import(device, format));
 
-        // Destruction can defer the callback until the queue drains.
-        // Leave both readings unknown if that cannot be checked now.
-        if !probe.lost.load(Ordering::Acquire)
-            && matches!(
-                device.poll(wgpu::PollType::Poll),
-                Ok(wgpu::PollStatus::QueueEmpty)
-            )
-            && !probe.lost.load(Ordering::Acquire)
-        {
-            probe.formats = formats;
+        Self {
+            device: device.clone(),
+            lost,
+            formats,
         }
-        probe
     }
 
     fn current(&self) -> [Support; 2] {
+        let unknown = [Support::Unknown; 2];
         if self.lost.load(Ordering::Acquire) {
-            [Support::Unknown; 2]
-        } else {
-            self.formats
+            return unknown;
+        }
+        // An idle window may not submit again. Poll without waiting so wgpu
+        // can deliver a deferred loss. Native wgpu can panic on a driver
+        // error in poll. Retire that device instead of polling it again.
+        let poll = catch_unwind(AssertUnwindSafe(|| self.device.poll(wgpu::PollType::Poll)));
+        match poll {
+            Ok(Ok(wgpu::PollStatus::QueueEmpty)) if !self.lost.load(Ordering::Acquire) => {
+                self.formats
+            }
+            Ok(Ok(_)) => unknown,
+            _ => {
+                self.lost.store(true, Ordering::Release);
+                unknown
+            }
         }
     }
 }
 
-fn texture_support(api: &GraphicsAPI<'_>) -> Imports {
+fn texture_support(api: &GraphicsAPI<'_>) -> Option<Imports> {
     let GraphicsAPI::WGPU30 { device, .. } = api else {
-        return Imports::default();
+        return None;
     };
     let info = device.adapter_info();
     let driver = if info.driver.is_empty() {
@@ -193,7 +199,7 @@ fn texture_support(api: &GraphicsAPI<'_>) -> Imports {
         "GPU {}, backend {:?}, driver {driver}",
         info.name, info.backend
     );
-    Imports::probe(device)
+    Some(Imports::probe(device))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -224,14 +230,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = slint::quit_event_loop();
     });
     // A sleeping display can report an NSScreen before Slint creates a device.
-    let imports = Rc::new(RefCell::new(Imports::default()));
+    let imports = Rc::new(RefCell::new(None));
     if !software {
         let active = Rc::clone(&imports);
         window
             .window()
             .set_rendering_notifier(move |state, api| match state {
                 RenderingState::RenderingSetup => *active.borrow_mut() = texture_support(api),
-                RenderingState::RenderingTeardown => *active.borrow_mut() = Imports::default(),
+                RenderingState::RenderingTeardown => *active.borrow_mut() = None,
                 _ => {}
             })?;
     }
@@ -244,7 +250,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(window) = weak.upgrade() {
                 sample(window.window());
                 if !software {
-                    let [rgba, half] = imports.borrow().current();
+                    let [rgba, half] = imports
+                        .borrow()
+                        .as_ref()
+                        .map_or([Support::Unknown; 2], Imports::current);
                     println!("Slint image import. Rgba8Unorm {rgba:?}, Rgba16Float {half:?}.");
                 }
             }
@@ -340,8 +349,8 @@ fn device_loss_invalidates_imports() -> Result<(), Box<dyn std::error::Error>> {
 
     let (device, _queue) = test_device()?;
     let next = Imports::probe(&device);
+    // No extra poll or queue submission between loss and the next sample.
     old.destroy();
-    old.poll(wgpu::PollType::Poll)?;
     assert_eq!(previous.current(), [Support::Unknown; 2]);
     assert_eq!(next.current(), known);
 

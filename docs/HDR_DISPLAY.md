@@ -39,8 +39,9 @@ Press Escape to stop early. Changes between samples can go undetected.
   [Slint image import](https://docs.slint.dev/latest/docs/rust/slint/wgpu_30/enum.TextureImportError).
   The software path has no GPU import. Before setup and after teardown,
   the result is unknown. A texture creation error gives unknown for that
-  format. Device loss invalidates both results. If the device queue is
-  still busy at setup, both results stay unknown until a new setup.
+  format. Each sample polls the device without waiting, even when the
+  window is idle. Both results are unknown while the queue is busy.
+  A failed poll or device loss invalidates both until the next setup.
   The last command needs a GPU adapter. It checks validation recovery
   and destroys test devices before and after the probe. It does not
   reset the driver. A sleeping display can still report screen limits.
