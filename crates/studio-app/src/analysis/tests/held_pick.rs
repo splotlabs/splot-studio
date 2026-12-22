@@ -556,10 +556,10 @@ fn the_next_picture_keeps_the_settings_of_the_stages() {
     );
     assert!(stages.include_grain);
     assert!(stages.evidence.is_none());
-    // Another element of the file keeps them too. A new read does not.
+    // The timeline and the list go through the same path for a new element.
+    let before = doc(&analysis).coded_offset();
     let _ = analysis.input(Input::RowClicked(3));
+    assert_ne!(doc(&analysis).coded_offset(), before);
     let stages = &doc(&analysis).stages;
     assert_eq!((stages.plane, stages.selections), (1, [2, 5]));
-    let _ = analysis.input(Input::Reopen);
-    assert_eq!(doc(&analysis).stages.plane, 0);
 }

@@ -1338,7 +1338,6 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         self.clear_frame_evidence(at, out);
-        self.documents[at].stages = stages::Stages::default();
         // The engine has released its old validation. Keep the matching view
         // through a failed or cancelled read, but never reuse a validation id.
         let doc = &self.documents[at];
@@ -1424,7 +1423,6 @@ impl Analysis {
     /// the last read showed is dropped; its view stays in `restore`.
     fn read(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.clear_frame_evidence(at, out);
-        self.documents[at].stages = stages::Stages::default();
         self.next_document += 1;
         let id = self.next_document;
         let old = &self.documents[at];
