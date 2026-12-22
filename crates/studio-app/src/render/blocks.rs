@@ -103,7 +103,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     let count = evidence.map_or(0, |evidence| evidence.records.len());
     let (first, records) = document
         .zip(evidence)
-        .map(|(doc, evidence)| doc.blocks.rows(evidence))
+        .map(|(doc, _)| doc.blocks.rows())
         .unwrap_or_default();
     let last = first + records.len();
     view.set_first_row(i32::try_from(first).unwrap_or(i32::MAX));
@@ -113,7 +113,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     } else {
         slint::SharedString::new()
     });
-    if let Some(rows) = refill(&view.get_rows(), records.iter().map(row).collect()) {
+    if let Some(rows) = refill(&view.get_rows(), records.into_iter().map(row).collect()) {
         view.set_rows(rows);
     }
 }

@@ -73,12 +73,7 @@ impl Canvas<'_> {
         let stride = self.width as usize;
         for row in self.pixels[rows.start * stride..rows.end * stride].chunks_exact_mut(stride) {
             for pixel in &mut row[columns.clone()] {
-                // Most pixels have one outline.
-                *pixel = if pixel.a == 0 {
-                    color
-                } else {
-                    over(*pixel, color)
-                };
+                *pixel = over(*pixel, color);
             }
         }
     }
