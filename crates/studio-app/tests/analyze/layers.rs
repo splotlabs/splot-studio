@@ -696,15 +696,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     rig.session.preview_input(PreviewInput::SeekOutput(4));
     wait_picture(rig);
     assert_eq!(rig.window.global::<Scopes>().get_display(), "Output 4");
-    rig.animate();
-    assert!(
-        (0..120).any(|_| {
-            rig.press(Key::Tab);
-            super::accessibility::focused(&rig.window, "Scopes for Output 4")
-        }),
-        "The link from Layers must be reachable by keyboard"
-    );
-    check_scope_ring(rig);
+    focus_scope_link(rig, "Scopes for Output 4");
     rig.press(Key::Return);
     rig.idle("the HDR output scopes");
     assert_eq!(rig.global().get_inspect_detail(), 8);
@@ -760,15 +752,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     rig.press(Key::Escape);
     wait_picture(rig);
     check_hdr_scope(rig, true);
-    rig.animate();
-    assert!(
-        (0..120).any(|_| {
-            rig.press(Key::Tab);
-            super::accessibility::focused(&rig.window, "Show Output 4 in Layers")
-        }),
-        "The declarations must be reachable by keyboard"
-    );
-    check_scope_ring(rig);
+    focus_scope_link(rig, "Show Output 4 in Layers");
     rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
@@ -808,7 +792,15 @@ fn check_rejected_region(rig: &mut Rig) {
     assert_eq!(ui.get_extrema().row_count(), 0);
 }
 
-fn check_scope_ring(rig: &Rig) {
+fn focus_scope_link(rig: &mut Rig, label: &str) {
+    rig.animate();
+    assert!(
+        (0..120).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, label)
+        }),
+        "The keyboard must reach {label}"
+    );
     rig.animate();
     let (_, top, _, bottom) = rig.ring();
     // The compact button is 28 px high. The ring extends 3 px on each side.
