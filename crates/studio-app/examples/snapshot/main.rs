@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
-//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
-//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -1495,7 +1495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large] [long] [SCENARIO]]"
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]]"
                 .into(),
         );
     };
