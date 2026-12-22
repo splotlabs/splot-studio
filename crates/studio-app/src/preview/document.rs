@@ -207,8 +207,7 @@ impl Preview {
         }
         self.document_progress.clear();
         self.document_notice.clear();
-        self.stage_failure = None;
-        self.failed = None;
+        self.clear_stage_failure();
         let position = self.current_frame();
         if self
             .shown

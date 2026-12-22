@@ -1167,6 +1167,21 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     render::layers::bind(window, send);
 }
 
+/// Connects the picture surface selector to the Analyze preview.
+pub fn bind_picture_surface(playback: &Playback<'_>, send: impl Fn(preview::Input) + 'static) {
+    use studio_domain::preview::PictureSurface;
+    playback.on_choose_surface(move |index| {
+        let surface = match index {
+            0 => PictureSurface::Rgb,
+            1 => PictureSurface::Y,
+            2 => PictureSurface::U,
+            3 => PictureSurface::V,
+            _ => return,
+        };
+        send(preview::Input::Surface(surface));
+    });
+}
+
 /// Wires the Analyze thumbnail filmstrip callbacks to `send`.
 pub fn bind_filmstrip(
     window: &AppWindow,

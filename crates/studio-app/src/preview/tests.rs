@@ -1624,6 +1624,26 @@ fn playback_follows_by_page_until_the_user_scrolls() {
 }
 
 #[test]
+fn filmstrip_shows_loading_when_zoom_retries_a_cancelled_first_picture() {
+    let (mut preview, _) = shown(document_subject(7));
+    preview.sync_filmstrip_timeline(7, Some(1), true, Vec::new());
+    preview.input(Input::CancelDecode);
+    let cell = &preview.filmstrip().items[0];
+    assert_eq!(cell.state, FilmstripCellState::Unavailable);
+    assert!(!cell.pending);
+    assert!(!cell.accessible.contains("loading"));
+    let _ = preview.take_dirty();
+
+    let retry = preview.input(Input::Zoom(2));
+    assert!(matches!(only(&retry).command, Command::Picture { .. }));
+    assert!(preview.take_dirty().thumbs);
+    let cell = &preview.filmstrip().items[0];
+    assert_eq!(cell.state, FilmstripCellState::Queued);
+    assert!(cell.pending);
+    assert!(cell.accessible.contains("loading"));
+}
+
+#[test]
 fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));

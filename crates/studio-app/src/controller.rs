@@ -34,7 +34,7 @@ use slint::winit_030::{
     winit::{event::WindowEvent as WinitWindowEvent, window::Theme as WinitTheme},
 };
 use slint::{ComponentHandle, SharedString, Timer, TimerMode};
-use studio_domain::preview::{GrainPolicy, PictureBox, PictureSurface};
+use studio_domain::preview::{GrainPolicy, PictureBox};
 use studio_domain::protocol::BuildIdentity;
 use studio_domain::settings::OutputKind;
 
@@ -915,15 +915,8 @@ impl Controller {
 
     fn wire_viewer(self: &Rc<Self>, playback: &crate::Playback<'_>) {
         let ctl = Rc::downgrade(self);
-        playback.on_choose_surface(move |index| {
-            let surface = match index {
-                0 => PictureSurface::Rgb,
-                1 => PictureSurface::Y,
-                2 => PictureSurface::U,
-                3 => PictureSurface::V,
-                _ => return,
-            };
-            with(&ctl, |ctl| ctl.preview_input(Input::Surface(surface)));
+        crate::bind_picture_surface(playback, move |input| {
+            with(&ctl, |ctl| ctl.preview_input(input));
         });
         let ctl = Rc::downgrade(self);
         playback.on_choose_tool(move |index| {

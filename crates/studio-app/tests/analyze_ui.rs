@@ -1084,9 +1084,22 @@ fn check_pq_fallback(
         press(window, Key::Tab);
         accessibility::focused(window, "Picture surface")
     }));
+    let selected = Rc::new(std::cell::Cell::new(None));
+    studio_app::bind_picture_surface(&play, {
+        let selected = selected.clone();
+        move |input| selected.set(Some(input))
+    });
     press(window, Key::DownArrow);
     assert_eq!(play.get_surface(), 1);
-    session.preview_input(PreviewInput::Surface(PictureSurface::Y));
+    let input = selected
+        .take()
+        .unwrap_or_else(|| unreachable!("No surface selection"));
+    assert_eq!(input, PreviewInput::Surface(PictureSurface::Y));
+    let outcome = session.preview_input(input);
+    assert_eq!(session.preview().view().viewer.surface, 1);
+    assert!(outcome.preview.thumbs);
+    studio_app::render_preview(window, session.state(), session.preview(), outcome.preview);
+    assert!(first().is_some_and(|cell| cell.pending && cell.state == FilmstripCellState::Queued));
     show(session);
     assert_eq!(play.get_state(), StageState::Picture);
     assert!(play.get_badge().contains("PQ diagnostic"));

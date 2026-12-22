@@ -473,8 +473,7 @@ impl Preview {
             if same_document {
                 self.viewer.options.grain = previous_grain;
             }
-            self.stage_failure = None;
-            self.failed = None;
+            self.clear_stage_failure();
             self.revive();
             self.live = None;
             self.live_note = None;
@@ -730,6 +729,11 @@ impl Preview {
         }
     }
 
+    fn clear_stage_failure(&mut self) {
+        self.dirty.thumbs |= self.stage_failure.take().is_some() && self.document_id().is_some();
+        self.failed = None;
+    }
+
     fn seek(&mut self, frame: u64) {
         if !self.navigable() {
             return;
@@ -748,8 +752,7 @@ impl Preview {
             if self.current_frame() != Some(frame) {
                 self.viewer.clear_sample();
             }
-            self.stage_failure = None;
-            self.failed = None;
+            self.clear_stage_failure();
             self.document_notice.clear();
             // Keep only a picture that still represents the requested output.
             if self
@@ -799,8 +802,7 @@ impl Preview {
             });
         self.shown = Some(shown);
         self.follow_filmstrip();
-        self.stage_failure = None;
-        self.failed = None;
+        self.clear_stage_failure();
         self.process_failed = false;
         self.document_progress.clear();
         self.dirty.picture = true;

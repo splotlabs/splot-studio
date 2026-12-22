@@ -424,8 +424,7 @@ impl Preview {
             return;
         }
         self.revive();
-        self.stage_failure = None;
-        self.failed = None;
+        self.clear_stage_failure();
         self.thumb_failures.clear();
         self.clear_filmstrip_failures();
         self.retry_reference();
