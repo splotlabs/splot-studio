@@ -172,7 +172,7 @@ impl Rig {
                 let rows = d.total().is_some_and(|t| {
                     (d.top()..t.min(d.top() + DEFAULT_ROWS)).all(|p| d.row(p).is_some())
                 });
-                rows && d.bytes().data.is_some()
+                rows && d.bytes().get(d.bytes().cursor).is_some()
             }) && !s.analysis().waiting()
         });
     }
@@ -570,22 +570,17 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     });
     rig.idle("the last row");
     assert_eq!(rig.selected(), Some((7, Position::Row(7))));
-    // A new selection changes the rows in place: the window keeps its row
-    // items, so assistive technology is told only of the two rows whose
-    // selection changed, not of every visible row.
+    // A new selection keeps the row items, so assistive technology is told
+    // only of the two rows whose selection changed, not of every row.
     let rows = rig.global().get_rows();
-    let before: Vec<_> = rows.iter().collect();
+    assert_eq!(rig.global().get_selected_row(), 7);
     rig.press(Key::UpArrow);
     rig.idle("the row above");
     assert!(
         rig.global().get_rows() == rows,
         "the rows model was replaced"
     );
-    let after: Vec<_> = rows.iter().collect();
-    let changed: Vec<usize> = (0..before.len())
-        .filter(|&i| before[i] != after[i])
-        .collect();
-    assert_eq!(changed, [6, 7]);
+    assert_eq!(rig.global().get_selected_row(), 6);
     rig.press(Key::DownArrow);
     rig.idle("the last row again");
     assert_eq!(rig.selected(), Some((7, Position::Row(7))));
@@ -830,6 +825,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
     workbench::inspect(&mut rig, &scratch);
+    places_come_back(&mut rig, &scratch);
     press_focus_keeps_analyze_scrolls(&mut rig);
     compact_hidpi_and_focus_viewer_escape(&mut rig);
 
@@ -1295,20 +1291,19 @@ fn offsets_are_never_cut(rig: &Rig) {
         row.title = SharedString::new();
         row.detail = SharedString::new();
         row.offset = offset.into();
-        row.selected = true;
         row
     };
-    let rows = [row("0xFFFF"), row(&format!("0x{:X}", u64::MAX))];
-    rig.global()
-        .set_rows(Rc::new(slint::VecModel::from(rows.to_vec())).into());
-    // Each selected row has the accent bar at its left edge; the rest of
-    // the row is its tint, except the offset's glyphs.
-    let (x0, y0) = rig
-        .find_bar((0x63, 0x42, 0xD6), 40)
-        .unwrap_or_else(|| unreachable!("no selected row"));
+    // A selected row has the accent bar at its left edge; the rest of the
+    // row is its tint, except the offset's glyphs.
     let width = SIZE.0 as usize;
-    let pixels = rig.pixels();
-    let ink = |top: usize| {
+    let ink = |offset: &str| {
+        rig.global()
+            .set_rows(Rc::new(slint::VecModel::from(vec![row(offset)])).into());
+        rig.global().set_selected_row(rig.global().get_top_row());
+        let (x0, top) = rig
+            .find_bar((0x63, 0x42, 0xD6), 36)
+            .unwrap_or_else(|| unreachable!("no selected row"));
+        let pixels = rig.pixels();
         let row_end = (x0 + 3..width)
             .take_while(|&x| {
                 let p = pixels[top * width + x];
@@ -1327,7 +1322,7 @@ fn offsets_are_never_cut(rig: &Rig) {
             .collect();
         columns.last().map_or(0, |last| last - columns[0])
     };
-    let (short, long) = (ink(y0), ink(y0 + 38));
+    let (short, long) = (ink("0xFFFF"), ink(&format!("0x{:X}", u64::MAX)));
     assert!(short > 0, "the short offset was not drawn");
     assert!(
         long * 6 >= short * 15,
@@ -1786,6 +1781,73 @@ fn click_cut_in_pane(
     // Scroll back so later steps see the unscrolled pane.
     wheel(-moved);
     rig.animate();
+}
+
+/// The rows and the bytes in view come back with their document and their
+/// task. A new selection shows its row.
+fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+
+    let drawn = |rig: &mut Rig| {
+        for _ in 0..3 {
+            rig.idle("the rows in view");
+            rig.animate();
+        }
+    };
+    let wheel = |rig: &mut Rig, label: &str, distance: f32| {
+        let root = ItemRc::new_root(WindowInner::from_pub(rig.window.window()).component());
+        let list = accessibility::find_accessible_item(&root, &|_, name| name == label)
+            .unwrap_or_else(|| unreachable!("no {label}"));
+        let at = list.map_to_native_window(list.geometry().center());
+        rig.window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(at.x, at.y),
+                delta_x: 0.0,
+                delta_y: -distance,
+            });
+        drawn(rig);
+    };
+    let place = |rig: &Rig| {
+        let global = rig.global();
+        (global.get_top_row(), global.get_first_byte_line())
+    };
+    rig.session.analysis_input(Input::ChooseTask(1));
+    let first = i32::try_from(rig.session.analysis().documents().len()).unwrap_or(i32::MAX);
+    let mut places = Vec::new();
+    for (name, count, lines) in [("long a.obu", 300, 10.0), ("long b.obu", 200, 7.0)] {
+        let path = scratch.0.join(name);
+        fs::write(&path, [0x01, 0x08].repeat(count)).unwrap_or_else(|e| unreachable!("{e}"));
+        rig.session.analysis_input(Input::Open(vec![path]));
+        drawn(rig);
+        rig.session.analysis_input(Input::RowClicked(1));
+        drawn(rig);
+        // Both navigators have the same first row.
+        wheel(rig, "Elements", 50.0 * 38.0);
+        wheel(rig, "Bytes", lines * 18.0);
+        places.push(place(rig));
+    }
+    assert_eq!(places, [(50, 10), (50, 7)]);
+    for at in [0, 1, 0] {
+        rig.session.analysis_input(Input::Show(first + at));
+        drawn(rig);
+        let wanted = places[usize::try_from(at).unwrap_or(0)];
+        assert_eq!(place(rig), wanted, "document {at}");
+        for task in [0, 1] {
+            rig.session.analysis_input(Input::ChooseTask(task));
+            drawn(rig);
+        }
+        assert_eq!(place(rig), wanted, "document {at} after another task");
+    }
+    rig.session
+        .analysis_input(Input::Move(studio_app::analysis::Step::Down));
+    drawn(rig);
+    assert_eq!(rig.selected(), Some((2, Position::Row(2))));
+    assert_eq!(place(rig), (2, 0));
+    for _ in 0..2 {
+        rig.session.analysis_input(Input::Close);
+    }
+    rig.idle("the document before");
 }
 
 /// Checks press-focus scroll stability for `EvidenceList` (inside

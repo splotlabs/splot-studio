@@ -233,7 +233,8 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
             bytes,
             offset,
         );
-        rig.window.global::<Layers>().invoke_show_canvas(0);
+        let (index, _) = super::select_canvas(rig);
+        rig.window.global::<Layers>().invoke_show_canvas(index);
         wait_picture(rig);
         rig.session
             .preview_input(PreviewInput::Surface(PictureSurface::V));
@@ -247,7 +248,8 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis_input(Input::GoTo(reset.to_string()));
         rig.global().invoke_evidence_view(3);
         rig.idle("the replacement layout");
-        rig.window.global::<Layers>().invoke_show_canvas(0);
+        let (index, _) = super::select_canvas(rig);
+        rig.window.global::<Layers>().invoke_show_canvas(index);
         wait_picture(rig);
         choose(rig, true);
         compared(rig, expected);
@@ -459,10 +461,7 @@ fn operating_point(rig: &mut Rig, scratch: &Scratch) {
     assert!(!rig.session.canvas_pending());
     rig.session.deliver(route, answer, Instant::now());
     assert!(rig.session.canvas_result().is_none());
-    let rows = rig.window.global::<Layers>().get_rows();
-    let row = rows
-        .row_data(0)
-        .unwrap_or_else(|| unreachable!("Missing layer status"));
+    let (_, row) = super::select_canvas(rig);
     assert!(
         !row.can_show_canvas && row.value.contains('7'),
         "{}",

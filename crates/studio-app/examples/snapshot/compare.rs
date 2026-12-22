@@ -94,6 +94,8 @@ pub struct Scenario {
     pub session: Box<Session>,
     rx: Receiver<(Route, Delivery)>,
     folder: PathBuf,
+    /// What the table of pairs reports about the rows in view.
+    view: std::rc::Rc<std::cell::RefCell<Option<metrics::Input>>>,
 }
 
 impl Drop for Scenario {
@@ -197,6 +199,12 @@ impl Scenario {
 
     /// Renders all Compare workspace globals onto `window`.
     pub fn render(&self, window: &studio_app::AppWindow) {
+        let view = self.view.clone();
+        studio_app::bind_metrics(window, move |input| {
+            if matches!(input, metrics::Input::View { .. }) {
+                view.replace(Some(input));
+            }
+        });
         studio_app::render(window, self.session.state(), Instant::now());
         studio_app::render_compare(window, self.session.compare());
         studio_app::render_first_difference(window, &self.session);
@@ -204,6 +212,15 @@ impl Scenario {
         studio_app::render_compare_pictures(window, self.session.compare_pictures());
         studio_app::render_compare_actions(window, &self.session);
         studio_app::render_jobs(window, &self.session.jobs());
+    }
+}
+
+/// Fills the table of pairs for the view of the last frame, as the app does.
+#[allow(dead_code, reason = "tests include this file and draw no such frame")]
+pub fn fill_view(scenario: &mut Scenario, window: &studio_app::AppWindow) {
+    if let Some(input) = scenario.view.take() {
+        let _ = scenario.session.metrics_input(input);
+        scenario.render(window);
     }
 }
 
@@ -231,6 +248,7 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
         session: Box::new(Session::new(AppState::default(), engine, post, None)),
         rx,
         folder,
+        view: std::rc::Rc::default(),
     };
     scenario.session.dispatch(
         Intent::WorkspaceRequested(Workspace::Compare),

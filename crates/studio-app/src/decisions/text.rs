@@ -673,20 +673,29 @@ pub fn stopped_in(
         && codings.total.is_some_and(|total| coding.index + 1 == total)
 }
 
-/// "Rows 1 to 32 of 120", or the wait for the first page.
+/// "Row 5 of 120", or the wait for the first page.
 #[must_use]
-pub fn range<T>(listing: &Listing<T>) -> String {
-    match listing.total {
-        None => "Reading…".to_owned(),
-        Some(0) => "No rows".to_owned(),
-        Some(total) if listing.rows.is_empty() => format!("{} rows", count(total)),
-        Some(total) => format!(
-            "Rows {} to {} of {}",
-            count(listing.first + 1),
-            count(listing.first + listing.rows.len() as u64),
-            count(total)
-        ),
+pub fn position<T>(listing: &Listing<T>) -> String {
+    match (listing.total, listing.selected) {
+        (None, _) => "Reading…".to_owned(),
+        (Some(0), _) => "No rows".to_owned(),
+        (Some(total), None) => format!("{} rows", count(total)),
+        (Some(total), Some(at)) => format!("Row {} of {}", count(at + 1), count(total)),
     }
+}
+
+/// "Rows 1 to 32 of 120": the rows that the explanation lists.
+fn listed<T>(listing: &Listing<T>) -> String {
+    let mut rows = listing.page().map(|(at, _)| at);
+    let Some(first) = rows.next() else {
+        return position(listing);
+    };
+    format!(
+        "Rows {} to {} of {}",
+        count(first + 1),
+        count(rows.last().unwrap_or(first) + 1),
+        count(listing.total.unwrap_or(0))
+    )
 }
 
 /// The name of the output that the trace names: the sidecar name without
@@ -791,7 +800,7 @@ pub fn explanation(
             "Shown",
             format!(
                 "{}. Kinds: partition trials {}, mode trials {}, committed nodes {}{}.",
-                range(&decisions.events),
+                listed(&decisions.events),
                 yes(filter.partition_trials),
                 yes(filter.mode_trials),
                 yes(filter.committed),
@@ -800,7 +809,7 @@ pub fn explanation(
                     .map_or_default(|node| format!(", only node {}", block(&node)))
             ),
         )];
-        for row in &decisions.events.rows {
+        for (_, row) in decisions.events.page() {
             let line = event_row(&row.event);
             shown.push((
                 "Event",

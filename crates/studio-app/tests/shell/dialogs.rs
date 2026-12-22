@@ -740,7 +740,7 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             context: "Global scope · Selected temporal unit".into(),
             origin: label.into(),
             can_show_canvas: true,
-            can_request: false,
+            ..Default::default()
         }]))
         .into(),
     );

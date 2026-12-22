@@ -238,7 +238,13 @@ impl Rig {
                 && self.inputs.borrow().is_empty()
                 && self.traces.borrow().is_empty()
             {
-                break;
+                self.draw();
+                // The lists report the rows that fit before the next frame.
+                WindowInner::from_pub(self.window.window()).ensure_tree_instantiated();
+                if self.inputs.borrow().is_empty() {
+                    break;
+                }
+                continue;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             assert!(!left.is_zero(), "waiting for {what}");
@@ -246,7 +252,6 @@ impl Rig {
                 self.session.deliver(route, delivery, Instant::now());
             }
         }
-        self.draw();
     }
 
     fn draw(&self) {
@@ -320,10 +325,6 @@ impl Rig {
             .map_or_default(|fact| fact.value.to_string())
     }
 
-    fn labels(rows: &slint::ModelRc<studio_app::DecisionRow>) -> Vec<String> {
-        rows.iter().map(|row| row.label.to_string()).collect()
-    }
-
     fn press(&self, key: impl Into<SharedString>) {
         let text = key.into();
         let window = self.window.window();
@@ -344,6 +345,10 @@ impl Rig {
 
     /// Presses `key` and returns what the window sent, without sending it.
     fn probe(&self, key: impl Into<SharedString>) -> Vec<Input> {
+        // The last frame can have changed the rows that fit.
+        self.inputs
+            .borrow_mut()
+            .retain(|input| !matches!(input, Input::View(..)));
         self.press(key);
         self.inputs.borrow_mut().drain(..).collect()
     }
@@ -477,12 +482,10 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
         "{}",
         global.get_status()
     );
-    assert_eq!(global.get_codings_range(), "Rows 1 to 2 of 2");
-    assert_eq!(
-        Rig::labels(&global.get_codings())[0],
-        "Input frame 1 · coding 1 · attempt 0"
-    );
-    assert!(global.get_superblocks_total() > 0 && global.get_events_total() > 0);
+    assert_eq!(global.get_codings().position, "Row 1 of 2");
+    let first = global.get_codings().rows.row_data(0);
+    assert!(first.is_some_and(|row| row.label == "Input frame 1 · coding 1 · attempt 0"));
+    assert!(global.get_superblocks().total > 0 && global.get_events().total > 0);
     let coding = global.get_coding_facts();
     assert!(
         Rig::fact(&coding, "Measured bits").ends_with("bits: the measured size of this coding")
@@ -515,15 +518,15 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     assert_eq!(rig.probe(Key::Escape), [Input::Close]);
 
     // A filter hides rows. It changes no other list and no recorded outcome.
-    let events = rig.global().get_events_total();
-    let codings = rig.global().get_codings_total();
+    let events = rig.global().get_events().total;
+    let codings = rig.global().get_codings().total;
     rig.global()
         .invoke_set_kind("partition_trials".into(), false);
     rig.global().invoke_set_kind("committed".into(), false);
     rig.settle("the mode trials", |_| true);
-    let modes = rig.global().get_events_total();
+    let modes = rig.global().get_events().total;
     assert!(modes > 0 && modes < events, "{modes} of {events}");
-    assert_eq!(rig.global().get_codings_total(), codings);
+    assert_eq!(rig.global().get_codings().total, codings);
     let event = rig.global().get_event_facts();
     assert!(Rig::fact(&event, "Event").starts_with("Mode trial"));
     assert!(Rig::fact(&event, "Rate").contains("estimated by the search. Not measured."));
@@ -533,7 +536,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
         .invoke_set_kind("partition_trials".into(), true);
     rig.global().invoke_set_kind("committed".into(), true);
     rig.settle("all kinds", |_| true);
-    assert_eq!(rig.global().get_events_total(), events);
+    assert_eq!(rig.global().get_events().total, events);
     rig.global().invoke_close();
     rig.settle("the closed inspector", |s| !s.decisions().is_open());
     assert!(!rig.global().get_shown());
@@ -694,7 +697,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
             .starts_with("Partial. The capture stopped.")
     );
     assert!(rig.global().get_status_problem());
-    assert_eq!(rig.global().get_codings_range(), "Rows 1 to 1 of 1");
+    assert_eq!(rig.global().get_codings().position, "Row 1 of 1");
     assert!(
         Rig::fact(&rig.global().get_coding_facts(), "Events")
             .contains("The capture stopped in this coding.")
@@ -889,7 +892,7 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
     rig.settle("the lists before the stop", |s| {
         s.decisions().codings.total.is_some()
     });
-    let codings = rig.global().get_codings_total();
+    let codings = rig.global().get_codings().total;
     assert!(codings > 0 && rig.global().get_attached());
     let pid = fs::read_to_string(&pid_file)
         .unwrap_or_else(|e| unreachable!("{e}"))
@@ -913,7 +916,7 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
         global.get_notice()
     );
     assert!(global.get_notice_problem());
-    assert_eq!(global.get_codings().row_count(), 0);
+    assert_eq!(global.get_codings().rows.row_count(), 0);
     assert_eq!(global.get_explanation(), "");
     assert!(!global.get_can_bookmark() && !global.get_can_open());
     // A selection asks nothing: no answer of the stopped process can come.
@@ -921,7 +924,7 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
     rig.settle("a selection without a trace", |s| {
         !s.decisions().busy() && s.decisions().attached().is_none()
     });
-    assert_eq!(rig.global().get_codings().row_count(), 0);
+    assert_eq!(rig.global().get_codings().rows.row_count(), 0);
 
     // Verify Trace starts a new process, and the inspector opens again.
     assert!(matches!(
@@ -933,7 +936,7 @@ fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
         s.decisions().codings.total.is_some()
     });
     assert!(rig.global().get_attached());
-    assert_eq!(rig.global().get_codings_total(), codings);
+    assert_eq!(rig.global().get_codings().total, codings);
 }
 
 fn button(item: &ItemRc, label: &str) -> Option<(f32, f32, f32, f32, String)> {

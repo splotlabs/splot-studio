@@ -299,7 +299,61 @@ fn moves_page_through_a_long_list_and_keep_its_total() {
         query(&out[0]),
         TraceQuery::Codings { first: 96, .. }
     ));
-    assert_eq!(text::range(&decisions.codings), "Rows 33 to 64 of 100");
+    assert_eq!(text::position(&decisions.codings), "Row 100 of 100");
+}
+
+/// The codings `first` to `first + 31`, or fewer, of 100.
+fn codings(first: u64) -> TracePage {
+    TracePage::Codings {
+        first,
+        total: 100,
+        rows: (first..100.min(first + u64::from(MAX_TRACE_ROWS)))
+            .map(|i| coding(i, committed()))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_view_reads_every_row_in_it_and_keeps_the_selection() {
+    let mut decisions = Decisions::default();
+    decisions.attach(7, summary(TraceStatus::Complete));
+    let out = decisions.input(Input::Open);
+    answer(&mut decisions, &out[0], codings(0));
+    let view = |first, rows| Input::View(List::Codings, View { first, rows });
+    let first_of = |effects: &[Effect]| match effects.first().map(query) {
+        Some(TraceQuery::Codings { first, .. }) => Some(first),
+        _ => None,
+    };
+    // The rows in view are read already.
+    assert_eq!(first_of(&decisions.input(view(4, 20))), None);
+    // A tall list needs more than one page. One read runs at a time.
+    let out = decisions.input(view(20, 60));
+    assert_eq!(first_of(&out), Some(32));
+    assert_eq!(first_of(&decisions.input(view(21, 60))), None);
+    let out = answer(&mut decisions, &out[0], codings(32));
+    assert_eq!(first_of(&out), Some(64));
+    let out = answer(&mut decisions, &out[0], codings(64));
+    assert_eq!(first_of(&out), None);
+    let drawn = decisions.view(List::Codings).drawn(100);
+    assert_eq!(drawn, 21..83);
+    assert!(
+        drawn
+            .into_iter()
+            .all(|at| decisions.codings.rows.contains_key(&at))
+    );
+    assert_eq!(decisions.codings.selected, Some(0));
+    assert_eq!(decisions.codings.current().map(|c| c.index), Some(0));
+
+    // A page without the rows is an error, not a read without end.
+    let out = decisions.input(view(90, 10));
+    let short = TracePage::Codings {
+        first: 96,
+        total: 100,
+        rows: Vec::new(),
+    };
+    assert_eq!(first_of(&out), Some(96));
+    assert_eq!(answer(&mut decisions, &out[0], short), []);
+    assert!(decisions.notice().is_some_and(|(_, problem)| problem));
 }
 
 #[test]
@@ -536,14 +590,13 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
     let listing = Listing {
         of: None,
         total: Some(2),
-        first: 0,
-        rows: vec![coding(0, committed()), coding(1, committed())],
+        rows: [0, 1].map(|at| (at, coding(at, committed()))).into(),
         selected: Some(0),
     };
-    assert!(!text::stopped_in(&partial, &listing, &listing.rows[0]));
-    assert!(text::stopped_in(&partial, &listing, &listing.rows[1]));
+    assert!(!text::stopped_in(&partial, &listing, &listing.rows[&0]));
+    assert!(text::stopped_in(&partial, &listing, &listing.rows[&1]));
     let complete = summary(TraceStatus::Complete);
-    assert!(!text::stopped_in(&complete, &listing, &listing.rows[1]));
+    assert!(!text::stopped_in(&complete, &listing, &listing.rows[&1]));
 }
 
 #[test]
