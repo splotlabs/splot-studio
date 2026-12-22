@@ -56,7 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // A system DLL can have imports of its own. Load the graphics and
         // crypto modules only after main sets the process search policy.
-        for dll in ["opengl32.dll", "advapi32.dll", "bcrypt.dll"] {
+        for dll in ["opengl32.dll", "dxgi.dll", "advapi32.dll", "bcrypt.dll"] {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
