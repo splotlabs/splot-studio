@@ -26,6 +26,7 @@ use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
     SourceDigest,
 };
+use crate::blocks::wire::{read_records, write_records};
 use crate::blocks::{BlockEvidence, BlockQuery, CcsoBranch, ResidualInput, SampleOperation};
 use crate::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, VmafCapability, VmafRuntimeIdentity,
@@ -60,7 +61,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 78;
+pub const PROTOCOL_VERSION: u32 = 79;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1661,8 +1662,8 @@ fn write_header<T: Serialize>(
     Ok(())
 }
 
-/// Writes an inspect event, followed by the records of a block map or by any
-/// exact stage samples.
+/// Writes an inspect event, followed by the records of a block map, by the
+/// symbols of an entropy capture or by any exact stage samples.
 ///
 /// # Errors
 /// Returns an error for invalid records or stage data, an oversized header, or
@@ -1672,12 +1673,12 @@ pub fn write_inspect_event(
     envelope: &Envelope<Event>,
 ) -> Result<(), ProtocolError> {
     if let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
-        && evidence.query.kind.is_map()
+        && evidence.query.kind.has_list()
     {
         if !evidence.matches(evidence.query) {
             return Err(ProtocolError::InvalidBlockRecords);
         }
-        // A map has no evidence other than its records.
+        // This kind has no evidence other than its list.
         let header = crate::blocks::BlockEvidence {
             query: evidence.query,
             frame: evidence.frame,
@@ -1687,7 +1688,10 @@ pub fn write_inspect_event(
             coefficients: None,
             stages: Vec::new(),
             operation: None,
-            entropy: None,
+            entropy: evidence
+                .entropy
+                .as_ref()
+                .map(crate::blocks::EntropyEvidence::without_symbols),
         };
         write_header(
             writer,
@@ -1699,7 +1703,10 @@ pub fn write_inspect_event(
                 },
             ),
         )?;
-        crate::blocks::wire::write_records(writer, &evidence.records)?;
+        match &evidence.entropy {
+            Some(capture) => write_records(writer, &capture.symbols)?,
+            None => write_records(writer, &evidence.records)?,
+        }
         writer.flush()?;
         return Ok(());
     }
@@ -1727,41 +1734,7 @@ pub fn write_inspect_event(
         writer.flush()?;
         return Ok(());
     }
-    let result = write_message(writer, envelope);
-    if let Err(ProtocolError::InvalidLength { len }) = result
-        && let Event::AnalysisBlocksReady { document, evidence } = &envelope.body
-        && evidence.entropy.is_some()
-        && evidence.matches(evidence.query)
-    {
-        // A length refusal writes no bytes. Keep whole operations and the
-        // original end ordinal so Read Next can resume at the same boundary.
-        let mut page = evidence.clone();
-        if let Some(entropy) = &mut page.entropy {
-            let mut size = len as usize;
-            if page.coverage == crate::blocks::BlockCoverage::Complete {
-                size -= serde_json::to_vec(&page.coverage)?.len();
-                page.coverage = crate::blocks::BlockCoverage::Truncated;
-                size += serde_json::to_vec(&page.coverage)?.len();
-            }
-            while size > MAX_MESSAGE_BYTES as usize && entropy.symbols.len() > 1 {
-                let Some(last) = entropy.symbols.pop() else {
-                    break;
-                };
-                size -= serde_json::to_vec(&last)?.len() + 1;
-            }
-        }
-        return write_message(
-            writer,
-            &Envelope::new(
-                envelope.request_id,
-                Event::AnalysisBlocksReady {
-                    document: *document,
-                    evidence: page,
-                },
-            ),
-        );
-    }
-    result
+    write_message(writer, envelope)
 }
 
 fn append_inputs(bytes: &mut Vec<u8>, operation: &SampleOperation) {
@@ -1956,8 +1929,8 @@ const fn invalid_pair(bytes: usize) -> ProtocolError {
 pub type EventFrame = (Envelope<Event>, Option<Vec<u8>>);
 
 /// Reads one event and its binary payload, if any.
-/// Read engine output with this function to consume pictures, block records
-/// and stage samples. `Ok(None)` is a clean end of stream.
+/// Read engine output with this function to consume pictures, block records,
+/// entropy symbols and stage samples. `Ok(None)` is a clean end of stream.
 ///
 /// # Errors
 /// Returns [`ProtocolError::InvalidPicture`] before allocating for a picture
@@ -1974,13 +1947,18 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
         let lengths = evidence
             .stage_lengths()
             .ok_or(ProtocolError::InvalidStageSamples)?;
-        if evidence.query.kind.is_map() {
-            if !evidence.records.is_empty() {
-                return Err(ProtocolError::InvalidBlockRecords);
-            }
+        if evidence.query.kind.has_list() {
             // `stage_lengths` checked the query and thus its budget.
-            evidence.records =
-                crate::blocks::wire::read_records(reader, evidence.query.max_events)?;
+            let limit = evidence.query.max_events;
+            match &mut evidence.entropy {
+                Some(capture) if capture.symbols.is_empty() => {
+                    capture.symbols = read_records(reader, limit)?;
+                }
+                None if evidence.records.is_empty() => {
+                    evidence.records = read_records(reader, limit)?;
+                }
+                _ => return Err(ProtocolError::InvalidBlockRecords),
+            }
         }
         for (stage, count) in evidence.stages.iter_mut().zip(lengths) {
             let mut raw = vec![0; count * 4];

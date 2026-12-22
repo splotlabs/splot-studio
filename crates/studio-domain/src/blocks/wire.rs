@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Little-endian records after the envelope of a block map.
+//! Little-endian records after the envelope of a block map or an entropy
+//! capture.
 //!
 //! A whole frame can hold a million records. They follow the envelope in
 //! chunks of whole records: a `u32` length of at most [`MAX_MESSAGE_BYTES`],
@@ -12,15 +13,16 @@ use std::io::{Read, Write};
 use super::{
     BlockBlend, BlockData, BlockId, BlockMotion, BlockPrediction, BlockRecord, BlockRect,
     BlockReference, BlockRefinement, BlockTransform, BlockTransformDetails, BlockTransformId,
-    BlockTree, BlockVector, IntraAngleDelta, IntraPredictor, MAX_LABEL_BYTES,
+    BlockTree, BlockVector, EntropyCdf, EntropyCoding, EntropyContext, EntropyState, EntropySymbol,
+    IntraAngleDelta, IntraPredictor, MAX_CDF_CUTOFFS, MAX_LABEL_BYTES,
 };
 use crate::preview::SamplePlane;
 use crate::protocol::{MAX_MESSAGE_BYTES, ProtocolError, read_payload};
 
 /// Writes the records, then the end of the list.
-pub(crate) fn write_records(
+pub(crate) fn write_records<T: Wire>(
     writer: &mut impl Write,
-    records: &[BlockRecord],
+    records: &[T],
 ) -> Result<(), ProtocolError> {
     let mut chunk = Vec::with_capacity(MAX_MESSAGE_BYTES as usize);
     let mut next = Vec::new();
@@ -51,10 +53,10 @@ fn write_chunk(writer: &mut impl Write, chunk: &[u8]) -> Result<(), ProtocolErro
 
 /// Reads at most `limit` records. Each length is checked before its bytes are
 /// read, and the list grows only with records that arrived.
-pub(crate) fn read_records(
+pub(crate) fn read_records<T: Wire>(
     reader: &mut impl Read,
     limit: u32,
-) -> Result<Vec<BlockRecord>, ProtocolError> {
+) -> Result<Vec<T>, ProtocolError> {
     let mut records = Vec::new();
     let mut chunk = Vec::new();
     loop {
@@ -74,13 +76,13 @@ pub(crate) fn read_records(
             if records.len() >= limit as usize {
                 return Err(ProtocolError::InvalidBlockRecords);
             }
-            records.push(BlockRecord::take(&mut rest).ok_or(ProtocolError::InvalidBlockRecords)?);
+            records.push(T::take(&mut rest).ok_or(ProtocolError::InvalidBlockRecords)?);
         }
     }
 }
 
 /// One value of a record. `take` refuses bytes that `put` cannot write.
-trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     fn put(&self, out: &mut Vec<u8>);
     fn take(input: &mut &[u8]) -> Option<Self>;
 }
@@ -138,7 +140,7 @@ macro_rules! variants {
     };
 }
 
-integers!(u8, i8, i16, u16, u32, i32);
+integers!(u8, i8, i16, u16, u32, i32, i64, u64);
 
 fields!(BlockRect {
     x,
@@ -169,7 +171,42 @@ fields!(BlockRecord {
     data
 });
 fields!(BlockVector { col, row });
+fields!(EntropySymbol {
+    ordinal,
+    transform,
+    syntax,
+    context,
+    coding,
+    value,
+    bypass_bits,
+    before,
+    after,
+    normalization_bits,
+    cdf,
+    cdf_after,
+    estimated_microbits,
+    range,
+    interval
+});
+fields!(EntropyContext { names, values });
+fields!(EntropyState {
+    range,
+    value,
+    max_bits,
+    consumed_bits
+});
+fields!(EntropyCdf {
+    cutoffs_q15,
+    adaptation_count,
+    rate_index,
+    updates
+});
 
+variants!(EntropyCoding {
+    0 Cdf {}
+    1 Bypass {}
+    2 Unary {}
+});
 variants!(BlockTree {
     0 Shared {}
     1 Luma {}
@@ -292,7 +329,27 @@ impl<T: Wire + Copy + Default, const N: usize> Wire for [T; N] {
     }
 }
 
-/// A native name. `BlockRecord::matches` checks the length before a write.
+/// The cutoffs of a CDF. `EntropySymbol::matches` checks the count before a
+/// write.
+impl Wire for Vec<u16> {
+    fn put(&self, out: &mut Vec<u8>) {
+        out.push(u8::try_from(self.len()).unwrap_or(u8::MAX));
+        for item in self {
+            item.put(out);
+        }
+    }
+
+    fn take(input: &mut &[u8]) -> Option<Self> {
+        let len = usize::from(u8::take(input)?);
+        if len > MAX_CDF_CUTOFFS {
+            return None;
+        }
+        (0..len).map(|_| u16::take(input)).collect()
+    }
+}
+
+/// A native name. The `matches` check of its record limits the length before
+/// a write.
 impl Wire for String {
     fn put(&self, out: &mut Vec<u8>) {
         out.push(u8::try_from(self.len()).unwrap_or(u8::MAX));

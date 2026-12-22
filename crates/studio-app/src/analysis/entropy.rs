@@ -3,22 +3,27 @@
 
 //! Explicit and bounded entropy replay for the selected decoder region.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
-    BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockQuery, EntropyBoundary,
-    EntropyCoding, EntropyScope, EntropySymbol, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
+    BlockCoverage, BlockEvidenceKind, BlockFrame, BlockQuery, EntropyBoundary, EntropyCoding,
+    EntropyEvidence, EntropyScope, EntropySymbol, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::{Command, Event};
 
 use super::{Analysis, Asked, Effect, block_overlay::Key, fail_or_notice};
 
+mod capture;
+pub use capture::EntropyCapture;
+pub(crate) use capture::{OVERHEAD, cost_text};
 mod file;
 use file::Pending;
 pub use file::{EntropyFile, EntropyReply};
 
 pub(crate) const TAB: i32 = 7;
-pub(crate) const PAGE_ROWS: usize = 5;
 
 pub(crate) const fn coding_name(kind: EntropyCoding) -> &'static str {
     match kind {
@@ -61,7 +66,7 @@ pub enum EntropyInput {
     Search(String),
     /// Filter by coding operation.
     Kind(i32),
-    /// Select a visible symbol.
+    /// Select a listed symbol.
     Pick(i32),
     /// Move relative to the selected symbol.
     Move(i32),
@@ -81,12 +86,16 @@ pub(crate) struct Entropy {
     pending: Option<u64>,
     boundary: Option<EntropyBoundary>,
     pub(crate) stopping: bool,
-    pub(crate) evidence: Option<Box<BlockEvidence>>,
+    pub(crate) capture: Option<Arc<EntropyCapture>>,
+    /// The symbols that match the filters. A new filter makes a new list.
+    pub(crate) rows: Arc<[u32]>,
     pub(crate) scope: Option<EntropyScope>,
     pub(crate) notice: Option<String>,
     pub(crate) search: String,
     pub(crate) kind: i32,
     pub(crate) selected: usize,
+    /// Counts the changes after which the list must show the selected row.
+    pub(crate) reveal: i32,
     file: Option<Pending>,
     pub(crate) file_notice: String,
     pub(crate) comparison: String,
@@ -98,43 +107,61 @@ impl Entropy {
         self.pending.is_some()
     }
 
-    pub(crate) fn filtered(&self) -> Vec<&EntropySymbol> {
-        let Some(evidence) = self
-            .evidence
-            .as_deref()
-            .and_then(|evidence| evidence.entropy.as_ref())
-        else {
-            return Vec::new();
-        };
+    /// Lists the symbols that match the filters and selects the first.
+    fn filter(&mut self) {
         let query = self.search.trim().to_ascii_lowercase();
-        evidence
-            .symbols
-            .iter()
-            .filter(|symbol| {
+        // A name repeats many times. Only a number can match an ordinal or value.
+        let mut names = HashMap::new();
+        let number = query.bytes().all(|byte| byte.is_ascii_digit());
+        let symbols = self.capture.as_deref().map_or(&[][..], |c| c.symbols());
+        self.rows = (0_u32..)
+            .zip(symbols)
+            .filter(|(_, symbol)| {
                 let kind = match symbol.coding {
                     EntropyCoding::Cdf => 1,
                     EntropyCoding::Bypass => 2,
                     EntropyCoding::Unary => 3,
                 };
+                let name = operation(symbol);
                 (self.kind == 0 || kind == self.kind)
                     && (query.is_empty()
-                        || operation(symbol).to_ascii_lowercase().contains(&query)
-                        || symbol.ordinal.to_string().contains(&query)
-                        || symbol.value.to_string().contains(&query))
+                        || *names
+                            .entry(name)
+                            .or_insert_with(|| name.to_ascii_lowercase().contains(&query))
+                        || (number
+                            && (symbol.ordinal.to_string().contains(&query)
+                                || symbol.value.to_string().contains(&query))))
             })
-            .collect()
+            .map(|(index, _)| index)
+            .collect();
+        self.select(0);
+    }
+
+    fn select(&mut self, row: usize) {
+        self.selected = row;
+        self.reveal = self.reveal.wrapping_add(1);
+    }
+
+    pub(crate) fn selected_symbol(&self) -> Option<&EntropySymbol> {
+        let index = *self.rows.get(self.selected)? as usize;
+        self.capture.as_deref()?.symbols().get(index)
+    }
+
+    /// Replaces the capture. The list goes back to its first row.
+    fn replace(&mut self, next: Self) {
+        let reveal = self.reveal;
+        *self = next;
+        self.reveal = reveal;
+        self.select(0);
     }
 
     /// Returns the start of the part after the shown symbols, if the scope continues.
     pub(crate) fn next_start(&self) -> Option<u64> {
-        let report = self.evidence.as_deref()?;
-        let entropy = report.entropy.as_ref()?;
-        let next = entropy.symbols.last()?.end_ordinal()?;
-        (report.coverage != BlockCoverage::Complete && next < entropy.end_ordinal).then_some(next)
-    }
-
-    pub(crate) const fn first(&self) -> usize {
-        self.selected / PAGE_ROWS * PAGE_ROWS
+        let capture = self.capture.as_deref()?;
+        let page = capture.page()?;
+        let next = page.symbols.last()?.end_ordinal()?;
+        (capture.evidence().coverage != BlockCoverage::Complete && next < page.end_ordinal)
+            .then_some(next)
     }
 
     pub(super) fn fail(&mut self, request: u64, message: String) {
@@ -182,7 +209,7 @@ impl Analysis {
         if let Some(request) = self.entropy.pending {
             self.stop_request(request);
         }
-        self.entropy = Entropy::default();
+        self.entropy.replace(Entropy::default());
     }
 
     /// Reads the selected block or transform once. Without a selection it
@@ -228,9 +255,8 @@ impl Analysis {
             EntropyInput::ReadTransform => {
                 let Some(id) = self
                     .entropy
-                    .filtered()
-                    .get(self.entropy.selected)
-                    .and_then(|row| row.transform)
+                    .selected_symbol()
+                    .and_then(|symbol| symbol.transform)
                 else {
                     return;
                 };
@@ -255,28 +281,29 @@ impl Analysis {
                     query.truncate(query.floor_char_boundary(96));
                 }
                 self.entropy.search = query;
-                self.entropy.selected = 0;
+                self.entropy.filter();
                 return;
             }
             EntropyInput::Kind(kind) => {
                 self.entropy.kind = kind.clamp(0, 3);
-                self.entropy.selected = 0;
+                self.entropy.filter();
                 return;
             }
             EntropyInput::Pick(index) => {
                 if let Ok(index) = usize::try_from(index)
-                    && index < self.entropy.filtered().len()
+                    && index < self.entropy.rows.len()
                 {
                     self.entropy.selected = index;
                 }
                 return;
             }
             EntropyInput::Move(distance) => {
-                self.entropy.selected = self
+                let row = self
                     .entropy
                     .selected
                     .saturating_add_signed(distance as isize)
-                    .min(self.entropy.filtered().len().saturating_sub(1));
+                    .min(self.entropy.rows.len().saturating_sub(1));
+                self.entropy.select(row);
                 return;
             }
         };
@@ -295,35 +322,32 @@ impl Analysis {
         let request = self.send(selection.document, Asked::Entropy(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
-        self.entropy = Entropy {
+        let boundary = if start == 0 {
+            None
+        } else {
+            self.entropy
+                .capture
+                .as_ref()
+                .and_then(|previous| previous.page())
+                .and_then(EntropyEvidence::boundary)
+        };
+        self.entropy.replace(Entropy {
             selection: Some(selection),
             pending: Some(request),
-            boundary: if start == 0 {
-                None
-            } else {
-                self.entropy
-                    .evidence
-                    .as_ref()
-                    .and_then(|previous| previous.entropy.as_ref())
-                    .and_then(studio_domain::blocks::EntropyEvidence::boundary)
-            },
+            boundary,
             scope: Some(scope),
             ..Entropy::default()
-        };
+        });
     }
 
     pub(super) fn entropy_event(
         &mut self,
         at: usize,
         request: u64,
-        query: BlockQuery,
         event: Event,
         out: &mut Vec<Effect>,
     ) {
         match event {
-            Event::AnalysisBlocksReady { evidence, .. } => {
-                self.accept_entropy(request, query, evidence);
-            }
             Event::AnalysisFailed { code, message, .. } => {
                 if matches!(
                     code,
@@ -338,19 +362,27 @@ impl Analysis {
         }
     }
 
-    fn accept_entropy(&mut self, request: u64, query: BlockQuery, evidence: Box<BlockEvidence>) {
+    pub(super) fn accept_entropy(
+        &mut self,
+        request: u64,
+        query: BlockQuery,
+        capture: Arc<EntropyCapture>,
+    ) {
         if self.entropy.pending != Some(request)
             || self.entropy.selection != self.entropy_selection()
         {
             return;
         }
-        if evidence.matches(query)
-            && self.entropy.boundary.as_ref().is_none_or(|boundary| {
-                match evidence.entropy.as_ref() {
+        let evidence = capture.evidence();
+        if capture.matches(query)
+            && self
+                .entropy
+                .boundary
+                .as_ref()
+                .is_none_or(|boundary| match capture.page() {
                     Some(page) if !page.symbols.is_empty() => boundary.accepts(page),
                     _ => evidence.coverage != BlockCoverage::Complete,
-                }
-            })
+                })
             && evidence.frame.is_none_or(|frame| {
                 self.entropy
                     .selection
@@ -359,7 +391,8 @@ impl Analysis {
         {
             self.entropy.pending = None;
             self.entropy.stopping = false;
-            self.entropy.evidence = Some(evidence);
+            self.entropy.capture = Some(capture);
+            self.entropy.filter();
         } else {
             self.entropy.fail(
                 request,

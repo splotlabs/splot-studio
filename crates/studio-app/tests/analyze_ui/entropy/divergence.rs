@@ -3,11 +3,14 @@
 
 //! c11-divergence. File dialogs return paths in the test's private directory.
 
+use slint::private_unstable_api::re_exports::ItemRc;
 use std::path::Path;
 use studio_app::analysis::EntropyFile;
 use studio_app::investigation::{RelinkError, verify_source};
 use studio_app::session::UiEffect;
-use studio_domain::blocks::{BlockCoverage, EntropyComparison, EntropyTrace};
+use studio_domain::blocks::{
+    BlockCoverage, EntropyComparison, EntropyTrace, MAX_ENTROPY_TRACE_BYTES,
+};
 
 use super::*;
 
@@ -126,7 +129,7 @@ pub(super) fn adaptive(
     assert!(message.contains("CDF Q15 after. Current [31684]. Imported [31685]."));
     assert!(message.contains("Trace SHA-256"));
     assert!(ui.get_query().is_empty() && ui.get_detail().contains("symbol 6."));
-    assert!(ui.get_copied_capture().contains(message.as_str()));
+    assert!(ui.invoke_capture_text().contains(message.as_str()));
     assert!(
         viewer
             .session
@@ -152,6 +155,14 @@ pub(super) fn adaptive(
     press(window, Key::Return);
     viewer.settle();
     assert!(ui.get_detail().contains("symbol 6."));
+    // The list scrolls to the operation.
+    render_once(platform, window);
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let label = ui.get_rows().row_data(6).ok_or("Missing row")?.accessible;
+    assert!(
+        accessibility::find_accessible_item(&root, &|_, name| label == name).is_some(),
+        "{label} is not in the list"
+    );
 
     let stale = task(viewer, false).run(&path, None);
     ui.invoke_cancel_trace();
@@ -168,19 +179,34 @@ pub(super) fn adaptive(
     );
     assert!(ui.get_comparison().is_empty() && ui.get_file_notice().contains("stopped"));
 
-    for bytes in [
-        b"{}".as_slice(),
-        &saved[..saved.len() - 1],
-        &vec![b' '; 131_073],
-    ] {
-        fs::write(&path, bytes)?;
-        run(viewer, false, &path);
+    invalid_files(viewer, scratch, &path, &saved)
+}
+
+fn invalid_files(
+    viewer: &mut Viewer<'_>,
+    scratch: &ScratchDir,
+    path: &Path,
+    saved: &[u8],
+) -> Check {
+    let ui = viewer.window.global::<EntropyView>();
+    let oversized = scratch.0.join("oversized.json");
+    fs::File::create(&oversized)?.set_len(MAX_ENTROPY_TRACE_BYTES + 1)?;
+    run(viewer, false, &oversized);
+    assert!(ui.get_comparison().is_empty());
+    assert!(
+        ui.get_file_notice().contains("64 MiB"),
+        "{}",
+        ui.get_file_notice()
+    );
+    for bytes in [b"{}".as_slice(), &saved[..saved.len() - 1]] {
+        fs::write(path, bytes)?;
+        run(viewer, false, path);
         assert!(ui.get_comparison().is_empty() && !ui.get_file_notice().is_empty());
     }
-    let mut extra: serde_json::Value = serde_json::from_slice(&saved)?;
+    let mut extra: serde_json::Value = serde_json::from_slice(saved)?;
     extra["page"]["symbols"][0]["command"] = serde_json::json!("open /private/example");
-    fs::write(&path, serde_json::to_vec(&extra)?)?;
-    run(viewer, false, &path);
+    fs::write(path, serde_json::to_vec(&extra)?)?;
+    run(viewer, false, path);
     assert!(ui.get_comparison().is_empty());
     assert!(!ui.get_file_notice().contains("/private"));
     Ok(())
@@ -267,8 +293,21 @@ pub(super) fn ten_bit(viewer: &mut Viewer<'_>, scratch: &ScratchDir) -> Check {
     let path = scratch.0.join("ten.json");
     run(viewer, true, &path);
     run(viewer, false, &path);
-    assert!(ui.get_comparison().starts_with("Partial comparison."));
+    let count = ui.get_rows().row_count();
+    let message = ui.get_comparison();
+    assert!(
+        message.starts_with(&format!("All {count} operations match")),
+        "{message} {}",
+        ui.get_file_notice()
+    );
+    // Earlier versions saved at most 96 operations.
     let mut trace: EntropyTrace = serde_json::from_slice(&fs::read(&path)?)?;
+    assert!(count > 96 && trace.page.symbols.len() == count);
+    trace.page.symbols.truncate(96);
+    trace.coverage = BlockCoverage::Truncated;
+    fs::write(&path, serde_json::to_vec(&trace)?)?;
+    run(viewer, false, &path);
+    assert!(ui.get_comparison().starts_with("Partial comparison."));
     assert_eq!(trace.frame.coded_offset, 73);
     let first = &mut trace.page.symbols[0];
     first.cdf.as_mut().ok_or("Missing CDF")?.cutoffs_q15[0] = 605;

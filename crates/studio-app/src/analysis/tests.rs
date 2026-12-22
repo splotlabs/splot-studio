@@ -1463,6 +1463,7 @@ fn a_key_press_restarts_paging_that_failed() {
 }
 
 mod bookmark;
+mod entropy;
 mod held_pick;
 mod layers;
 mod lifecycle;

@@ -53,6 +53,7 @@ use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, KindFilter, LayerFilter, LocateTarget, ProblemKind, Row,
     RowFilter, ScanOutcome,
 };
+use studio_domain::blocks::BlockEvidence;
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::protocol::{Command, Event};
@@ -96,6 +97,7 @@ pub use document::{
     parse_offset, same_file, whole_digest,
 };
 use document::{in_window, line_of};
+use entropy::EntropyCapture;
 pub use entropy::{EntropyFile, EntropyInput, EntropyReply};
 use evidence::{DEFAULT_VIEW_ROWS, Pick, Request as EvidenceRequest};
 pub use layers::LayerInput;
@@ -128,6 +130,26 @@ pub const HISTORY: usize = 64;
 
 /// The bytes the byte view shows at once.
 pub const WINDOW_BYTES: u64 = LINE_BYTES * WINDOW_LINES;
+
+/// A long answer of the inspect process. The thread that reads the process
+/// makes it, so that the UI thread only takes it.
+#[derive(Debug)]
+pub enum BlockList {
+    /// The block records of one frame.
+    Frame(Arc<FrameMap>),
+    /// The entropy symbols of one scope.
+    Symbols(Arc<EntropyCapture>),
+}
+
+impl BlockList {
+    pub(crate) fn new(evidence: Box<BlockEvidence>) -> Self {
+        if evidence.query.kind.is_map() {
+            Self::Frame(Arc::new(FrameMap::new(evidence)))
+        } else {
+            Self::Symbols(Arc::new(EntropyCapture::new(evidence)))
+        }
+    }
+}
 
 /// A command for the inspect process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1557,12 +1579,13 @@ impl Analysis {
         }
     }
 
-    /// The block records of a whole frame from the inspect process.
-    pub(crate) fn frame_map(
+    /// The block records of a whole frame, or the entropy symbols of a scope,
+    /// from the inspect process.
+    pub(crate) fn block_list(
         &mut self,
         request_id: u64,
         document: u64,
-        map: Arc<FrameMap>,
+        list: BlockList,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
         let Some(&(asked_for, asked)) = self.pending.get(&request_id) else {
@@ -1577,13 +1600,18 @@ impl Analysis {
             return out;
         };
         self.dirty = true;
-        match asked {
-            Asked::Blocks(query) => {
+        match (asked, list) {
+            (Asked::Blocks(query), BlockList::Frame(map)) => {
                 self.documents[at].accept_block_map(request_id, query, map);
                 self.next_stage_tile(at, &mut out);
             }
-            Asked::Overlay(query) => self.accept_frame(request_id, query, map, &mut out),
-            _ => {}
+            (Asked::Overlay(query), BlockList::Frame(map)) => {
+                self.accept_frame(request_id, query, map, &mut out);
+            }
+            (Asked::Entropy(query), BlockList::Symbols(capture)) => {
+                self.accept_entropy(request_id, query, capture);
+            }
+            _ => self.broken(at, "an unexpected list of block evidence", &mut out),
         }
         self.after_answer(document, &mut out);
         out
@@ -1601,9 +1629,8 @@ impl Analysis {
     /// An answer from the inspect process.
     pub fn event(&mut self, request_id: u64, event: Event) -> Vec<Effect> {
         let event = match event {
-            Event::AnalysisBlocksReady { document, evidence } if evidence.query.kind.is_map() => {
-                let map = Arc::new(FrameMap::new(evidence));
-                return self.frame_map(request_id, document, map);
+            Event::AnalysisBlocksReady { document, evidence } if evidence.query.kind.has_list() => {
+                return self.block_list(request_id, document, BlockList::new(evidence));
             }
             event => event,
         };
@@ -1632,8 +1659,8 @@ impl Analysis {
         self.dirty = true;
         match (asked, event) {
             (Asked::VerifySource, event) => self.checked_source(at, event, &mut out),
-            (Asked::Entropy(query), event) => {
-                self.entropy_event(at, request_id, query, event, &mut out);
+            (Asked::Entropy(_), event) => {
+                self.entropy_event(at, request_id, event, &mut out);
             }
             (Asked::StageIdentity, Event::Hello { capabilities, .. }) => {
                 let codec = capabilities

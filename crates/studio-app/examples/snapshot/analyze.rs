@@ -501,7 +501,7 @@ impl Scenario {
             )
             .into());
         }
-        if entropy.get_count() == 0 {
+        if slint::Model::row_count(&entropy.get_rows()) == 0 {
             return Err(format!("No captured entropy symbols. {}", entropy.get_status()).into());
         }
         if adaptive {

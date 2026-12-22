@@ -1259,14 +1259,18 @@ export component AppWindow inherits Window {
     }
 
     public function copy-text(text: string) {
-        clip.text = text;
+        clip.text = @markdown("\{text}");
         clip.select-all();
         clip.copy();
+        clip.text = @markdown("");
     }
 
-    clip := TextInput {
+    // Not a `TextInput`: it lays out all its text to select it, which takes
+    // minutes for 10 MB of entropy symbols.
+    clip := StyledText {
         visible: false;
-        read-only: true;
+        width: 0px;
+        height: 0px;
     }
 
     sheet := PopupWindow {

@@ -697,12 +697,12 @@ fn entropy_capture(
 }
 
 #[test]
-fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
+fn one_reply_holds_every_symbol_that_the_parts_hold() -> TestResult {
     use studio_domain::blocks::{EntropyScope, MAX_ENTROPY_BYTES, MAX_ENTROPY_EVENTS};
 
-    // Each lossless 64 × 64 coding block parses more than `MAX_ENTROPY_EVENTS` symbols.
     const LOSSLESS: &[u8] =
         include_bytes!("fixtures/syn-lossless-sdp-nondc-chroma-v-intra-64x64-10bit.ivf");
+    const PART: u32 = 96;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("lossless.ivf");
     fs::write(&path, LOSSLESS)?;
@@ -712,13 +712,13 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         return Err("Expected one coded frame.".into());
     };
     let scope = EntropyScope::Block(top_left_block(&mut inspect, offset)?);
-    let mut part = |start| {
+    let mut read = |start, max_events| {
         let evidence = capture(
             &mut inspect,
             BlockQuery {
                 kind: BlockEvidenceKind::Entropy { scope, start },
                 region: None,
-                max_events: MAX_ENTROPY_EVENTS,
+                max_events,
                 max_bytes: MAX_ENTROPY_BYTES,
                 ..query(offset, 0, 0)
             },
@@ -728,45 +728,39 @@ fn entropy_parts_continue_a_truncated_scope_to_its_end() -> TestResult {
         Ok::<_, Box<dyn std::error::Error>>((evidence.coverage, entropy))
     };
 
-    let (coverage, first) = part(0)?;
+    let (coverage, whole) = read(0, MAX_ENTROPY_EVENTS)?;
+    assert_eq!(coverage, BlockCoverage::Complete);
+    assert!(whole.symbols.len() > 2 * PART as usize);
+
+    let (coverage, first) = read(0, PART)?;
     assert_eq!(coverage, BlockCoverage::Truncated);
-    assert_eq!(first.symbols.len(), MAX_ENTROPY_EVENTS as usize);
-    let mut start = first
-        .symbols
-        .last()
-        .and_then(studio_domain::blocks::EntropySymbol::end_ordinal)
-        .ok_or("Expected the end of the first part.")?;
-    assert!(start < first.end_ordinal);
-    let mut parts = 1;
     let mut boundary = first.boundary().ok_or("Missing initial boundary.")?;
+    let mut joined = first.symbols;
+    assert_eq!(joined.len(), PART as usize);
     loop {
-        let (coverage, next) = part(start)?;
-        assert_eq!(next.end_ordinal, first.end_ordinal);
-        let Some(last) = next.symbols.last() else {
-            assert_eq!(coverage, BlockCoverage::Complete);
-            assert!(start >= first.end_ordinal);
+        let start = joined
+            .last()
+            .and_then(studio_domain::blocks::EntropySymbol::end_ordinal)
+            .ok_or("Expected the end of a part.")?;
+        if start == whole.end_ordinal {
             break;
-        };
+        }
+        let (coverage, next) = read(start, PART)?;
+        assert_eq!(next.end_ordinal, whole.end_ordinal);
         // Parts continue each other without a gap or an overlap.
-        assert_eq!(next.symbols[0].ordinal, start);
         assert!(boundary.accepts(&next));
         boundary = next.boundary().ok_or("Missing next boundary.")?;
-        assert!(
-            next.symbols
-                .windows(2)
-                .all(|pair| pair[0].end_ordinal() == Some(pair[1].ordinal))
-        );
-        start = last.end_ordinal().ok_or("Expected the end of a part.")?;
-        parts += 1;
-        if start == first.end_ordinal {
+        let part = next.symbols.len();
+        joined.extend(next.symbols);
+        if part < PART as usize {
             assert_eq!(coverage, BlockCoverage::Complete);
-        } else {
-            assert_eq!(coverage, BlockCoverage::Truncated);
-            assert_eq!(next.symbols.len(), MAX_ENTROPY_EVENTS as usize);
         }
-        assert!(parts < 1000, "the parts do not reach the end ordinal");
     }
-    assert!(parts > 1);
+    assert_eq!(joined, whole.symbols);
+
+    let (coverage, past) = read(whole.end_ordinal, PART)?;
+    assert_eq!(coverage, BlockCoverage::Complete);
+    assert_eq!(past.symbols, []);
     Ok(())
 }
 

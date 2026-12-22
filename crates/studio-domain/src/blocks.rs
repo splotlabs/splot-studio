@@ -79,10 +79,17 @@ impl BlockEvidenceKind {
             Self::Structure | Self::Partitions | Self::Coding | Self::Transforms
         )
     }
+
+    /// Whether a list of records or entropy symbols follows the envelope.
+    #[must_use]
+    pub const fn has_list(self) -> bool {
+        self.is_map() || matches!(self, Self::Entropy { .. })
+    }
 }
 
 /// A rectangle in the coded frame's luma coordinate system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockRect {
     /// Horizontal coordinate.
     pub x: u32,
@@ -205,6 +212,7 @@ impl BlockQuery {
 
 /// Scope of a decoded frame in one document generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockFrame {
     /// File offset of the first coded OBU.
     pub coded_offset: u64,
@@ -228,6 +236,7 @@ pub enum BlockTree {
 
 /// Identity of one partition or coding block in the selected frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockId {
     /// Tile index in the coded frame.
     pub tile: u32,
@@ -239,6 +248,7 @@ pub struct BlockId {
 
 /// A transform's stable identity in native plane coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlockTransformId {
     /// Coding block that owns the transform.
     pub block: BlockId,

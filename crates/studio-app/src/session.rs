@@ -1372,8 +1372,8 @@ impl Session {
             Delivery::Blocks {
                 request_id,
                 document,
-                map,
-            } => self.analysis.frame_map(request_id, document, map),
+                list,
+            } => self.analysis.block_list(request_id, document, list),
             Delivery::Event(envelope) => {
                 if let Event::AnalysisLocated { document, .. } = &envelope.body {
                     located = Some((*document, envelope.request_id));
@@ -1899,7 +1899,16 @@ impl Session {
             role,
             self.inspect_data_dir.as_deref(),
             self.filmstrip_dir.as_deref(),
-            move |delivery| post(route, delivery),
+            move |delivery| {
+                // Only Analyze shows maps. This runs on the engine's reader
+                // thread, so that the UI thread does not sort the records.
+                let delivery = if matches!(route, Route::Inspect(_)) {
+                    delivery.with_block_map()
+                } else {
+                    delivery
+                };
+                post(route, delivery);
+            },
         )
         .map_err(|e| e.to_string())
     }

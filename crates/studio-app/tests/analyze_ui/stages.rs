@@ -66,7 +66,18 @@ impl Viewer<'_> {
         self.hold(|event| matches!(event, Event::AnalysisBlocksReady { .. }))
     }
 
+    /// Holds the next answer that the reader thread already made ready to show.
+    fn hold_list(&mut self) -> (Route, Delivery) {
+        self.hold_delivery(|delivery| matches!(delivery, Delivery::Blocks { .. }))
+    }
+
     fn hold(&mut self, matches: impl Fn(&Event) -> bool) -> (Route, Delivery) {
+        self.hold_delivery(
+            |delivery| matches!(delivery, Delivery::Event(reply) if matches(&reply.body)),
+        )
+    }
+
+    fn hold_delivery(&mut self, matches: impl Fn(&Delivery) -> bool) -> (Route, Delivery) {
         self.flush();
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -74,10 +85,7 @@ impl Viewer<'_> {
                 .rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|e| unreachable!("No inspect reply. {e}"));
-            if matches!(route, Route::Inspect(_))
-                && let Delivery::Event(reply) = &delivery
-                && matches(&reply.body)
-            {
+            if matches!(route, Route::Inspect(_)) && matches(&delivery) {
                 return (route, delivery);
             }
             self.session.deliver(route, delivery, Instant::now());
