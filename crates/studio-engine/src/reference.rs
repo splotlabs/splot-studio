@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use studio_domain::number;
 
 use sha2::{Digest, Sha256};
 use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mHeader, Y4mReader};
@@ -56,10 +57,11 @@ pub(crate) enum Error {
     Changed,
     #[error("Studio stopped the reference read.")]
     Cancelled,
-    #[error("Reference output {0} is outside the file.")]
+    #[error("Reference output {} is outside the file.", number(*.0))]
     Ordinal(u64),
     #[error(
-        "Reference output {0} has a sample above the declared bit depth. Check the sample layout."
+        "Reference output {} has a sample above the declared bit depth. Check the sample layout.",
+        number(*.0)
     )]
     Sample(u64),
 }

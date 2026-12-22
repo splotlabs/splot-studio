@@ -259,8 +259,8 @@ fn export_state(file: &ExportJob) -> String {
             format!(
                 "Verified {} before publication. Source output {} maps to output {}.",
                 plural(*frames, "unit", "units"),
-                target,
-                mapped
+                super::number(target),
+                super::number(mapped)
             )
         }
         ExportPhase::Finished(ExportOutcome::Completed {

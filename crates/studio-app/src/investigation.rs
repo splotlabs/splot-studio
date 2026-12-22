@@ -185,7 +185,10 @@ pub(crate) fn mismatch_location(result: &ScanResult) -> String {
     let point = sample.point;
     format!(
         "Output {} \u{b7} {:?} ({}, {})",
-        sample.output_b, point.plane, point.x, point.y
+        crate::present::number(sample.output_b),
+        point.plane,
+        point.x,
+        point.y
     )
 }
 

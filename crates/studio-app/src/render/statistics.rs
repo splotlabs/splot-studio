@@ -13,6 +13,7 @@ use studio_domain::statistics::{
 
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, Input, InspectDetail, StatisticsInput};
+use crate::present::number;
 use crate::ui::{AppWindow, HitRow, StatisticsUi};
 
 const TOOLS: [(&str, Option<Tool>); 8] = [
@@ -150,9 +151,9 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     };
     ui.set_status(
         format!(
-            "{} · coded start {} · {} of {} frames · {:?} ({end}) · {}. {}",
+            "{} · from coded frame {} · {} of {} frames · {:?} ({end}) · {}. {}",
             selection_name(key.selection),
-            policy.first,
+            number(policy.first),
             report.frames.len(),
             report.coded,
             report.coverage(),
@@ -247,7 +248,7 @@ fn detail(hit: BlockHit) -> String {
     let rect = hit.id.coded;
     let output = hit.output.map_or_else(
         || "no displayed output".into(),
-        |index| format!("output {index}"),
+        |index| format!("output {}", number(index)),
     );
     let estimate = hit.block_microbits.map_or_else(
         || "no complete estimate".into(),
@@ -255,7 +256,7 @@ fn detail(hit: BlockHit) -> String {
     );
     format!(
         "Coded {} · {output} · byte {} · {:?} {}×{} at {}, {} · Q {} · {estimate}",
-        hit.ordinal,
+        number(hit.ordinal),
         hit.frame.coded_offset,
         hit.id.tree,
         rect.width,
@@ -286,7 +287,9 @@ fn usage(report: &Statistics) -> String {
             let _ = write!(
                 usage,
                 "\nCoded {} · {:?} · {} leaves captured",
-                frame.ordinal, frame.coverage, frame.blocks
+                number(frame.ordinal),
+                frame.coverage,
+                frame.blocks
             );
         }
     }
@@ -306,8 +309,9 @@ fn usage(report: &Statistics) -> String {
     if next < report.coded {
         let _ = write!(
             usage,
-            "\nCoded {next}–{} outside this capture.",
-            report.coded - 1
+            "\nCoded {}–{} outside this capture.",
+            number(next),
+            report.coded
         );
     }
     usage

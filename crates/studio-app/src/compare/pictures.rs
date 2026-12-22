@@ -2050,7 +2050,7 @@ impl Pictures {
         };
         let wanted = plan.exact && sides == [true, true];
         let subtracted = match (a, b) {
-            (Some(a), Some(b)) if wanted => Some(i32::from(a) - i32::from(b)),
+            (Some(a), Some(b)) if wanted => Some(i32::from(b) - i32::from(a)),
             _ => None,
         };
         // The values are for the sides that the request named, and the

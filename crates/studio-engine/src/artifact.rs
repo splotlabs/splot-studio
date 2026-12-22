@@ -95,7 +95,7 @@ pub enum ArtifactError {
     #[error("The first-pass header has an invalid source or codec identity.")]
     Identity,
     /// A count is zero, is not byte-aligned, or makes the bit total overflow.
-    #[error("The first-pass bit count for frame {0} is invalid.")]
+    #[error("The first-pass bit count for frame {} is invalid.", .0 + 1)]
     Bits(usize),
     /// The artifact records a different source, stream or decoding route.
     #[error("Generate first-pass statistics for this source and selected video stream.")]

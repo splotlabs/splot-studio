@@ -17,6 +17,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 
 use crate::export_jobs::{ExportFrameSource, ExportSource};
+use crate::present::number;
 use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, ExportSourceRow};
 
 /// The sources and the displayed picture, as they were when the form opened.
@@ -218,7 +219,7 @@ impl Draft {
         format!(
             "{} · Output {} · Extended {extended} · Embedded {embedded} · Temporal {temporal}\n{}-bit · {}. {grain}",
             crate::present::file_name(&source.path),
-            frame.ordinal.saturating_add(1),
+            number(frame.ordinal),
             format.bit_depth,
             crate::present::chroma(format.chroma),
         )
@@ -352,7 +353,7 @@ impl Plan {
             .to_os_string();
         match (self.purpose, self.range) {
             (ExportPurpose::Frame, ExportRange::Inclusive { first, .. }) => {
-                name.push(format!(" - frame {}", first.saturating_add(1)));
+                name.push(format!(" - frame {}", number(first)));
             }
             (ExportPurpose::Hashes, _) => name.push(" - frame hashes"),
             (ExportPurpose::Benchmark, _) => name.push(" - decode benchmark"),
@@ -563,7 +564,7 @@ pub fn extract_summary(plan: &studio_domain::extraction::ExtractionPlan) -> Opti
         "Annex B"
     };
     Some(format!(
-        "Picture #{} · {format} · {}-bit\nKeep units {}–{last} · Source SHA-256 {:.12}…",
+        "Picture #{} · {format} · {}-bit\nKeep unit indices {}–{last} · Source SHA-256 {:.12}…",
         u128::from(last) + 1,
         plan.samples.bit_depth,
         plan.first,

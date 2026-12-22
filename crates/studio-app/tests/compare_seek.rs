@@ -26,8 +26,8 @@ fn the_latest_playback_seek_shows_both_requested_outputs() -> Result<(), Box<dyn
     let area = window.global::<ComparePictures>();
     assert!(area.get_playing());
     assert_eq!(area.get_row(), 3);
-    assert!(area.get_first_label().ends_with("output 3"));
-    assert!(area.get_second_label().ends_with("output 3"));
+    assert!(area.get_first_label().ends_with("output 4"));
+    assert!(area.get_second_label().ends_with("output 4"));
 
     let inputs = Rc::new(RefCell::new(Vec::new()));
     studio_app::bind_compare_pictures(&window, {
@@ -55,7 +55,7 @@ fn the_latest_playback_seek_shows_both_requested_outputs() -> Result<(), Box<dyn
     scene.render(&window);
     assert!(area.get_playing());
     assert_eq!(area.get_row(), 3);
-    assert!(area.get_first_label().ends_with("output 3"));
-    assert!(area.get_second_label().ends_with("output 3"));
+    assert!(area.get_first_label().ends_with("output 4"));
+    assert!(area.get_second_label().ends_with("output 4"));
     Ok(())
 }

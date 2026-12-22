@@ -221,7 +221,7 @@ impl Report {
                     let selection = doc.layer_decode_selection();
                     let _ = writeln!(
                         text,
-                        "Native {depth}-bit sample. Output {output}, {:?} ({}, {}) = {value}. \
+                        "Native {depth}-bit sample. Output index {output} (from zero), {:?} ({}, {}) = {value}. \
                      Film grain {grain:?}. Layers {selection:?}.",
                         point.plane, point.x, point.y
                     );

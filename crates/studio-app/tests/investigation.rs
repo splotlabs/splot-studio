@@ -568,7 +568,7 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     );
     let rows = rig.rows();
     assert!(
-        rows[0].title.starts_with("a.ivf \u{b7} OBU ") && rows[0].title.ends_with("output 2"),
+        rows[0].title.starts_with("a.ivf \u{b7} OBU ") && rows[0].title.ends_with("output 3"),
         "{}",
         rows[0].title
     );

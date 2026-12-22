@@ -480,7 +480,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     assert_eq!(global.get_codings_range(), "Rows 1 to 2 of 2");
     assert_eq!(
         Rig::labels(&global.get_codings())[0],
-        "Input frame 0 · coding 0 · attempt 0"
+        "Input frame 1 · coding 0 · attempt 0"
     );
     assert!(global.get_superblocks_total() > 0 && global.get_events_total() > 0);
     let coding = global.get_coding_facts();

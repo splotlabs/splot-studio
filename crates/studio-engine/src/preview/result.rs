@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
+use studio_domain::number;
 
 use splot_core::ivf::{IvfError, IvfHeader, IvfWarning, is_ivf, parse_ivf_header};
 use splot_core::types::ObuType;
@@ -484,7 +485,8 @@ impl ResultPictures {
         if at >= self.units.len() {
             return Err(match &self.damaged {
                 Some(damage) => unreadable(format!(
-                    "frame {index} is past the readable part of the file: {}",
+                    "frame {} is past the readable part of the file: {}",
+                    number(index),
                     damage.message
                 )),
                 None => super::out_of_range(index, self.frame_count()),
@@ -493,7 +495,12 @@ impl ResultPictures {
         self.units[..=at]
             .iter()
             .rposition(|unit| unit.random_access)
-            .ok_or_else(|| unreadable(format!("there is no key frame at or before frame {index}")))
+            .ok_or_else(|| {
+                unreadable(format!(
+                    "there is no key frame at or before frame {}",
+                    number(index)
+                ))
+            })
     }
 
     pub fn next(&mut self, context: &Context<'_>) -> Outcome<Option<(u64, Decoded)>> {
@@ -556,9 +563,10 @@ impl ResultPictures {
                 let index = session.next_out;
                 if !document && picture.props().user_data != index {
                     return Err(unreadable(format!(
-                        "the decoder returned frame {} where frame {index} was due; the \
+                        "the decoder returned frame {} where frame {} was due; the \
                          stream does not show one frame per temporal unit",
-                        picture.props().user_data,
+                        number(picture.props().user_data),
+                        number(index)
                     )));
                 }
                 session.next_out += 1;
@@ -643,7 +651,10 @@ fn decode_failure(
     error: &DecodeError,
 ) -> Stopped {
     if !document {
-        return unreadable(format!("the output does not decode at frame {at}: {error}"));
+        return unreadable(format!(
+            "the output does not decode at frame {}: {error}",
+            number(at)
+        ));
     }
     let code = match error {
         DecodeError::InvalidOperatingPointSelection { .. }

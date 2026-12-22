@@ -483,7 +483,7 @@ fn structural_panels(
         assert!(
             panel
                 .get_result_record()
-                .contains("Output A 0 · Output B 0")
+                .contains("Output A 1 · Output B 1")
         );
         assert!(!panel.get_result_policy_open());
         for (plane, score) in [("Y", y), ("U", "1.000000"), ("V", "1.000000"), ("All", all)] {
@@ -771,7 +771,7 @@ fn check_publication_failures(
     assert!(
         panel
             .get_result_record()
-            .contains("Output A 1 · Output B 1")
+            .contains("Output A 2 · Output B 2")
     );
     assert_eq!(panel.get_result_notes().as_str(), "");
     assert_eq!(panel.get_notes(), USER_NOTE);
@@ -985,8 +985,8 @@ fn exercise_controls(session: &mut Session, window: &AppWindow, platform: &Minim
     assert_ne!(pixels(window, platform), opened, "the panel did not scroll");
 
     for (forward, expected) in [
-        (false, "Output A 0 · Output B 0"),
-        (true, "Output A 1 · Output B 1"),
+        (false, "Output A 1 · Output B 1"),
+        (true, "Output A 2 · Output B 2"),
     ] {
         // Reopening puts keyboard focus in Notes. The two Relink buttons
         // and the enabled result step precede Notes in the tab order.
