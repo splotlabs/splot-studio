@@ -40,7 +40,7 @@ jobs:
   gate:
     name: ${{ matrix.task == 'example' && 'linux-x86_64-cli-example' || matrix.name }}
     runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","windows-x86_64":"windows-2025","macos-arm64":"macos-15"}')[matrix.name] }}
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || matrix.name == 'windows-x86_64' && 120 || 90 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || matrix.name == 'windows-x86_64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -117,19 +117,26 @@ jobs:
         shell: cmd
         run: call .github\scripts\build-vmaf.cmd
 
+      # Pull requests only restore this cache. Their copies would fill the
+      # quota of the repository, and GitHub would then evict the one of main.
       # actions/cache v6.1.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
+      - name: Restore the build cache (pull request)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: &build-cache
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          # The example job builds less. With the key of the gate, its small
-          # cache would replace the full one.
-          key: cargo-ci-${{ matrix.task == 'example' && 'example-' || '' }}v2-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: cargo-ci-v2-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            cargo-ci-${{ matrix.task == 'example' && 'example-' || '' }}v2-${{ matrix.name }}-
+            cargo-ci-v2-${{ matrix.name }}-
+
+      - name: Restore and save the build cache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *build-cache
 
       - name: Test release publication and public downloads
         if: runner.os == 'Linux' && matrix.task != 'example'
