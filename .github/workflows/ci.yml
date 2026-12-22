@@ -125,9 +125,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: cargo-ci-v2-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          # The example job builds less. With the key of the gate, its small
+          # cache would replace the full one.
+          key: cargo-ci-${{ matrix.task == 'example' && 'example-' || '' }}v2-${{ matrix.name }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            cargo-ci-v2-${{ matrix.name }}-
+            cargo-ci-${{ matrix.task == 'example' && 'example-' || '' }}v2-${{ matrix.name }}-
 
       - name: Test release publication and public downloads
         if: runner.os == 'Linux' && matrix.task != 'example'
