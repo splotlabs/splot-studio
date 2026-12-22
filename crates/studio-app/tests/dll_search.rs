@@ -23,7 +23,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use slint::wgpu_30::{WGPUSettings, wgpu};
 use studio_app::engine::ENGINE_NAME;
 use studio_app::instance::DATA_DIR_VAR;
 use studio_domain::protocol::{
@@ -161,6 +160,8 @@ fn engine_modules(scratch: &Scratch) -> Vec<PathBuf> {
     modules
 }
 
+const DIAGNOSTICS: [&str; 2] = ["dxgidebug.dll", "d3d12sdklayers.dll"];
+
 /// Starts the app of `scratch` with its own data folder, waits for its
 /// main window and returns its modules.
 fn app_modules(scratch: &Scratch) -> Vec<PathBuf> {
@@ -178,35 +179,28 @@ fn app_modules(scratch: &Scratch) -> Vec<PathBuf> {
     let _ = child.kill();
     let _ = child.wait();
 
-    // Verify that the probe covers both validation modules when available.
-    let settings = WGPUSettings::default();
-    let system = system32();
-    let diagnostics = ["dxgidebug.dll", "d3d12sdklayers.dll"].map(|dll| system.join(dll));
-    if settings.backends.contains(wgpu::Backends::DX12)
-        && settings
-            .instance_flags
-            .intersects(wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::GPU_BASED_VALIDATION)
-        && diagnostics.iter().all(|dll| dll.is_file())
-    {
-        for dll in diagnostics {
-            assert!(
-                modules
-                    .iter()
-                    .any(|path| path.as_os_str().eq_ignore_ascii_case(dll.as_os_str())),
-                "Missing {}",
-                dll.display()
-            );
-        }
+    for name in DIAGNOSTICS {
+        assert!(
+            !modules.iter().any(|path| path
+                .file_name()
+                .is_some_and(|file| file.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))),
+            "The application window loaded {name}"
+        );
     }
     modules
 }
 
 /// Plants a copy of each System32 module that `exe` loads next to a copy
 /// of `exe`, and checks that the copy loads none of them.
-fn assert_loads_no_planted_dll(name: &str, exe: &Path, start: fn(&Scratch) -> Vec<PathBuf>) {
+fn assert_loads_no_planted_dll(
+    name: &str,
+    exe: &Path,
+    start: fn(&Scratch) -> Vec<PathBuf>,
+    extra: &[&str],
+) {
     let system = system32();
     let clean = Scratch::new(&format!("{name}-clean"), exe);
-    let from_system: Vec<PathBuf> = start(&clean)
+    let mut from_system: Vec<PathBuf> = start(&clean)
         .into_iter()
         .filter(|module| module.parent() == Some(system.as_path()))
         .collect();
@@ -214,6 +208,13 @@ fn assert_loads_no_planted_dll(name: &str, exe: &Path, start: fn(&Scratch) -> Ve
     assert!(
         !from_system.is_empty(),
         "{name} loaded nothing from System32"
+    );
+    // Include installed diagnostics even when the clean window never requested them.
+    from_system.extend(
+        extra
+            .iter()
+            .map(|name| system.join(name))
+            .filter(|p| p.is_file()),
     );
     let planted = Scratch::new(&format!("{name}-planted"), exe);
     for module in &from_system {
@@ -235,7 +236,7 @@ fn assert_loads_no_planted_dll(name: &str, exe: &Path, start: fn(&Scratch) -> Ve
 
 #[test]
 fn engine_loads_no_dll_from_its_folder_or_working_directory() {
-    assert_loads_no_planted_dll("engine", &engine(), engine_modules);
+    assert_loads_no_planted_dll("engine", &engine(), engine_modules, &[]);
 }
 
 #[test]
@@ -244,5 +245,6 @@ fn app_loads_no_dll_from_its_folder_or_working_directory() {
         "app",
         Path::new(env!("CARGO_BIN_EXE_splot-studio")),
         app_modules,
+        &DIAGNOSTICS,
     );
 }

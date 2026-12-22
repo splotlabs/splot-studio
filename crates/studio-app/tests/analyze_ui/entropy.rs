@@ -92,6 +92,22 @@ pub(super) fn inspect(
     }
     viewer.settle();
     assert_eq!(ui.get_selected(), 6);
+    // Wait for the outer inspector to scroll to the focused table.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        slint::platform::update_timers_and_animations();
+        render_once(platform, window);
+        if !window.window().has_active_animations() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "The inspector is still moving");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let symbol = ui
+        .get_rows()
+        .row_data(6)
+        .unwrap_or_else(|| unreachable!("symbol 6"));
+    accessibility::assert_visible_symbol(window, &symbol.accessible);
     assert!(ui.get_detail().contains("symbol 6. Syntax all_zero."));
     assert!(ui.get_detail().contains("Y transform (0, 0) 8×8"));
     assert!(ui.get_detail().contains("Shift 0 bits."));
