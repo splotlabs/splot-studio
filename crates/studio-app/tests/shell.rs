@@ -1832,6 +1832,7 @@ fn investigation_offline_evidence_compact_bounds(
     inv.set_has_report_element(true);
     inv.set_has_report_finding(true);
     inv.set_has_report_sample(true);
+    inv.set_has_report_scope(true);
 
     window.window().set_size(PhysicalSize::new(460, 540));
     window.invoke_show_investigation();
@@ -1843,6 +1844,7 @@ fn investigation_offline_evidence_compact_bounds(
         "Stop check",
         "Element",
         "Finding",
+        "Repeat Scopes",
         "Sample",
         "Close",
     ] {
@@ -1884,6 +1886,7 @@ fn investigation_offline_evidence_compact_bounds(
     inv.set_has_report_element(false);
     inv.set_has_report_finding(false);
     inv.set_has_report_sample(false);
+    inv.set_has_report_scope(false);
     press(window, Key::Escape);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     let _ = pixels(platform, window);

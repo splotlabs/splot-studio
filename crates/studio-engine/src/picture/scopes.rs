@@ -58,6 +58,7 @@ pub fn measure(
         return Err(Unsupported);
     }
     let mut scope = SignalScope {
+        hdr: None,
         histogram: vec![0; 1 << frame.bit_depth],
         columns: vec![[u16::MAX, 0]; region.width as usize],
     };

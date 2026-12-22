@@ -1734,6 +1734,7 @@ impl Previews {
         let SignalScope {
             mut histogram,
             columns,
+            ..
         } = crate::picture::scopes::measure(&frame, query.plane, query.region, &|| {
             context.superseded()
         })
@@ -1748,7 +1749,17 @@ impl Previews {
                 "Cannot measure this plane or region.",
             ),
         })?;
-        let open = &open(&mut self.targets, &mut self.cache, target, context)?.target;
+        let open = &mut open(&mut self.targets, &mut self.cache, target, context)?.target;
+        let mut hdr = match (target, &mut *open) {
+            (PictureTarget::Document { selection, .. }, Target::Result(input)) => {
+                input.replay_file().ok().and_then(|(file, len)| {
+                    crate::inspect::layers::output_hdr(file, len, *selection, query.output, &|| {
+                        context.superseded()
+                    })
+                })
+            }
+            _ => None,
+        };
         for (index, chunk) in columns.chunks(PAGE_COLUMNS).enumerate() {
             context.check()?;
             open.check_document()?;
@@ -1759,6 +1770,7 @@ impl Previews {
                     Stopped::unavailable(PictureFailure::Unsupported, "The plane is too wide.")
                 })?,
                 page: SignalScope {
+                    hdr: hdr.take(),
                     histogram: std::mem::take(&mut histogram),
                     columns: chunk.to_vec(),
                 },

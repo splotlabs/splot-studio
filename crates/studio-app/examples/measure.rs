@@ -991,7 +991,7 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    studio.run_observed(drawn::frame)?;
+    studio.run_observed(|_| drawn::frame())?;
     done.store(true, Ordering::SeqCst);
     let _ = poster.join();
     let mut out = out.borrow_mut();

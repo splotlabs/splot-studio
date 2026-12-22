@@ -168,6 +168,7 @@ fn export_rig(journal_path: PathBuf) -> Result<Rig, Box<dyn std::error::Error>> 
         Loaded::Found(queue) => AppState::new(Startup {
             recovered: Some(recover(queue, &RealDisk)),
             problem: None,
+            graphics: None,
         }),
         _ => return Err("Cannot restore the export queue.".into()),
     };

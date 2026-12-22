@@ -64,7 +64,7 @@ impl Session {
         Ok(Check {
             action,
             path,
-            source: locator.source.clone(),
+            locator: Box::new(locator.clone()),
         })
     }
 
@@ -73,7 +73,7 @@ impl Session {
         let Check {
             action,
             path,
-            source,
+            locator,
         } = checked.request();
         if self.shut_down {
             return Outcome::nothing();
@@ -81,13 +81,24 @@ impl Session {
         let Some(report) = self.investigation.offline.as_deref() else {
             return Outcome::nothing();
         };
-        if let Err(why) = report.for_source(Some(&source), self.codec_revision()) {
-            self.investigation.say(why, true);
+        let current = report.for_source(Some(&locator.source), self.codec_revision());
+        let active = match current {
+            Ok(active) => active,
+            Err(why) => {
+                self.investigation.say(why, true);
+                return Outcome::nothing();
+            }
+        };
+        if !active.same_target(&locator, action) {
+            self.investigation.say(
+                "The report selection changed. Select the evidence again.",
+                true,
+            );
             return Outcome::nothing();
         }
         if action == Visit::Relink {
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
-            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, source)));
+            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, locator.source)));
             if let Some(why) = self.analysis.notice() {
                 self.investigation.say(why.to_owned(), true);
             } else {
@@ -139,27 +150,37 @@ impl Session {
                 }
                 Ok(self.show_in_analyze(at, now, |a| a.go_to_finding(index)))
             }
-            Visit::Sample => {
-                let sample = locator.sample.ok_or("No sample was selected.")?;
+            Visit::Scope | Visit::Sample => {
+                use crate::session::difference::NativeRead;
+                let (output, selection, read) = if action == Visit::Scope {
+                    let scope = locator
+                        .scope
+                        .clone()
+                        .ok_or("No measurement was selected.")?;
+                    (
+                        scope.query.output.ordinal,
+                        scope.selection,
+                        NativeRead::Scope(scope),
+                    )
+                } else {
+                    let sample = locator.sample.ok_or("No sample was selected.")?;
+                    (
+                        sample.output,
+                        sample.selection,
+                        NativeRead::Sample(sample.point, sample.grain),
+                    )
+                };
                 let summary = doc.summary().ok_or("Read the source in Analyze.")?;
                 let target = analysis::OutputTarget::new(
-                    sample.output,
-                    sample.selection,
+                    output,
+                    selection,
                     summary.fingerprint,
                     Some(locator.source.clone()),
                 );
-                Ok(self.analyze_output(
-                    path,
-                    doc.origin().clone(),
-                    target,
-                    Some((sample.point, sample.grain)),
-                    now,
-                ))
+                Ok(self.analyze_output(path, doc.origin().clone(), target, Some(read), now))
             }
             Visit::Element => {
-                if let Some(op) = &locator.operation
-                    && op.compatible(self.codec_revision())
-                {
+                if let Some(op) = locator.replayable_operation() {
                     let replay = op.replay();
                     return Ok(self.show_in_analyze(at, now, |a| a.go_to_operation(replay)));
                 }

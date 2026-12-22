@@ -43,6 +43,7 @@ pub mod export_jobs;
 pub mod export_setup;
 mod file_task;
 pub mod free_space;
+pub mod graphics;
 #[cfg(studio_installed_update_test)]
 #[doc(hidden)]
 pub mod installed_media_fixture;
@@ -204,6 +205,7 @@ pub fn prepare(dir: Result<PathBuf, String>) -> Opening {
             startup: Startup {
                 recovered: None,
                 problem: Some(JournalProblem::NoFolder(why)),
+                graphics: None,
             },
         }))
     };
@@ -239,7 +241,11 @@ pub fn prepare(dir: Result<PathBuf, String>) -> Opening {
     Opening::Owner(Box::new(Prepared {
         instance: Some(instance),
         journal: save,
-        startup: Startup { recovered, problem },
+        startup: Startup {
+            recovered,
+            problem,
+            graphics: None,
+        },
     }))
 }
 
@@ -266,23 +272,29 @@ impl Studio {
     /// # Errors
     /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run(self) -> Result<(), slint::PlatformError> {
-        self.run_observed(|| {})
+        self.run_observed(|_| {})
     }
 
-    /// As [`Self::run`], with a measurement hook after each GPU draw. Slint has
+    /// As [`Self::run`], with a hook after each GPU draw. Slint has
     /// one rendering notifier per window, shared with the video presenter.
     ///
     /// # Errors
     /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run_observed(
         self,
-        after_draw: impl FnMut() + 'static,
+        after_draw: impl FnMut(&slint::GraphicsAPI<'_>) + 'static,
     ) -> Result<(), slint::PlatformError> {
         self.ctl.install_playback(&self.window, after_draw);
-        let result = self.window.run();
+        let end = graphics::run(&self.window, self.ctl.graphics(), self.ctl.restarted());
         let save = self.ctl.shutdown();
         let traces = self.ctl.trace_notices();
         drop(self);
+        let result = match end {
+            graphics::End::Closed(result) => result,
+            graphics::End::Lost { reason, retry } => {
+                return graphics::restart(&reason, retry, save, &traces);
+            }
+        };
         if let Err(message) = save {
             eprintln!("{APP_NAME}: cannot save the final session. {message}");
             if result.is_ok() {
@@ -913,6 +925,7 @@ pub fn bind_report_files(
     global.on_relink_report(visit(Visit::Relink));
     global.on_report_element(visit(Visit::Element));
     global.on_report_finding(visit(Visit::Finding));
+    global.on_report_scope(visit(Visit::Scope));
     global.on_report_sample(visit(Visit::Sample));
 }
 

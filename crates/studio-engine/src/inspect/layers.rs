@@ -87,6 +87,50 @@ fn inspect_input(
     query: Query,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, Refusal> {
+    replay(input, query, cancelled).map(Replay::finish)
+}
+
+/// Resolve the displayed layer at the end of the showing temporal unit. The
+/// coded picture can belong to a different unit when a reference is shown.
+pub(crate) fn output_hdr(
+    mut file: File,
+    source_len: u64,
+    selection: LayerDecodeSelection,
+    output: studio_domain::preview::OutputEvent,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Box<LayerRow>> {
+    use std::io::Seek as _;
+    let offset = output.showing_offset?;
+    if output.extended_layer >= 31 || output.embedded_layer >= 8 || output.temporal_layer >= 8 {
+        return None;
+    }
+    file.rewind().ok()?;
+    let query = Query {
+        element: 0,
+        offset,
+        source_len,
+        selection,
+    };
+    let state = replay(file, query, cancelled).ok()?;
+    // A show-existing output can retain the reference picture's temporal
+    // layer. In that case the display OBU's layer cannot establish its HDR status.
+    if !state.unit_complete || state.anchor_temporal.get() != output.temporal_layer {
+        return None;
+    }
+    let layer = ExtendedLayerId::from_bits(output.extended_layer);
+    let metadata = state.parser.hdr_metadata(
+        layer,
+        EmbeddedLayerId::from_bits(output.embedded_layer),
+        state.anchor_temporal,
+    );
+    Some(Box::new(LayerRow {
+        scope: scope(layer),
+        origin: Some(offset),
+        fact: hdr::declarations(metadata, output.embedded_layer, output.temporal_layer),
+    }))
+}
+
+fn replay(input: impl Read, query: Query, cancelled: &dyn Fn() -> bool) -> Result<Replay, Refusal> {
     if query.offset >= REPLAY_BYTES {
         return Err(Refusal::new(
             AnalysisFailure::LimitReached,
@@ -177,7 +221,7 @@ fn inspect_input(
             Refusal::new(AnalysisFailure::Unsupported, message)
         });
     }
-    Ok(evidence.finish())
+    Ok(evidence)
 }
 
 type Triple = (LayerScope, u8, u8);
@@ -822,6 +866,30 @@ mod tests {
             let (evidence, metadata) = declared(types)?;
             assert_eq!((metadata, evidence.catalog_limited), (kept, limited));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn output_hdr_requires_the_display_temporal_layer() -> std::io::Result<()> {
+        let file = File::open("tests/inspect/fixtures/c19-hdr-metadata.obu")?;
+        let len = file.metadata()?.len();
+        let mut output = studio_domain::preview::OutputEvent {
+            ordinal: 3,
+            unit_offset: 814,
+            unit_len: 621,
+            extended_layer: 0,
+            embedded_layer: 1,
+            temporal_layer: 0,
+            coded_offset: Some(1421),
+            showing_offset: Some(1421),
+            sequence_offset: Some(9),
+            interval: None,
+        };
+        let selection = LayerDecodeSelection::Default;
+        assert!(output_hdr(file.try_clone()?, len, selection, output, &|| false).is_some());
+        // Keep the display location but simulate a different output layer.
+        output.temporal_layer = 1;
+        assert!(output_hdr(file, len, selection, output, &|| false).is_none());
         Ok(())
     }
 

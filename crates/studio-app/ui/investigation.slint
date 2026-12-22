@@ -80,12 +80,14 @@ export global Investigation {
     in property <bool> has-report-element;
     in property <bool> report-operation;
     in property <bool> has-report-sample;
+    in property <bool> has-report-scope;
     callback preview-report(bool);
     callback export-offline(bool);
     callback relink-report();
     callback report-element();
     callback report-finding();
     callback report-sample();
+    callback report-scope();
     callback export-report();
     callback relink-result(int);
     callback cancel-result-relink();
@@ -218,6 +220,13 @@ component OfflineEvidence inherits VerticalLayout {
             description: "Select the matching validation finding in Analyze";
             enabled: !Investigation.busy;
             clicked => { Investigation.report-finding(); }
+        }
+        if Investigation.has-report-scope: ActionButton {
+            compact: true;
+            text: "Repeat Scopes";
+            description: "Verify the source and measure the same native region in Analyze.";
+            enabled: !Investigation.busy;
+            clicked => { Investigation.report-scope(); }
         }
         if Investigation.has-report-sample: ActionButton {
             compact: true;

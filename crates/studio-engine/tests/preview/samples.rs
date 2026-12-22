@@ -461,6 +461,89 @@ fn pq_color_refuses_rgb_and_preserves_native_diagnostics() -> TestResult {
 }
 
 #[test]
+fn hdr_scopes_follow_the_displayed_layer_and_sequence() -> TestResult {
+    use studio_domain::layers::{HdrField, LayerFact, LayerScope};
+    let dir = tempfile::tempdir()?;
+    let target = fixture(
+        dir.path(),
+        17,
+        "transition.obu",
+        include_bytes!("../inspect/fixtures/c19-hdr-metadata.obu"),
+    )?;
+    let mut viewer = Viewer::open()?;
+    for (ordinal, declaration) in [(1, Some((38, 1000))), (3, Some((817, 900))), (7, None)] {
+        let (header, _) = viewer
+            .picture(
+                &target,
+                ordinal,
+                PictureSurface::Y,
+                GrainPolicy::Skip,
+                PictureView::Fit,
+                BIG,
+            )?
+            .map_err(|e| format!("{e:?}"))?;
+        let output = header.output.ok_or("missing output")?;
+        assert_eq!(output.embedded_layer, 1);
+        let query = ScopeQuery {
+            output,
+            info: *header.document_info.ok_or("missing info")?,
+            grain: GrainPolicy::Skip,
+            plane: SamplePlane::Y,
+            region: rect(38, 4, 4, 5),
+        };
+        let Event::PictureScope { page, .. } = viewer.scope(&target, query)? else {
+            return Err("missing measurement".into());
+        };
+        let row = page
+            .hdr
+            .ok_or_else(|| format!("Missing metadata for {output:?}"))?;
+        assert_eq!(row.origin, output.showing_offset);
+        assert_eq!(
+            row.scope,
+            LayerScope::Extended {
+                id: output.extended_layer
+            }
+        );
+        let LayerFact::Hdr {
+            content_light,
+            mastering_display,
+            embedded: 1,
+            ..
+        } = row.fact
+        else {
+            return Err("missing layer".into());
+        };
+        if let Some((offset, level)) = declaration {
+            assert!(
+                matches!(
+                    content_light,
+                    HdrField::Declared {
+                        ref origin, value: [Some(cll), Some(400)], unresolved: None
+                    } if cll == level && origin.offset == offset && origin.inherited_from == Some(0)
+                ),
+                "{content_light:?}"
+            );
+            assert!(
+                matches!(mastering_display, HdrField::Declared { origin, .. } if origin.offset == 47)
+            );
+        } else {
+            assert_eq!(content_light, HdrField::Absent);
+            assert_eq!(mastering_display, HdrField::Absent);
+        }
+        if ordinal == 3 {
+            assert_eq!(
+                page.columns,
+                [[815, 951], [798, 954], [797, 1004], [16, 801]]
+            );
+            assert_eq!(page.histogram[940], 1);
+            assert_eq!(page.histogram[952], 2);
+            assert_eq!(query.nominal(), Some(64..=940));
+        }
+    }
+    viewer.worker.finish()
+}
+
+#[test]
 fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
     let dir = tempfile::tempdir()?;
     let pq = include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf");

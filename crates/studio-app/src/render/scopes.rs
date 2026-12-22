@@ -17,73 +17,101 @@ const GROUPS: usize = 128;
 pub(super) fn render(window: &AppWindow, preview: &Preview) {
     let ui = window.global::<Scopes>();
     let query = preview.scope_query();
+    let result = preview.scope_result();
     ui.set_available(query.is_some());
     ui.set_running(preview.scope_running());
     if let Some(q) = query {
         let r = q.region;
-        let area = preview
-            .scope_result()
+        let area = result
             .and_then(|(_, query, data)| data.ok().map(|_| query.region))
             .unwrap_or(r);
         ui.set_columns(i32::try_from(area.width).unwrap_or_default());
         ui.set_rows(i32::try_from(area.height).unwrap_or_default());
         ui.set_first(i32::try_from(area.x).unwrap_or_default());
         ui.set_start_row(i32::try_from(area.y).unwrap_or_default());
-        let coverage = if preview.scope_partial() {
-            " · Partial source scan"
-        } else {
-            ""
-        };
-        let transfer = match q.info.color.map(|c| c.transfer) {
-            Some(16) => "PQ".to_owned(),
-            Some(18) => "HLG".to_owned(),
-            None | Some(2) => "Unknown transfer".to_owned(),
-            Some(id) => format!("Transfer code {id}"),
-        };
-        let grain = match q.grain {
-            GrainPolicy::Apply => "Grain enabled",
-            GrainPolicy::Skip => "Before grain",
-        };
-        ui.set_identity(
-            format!(
-                "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}{coverage}",
-                number(q.output.ordinal),
-                q.plane,
-                r.width,
-                r.height,
-                q.info.bit_depth
-            )
-            .into(),
-        );
+        ui.set_display(format!("Output {}", number(q.output.ordinal)).into());
+        ui.set_partial(preview.scope_partial());
+        ui.set_identity(identity(&q).into());
     }
-    let Some((id, query, result)) = preview.scope_result() else {
-        if !ui.get_result_id().is_empty() {
-            ui.set_result_id("".into());
-            ui.set_title("".into());
-            ui.set_summary("".into());
-            ui.set_error("".into());
-            ui.set_bins(model(Vec::new()));
-            ui.set_extrema(model(Vec::new()));
-            ui.set_histogram(model(Vec::new()));
-            ui.set_waveform(model(Vec::new()));
-        }
-        return;
-    };
-    let key = id.to_string();
+    let key = result.map_or_default(|(id, _, _)| id.to_string());
     if ui.get_result_id() == key.as_str() {
         return;
     }
-    ui.set_title("".into());
-    ui.set_summary("".into());
-    ui.set_error("".into());
-    match result {
-        Ok(data) => show(&ui, query, data),
-        Err(error) => ui.set_error(error.into()),
+    ui.set_repeated(preview.scope_repeated());
+    if let Some((_, query, Ok(data))) = result {
+        ui.set_error("".into());
+        show(&ui, query, data);
+    } else {
+        let error = result
+            .and_then(|(_, _, data)| data.err())
+            .unwrap_or_default();
+        ui.set_error(error.into());
+        ui.set_declarations("".into());
+        ui.set_showing_byte("".into());
+        ui.set_range_note("".into());
+        ui.set_title("".into());
+        ui.set_summary("".into());
+        ui.set_histogram_note("".into());
+        ui.set_waveform_note("".into());
+        ui.set_bins(model(Vec::new()));
+        ui.set_extrema(model(Vec::new()));
+        ui.set_histogram(model(Vec::new()));
+        ui.set_waveform(model(Vec::new()));
     }
     ui.set_result_id(key.into());
 }
 
-fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
+pub(crate) fn identity(q: &ScopeQuery) -> String {
+    let transfer = match q.info.color.map(|c| c.transfer) {
+        Some(16) => "PQ".to_owned(),
+        Some(18) => "HLG".to_owned(),
+        None | Some(2) => "Unknown transfer".to_owned(),
+        Some(id) => format!("Transfer code {id}"),
+    };
+    let grain = match q.grain {
+        GrainPolicy::Apply => "Grain enabled",
+        GrainPolicy::Skip => "Before grain",
+    };
+    let area = crate::preview::plane_rect(q.info, q.plane).unwrap_or(q.region);
+    let output = q.output;
+    let layer = format!(
+        "Extended layer {}, embedded {}, temporal {}",
+        output.extended_layer, output.embedded_layer, output.temporal_layer
+    );
+    let showing = output.showing_offset.map_or_else(
+        || "Display byte unknown".to_owned(),
+        |b| format!("Display byte {b}"),
+    );
+    format!(
+        "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}\n{layer} · {showing}",
+        number(output.ordinal),
+        q.plane,
+        area.width,
+        area.height,
+        q.info.bit_depth
+    )
+}
+
+pub(crate) fn declarations(data: &SignalScope) -> String {
+    use std::fmt::Write as _;
+    let Some(row) = data.hdr.as_deref() else {
+        return "Unavailable. Studio could not verify the display unit and layer.".into();
+    };
+    let mut text = String::new();
+    for field in crate::analysis::layers::detail_rows(row.clone()) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = write!(text, "{} · {}", field.label, field.value);
+        if let Some(byte) = field.origin {
+            let _ = write!(text, " · OBU at byte {byte}");
+        }
+        let _ = write!(text, "\n{}", field.context);
+    }
+    text
+}
+
+pub(crate) fn measurement(query: &ScopeQuery, data: &SignalScope) -> (String, String, String) {
     let r = query.region;
     let count = u64::from(r.width) * u64::from(r.height);
     let low = data
@@ -96,27 +124,21 @@ fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
         .iter()
         .rposition(|&n| n > 0)
         .unwrap_or_default();
-    ui.set_title(
-        if low == high {
-            format!("Every value is {low}")
-        } else {
-            format!("Values from {low} to {high}")
-        }
-        .into(),
-    );
+    let title = if low == high {
+        format!("Every value is {low}")
+    } else {
+        format!("Values from {low} to {high}")
+    };
     let samples = if count == 1 { "sample" } else { "samples" };
-    ui.set_summary(
-        format!(
-            "{} {:?} {samples}, {} × {} at ({}, {}). Codes go from 0 to {}.",
-            present::count(count),
-            query.plane,
-            r.width,
-            r.height,
-            r.x,
-            r.y,
-            data.histogram.len() - 1
-        )
-        .into(),
+    let summary = format!(
+        "{} {:?} {samples}, {} × {} at ({}, {}). Codes go from 0 to {}.",
+        present::count(count),
+        query.plane,
+        r.width,
+        r.height,
+        r.x,
+        r.y,
+        data.histogram.len() - 1
     );
     let note = query
         .nominal()
@@ -131,6 +153,21 @@ fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
             ))
         })
         .unwrap_or_else(|| "The stream does not state its nominal range.".into());
+    (title, summary, note)
+}
+
+fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
+    let (title, summary, note) = measurement(query, data);
+    ui.set_title(title.into());
+    ui.set_summary(summary.into());
+    ui.set_declarations(declarations(data).into());
+    ui.set_showing_byte(
+        query
+            .output
+            .showing_offset
+            .map_or_default(|v| v.to_string())
+            .into(),
+    );
     ui.set_range_note(note.into());
     ui.set_bins(model(
         data.histogram

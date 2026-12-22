@@ -25,7 +25,7 @@ pub(crate) struct Detail {
     clippy::too_many_lines,
     reason = "Each wire fact has a distinct set of display fields."
 )]
-pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
+pub(crate) fn detail_rows(row: LayerRow) -> Vec<Detail> {
     let scope = scope_name(row.scope);
     let target_name = |embedded, temporal| match row.scope {
         LayerScope::Global => scope.clone(),
