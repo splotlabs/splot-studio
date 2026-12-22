@@ -72,7 +72,8 @@ pub enum BlockEvidenceKind {
 impl BlockEvidenceKind {
     /// Whether the records map a region or the whole frame. They follow the
     /// envelope in binary, because they do not fit one control message.
-    pub(crate) const fn is_map(self) -> bool {
+    #[must_use]
+    pub const fn is_map(self) -> bool {
         matches!(
             self,
             Self::Structure | Self::Partitions | Self::Coding | Self::Transforms

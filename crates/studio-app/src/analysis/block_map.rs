@@ -4,10 +4,11 @@
 //! The decoder's block records of one whole coded frame.
 
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockId, BlockRecord,
-    BlockRect, BlockTransformId, BlockTree,
+    BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockId, BlockQuery,
+    BlockRecord, BlockRect, BlockTransformId, BlockTree,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::SamplePlane;
@@ -24,28 +25,58 @@ pub(crate) struct Scope {
 
 /// The records of one frame in the order of the text list: by tile, then by
 /// place. A partition comes before the block with the same rectangle.
-#[derive(Debug)]
-pub(crate) struct FrameMap {
-    pub(crate) scope: Scope,
-    evidence: Box<BlockEvidence>,
+///
+/// A dense frame has more than a hundred thousand records. The thread that
+/// reads the engine makes the map, so that the UI thread only takes it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FrameMap {
+    evidence: Arc<BlockEvidence>,
+    /// The evidence is an answer to its own query.
+    valid: bool,
+    /// Record indices in decoder order, with the partition nodes last.
+    table: Vec<u32>,
     /// Record indices from the largest region to the smallest, so that a
     /// child is painted over its parent.
     paint: Vec<u32>,
 }
 
 impl FrameMap {
-    pub(crate) fn new(scope: Scope, mut evidence: Box<BlockEvidence>) -> Self {
-        evidence.records.sort_by_cached_key(RecordKey::of);
+    pub(crate) fn new(mut evidence: Box<BlockEvidence>) -> Self {
+        let valid = evidence.matches(evidence.query);
+        let decoded = std::mem::take(&mut evidence.records);
+        let mut decoded: Vec<_> = (0_u32..).zip(decoded).collect();
+        decoded.sort_by_cached_key(|(_, record)| RecordKey::of(record));
+        let mut table: Vec<u32> = (0..).take(decoded.len()).collect();
+        table.sort_by_cached_key(|&index| {
+            let (order, record) = &decoded[index as usize];
+            (matches!(record.data, BlockData::Partition { .. }), *order)
+        });
+        evidence.records = decoded.into_iter().map(|(_, record)| record).collect();
         let mut paint: Vec<u32> = (0..).take(evidence.records.len()).collect();
         paint.sort_by_cached_key(|&index| {
             let rect = geometry(&evidence.records[index as usize]);
             Reverse(u64::from(rect.width) * u64::from(rect.height))
         });
         Self {
-            scope,
-            evidence,
+            evidence: Arc::from(evidence),
+            valid,
+            table,
             paint,
         }
+    }
+
+    /// Whether the map is a valid answer to `query`.
+    pub(crate) fn matches(&self, query: BlockQuery) -> bool {
+        self.valid && self.evidence.query == query
+    }
+
+    pub(crate) fn evidence(&self) -> &Arc<BlockEvidence> {
+        &self.evidence
+    }
+
+    /// The records of the Blocks tab: the blocks, then the partition nodes.
+    pub(crate) fn table(&self) -> &[u32] {
+        &self.table
     }
 
     pub(crate) fn frame(&self) -> Option<BlockFrame> {
@@ -157,7 +188,7 @@ impl RecordKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_domain::blocks::{BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS};
+    use studio_domain::blocks::{MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS};
 
     fn id(x: u32, y: u32, side: u32) -> BlockId {
         BlockId {
@@ -200,13 +231,6 @@ mod tests {
 
     #[test]
     fn a_dense_frame_keeps_each_record_and_finds_it_by_its_identity() {
-        let scope = Scope {
-            document: 1,
-            coded_offset: 9,
-            sequence_offset: 0,
-            selection: LayerDecodeSelection::Default,
-            kind: BlockEvidenceKind::Structure,
-        };
         let blocks: Vec<_> = (0..64 * 64)
             .map(|at| id(at % 64 * 8, at / 64 * 8, 8))
             .collect();
@@ -218,28 +242,25 @@ mod tests {
             .collect();
         records.push(partition(id(0, 0, 512)));
         let total = records.len();
-        let map = FrameMap::new(
-            scope,
-            Box::new(BlockEvidence {
-                query: BlockQuery {
-                    coded_offset: scope.coded_offset,
-                    selection: scope.selection,
-                    kind: scope.kind,
-                    region: None,
-                    detail: None,
-                    max_events: MAX_BLOCK_RECORDS,
-                    max_bytes: MAX_BLOCK_BYTES,
-                },
-                frame: None,
-                coverage: BlockCoverage::Complete,
-                replayed_through: 0,
-                records,
-                stages: Vec::new(),
-                coefficients: None,
-                operation: None,
-                entropy: None,
-            }),
-        );
+        let map = FrameMap::new(Box::new(BlockEvidence {
+            query: BlockQuery {
+                coded_offset: 9,
+                selection: LayerDecodeSelection::Default,
+                kind: BlockEvidenceKind::Structure,
+                region: None,
+                detail: None,
+                max_events: MAX_BLOCK_RECORDS,
+                max_bytes: MAX_BLOCK_BYTES,
+            },
+            frame: None,
+            coverage: BlockCoverage::Complete,
+            replayed_through: 0,
+            records,
+            stages: Vec::new(),
+            coefficients: None,
+            operation: None,
+            entropy: None,
+        }));
         assert_eq!(map.records().len(), total);
         for &id in &blocks {
             // One rectangle can be a partition node and a coding block.
@@ -249,6 +270,16 @@ mod tests {
             assert_eq!(map.motion(id), None);
         }
         assert_eq!(map.coding(id(0, 0, 512)), None);
+        // The Blocks tab keeps the decoder order and ends with the nodes.
+        let table: Vec<_> = map
+            .table()
+            .iter()
+            .map(|&at| &map.records()[at as usize])
+            .collect();
+        assert_eq!(table.len(), total);
+        assert_eq!(table[0], &coding(id(504, 504, 8)));
+        assert_eq!(table[64 * 64], &partition(id(504, 504, 8)));
+        assert_eq!(table[total - 1], &partition(id(0, 0, 512)));
         // The superblock is under its children.
         assert_eq!(map.paint_order().len(), total);
         let first = map.paint_order()[0] as usize;

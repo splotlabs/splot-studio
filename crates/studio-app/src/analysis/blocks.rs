@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
-    BlockData, BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
+    BlockEvidence, BlockEvidenceKind, BlockQuery, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::protocol::Command;
 
+use super::block_map::FrameMap;
 use super::{Analysis, Asked, Document, Effect};
 
 pub(crate) const TAB: i32 = 5;
@@ -19,7 +20,7 @@ pub(crate) const TAB: i32 = 5;
 pub(crate) struct Blocks {
     pending: Option<u64>,
     stopping: bool,
-    evidence: Option<Arc<BlockEvidence>>,
+    map: Option<Arc<FrameMap>>,
     notice: Option<String>,
 }
 
@@ -34,22 +35,18 @@ impl Blocks {
 
     /// Nothing was asked for since the frame changed.
     pub(super) const fn wanted(&self) -> bool {
-        self.pending.is_none() && self.evidence.is_none() && self.notice.is_none()
+        self.pending.is_none() && self.map.is_none() && self.notice.is_none()
     }
 
     pub(crate) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
 
-    pub(super) fn accept(&mut self, request: u64, mut evidence: Box<BlockEvidence>) {
+    pub(super) fn accept(&mut self, request: u64, map: Arc<FrameMap>) {
         if self.pending == Some(request) {
             self.pending = None;
             self.stopping = false;
-            // The table shows the blocks before the partition nodes.
-            evidence
-                .records
-                .sort_by_key(|record| matches!(record.data, BlockData::Partition { .. }));
-            self.evidence = Some(evidence.into());
+            self.map = Some(map);
         }
     }
 
@@ -69,21 +66,24 @@ impl Blocks {
 }
 
 impl Document {
+    pub(super) fn accept_block_map(&mut self, id: u64, query: BlockQuery, map: Arc<FrameMap>) {
+        if map.matches(query) {
+            self.blocks.accept(id, map);
+        } else {
+            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
+        }
+    }
+
     pub(super) fn accept_block_query(
         &mut self,
         id: u64,
         query: BlockQuery,
         evidence: Box<BlockEvidence>,
     ) {
-        if !evidence.matches(query) {
-            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
-        } else if matches!(
-            query.kind,
-            BlockEvidenceKind::Stages(_) | BlockEvidenceKind::Explain(..)
-        ) {
+        if evidence.matches(query) {
             self.stages.accept(id, evidence);
         } else {
-            self.blocks.accept(id, evidence);
+            self.fail_block_query(id, query, None, "The engine sent invalid decoder evidence.");
         }
     }
 
@@ -104,11 +104,12 @@ impl Document {
         }
     }
 
-    pub(crate) fn block_evidence(&self) -> Option<&Arc<BlockEvidence>> {
+    /// The records of the current frame, after their capture.
+    pub(crate) fn block_map(&self) -> Option<&Arc<FrameMap>> {
         let offset = self.coded_offset()?;
-        self.blocks.evidence.as_ref().filter(|evidence| {
-            evidence.query.coded_offset == offset
-                && evidence.query.selection == self.layer_decode_selection()
+        self.blocks.map.as_ref().filter(|map| {
+            let query = map.evidence().query;
+            query.coded_offset == offset && query.selection == self.layer_decode_selection()
         })
     }
 

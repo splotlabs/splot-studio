@@ -1369,6 +1369,11 @@ impl Session {
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
+            Delivery::Blocks {
+                request_id,
+                document,
+                map,
+            } => self.analysis.frame_map(request_id, document, map),
             Delivery::Event(envelope) => {
                 if let Event::AnalysisLocated { document, .. } = &envelope.body {
                     located = Some((*document, envelope.request_id));
@@ -1507,7 +1512,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => return nothing,
@@ -1589,7 +1595,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => {
@@ -1662,7 +1669,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Blocks { .. } => {
                 return Outcome::nothing();
             }
             Delivery::Pictures(slot) => match slot.take() {

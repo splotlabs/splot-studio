@@ -36,6 +36,8 @@ use studio_domain::protocol::{
 };
 use studio_domain::settings::OutputKind;
 
+use crate::analysis::block_map::FrameMap;
+
 /// The engine executable's file name stem.
 pub const ENGINE_NAME: &str = "splot-studio-engine";
 
@@ -353,6 +355,15 @@ impl<T> Slot<T> {
 pub enum Delivery {
     /// One event from the engine, other than a picture.
     Event(Envelope<Event>),
+    /// The block records of a whole frame, ready to show.
+    Blocks {
+        /// The request that the records answer.
+        request_id: u64,
+        /// The document of the frame.
+        document: u64,
+        /// The records.
+        map: Arc<FrameMap>,
+    },
     /// A picture arrived: take the newest from this slot. Sent once for
     /// each run of pictures nobody took, so the consumer must always take
     /// it, or no further `Pictures` is delivered.
@@ -656,7 +667,18 @@ fn read_worker(
     let pairs = PairSlot::default();
     let error = loop {
         match read_event(&mut stdout) {
-            Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
+            Ok(Some((envelope, None))) => deliver(match envelope.body {
+                Event::AnalysisBlocksReady { document, evidence }
+                    if evidence.query.kind.is_map() =>
+                {
+                    Delivery::Blocks {
+                        request_id: envelope.request_id,
+                        document,
+                        map: Arc::new(FrameMap::new(evidence)),
+                    }
+                }
+                body => Delivery::Event(Envelope { body, ..envelope }),
+            }),
             Ok(Some((envelope, Some(bytes)))) => {
                 let header = match envelope.body {
                     Event::Picture { picture } => picture,
@@ -838,6 +860,7 @@ impl EngineStatus {
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }
+            Delivery::Blocks { .. } => Self::Failed("answered Hello with block records".to_owned()),
             Delivery::Ended(Ending {
                 error: Some(ProtocolError::IncompatibleVersion { theirs }),
                 ..

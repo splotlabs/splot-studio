@@ -14,7 +14,7 @@ use studio_domain::blocks::{
 };
 
 use super::{model, references::output_text};
-use crate::analysis::{Document, Input, blocks::TAB};
+use crate::analysis::{Document, Input, block_map::FrameMap, blocks::TAB};
 use crate::present;
 use crate::ui::{AppWindow, BlockTableRow, Blocks, Share};
 
@@ -33,9 +33,8 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     let busy = document.is_some_and(|doc| doc.blocks.busy());
     let stopping = document.is_some_and(|doc| doc.blocks.stopping());
     let ready = document.is_some_and(Document::block_query_ready);
-    let evidence = document
-        .filter(|_| ready)
-        .and_then(Document::block_evidence);
+    let map = document.filter(|_| ready).and_then(Document::block_map);
+    let evidence = map.map(|map| map.evidence().as_ref());
     view.set_busy(busy);
     view.set_stopping(stopping);
     // Complete and permanent answers have nothing more to read.
@@ -85,10 +84,20 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     } else {
         "Select an indexed coded frame in the timeline or OBU list.".to_owned()
     };
-    let waiting = busy || document.is_some_and(|doc| doc.timeline().resolving());
-    let (title, summary) = headline(evidence.map(Arc::as_ref), waiting, ready, &status);
-    view.set_title(title.into());
-    view.set_summary(summary.into());
+    let shown = view.get_rows();
+    let unchanged = match (shown.as_any().downcast_ref::<Rows>(), map) {
+        (Some(rows), Some(map)) => Arc::ptr_eq(&rows.0, map),
+        _ => false,
+    };
+    // The answer comes from all the records, so it changes only with them.
+    if !unchanged {
+        let waiting = busy || document.is_some_and(|doc| doc.timeline().resolving());
+        let (title, summary) = headline(evidence, waiting, ready, &status);
+        view.set_title(title.into());
+        view.set_summary(summary.into());
+        view.set_shares(model(evidence.map_or_default(shares)));
+        view.set_rows(map.map_or_default(|map| ModelRc::new(Rows(map.clone()))));
+    }
     view.set_status(status.into());
     let context = document.zip(evidence).and_then(|(doc, evidence)| {
         evidence.frame.map(|frame| {
@@ -105,30 +114,22 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
         })
     });
     view.set_context(context.unwrap_or_default().into());
-    let shown = view.get_rows();
-    let unchanged = match (shown.as_any().downcast_ref::<Rows>(), evidence) {
-        (Some(rows), Some(evidence)) => Arc::ptr_eq(&rows.0, evidence),
-        (rows, evidence) => rows.is_none() && evidence.is_none(),
-    };
-    if !unchanged {
-        view.set_shares(model(evidence.map_or_default(|evidence| shares(evidence))));
-        view.set_rows(evidence.map_or_default(|evidence| ModelRc::new(Rows(evidence.clone()))));
-    }
 }
 
 /// One row for each record. A frame can have more than a hundred thousand, so
 /// a row gets its text when the list shows it.
-struct Rows(Arc<BlockEvidence>);
+struct Rows(Arc<FrameMap>);
 
 impl Model for Rows {
     type Data = BlockTableRow;
 
     fn row_count(&self) -> usize {
-        self.0.records.len()
+        self.0.table().len()
     }
 
     fn row_data(&self, index: usize) -> Option<BlockTableRow> {
-        self.0.records.get(index).map(row)
+        let at = *self.0.table().get(index)? as usize;
+        self.0.records().get(at).map(row)
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {

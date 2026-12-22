@@ -22,6 +22,8 @@ use super::coefficients::CoefficientCapture;
 use super::{Analysis, Asked, Effect};
 use crate::preview::{BlockPicture, BlockViewport, HistoryView};
 
+const WRONG_REGION: &str = "The decoder returned evidence for a different region.";
+
 /// A viewer action for decoder evidence.
 #[derive(Debug, Clone, Copy)]
 pub enum BlockOverlayInput {
@@ -261,7 +263,7 @@ pub(crate) struct Overlay {
     pub(crate) plane: Option<SamplePlane>,
     pub(crate) tool: i32,
     pub(crate) picture: Option<BlockPicture>,
-    map: Option<Arc<FrameMap>>,
+    map: Option<(Scope, Arc<FrameMap>)>,
     /// The last result of [`Self::listing`].
     listing: RefCell<Option<Arc<Listing>>>,
     /// The scope of a capture that stopped or failed. Only an action of the
@@ -291,7 +293,8 @@ impl Overlay {
     pub(crate) fn map(&self) -> Option<&Arc<FrameMap>> {
         self.map
             .as_ref()
-            .filter(|map| self.scope() == Some(map.scope))
+            .filter(|(scope, _)| self.scope() == Some(*scope))
+            .map(|(_, map)| map)
     }
 
     /// What a capture for the picture and the mode has to answer.
@@ -417,8 +420,8 @@ impl Overlay {
     fn selected_index(&self) -> Option<usize> {
         let selected = self.selected?;
         let map = self.map()?;
-        if map.scope.document != selected.document
-            || map.scope.selection != selected.policy
+        if self.picture?.document != selected.document
+            || self.picture?.selection != selected.policy
             || map.frame() != Some(selected.frame)
         {
             return None;
@@ -515,7 +518,7 @@ impl Overlay {
     fn captured_document(&self) -> Option<u64> {
         match self.pending {
             Some((_, Capture::Frame(scope))) => Some(scope.document),
-            _ => self.map.as_ref().map(|map| map.scope.document),
+            _ => self.map.as_ref().map(|(scope, _)| scope.document),
         }
     }
 
@@ -1046,11 +1049,12 @@ impl Analysis {
         }
     }
 
-    pub(super) fn accept_overlay(
+    /// The records of the whole frame.
+    pub(super) fn accept_frame(
         &mut self,
         request: u64,
         query: BlockQuery,
-        evidence: Box<BlockEvidence>,
+        map: Arc<FrameMap>,
         out: &mut Vec<Effect>,
     ) {
         let Some((_, capture)) = self
@@ -1060,63 +1064,77 @@ impl Analysis {
         else {
             return;
         };
-        if !evidence.matches(query) {
-            self.overlay.end_capture(
-                capture,
-                "The decoder returned evidence for a different region.",
-            );
-            return;
-        }
         match capture {
-            Capture::Frame(scope) => {
-                if evidence
-                    .frame
-                    .is_some_and(|frame| frame.sequence_offset != scope.sequence_offset)
-                {
-                    self.overlay.end_capture(
-                        capture,
-                        "The decoder returned evidence for a different region.",
-                    );
-                    return;
-                }
-                self.overlay.map = Some(Arc::new(FrameMap::new(scope, evidence)));
+            Capture::Frame(scope)
+                if map.matches(query)
+                    && map
+                        .frame()
+                        .is_none_or(|frame| frame.sequence_offset == scope.sequence_offset) =>
+            {
+                self.overlay.map = Some((scope, map));
                 self.settle_frame(out);
             }
-            Capture::Coefficients(id) => {
-                if self
-                    .overlay
-                    .selected
-                    .is_none_or(|selected| selected.key != Key::Transform(id))
-                {
-                    return;
-                }
-                self.overlay.details =
-                    evidence
-                        .records
-                        .first()
-                        .and_then(|record| match &record.data {
-                            BlockData::Transform { transform } => transform.details.clone(),
-                            _ => None,
-                        });
-                let coverage = evidence.coverage;
-                self.overlay.coefficient_reply = self
-                    .documents
-                    .get(self.shown)
-                    .and_then(|document| CoefficientCapture::new(evidence, document))
-                    .map(Box::new);
-                if self.overlay.coefficient_reply.is_none() {
-                    self.overlay.end_capture(
-                        capture,
-                        match coverage {
-                            BlockCoverage::Truncated => "The capture reached its limit before it returned a coefficient grid.",
-                            BlockCoverage::Cancelled => "Coefficient capture stopped.",
-                            BlockCoverage::DecodeFailed => "The decoder failed during coefficient capture.",
-                            BlockCoverage::AllocationFailed => "The decoder could not allocate the coefficient grid.",
-                            _ => "No coefficient grid is available for this transform.",
-                        },
-                    );
-                }
-            }
+            _ => self.overlay.end_capture(capture, WRONG_REGION),
+        }
+    }
+
+    /// The details and the coefficients of the selected transform.
+    pub(super) fn accept_coefficients(
+        &mut self,
+        request: u64,
+        query: BlockQuery,
+        evidence: Box<BlockEvidence>,
+    ) {
+        let Some((_, capture)) = self
+            .overlay
+            .pending
+            .take_if(|(pending, _)| *pending == request)
+        else {
+            return;
+        };
+        let Capture::Coefficients(id) = capture else {
+            self.overlay.end_capture(capture, WRONG_REGION);
+            return;
+        };
+        if !evidence.matches(query) {
+            self.overlay.end_capture(capture, WRONG_REGION);
+            return;
+        }
+        if self
+            .overlay
+            .selected
+            .is_none_or(|selected| selected.key != Key::Transform(id))
+        {
+            return;
+        }
+        self.overlay.details = evidence
+            .records
+            .first()
+            .and_then(|record| match &record.data {
+                BlockData::Transform { transform } => transform.details.clone(),
+                _ => None,
+            });
+        let coverage = evidence.coverage;
+        self.overlay.coefficient_reply = self
+            .documents
+            .get(self.shown)
+            .and_then(|document| CoefficientCapture::new(evidence, document))
+            .map(Box::new);
+        if self.overlay.coefficient_reply.is_none() {
+            self.overlay.end_capture(
+                capture,
+                match coverage {
+                    BlockCoverage::Truncated => {
+                        "The capture reached its limit before it returned a coefficient grid."
+                    }
+                    BlockCoverage::Cancelled => "Coefficient capture stopped.",
+                    BlockCoverage::DecodeFailed => "The decoder failed during coefficient capture.",
+                    BlockCoverage::AllocationFailed => {
+                        "The decoder could not allocate the coefficient grid."
+                    }
+                    _ => "No coefficient grid is available for this transform.",
+                },
+            );
         }
     }
 
@@ -1403,7 +1421,7 @@ mod tests {
         };
         overlay.map = overlay
             .scope()
-            .map(|scope| Arc::new(FrameMap::new(scope, Box::new(evidence))));
+            .map(|scope| (scope, Arc::new(FrameMap::new(Box::new(evidence)))));
         assert!(overlay.can_select_parent());
         assert_eq!(
             overlay.parent_key(),

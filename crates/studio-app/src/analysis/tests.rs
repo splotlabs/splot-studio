@@ -2068,9 +2068,7 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
     let after = analysis.event(request, reply(query, BlockCoverage::Cancelled));
     assert_eq!(after, [], "a stopped read waits for the user");
     assert_eq!(
-        doc(&analysis)
-            .block_evidence()
-            .map(|evidence| evidence.coverage),
+        doc(&analysis).block_map().map(|map| map.coverage()),
         Some(BlockCoverage::Cancelled)
     );
 
@@ -2082,11 +2080,11 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
     assert_ne!(earlier, current);
     assert_ne!(query.coded_offset, next.coded_offset);
     analysis.event(earlier, reply(query, BlockCoverage::Cancelled));
-    assert!(doc(&analysis).block_evidence().is_none());
+    assert!(doc(&analysis).block_map().is_none());
     assert!(doc(&analysis).blocks.busy());
 
     analysis.event(current, reply(query, BlockCoverage::Cancelled));
-    assert!(doc(&analysis).block_evidence().is_none());
+    assert!(doc(&analysis).block_map().is_none());
     assert!(!doc(&analysis).blocks.busy());
 }
 

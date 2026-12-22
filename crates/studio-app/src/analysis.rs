@@ -47,6 +47,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, KindFilter, LayerFilter, LocateTarget, ProblemKind, Row,
@@ -85,6 +86,7 @@ pub(crate) mod references;
 #[cfg(test)]
 pub(crate) mod tests;
 
+use block_map::FrameMap;
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
 pub use block_overlay::{BlockOverlayInput, SavedBlock};
@@ -1555,8 +1557,56 @@ impl Analysis {
         }
     }
 
+    /// The block records of a whole frame from the inspect process.
+    pub(crate) fn frame_map(
+        &mut self,
+        request_id: u64,
+        document: u64,
+        map: Arc<FrameMap>,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(&(asked_for, asked)) = self.pending.get(&request_id) else {
+            self.stopped.remove(&request_id);
+            return out;
+        };
+        if document != asked_for {
+            return out;
+        }
+        self.pending.remove(&request_id);
+        let Some(at) = self.index_of(document) else {
+            return out;
+        };
+        self.dirty = true;
+        match asked {
+            Asked::Blocks(query) => {
+                self.documents[at].accept_block_map(request_id, query, map);
+                self.next_stage_tile(at, &mut out);
+            }
+            Asked::Overlay(query) => self.accept_frame(request_id, query, map, &mut out),
+            _ => {}
+        }
+        self.after_answer(document, &mut out);
+        out
+    }
+
+    /// Asks for what the shown document needs after an answer.
+    fn after_answer(&mut self, document: u64, out: &mut Vec<Effect>) {
+        self.ensure_layers(out);
+        if let Some(at) = self.index_of(document) {
+            self.advance_output(at, out);
+        }
+        self.load_shown_detail(out);
+    }
+
     /// An answer from the inspect process.
     pub fn event(&mut self, request_id: u64, event: Event) -> Vec<Effect> {
+        let event = match event {
+            Event::AnalysisBlocksReady { document, evidence } if evidence.query.kind.is_map() => {
+                let map = Arc::new(FrameMap::new(evidence));
+                return self.frame_map(request_id, document, map);
+            }
+            event => event,
+        };
         let mut out = Vec::new();
         if self.cache_clear == Some(request_id) {
             self.cache_clear_event(event);
@@ -1593,11 +1643,7 @@ impl Analysis {
             }
             (asked, event) => self.event_for_document(at, request_id, asked, event, &mut out),
         }
-        self.ensure_layers(&mut out);
-        if let Some(at) = self.index_of(document) {
-            self.advance_output(at, &mut out);
-        }
-        self.load_shown_detail(&mut out);
+        self.after_answer(document, &mut out);
         out
     }
 
@@ -1673,7 +1719,7 @@ impl Analysis {
                 self.next_stage_tile(at, out);
             }
             (Asked::Overlay(query), Event::AnalysisBlocksReady { evidence, .. }) => {
-                self.accept_overlay(request_id, query, evidence, out);
+                self.accept_coefficients(request_id, query, evidence);
             }
             (
                 Asked::ReferencePreview(query),
