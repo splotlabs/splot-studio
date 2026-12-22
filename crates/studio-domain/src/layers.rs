@@ -62,7 +62,7 @@ pub struct LayerEvidence {
     pub membership_reason: Option<String>,
     /// Whether the CI observer reached the end of the selected temporal unit.
     pub metadata_complete: bool,
-    /// Whether the declaration catalog omitted entries at its retention limit.
+    /// Whether the declaration catalog omitted entries at its memory limit.
     pub catalog_limited: bool,
 }
 

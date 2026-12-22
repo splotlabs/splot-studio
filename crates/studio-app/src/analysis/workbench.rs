@@ -8,8 +8,7 @@ use studio_domain::analysis::LocateTarget;
 use studio_domain::layers::LayerDecodeSelection;
 
 use super::{
-    Analysis, Effect, Input, Pick, Position, Purpose, Selected, blocks, references, stages,
-    statistics,
+    Analysis, Effect, Input, Position, Purpose, Selected, blocks, references, stages, statistics,
 };
 use crate::preview::BlockPicture;
 
@@ -228,6 +227,7 @@ impl Analysis {
             }
             Input::NavigatorView { first, rows } => self.view_navigator(first, rows, out),
             Input::ByteView { first, lines } => self.view_bytes(first, lines, out),
+            Input::TimelineBars(bars) => self.set_timeline_bars(bars),
             Input::EvidenceRows(rows) => {
                 let rows = u64::try_from(rows)
                     .unwrap_or(1)
@@ -292,9 +292,7 @@ impl Analysis {
             row,
             position: Position::Unknown,
         });
-        doc.evidence.selected = place.evidence.filter(|pick| {
-            !matches!(pick, Pick::Finding { .. }) || doc.evidence.has_finding(*pick)
-        });
+        doc.evidence.selected = place.evidence.filter(|pick| doc.evidence.keeps(*pick));
         doc.evidence.tab = place.evidence_tab;
         doc.bytes.shown = place.bytes_shown;
         let mut filter = None;
@@ -567,6 +565,7 @@ impl Analysis {
             return;
         };
         self.align_evidence_tab(at, out);
+        self.fit_timeline(at, out);
         match self.workbench.task {
             AnalyzeTask::Statistics => {
                 self.load_statistics(at, out);

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 
-import { ActionButton, Caption, Icons, Label, LinkButton, PanelCard, ScrollContainer, SegmentedStepper, SelectField } from "controls.slint";
+import { ActionButton, Bar, Caption, Icons, Label, LinkButton, PanelCard, ScrollContainer, SegmentedStepper, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct HitRow {
@@ -15,16 +15,20 @@ export global StatisticsUi {
     in property <bool> shown;
     in property <bool> busy;
     in property <bool> can-cancel;
-    // The query stopped or failed, so the user can run it again.
+    // The query stopped or failed, or reads the selected frame.
     in property <bool> can-run;
+    // The report leaves out selected frames.
+    in property <bool> can-resume;
+    in property <bool> can-save;
+    // The read part of the selected frames, from 0 to 1.
+    in property <float> progress;
     in property <bool> picture;
-    in property <string> first;
-    in property <string> next;
-    in property <string> previous;
     in property <[string]> tools;
     in-out property <int> tool;
-    in-out property <int> budget;
+    in-out property <int> costs-choice;
+    in-out property <int> frames-choice;
     in property <string> status;
+    in property <string> result;
     in property <string> bytes;
     in property <string> usage;
     in property <string> costs;
@@ -33,13 +37,12 @@ export global StatisticsUi {
     in property <int> selected;
     in property <int> retained;
     in property <[HitRow]> hits;
-    in property <string> report;
-    in property <string> snapshot-id;
+    in property <string> report-id;
     in-out property <bool> exporting;
     in-out property <string> export-status;
     callback toggle();
-    callback configure(int, int);
-    callback read(string, int, int);
+    callback configure(int, int, int);
+    callback resume();
     callback cancel();
     callback select-hit(int);
     callback timeline();
@@ -49,6 +52,10 @@ export global StatisticsUi {
 }
 
 export component StatisticsPane inherits PanelCard {
+    function run() {
+        StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.costs-choice, StatisticsUi.frames-choice);
+    }
+
     VerticalLayout {
         padding: root.width < 600px ? Tokens.space-2 : Tokens.space-3;
         spacing: root.width < 600px ? Tokens.space-1 : Tokens.space-2;
@@ -64,63 +71,72 @@ export component StatisticsPane inherits PanelCard {
                 model: StatisticsUi.tools;
                 label: "Match coding tool";
                 current-index <=> StatisticsUi.tool;
-                selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
+                selected => { root.run(); }
                 enabled: !StatisticsUi.busy;
                 max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
             SelectField {
                 compact: true;
-                model: ["No cost replay", "1 cost page", "Up to 256 pages"];
-                current-index <=> StatisticsUi.budget;
-                selected => { StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.budget); }
-                label: "Entropy replay limit";
+                model: ["All frames", "From selected frame", "Selected frame"];
+                current-index <=> StatisticsUi.frames-choice;
+                selected => { root.run(); }
+                label: "Coded frames";
                 enabled: !StatisticsUi.busy;
                 max-width: controls-row.width;
                 horizontal-stretch: 1;
             }
-            if StatisticsUi.can-run: ActionButton {
-                text: "Run Again";
+            SelectField {
+                compact: true;
+                model: ["No block costs", "First block cost", "All block costs"];
+                current-index <=> StatisticsUi.costs-choice;
+                selected => { root.run(); }
+                label: "Block costs";
+                enabled: !StatisticsUi.busy;
+                max-width: controls-row.width;
+                horizontal-stretch: 1;
+            }
+            if StatisticsUi.can-resume: ActionButton {
+                text: "Continue";
                 primary: true;
                 compact: true;
-                description: "Read up to 32 coded frames. The filter selects matches only.";
-                clicked => { StatisticsUi.read(StatisticsUi.first, StatisticsUi.tool, StatisticsUi.budget); }
+                description: "Read the coded frames that this result leaves out.";
+                clicked => { StatisticsUi.resume(); }
             }
-            if StatisticsUi.can-cancel: ActionButton {
-                text: "Cancel";
+            if StatisticsUi.can-run: ActionButton {
+                text: "Run Again";
+                primary: !StatisticsUi.can-resume;
                 compact: true;
-                description: "Stop the running coding statistics query.";
-                clicked => { StatisticsUi.cancel(); }
-            }
-        }
-        FlexboxLayout {
-            alignment: start;
-            cross-axis-alignment: center;
-            spacing-horizontal: Tokens.space-2;
-            spacing-vertical: Tokens.space-1;
-
-            SegmentedStepper {
-                label: "Coded frame range";
-                prev-label: "Previous Range";
-                next-label: "Next Range";
-                prev-description: "Read the previous range of coded frames.";
-                next-description: "Read the next range of coded frames.";
-                prev-enabled: !StatisticsUi.busy && StatisticsUi.previous != "";
-                next-enabled: !StatisticsUi.busy && StatisticsUi.next != "";
-                prev => { StatisticsUi.read(StatisticsUi.previous, StatisticsUi.tool, StatisticsUi.budget); }
-                next => { StatisticsUi.read(StatisticsUi.next, StatisticsUi.tool, StatisticsUi.budget); }
+                description: "Read the chosen coded frames from the start.";
+                clicked => { root.run(); }
             }
             ActionButton {
                 compact: true;
                 icon: Icons.export;
                 icon-stroked: true;
                 text: "Save JSON…";
-                enabled: !StatisticsUi.exporting && StatisticsUi.report != "";
-                description: "Save this range, its coverage and the current page of matches.";
+                enabled: !StatisticsUi.exporting && StatisticsUi.can-save;
+                description: "Save these frames, their coverage and the current page of matches.";
                 clicked => { StatisticsUi.save(); }
             }
+            if StatisticsUi.can-cancel: ActionButton {
+                text: "Stop";
+                compact: true;
+                description: "Stop reading. The frames read so far stay on screen.";
+                clicked => { StatisticsUi.cancel(); }
+            }
         }
-        Caption { text: StatisticsUi.status; accessible-live-region: polite; }
+        if StatisticsUi.costs-choice == 2: Caption {
+            text: "All block costs decodes the stream again from its start for each block. This is slow on a long stream.";
+        }
+        if StatisticsUi.can-cancel: Bar {
+            known: true;
+            fraction: StatisticsUi.progress;
+            label: "Coded frames read";
+            value-text: StatisticsUi.status;
+        }
+        if StatisticsUi.status != "": Caption { text: StatisticsUi.status; accessible-live-region: polite; }
+        if StatisticsUi.result != "": Caption { text: StatisticsUi.result; accessible-live-region: polite; }
         if StatisticsUi.export-status != "": Caption {
             text: StatisticsUi.export-status;
             accessible-live-region: polite;

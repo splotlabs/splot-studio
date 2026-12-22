@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Presents the bounded timeline page and relays view changes.
+//! Presents the timeline page and relays view changes. The bars, the rows and
+//! the report are made once for each page and selection.
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -10,12 +11,12 @@ use std::path::Path;
 use slint::{ComponentHandle, SharedString};
 use studio_domain::identity::IdentityCompletion;
 use studio_domain::timeline::{
-    ByteDistribution, MAX_TIMELINE_BUCKETS, TimelineBucket, TimelineClock, TimelineEntry,
-    TimelinePage, TimelineQuantizer, TimelineSelection, TimelineTarget, TimelineTime, TimelineView,
+    ByteDistribution, TimelineBucket, TimelineClock, TimelineEntry, TimelinePage,
+    TimelineQuantizer, TimelineSelection, TimelineTarget, TimelineTime, TimelineView,
 };
 
 use crate::analysis::layers::selection_name;
-use crate::analysis::{Analysis, Input, Phase, TimelineRange};
+use crate::analysis::{Analysis, Document, Input, Phase, TimelineRange};
 use crate::present::{count, number};
 use crate::ui::{AppWindow, TimelineBar, TimelineRow, TimelineUi};
 
@@ -31,6 +32,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let Some(doc) = doc else {
         ui.set_built(false);
         ui.set_can_refresh(false);
+        ui.set_page_id(SharedString::new());
         ui.set_exact_statistics(SharedString::new());
         return;
     };
@@ -66,26 +68,21 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
             .into(),
     );
     ui.set_selection_detail(selection.map_or_else(String::new, selection_line).into());
-    render_page(
-        &ui,
-        page.filter(|page| page.view == view),
-        first,
-        limit,
+    let page_id = format!(
+        "{}-{:?}-{}-{:?}-{:?}",
+        doc.id(),
+        timeline.scan(),
+        timeline.revision(),
         selection,
-        doc.path(),
-        timeline.completion(),
+        timeline.completion()
     );
+    render_page(&ui, doc, &page_id);
 }
 
-fn render_page(
-    ui: &TimelineUi<'_>,
-    page: Option<&TimelinePage>,
-    first: u64,
-    limit: u64,
-    selection: Option<TimelineSelection>,
-    source: &Path,
-    completion: Option<&IdentityCompletion>,
-) {
+fn render_page(ui: &TimelineUi<'_>, doc: &Document, page_id: &str) {
+    let timeline = doc.timeline();
+    let TimelineRange { view, first, limit } = timeline.range();
+    let page = timeline.page().filter(|page| page.view == view);
     let total = page.map_or(0, |page| page.total);
     let visible = total.saturating_sub(first).min(limit);
     ui.set_total(total.to_string().into());
@@ -104,10 +101,24 @@ fn render_page(
         ui.set_summary(SharedString::new());
         ui.set_bars(super::model(Vec::new()));
         ui.set_rows(super::model(Vec::new()));
+        ui.set_page_id(SharedString::new());
         ui.set_exact_statistics(SharedString::new());
         return;
     };
-    let selected = selection.and_then(|selection| selection.ordinal(page.view));
+    let selection = timeline.selection().copied();
+    let selected = selection.and_then(|selection| selection.ordinal(view));
+    let exact_entry = page
+        .buckets
+        .iter()
+        .filter_map(|bucket| bucket.entry)
+        .find(|entry| Some(entry.ordinal) == selected);
+    if let Some(entry) = exact_entry {
+        ui.set_selection_detail(entry_detail(entry).into());
+    }
+    if ui.get_page_id() == page_id {
+        return;
+    }
+    ui.set_page_id(page_id.into());
     let maximum = page.bytes.map_or(1, |bytes| bytes.max.max(1));
     let mut sequence = None;
     let bars = page
@@ -142,17 +153,11 @@ fn render_page(
     );
     let label = range_label(page);
     ui.set_range_label(label.clone().into());
-    let exact_entry = page
-        .buckets
-        .iter()
-        .filter_map(|bucket| bucket.entry)
-        .find(|entry| Some(entry.ordinal) == selected);
-    if let Some(entry) = exact_entry {
-        ui.set_selection_detail(entry_detail(entry).into());
-    }
     let summary = statistics(page);
     ui.set_summary(summary.clone().into());
-    ui.set_exact_statistics(report(page, &label, &summary, selection, source, completion).into());
+    let completion = timeline.completion();
+    let report = report(page, &label, &summary, selection, doc.path(), completion);
+    ui.set_exact_statistics(report.into());
 }
 
 fn status(
@@ -477,6 +482,10 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         let send = send.clone();
         move |step| send(Input::TimelineStep(step))
     });
+    ui.on_fit({
+        let send = send.clone();
+        move |bars| send(Input::TimelineBars(bars))
+    });
     ui.on_reorder({
         let send = send.clone();
         move |order| send(range(view(order), 0, TimelineRange::PICTURES))
@@ -590,12 +599,7 @@ fn change_range(ui: &TimelineUi<'_>, direction: i32, zoom: bool) -> Option<Input
 }
 
 const fn range(view: TimelineView, first: u64, limit: u64) -> Input {
-    Input::TimelineRange {
-        view,
-        first,
-        limit,
-        buckets: MAX_TIMELINE_BUCKETS,
-    }
+    Input::TimelineRange { view, first, limit }
 }
 
 const fn view(order: i32) -> TimelineView {

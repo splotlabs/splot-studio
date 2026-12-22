@@ -35,7 +35,7 @@ use studio_domain::preview::{
     PictureTarget, PictureView, SourceRef,
 };
 use studio_domain::protocol::{
-    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_message,
+    BuildIdentity, Command, Envelope, ErrorCode, Event, read_event, write_command,
 };
 use studio_domain::settings::OutputKind;
 use studio_engine::output::PacketSink;
@@ -96,7 +96,7 @@ impl Preview {
 
     fn send(&mut self, request_id: u64, command: Command) -> TestResult {
         let mut bytes = Vec::new();
-        write_message(&mut bytes, &Envelope::new(request_id, command))?;
+        write_command(&mut bytes, request_id, command)?;
         let pipe = self.stdin.as_mut().ok_or("stdin closed")?;
         pipe.write_all(&bytes)?;
         pipe.flush()?;

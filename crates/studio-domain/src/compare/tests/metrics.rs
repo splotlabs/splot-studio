@@ -9,7 +9,8 @@ use crate::compare::metrics::{
     SampleError, Scope, Scores, StructuralMetric, StructuralScore, StructuralScoreError,
     StructuralScores, plane_names, policy, scope,
 };
-use crate::protocol::{Envelope, Event, MAX_MESSAGE_BYTES};
+use crate::protocol::tests::read_command;
+use crate::protocol::{Command, Envelope, Event, MAX_MESSAGE_BYTES, ProtocolError, write_command};
 
 fn near(value: Psnr, expected: f64) -> bool {
     value
@@ -297,7 +298,7 @@ fn a_session_without_comparable_aligned_pairs_has_no_request() {
 
     // No usable alignment: the streams carry no timestamps.
     let mut unaligned = offset_session(4, 4, 0);
-    unaligned.setup.basis = AlignmentBasis::Timestamps;
+    unaligned.edit_setup(|setup| setup.basis = AlignmentBasis::Timestamps);
     assert_eq!(
         refusal(&unaligned, MetricRange::All),
         Some(MetricRefusal::Unaligned(AlignmentRefusal::NoTimestamps(
@@ -329,7 +330,7 @@ fn a_result_is_bound_to_the_identity_of_its_session() {
 
     // Another offset, another film grain policy, another file and another codec.
     let mut offset = session.clone();
-    offset.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+    offset.edit_setup(|setup| setup.basis = AlignmentBasis::AssumedOffset { offset: 1 });
     let mut grain = session.clone();
     grain.setup.grain = GrainPolicy::Skip;
     let mut replaced = session.clone();
@@ -408,16 +409,6 @@ fn a_request_from_another_process_is_checked() {
         });
     }));
     assert!(broken(&|r| {
-        r.runs = vec![
-            PairRun {
-                a: 0,
-                b: 0,
-                count: 1
-            };
-            MAX_ALIGNMENT_SEGMENTS + 1
-        ];
-    }));
-    assert!(broken(&|r| {
         r.runs[0].count = MAX_METRIC_PAIRS + 1;
         r.coverage.pairs = MAX_METRIC_PAIRS + 1;
     }));
@@ -491,25 +482,44 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
     );
     assert!(serde_json::to_vec(&page)?.len() < MAX_MESSAGE_BYTES as usize);
 
-    let mut request = MetricRequest::of(&offset_session(10, 8, 3), MetricRange::All)?;
-    request.runs = vec![
-        PairRun {
-            a: u64::MAX,
-            b: u64::MAX,
-            count: u64::MAX,
-        };
-        MAX_ALIGNMENT_SEGMENTS
-    ];
+    let request = MetricRequest::of(&offset_session(10, 8, 3), MetricRange::All)?;
     let text = serde_json::to_string(&request)?;
     assert!(!text.contains("structural") && !text.contains("native_domains"));
-    assert!(
-        text.len() < MAX_MESSAGE_BYTES as usize / 2,
-        "{}",
-        text.len()
-    );
     assert_eq!(serde_json::from_str::<MetricRequest>(&text)?, request);
     let text = serde_json::to_string(&structural)?;
     assert_eq!(serde_json::from_str::<MetricRequest>(&text)?, structural);
+    Ok(())
+}
+
+#[test]
+fn a_request_with_a_run_for_each_pair_travels_whole() -> Result<(), Box<dyn std::error::Error>> {
+    let mut request = MetricRequest::of(&offset_session(10, 8, 3), MetricRange::All)?;
+    let pairs = 5_000;
+    request.coverage.pairs = pairs;
+    request.runs = (0..pairs)
+        .map(|n| PairRun {
+            a: 2 * n,
+            b: 3 * n,
+            count: 1,
+        })
+        .collect();
+    assert_eq!(request.validate(), Ok(()));
+    let measure = |request: &MetricRequest| Command::CompareMeasure {
+        y4m_header_proof: None,
+        request: Box::new(request.clone()),
+    };
+    let mut wire = Vec::new();
+    write_command(&mut wire, 7, measure(&request))?;
+    assert_eq!(read_command(&mut wire.as_slice())?.body, measure(&request));
+
+    // More runs than pairs are refused before they are kept.
+    request.coverage.pairs = pairs - 1;
+    wire.clear();
+    write_command(&mut wire, 7, measure(&request))?;
+    assert!(matches!(
+        read_command(&mut wire.as_slice()),
+        Err(ProtocolError::InvalidBlockRecords)
+    ));
     Ok(())
 }
 

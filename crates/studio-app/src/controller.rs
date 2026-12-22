@@ -306,7 +306,7 @@ impl Controller {
         ctl.wire_preview(window);
         ctl.wire_analysis(window);
         ctl.wire_job_actions(window);
-        timeline::bind(window, &ctl.report_writers);
+        timeline::bind(&ctl, window);
         ctl.wire_batch(window);
         ctl.wire_export(window);
         ctl.wire_compare(window);

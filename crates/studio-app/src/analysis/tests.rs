@@ -1058,15 +1058,19 @@ fn closing_while_opening_cancels_and_closes_and_drops_the_late_open() {
 }
 
 #[test]
-fn at_most_four_documents_are_open() {
+fn many_documents_open_and_the_shown_one_is_read() {
     let mut analysis = Analysis::new();
-    let paths: Vec<PathBuf> = (0..5)
+    let paths: Vec<PathBuf> = (0..200)
         .map(|i| PathBuf::from(format!("/media/{i}.obu")))
         .collect();
     let effects = analysis.input(Input::Open(paths));
-    assert_eq!(effects.len(), MAX_DOCUMENTS);
-    assert_eq!(analysis.documents().len(), MAX_DOCUMENTS);
-    assert!(analysis.notice().is_some_and(|n| n.contains("4.obu")));
+    assert_eq!(effects.len(), FILES_READ_TOGETHER);
+    assert_eq!(analysis.documents().len(), 200);
+    assert_eq!(analysis.notice(), None);
+    assert_eq!(analysis.shown_index(), 199);
+    assert_eq!(analysis.read_shown().len(), 1);
+    let _ = analysis.input(Input::Show(100));
+    assert_eq!(analysis.read_shown().len(), 1);
 }
 
 #[test]
@@ -1411,24 +1415,10 @@ fn a_caution_never_hides_a_refusal() {
         file: None,
     }));
     engine.settle(&mut analysis, effects);
-    for i in 0..3 {
-        let effects = analysis.input(Input::Open(vec![PathBuf::from(format!("/media/{i}.obu"))]));
-        engine.settle(&mut analysis, effects);
-    }
-    analysis.input(Input::Show(0));
     assert!(
         analysis
             .notice_line()
             .is_some_and(|n| n.contains("conversion wrote 5"))
-    );
-    // A fifth document is refused: that is what the workspace says.
-    analysis.input(Input::Open(vec![PathBuf::from("/media/fifth.obu")]));
-    assert!(
-        analysis
-            .notice_line()
-            .is_some_and(|n| n.contains("fifth.obu")),
-        "{:?}",
-        analysis.notice_line()
     );
     // A problem of the shown document's last request comes first.
     let effects = analysis.input(Input::ByteClicked(3));
@@ -1479,6 +1469,8 @@ mod entropy;
 mod held_pick;
 mod layers;
 mod lifecycle;
+mod limits;
+mod results;
 mod stopped;
 
 #[test]
@@ -1569,41 +1561,68 @@ fn incompatible_syntax_schema_preserves_byte_inspection() {
 }
 
 fn load_fixture_findings(analysis: &mut Analysis) {
-    use studio_domain::validation::{
-        Finding, Severity, VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary,
-    };
+    load_findings(analysis, 2);
+}
 
+/// Validates the document and reads `total` findings. Only the first one has
+/// no location.
+fn load_findings(analysis: &mut Analysis, total: u32) {
     let validate = analysis.input(Input::Validate);
-    let report = validate[0].request_id;
-    let page = analysis.event(
-        report,
-        Event::AnalysisValidated {
-            document: 1,
-            summary: Box::new(ValidationSummary {
-                schema: VALIDATION_SCHEMA,
-                buffer: None,
-                spec_revision: "AV2 v1.0.0".into(),
-                codec_revision: "fixture".into(),
-                engine_version: "fixture".into(),
-                strict: false,
-                context: None,
-                scope: "Fixture".into(),
-                completion: ValidationCompletion::EndOfInput,
-                checked_obus: 4,
-                last_checked_obu_end: Some(36),
-                malformed_units: 0,
-                finalized: true,
-                errors: 2,
-                warnings: 0,
-                info: 0,
-                finding_limit: 2,
-                omitted: 0,
-            }),
-            total: 2,
-        },
-    );
-    let findings = [None, Some(10)]
-        .into_iter()
+    answer_findings(analysis, &validate[0], total);
+}
+
+fn answer_findings(analysis: &mut Analysis, validate: &Effect, total: u32) {
+    let mut page = analysis.event(validate.request_id, validation_reply(total));
+    while let Some(request) = page.first() {
+        page = analysis.event(request.request_id, findings_reply(request, total));
+    }
+}
+
+fn validation_reply(total: u32) -> Event {
+    use studio_domain::validation::{VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary};
+
+    Event::AnalysisValidated {
+        document: 1,
+        summary: Box::new(ValidationSummary {
+            schema: VALIDATION_SCHEMA,
+            buffer: None,
+            spec_revision: "AV2 v1.0.0".into(),
+            codec_revision: "fixture".into(),
+            engine_version: "fixture".into(),
+            strict: false,
+            context: None,
+            scope: "Fixture".into(),
+            completion: ValidationCompletion::EndOfInput,
+            checked_obus: 4,
+            last_checked_obu_end: Some(36),
+            malformed_units: 0,
+            finalized: true,
+            errors: u64::from(total),
+            warnings: 0,
+            info: 0,
+            finding_limit: total,
+            omitted: 0,
+        }),
+        total: u64::from(total),
+    }
+}
+
+/// The page of findings that `request` asks for.
+fn findings_reply(request: &Effect, total: u32) -> Event {
+    use studio_domain::validation::{Finding, Severity};
+
+    let Command::AnalysisFindings {
+        validation,
+        first,
+        count,
+        ..
+    } = request.command
+    else {
+        unreachable!("{request:?}")
+    };
+    let findings = (first..u64::from(total))
+        .take(count as usize)
+        .map(|index| index.checked_mul(10).filter(|offset| *offset > 0))
         .map(|file_offset| Finding {
             rule_id: "fixture/rule".into(),
             severity: Severity::Error,
@@ -1615,16 +1634,13 @@ fn load_fixture_findings(analysis: &mut Analysis) {
             extended_layer_id: None,
         })
         .collect();
-    analysis.event(
-        page[0].request_id,
-        Event::AnalysisFindings {
-            document: 1,
-            validation: report,
-            first: 0,
-            total: 2,
-            findings,
-        },
-    );
+    Event::AnalysisFindings {
+        document: 1,
+        validation,
+        first,
+        total: u64::from(total),
+        findings,
+    }
 }
 
 #[test]
@@ -2154,7 +2170,6 @@ fn explicit_timeline_select_clears_pending_sync_output() {
         view: TimelineView::Output,
         first: 0,
         limit: 16,
-        buckets: 0,
     });
     let page_req = range[0].request_id;
     let _ = analysis.event(
@@ -2428,7 +2443,7 @@ fn cancelled_query_keeps_its_neighbours_in_full_history() {
         doc.at = at;
         let mut origin = doc.history[at].clone();
         origin.statistics = Some(statistics::History::Query {
-            job: 1,
+            query: statistics::Query::default(),
             selected: 2,
             playback: true,
         });

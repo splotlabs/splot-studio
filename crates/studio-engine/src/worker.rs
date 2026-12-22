@@ -50,8 +50,8 @@ use studio_domain::job::{Failure, FailureCode, JobPurpose, JobSpec, SourceFacts,
 use studio_domain::options::OptionRequest;
 use studio_domain::preview::{PictureBox, PictureFailure, PictureHeader};
 use studio_domain::protocol::{
-    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_message,
-    write_picture,
+    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_command_lists, read_frame,
+    write_message, write_picture,
 };
 use thiserror::Error;
 
@@ -234,6 +234,7 @@ fn serve<'scope>(
             | Command::AnalysisOpenProgressive { .. }
             | Command::ReadBenchmark { .. }
             | Command::AnalysisClearCache
+            | Command::AnalysisRelease { .. }
             | Command::AnalysisBuffer { .. }
             | Command::AnalysisBufferPage { .. }
             | Command::AnalysisCancelBuffer { .. }
@@ -326,7 +327,10 @@ fn next_command(
 ) -> Result<Option<Envelope<Command>>, ProtocolError> {
     while let Some(frame) = read_frame(input)? {
         match decode::<Command>(&frame) {
-            Ok(command) => return Ok(Some(command)),
+            Ok(mut envelope) => {
+                read_command_lists(input, &mut envelope.body)?;
+                return Ok(Some(envelope));
+            }
             Err(error) => {
                 let code = match error {
                     ProtocolError::IncompatibleVersion { .. } => ErrorCode::IncompatibleVersion,

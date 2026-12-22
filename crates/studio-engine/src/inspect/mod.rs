@@ -57,7 +57,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
     AnalysisEvidenceIdentity, Command, Envelope, ErrorCode, Event, ProtocolError, decode,
-    read_frame, write_inspect_event, write_message,
+    read_command_lists, read_frame, write_inspect_event, write_message,
 };
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
 use studio_domain::stages::StageTile;
@@ -73,9 +73,6 @@ use crate::job::{JOB_STACK_BYTES, Stop};
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
 use crate::{output, source};
-
-/// Documents open at once; another open is refused until one is closed.
-pub const MAX_DOCUMENTS: usize = 4;
 
 /// Analysis requests waiting for the work thread.
 pub const REQUEST_BACKLOG: usize = 64;
@@ -156,6 +153,7 @@ enum Request {
     TraceRead(TraceQuery),
     TracePair(Box<PairRequest>),
     TracePairRead(PairQuery),
+    Release,
     Close,
     ClearCache,
 }
@@ -233,7 +231,10 @@ type ValidationResult = Result<(ValidationEvidence, SourceDigest), Refusal>;
 #[derive(Debug)]
 enum EvidenceRequest {
     Buffer(Box<BufferKey>),
-    Statistics(Box<studio_domain::statistics::StatisticsQuery>),
+    Statistics {
+        query: Box<studio_domain::statistics::StatisticsQuery>,
+        resume: Option<u64>,
+    },
     References(ReferenceQuery),
     Extraction(ReferenceQuery),
     Blocks(BlockQuery),
@@ -253,7 +254,7 @@ impl EvidenceRequest {
     fn pending(&self, document: u64, id: u64) -> Pending {
         match self {
             Self::Buffer(_) => Pending::Buffer { document, pass: id },
-            Self::Statistics(_) => Pending::Statistics { document, job: id },
+            Self::Statistics { .. } => Pending::Statistics { document, job: id },
             Self::Validate(_) => Pending::Validation {
                 document,
                 validation: id,
@@ -279,7 +280,9 @@ impl EvidenceRequest {
             Self::Buffer(key) => {
                 EvidenceTask::Buffer(Box::new(buffer::Task::prepare(doc, key, id)?))
             }
-            Self::Statistics(query) => EvidenceTask::Statistics(statistics::prepare(doc, query)?),
+            Self::Statistics { query, resume } => {
+                EvidenceTask::Statistics(statistics::prepare(doc, query, resume)?)
+            }
             Self::Validate(settings) => {
                 if settings.buffer {
                     return Err(Refusal::new(
@@ -475,7 +478,7 @@ enum EvidenceResult {
 
 enum EvidenceIndex {
     Buffer(Box<buffer::Index>),
-    Hits(statistics::Index),
+    Statistics(statistics::Index),
 }
 
 impl EvidenceResult {
@@ -494,7 +497,7 @@ impl EvidenceResult {
             }
             Self::Statistics(outcome) => {
                 let (event, index) = outcome.finish(doc, id)?;
-                return Ok((event, index.map(EvidenceIndex::Hits)));
+                return Ok((event, Some(EvidenceIndex::Statistics(index))));
             }
             Self::Validation(result) => {
                 let (summary, total) = doc.complete_validation(id, *result)?;
@@ -561,6 +564,7 @@ struct Shared<W> {
     recorded: Condvar,
     /// The input ended or the output failed. Cancel all pending operations.
     stopped: Arc<AtomicBool>,
+    foreground: Arc<Foreground>,
     #[cfg(test)]
     reference_read_gate: Option<cancellation_tests::ReferenceReadGate>,
 }
@@ -589,6 +593,10 @@ enum Pending {
 }
 
 impl Pending {
+    fn is_statistics(self) -> bool {
+        matches!(self, Self::Statistics { .. })
+    }
+
     fn belongs_to(self, member: u64) -> bool {
         match self {
             Self::Buffer { document, .. }
@@ -667,17 +675,57 @@ impl Ledger {
     }
 }
 
-#[derive(Clone)]
+/// Says whether an evidence read other than statistics is under way.
+#[derive(Default)]
+struct Foreground {
+    busy: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Foreground {
+    fn busy(&self) -> MutexGuard<'_, bool> {
+        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, busy: bool) {
+        *self.busy() = busy;
+        self.changed.notify_all();
+    }
+
+    /// Lets a paused read see that it was cancelled.
+    fn wake(&self) {
+        // The lock makes sure that the read does not miss the signal.
+        drop(self.busy());
+        self.changed.notify_all();
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct Cancellation {
     stopped: Arc<AtomicBool>,
     requested: Arc<AtomicBool>,
+    /// Never busy for a read that does not give way.
+    foreground: Arc<Foreground>,
 }
 
 impl Cancellation {
     pub(crate) fn for_export(requested: Arc<AtomicBool>) -> Self {
         Self {
-            stopped: Arc::default(),
             requested,
+            ..Self::default()
+        }
+    }
+
+    /// Pauses a statistics read while other evidence is read, and keeps the
+    /// state of its decoder.
+    fn give_way(&self) {
+        let mut busy = self.foreground.busy();
+        while *busy && !self.is_set() {
+            busy = self
+                .foreground
+                .changed
+                .wait(busy)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -696,6 +744,7 @@ impl<W: Write> Shared<W> {
             ledger: Mutex::new(Ledger::default()),
             recorded: Condvar::new(),
             stopped: Arc::default(),
+            foreground: Arc::default(),
             #[cfg(test)]
             reference_read_gate: None,
         }
@@ -811,6 +860,7 @@ impl<W: Write> Shared<W> {
         } else {
             refusal(ErrorCode::WrongState, "The operation is no longer pending.")
         };
+        self.foreground.wake();
         // Serialize the acknowledgement with the terminal response.
         self.send(id, reply);
         drop(ledger);
@@ -870,7 +920,10 @@ fn serve<W: Write>(
             return Ok(());
         };
         let envelope = match decode::<Command>(&frame) {
-            Ok(envelope) => envelope,
+            Ok(mut envelope) => {
+                read_command_lists(input, &mut envelope.body)?;
+                envelope
+            }
             Err(error) => {
                 let code = match error {
                     ProtocolError::IncompatibleVersion { .. } => ErrorCode::IncompatibleVersion,
@@ -940,6 +993,11 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                     id,
                     refusal(ErrorCode::Busy, "The inspection queue is full."),
                 );
+            }
+        }
+        Command::AnalysisRelease { document } => {
+            if requests.try_send((id, document, Request::Release)).is_err() {
+                busy(shared, id, document);
             }
         }
         Command::AnalysisClose { document } => {
@@ -1084,13 +1142,13 @@ fn queue_query<W: Write>(
     id: u64,
     command: Command,
 ) {
-    if let Command::Statistics { query } = command {
+    if let Command::Statistics { query, resume } = command {
         queue_evidence(
             shared,
             requests,
             id,
             query.key.document,
-            EvidenceRequest::Statistics(query),
+            EvidenceRequest::Statistics { query, resume },
         );
     } else if let Command::ReadBenchmark { job } = command {
         queue_comparison(shared, requests, id, Request::Benchmark(job), None);
@@ -1390,20 +1448,16 @@ fn work<'scope, W: Write + Send>(
         metrics: metrics::Archive::default(),
         scans: VecDeque::new(),
         waiting: VecDeque::new(),
-        active: None,
+        active: Vec::new(),
     };
     let mut burst = 0;
     let mut reader_stopped = false;
     loop {
-        let ready = if scheduler.active.is_none() {
-            scheduler.waiting.pop_front()
-        } else {
-            None
-        };
+        let ready = scheduler.next_waiting();
         let request = if ready.is_some() {
             ready
         } else if scheduler.scans.is_empty() {
-            if reader_stopped && scheduler.active.is_none() {
+            if reader_stopped && scheduler.active.is_empty() {
                 break;
             }
             queue.recv().ok()
@@ -1442,12 +1496,39 @@ struct Scheduler<'scope, 'env, W> {
     metrics: metrics::Archive,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
-    active: Option<(Pending, thread::ScopedJoinHandle<'scope, ()>)>,
+    /// At most one statistics read of each document, and one other read.
+    active: Vec<(u64, Pending, thread::ScopedJoinHandle<'scope, ()>)>,
 }
 
 impl<W: Write + Send> Scheduler<'_, '_, W> {
     fn document_index(&self, document: u64) -> Option<usize> {
         self.documents.iter().position(|(id, _)| *id == document)
+    }
+
+    /// Statistics can take minutes, so other evidence never waits for them.
+    fn is_blocked(&self, operation: Pending) -> bool {
+        self.active.iter().any(|(_, active, _)| {
+            !active.is_statistics()
+                || matches!(operation, Pending::Statistics { document, .. } if active.belongs_to(document))
+        })
+    }
+
+    fn next_waiting(&mut self) -> Option<Queued> {
+        let ready = self.waiting.iter().position(|(id, document, request)| {
+            matches!(request, Request::Evidence(request) if !self.is_blocked(request.pending(*document, *id)))
+        })?;
+        self.waiting.remove(ready)
+    }
+
+    /// Pauses the statistics while other evidence is read or waits.
+    fn update_foreground(&self) {
+        let waits = |(id, document, request): &Queued| matches!(request, Request::Evidence(request) if !request.pending(*document, *id).is_statistics());
+        self.shared.foreground.set(
+            self.active
+                .iter()
+                .any(|(_, active, _)| !active.is_statistics())
+                || self.waiting.iter().any(waits),
+        );
     }
 
     fn handle(&mut self, (id, document, request): Queued) {
@@ -1502,10 +1583,12 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     let answer = self.fail_document(document, error);
                     settle_evidence(shared, id, operation, answer, None);
                 }
+                self.update_foreground();
                 return;
             }
             Request::EvidenceDone(result) => {
                 self.finish_evidence(id, document, result);
+                self.update_foreground();
                 return;
             }
             Request::ReaderStopped => return,
@@ -1515,6 +1598,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Request::ClearCache => match document::clear_cache() {
                 Ok(()) => Event::AnalysisCacheCleared,
                 Err(error) => refusal(ErrorCode::WrongState, error.message),
+            },
+            Request::Release => match self.document_index(document) {
+                Some(at) => {
+                    self.documents[at].1.document_mut().release_results();
+                    Event::AnalysisReleased { document }
+                }
+                None => failed(document, unknown_document(document), None),
             },
             Request::Close => {
                 if let Some(at) = self.document_index(document) {
@@ -1559,8 +1649,6 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let source = &source;
         let opened = if cancelled() {
             Err(cancelled_open())
-        } else if self.documents.len() >= MAX_DOCUMENTS {
-            Err(open_limit())
         } else if progressive {
             Document::open_progressive(source, expected, cancelled)
         } else {
@@ -1689,7 +1777,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         {
             return Err(scan_pending());
         }
-        if self.active.is_some() {
+        let operation = request.pending(document, id);
+        if self.is_blocked(operation) {
             if self.waiting.len() >= REQUEST_BACKLOG {
                 return Err(Refusal::new(
                     AnalysisFailure::LimitReached,
@@ -1701,7 +1790,6 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             return Ok(());
         }
 
-        let operation = request.pending(document, id);
         let task = request.prepare(self.documents[at].1.document_mut(), id)?;
         let requested = self
             .shared
@@ -1717,6 +1805,11 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let cancellation = Cancellation {
             stopped: Arc::clone(&self.shared.stopped),
             requested,
+            foreground: if operation.is_statistics() {
+                Arc::clone(&self.shared.foreground)
+            } else {
+                Arc::default()
+            },
         };
         let replies = self.replies;
         let shared = self.shared;
@@ -1740,14 +1833,15 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     format!("Cannot start the evidence thread. {error}"),
                 )
             })?;
-        self.active = Some((operation, job));
+        self.active.push((id, operation, job));
         Ok(())
     }
 
     fn finish_evidence(&mut self, id: u64, document: u64, result: EvidenceResult) {
-        let Some((operation, job)) = self.active.take() else {
+        let Some(at) = self.active.iter().position(|(active, ..)| *active == id) else {
             return;
         };
+        let (_, operation, job) = self.active.swap_remove(at);
         let _ = job.join();
         let result = self
             .document_index(document)
@@ -1777,11 +1871,12 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
 
     fn remove_document(&mut self, at: usize, document: u64, reason: &Refusal) {
         self.documents.remove(at);
-        if let Some((operation, _)) = &self.active
-            && operation.belongs_to(document)
-        {
-            self.shared.ledger().cancel(*operation);
+        for (_, operation, _) in &self.active {
+            if operation.belongs_to(document) {
+                self.shared.ledger().cancel(*operation);
+            }
         }
+        self.shared.foreground.wake();
         abandon_scan(
             self.shared,
             &mut self.scans,
@@ -1808,22 +1903,16 @@ fn settle_evidence<W: Write>(
 ) {
     let mut ledger = shared.ledger();
     // Publish the index and settle the job under the same lock as cancellation.
-    // Only statistics retain partial observations after a late stop.
+    // Only statistics keep what they read before a stop.
     if let Some((doc, index)) = pending {
-        if ledger.is_cancelled(operation) {
-            if let Pending::Buffer { document, .. } = operation {
-                answer = failed(document, buffer::cancelled(), None);
-            } else if let Event::StatisticsReady { report } = &mut answer
-                && let Some(hits) = &mut report.hits
-            {
-                hits.retained = 0;
-                hits.indexed = false;
+        match index {
+            EvidenceIndex::Buffer(_) if ledger.is_cancelled(operation) => {
+                if let Pending::Buffer { document, .. } = operation {
+                    answer = failed(document, buffer::cancelled(), None);
+                }
             }
-        } else {
-            match index {
-                EvidenceIndex::Buffer(buffer) => doc.keep_buffer(buffer),
-                EvidenceIndex::Hits(hits) => doc.keep_hits(hits),
-            }
+            EvidenceIndex::Buffer(buffer) => doc.keep_buffer(buffer),
+            EvidenceIndex::Statistics(index) => doc.keep_statistics(index),
         }
     }
     ledger.settle(operation);
@@ -1840,7 +1929,7 @@ fn serve_document(
     Ok(match query {
         Query::Buffer { pass, first } => doc.buffer_page(pass, first)?,
         Query::Hits { job, first, count } => Event::StatisticsPage {
-            page: Box::new(doc.hit_page(job, first, count)?),
+            page: Box::new(doc.statistics(job, None)?.read(doc, first, count)?),
         },
         Query::Page {
             filter,
@@ -1966,13 +2055,6 @@ fn scan_pending() -> Refusal {
     Refusal::new(
         AnalysisFailure::InvalidRequest,
         "Wait for the document scan to finish.",
-    )
-}
-
-fn open_limit() -> Refusal {
-    Refusal::new(
-        AnalysisFailure::LimitReached,
-        format!("Close a document before opening more than {MAX_DOCUMENTS} documents."),
     )
 }
 

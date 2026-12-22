@@ -16,14 +16,16 @@ use thiserror::Error;
 use super::Side;
 use crate::job::Rational;
 
-/// The most cadence changes a [`Clock`] keeps.
-pub const MAX_CLOCK_RUNS: usize = 64;
+/// The most runs a [`Clock`] keeps. A memory budget: the timestamps of a
+/// damaged file can change the cadence at each output.
+pub const MAX_CLOCK_RUNS: usize = 1 << 20;
 
-/// The most segments a [`Mapping`] keeps.
-pub const MAX_ALIGNMENT_SEGMENTS: usize = 256;
+/// The most segments a [`Mapping`] keeps. A memory budget: the timestamps of
+/// two files can meet and part at each output.
+pub const MAX_ALIGNMENT_SEGMENTS: usize = 1 << 20;
 
 /// A stretch of outputs with a constant timestamp step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockRun {
     /// The output ordinal of the first output. The run ends at the next run or the last output.
     pub first: u64,
@@ -60,6 +62,8 @@ pub enum Clock {
         /// Seconds per tick.
         tick: Rational,
         /// The runs, by increasing first ordinal. The first run starts at ordinal zero.
+        /// They follow a protocol message as records.
+        #[serde(skip)]
         runs: Vec<ClockRun>,
     },
     /// Timestamps exist, but they do not order the outputs.
@@ -87,18 +91,13 @@ impl Clock {
     }
 
     /// Whether this clock is an exact clock with a non-zero time base and
-    /// strictly increasing, non-overlapping runs within [`MAX_CLOCK_RUNS`].
+    /// strictly increasing, non-overlapping runs.
     #[must_use]
     pub fn is_valid_exact(&self) -> bool {
         let Self::Exact { tick, runs } = self else {
             return false;
         };
-        if tick.num == 0
-            || tick.den == 0
-            || runs.is_empty()
-            || runs.len() > MAX_CLOCK_RUNS
-            || runs[0].first != 0
-        {
+        if tick.num == 0 || tick.den == 0 || runs.is_empty() || runs[0].first != 0 {
             return false;
         }
         let mut after: Option<u64> = None;
@@ -128,13 +127,10 @@ impl Clock {
         true
     }
 
-    /// The time base and exact tick timestamp of `ordinal` when this clock is
-    /// a valid [`Self::Exact`] clock.
+    /// The time base and exact tick timestamp of `ordinal` when this clock
+    /// is a [`Self::Exact`] clock that covers it.
     #[must_use]
     pub fn ticks_at(&self, ordinal: u64) -> Option<(Rational, u64)> {
-        if !self.is_valid_exact() {
-            return None;
-        }
         let Self::Exact { tick, runs } = self else {
             return None;
         };
@@ -157,10 +153,7 @@ impl Clock {
     /// every ordinal in `0..outputs`.
     #[must_use]
     pub fn covers_outputs(&self, outputs: u64) -> bool {
-        if !self.is_valid_exact() {
-            return false;
-        }
-        outputs == 0 || self.ticks_at(outputs - 1).is_some()
+        self.is_valid_exact() && (outputs == 0 || self.ticks_at(outputs - 1).is_some())
     }
 }
 
@@ -254,8 +247,7 @@ impl ClockBuilder {
 }
 
 /// A run of output ordinals in a [`Mapping`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Segment {
     /// Outputs `a + n` and `b + n` match for `n` below `count`.
     Matched {
@@ -283,147 +275,149 @@ pub enum Segment {
 }
 
 /// The alignment of every output of both sides. Each ordinal of each side is
-/// in exactly one segment, and the ordinals of each side increase.
+/// in exactly one segment, and the ordinals of each side increase. The
+/// segments follow a protocol message as records.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
-    /// The segments in presentation order.
-    pub segments: Vec<Segment>,
+    #[serde(skip)]
+    segments: Vec<Segment>,
+    /// The end of each segment, so that a lookup reads no other segment.
+    #[serde(skip)]
+    ends: Vec<End>,
+}
+
+/// Where the rows and the outputs of each side continue after a segment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct End {
+    pub(super) rows: u64,
+    pub(super) a: u64,
+    pub(super) b: u64,
+}
+
+impl End {
+    /// The end of `segment` when it continues here. `None` when it is empty,
+    /// leaves a gap, goes back or is too long.
+    fn after(self, segment: Segment) -> Option<Self> {
+        let (a, b, count) = match segment {
+            Segment::Matched { a, b, count } => (Some(a), Some(b), count),
+            Segment::OnlyA { first, count } => (Some(first), None, count),
+            Segment::OnlyB { first, count } => (None, Some(first), count),
+        };
+        let next = |at: u64, first: Option<u64>| match first {
+            None => Some(at),
+            Some(first) if first == at => at.checked_add(count),
+            Some(_) => None,
+        };
+        let end = Self {
+            rows: self.rows.checked_add(count)?,
+            a: next(self.a, a)?,
+            b: next(self.b, b)?,
+        };
+        (count > 0).then_some(end)
+    }
+
+    pub(super) const fn outputs(self, side: Side) -> u64 {
+        match side {
+            Side::A => self.a,
+            Side::B => self.b,
+        }
+    }
 }
 
 impl Mapping {
-    /// Whether the segments stay within [`MAX_ALIGNMENT_SEGMENTS`], hold at
-    /// least one row each, and cover `0..outputs` on each side without gaps or
-    /// arithmetic overflow.
+    /// The mapping with these segments. `None` when there are more than
+    /// [`MAX_ALIGNMENT_SEGMENTS`], when a segment is empty, or when they do
+    /// not cover the outputs of each side from zero without a gap.
     #[must_use]
-    pub fn is_valid(&self) -> bool {
-        if self.segments.len() > MAX_ALIGNMENT_SEGMENTS {
-            return false;
+    pub fn new(segments: Vec<Segment>) -> Option<Self> {
+        if segments.len() > MAX_ALIGNMENT_SEGMENTS {
+            return None;
         }
-        let mut expected_a: u64 = 0;
-        let mut expected_b: u64 = 0;
-        let mut total_rows: u64 = 0;
-        for segment in &self.segments {
-            let count = match *segment {
-                Segment::Matched { a, b, count } => {
-                    if count == 0 || a != expected_a || b != expected_b {
-                        return false;
-                    }
-                    let (Some(end_a), Some(end_b)) = (a.checked_add(count), b.checked_add(count))
-                    else {
-                        return false;
-                    };
-                    expected_a = end_a;
-                    expected_b = end_b;
-                    count
-                }
-                Segment::OnlyA { first, count } => {
-                    if count == 0 || first != expected_a {
-                        return false;
-                    }
-                    let Some(end_a) = first.checked_add(count) else {
-                        return false;
-                    };
-                    expected_a = end_a;
-                    count
-                }
-                Segment::OnlyB { first, count } => {
-                    if count == 0 || first != expected_b {
-                        return false;
-                    }
-                    let Some(end_b) = first.checked_add(count) else {
-                        return false;
-                    };
-                    expected_b = end_b;
-                    count
-                }
-            };
-            let Some(sum) = total_rows.checked_add(count) else {
-                return false;
-            };
-            total_rows = sum;
+        let mut ends = Vec::with_capacity(segments.len());
+        let mut end = End::default();
+        for segment in &segments {
+            end = end.after(*segment)?;
+            ends.push(end);
         }
-        true
+        Some(Self { segments, ends })
     }
+
+    /// The segments in presentation order.
+    #[must_use]
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// The end of all segments before index `at`.
+    pub(super) fn end_before(&self, at: usize) -> End {
+        at.checked_sub(1)
+            .and_then(|before| self.ends.get(before))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The segment that holds `value`, where `end` gives the first value
+    /// after a segment.
+    pub(super) fn holding(&self, value: u64, end: impl Fn(End) -> u64) -> usize {
+        self.ends.partition_point(|&after| end(after) <= value)
+    }
+
+    /// The number of outputs of `side`.
+    #[must_use]
+    pub fn outputs(&self, side: Side) -> u64 {
+        self.end_before(self.ends.len()).outputs(side)
+    }
+
     /// The number of matched pairs.
     #[must_use]
     pub fn matched(&self) -> u64 {
-        self.sum(|segment| match *segment {
-            Segment::Matched { count, .. } => count,
-            _ => 0,
-        })
+        self.outputs(Side::A) - self.unmatched(Side::A)
     }
 
     /// The number of unmatched outputs of `side`.
     #[must_use]
     pub fn unmatched(&self, side: Side) -> u64 {
-        self.sum(|segment| match (*segment, side) {
-            (Segment::OnlyA { count, .. }, Side::A) | (Segment::OnlyB { count, .. }, Side::B) => {
-                count
-            }
-            _ => 0,
-        })
-    }
-
-    fn sum(&self, count: impl Fn(&Segment) -> u64) -> u64 {
-        self.segments.iter().map(count).sum()
+        self.rows() - self.outputs(side.other())
     }
 
     /// The output of the other side that matches `ordinal` of `side`.
     #[must_use]
     pub fn partner(&self, side: Side, ordinal: u64) -> Option<u64> {
-        self.segments.iter().find_map(|segment| {
-            let Segment::Matched { a, b, count } = *segment else {
-                return None;
-            };
-            let (from, to) = match side {
-                Side::A => (a, b),
-                Side::B => (b, a),
-            };
-            let within = ordinal.checked_sub(from).filter(|n| *n < count)?;
-            Some(to + within)
-        })
+        self.row(self.index_of_output(side, ordinal)?)?
+            .ordinal(side.other())
     }
+}
 
-    fn push(&mut self, segment: Segment) -> Result<(), AlignmentRefusal> {
-        let joined = match (self.segments.last_mut(), segment) {
-            (
-                Some(Segment::Matched { a, b, count }),
-                Segment::Matched {
-                    a: next_a,
-                    b: next_b,
-                    count: more,
-                },
-            ) if *a + *count == next_a && *b + *count == next_b => {
-                *count += more;
-                true
-            }
-            (
-                Some(Segment::OnlyA { first, count }),
-                Segment::OnlyA {
-                    first: next,
-                    count: more,
-                },
-            )
-            | (
-                Some(Segment::OnlyB { first, count }),
-                Segment::OnlyB {
-                    first: next,
-                    count: more,
-                },
-            ) if *first + *count == next => {
-                *count += more;
-                true
-            }
-            _ => false,
-        };
-        if !joined {
-            if self.segments.len() == MAX_ALIGNMENT_SEGMENTS {
-                return Err(AlignmentRefusal::Fragmented);
-            }
-            self.segments.push(segment);
-        }
-        Ok(())
+/// Adds a segment, or extends the last one.
+fn push(segments: &mut Vec<Segment>, segment: Segment) -> Result<(), AlignmentRefusal> {
+    let full = segments.len() == MAX_ALIGNMENT_SEGMENTS;
+    match (segments.last_mut(), segment) {
+        (
+            Some(Segment::Matched { a, b, count }),
+            Segment::Matched {
+                a: next_a,
+                b: next_b,
+                count: more,
+            },
+        ) if *a + *count == next_a && *b + *count == next_b => *count += more,
+        (
+            Some(Segment::OnlyA { first, count }),
+            Segment::OnlyA {
+                first: next,
+                count: more,
+            },
+        )
+        | (
+            Some(Segment::OnlyB { first, count }),
+            Segment::OnlyB {
+                first: next,
+                count: more,
+            },
+        ) if *first + *count == next => *count += more,
+        _ if full => return Err(AlignmentRefusal::Fragmented),
+        _ => segments.push(segment),
     }
+    Ok(())
 }
 
 /// Why the chosen basis gives no mapping. The user must then choose another
@@ -450,7 +444,10 @@ pub enum AlignmentRefusal {
     #[error("The two sides have no equal timestamps.")]
     Disjoint,
     /// The mapping needs more than [`MAX_ALIGNMENT_SEGMENTS`] segments.
-    #[error("The timestamps match in too many separate pieces.")]
+    #[error(
+        "The timestamps match in more than {MAX_ALIGNMENT_SEGMENTS} separate pieces. Studio stops \
+         there to limit memory."
+    )]
     Fragmented,
 }
 
@@ -495,19 +492,12 @@ pub fn align_by_offset(a: u64, b: u64, offset: i64) -> Mapping {
             count: b - skip_b - count,
         },
     ];
-    Mapping {
-        segments: segments
-            .into_iter()
-            .filter(|segment| {
-                !matches!(
-                    segment,
-                    Segment::Matched { count: 0, .. }
-                        | Segment::OnlyA { count: 0, .. }
-                        | Segment::OnlyB { count: 0, .. }
-                )
-            })
-            .collect(),
-    }
+    let held = segments
+        .into_iter()
+        .filter(|segment| segment.rows() > 0)
+        .collect();
+    // The segments continue each other, so the mapping always exists.
+    Mapping::new(held).unwrap_or_default()
 }
 
 /// One run with its times in a unit both sides share.
@@ -589,7 +579,7 @@ fn stretches(
     if outputs == 0 {
         return Ok(Vec::new());
     }
-    if runs.first().is_none_or(|run| run.first != 0) || runs.len() > MAX_CLOCK_RUNS {
+    if runs.first().is_none_or(|run| run.first != 0) {
         return Err(invalid);
     }
     let mut out = Vec::with_capacity(runs.len());
@@ -646,22 +636,28 @@ pub fn align_by_timestamps(a: Track<'_>, b: Track<'_>) -> Result<Mapping, Alignm
     let mut cursor_a = Cursor::new(stretches(a.outputs, runs_a, Side::A, scale_a)?);
     let mut cursor_b = Cursor::new(stretches(b.outputs, runs_b, Side::B, scale_b)?);
 
-    let mut mapping = Mapping::default();
+    let mut segments = Vec::new();
     loop {
         let (taken_a, taken_b) = match (cursor_a.next(), cursor_b.next()) {
             (None, None) => break,
             (Some(rest), None) => {
-                mapping.push(Segment::OnlyA {
-                    first: rest.ordinal,
-                    count: rest.left,
-                })?;
+                push(
+                    &mut segments,
+                    Segment::OnlyA {
+                        first: rest.ordinal,
+                        count: rest.left,
+                    },
+                )?;
                 (rest.left, 0)
             }
             (None, Some(rest)) => {
-                mapping.push(Segment::OnlyB {
-                    first: rest.ordinal,
-                    count: rest.left,
-                })?;
+                push(
+                    &mut segments,
+                    Segment::OnlyB {
+                        first: rest.ordinal,
+                        count: rest.left,
+                    },
+                )?;
                 (0, rest.left)
             }
             (Some(left), Some(right)) => match left.time.cmp(&right.time) {
@@ -672,27 +668,36 @@ pub fn align_by_timestamps(a: Track<'_>, b: Track<'_>) -> Result<Mapping, Alignm
                     } else {
                         1
                     };
-                    mapping.push(Segment::Matched {
-                        a: left.ordinal,
-                        b: right.ordinal,
-                        count,
-                    })?;
+                    push(
+                        &mut segments,
+                        Segment::Matched {
+                            a: left.ordinal,
+                            b: right.ordinal,
+                            count,
+                        },
+                    )?;
                     (count, count)
                 }
                 Ordering::Less => {
                     let count = before(right.time - left.time, left.step, left.left);
-                    mapping.push(Segment::OnlyA {
-                        first: left.ordinal,
-                        count,
-                    })?;
+                    push(
+                        &mut segments,
+                        Segment::OnlyA {
+                            first: left.ordinal,
+                            count,
+                        },
+                    )?;
                     (count, 0)
                 }
                 Ordering::Greater => {
                     let count = before(left.time - right.time, right.step, right.left);
-                    mapping.push(Segment::OnlyB {
-                        first: right.ordinal,
-                        count,
-                    })?;
+                    push(
+                        &mut segments,
+                        Segment::OnlyB {
+                            first: right.ordinal,
+                            count,
+                        },
+                    )?;
                     (0, count)
                 }
             },
@@ -700,6 +705,7 @@ pub fn align_by_timestamps(a: Track<'_>, b: Track<'_>) -> Result<Mapping, Alignm
         cursor_a.take(taken_a);
         cursor_b.take(taken_b);
     }
+    let mapping = Mapping::new(segments).ok_or(AlignmentRefusal::Fragmented)?;
     if mapping.matched() == 0 && a.outputs > 0 && b.outputs > 0 {
         return Err(AlignmentRefusal::Disjoint);
     }

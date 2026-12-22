@@ -10,8 +10,9 @@ use crate::job::SourceFingerprint;
 
 /// Maximum validation files retained or queued in one session.
 pub const MAX_BATCH_FILES: usize = 32;
-/// Maximum number of findings retained by the validation service.
-pub const MAX_VALIDATION_FINDINGS: u32 = 4096;
+/// The most findings that a validation keeps. A damaged file can give one for
+/// every few bytes, so this limits the memory. The counts have all of them.
+pub const MAX_VALIDATION_FINDINGS: u32 = 1 << 16;
 
 /// Output representation for an individual validation report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +177,7 @@ pub struct ValidationSummary {
     pub info: u64,
     /// Maximum findings the worker retains.
     pub finding_limit: u32,
-    /// Number of findings omitted by the retention limit.
+    /// Number of findings omitted by the retention limit or the size of a report.
     pub omitted: u64,
     /// Optional separately versioned Annex E check. The enclosing source
     /// digest, codec and validation policy also apply to this evidence.

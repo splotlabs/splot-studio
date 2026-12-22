@@ -250,10 +250,7 @@ impl Session {
         let Some(pair) = &self.canvases.pair else {
             return false;
         };
-        if !pair.reopening
-            || pair.readings.is_some()
-            || pair.attempted.len() >= crate::analysis::MAX_DOCUMENTS
-        {
+        if !pair.reopening || pair.readings.is_some() {
             return false;
         }
         let Some(index) = pair.documents.iter().position(|&id| id == failed) else {

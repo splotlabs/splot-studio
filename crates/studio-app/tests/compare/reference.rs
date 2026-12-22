@@ -295,7 +295,9 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
     assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
     assert_eq!(
-        rig.session().alignment().map(|mapping| mapping.matched()),
+        rig.session()
+            .alignment()
+            .map(studio_domain::compare::Mapping::matched),
         Ok(5)
     );
     assert_eq!(rig.global().get_a().name, "reference.y4m");

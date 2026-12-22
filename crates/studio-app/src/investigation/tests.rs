@@ -751,6 +751,22 @@ fn a_measurement_that_no_request_can_give_is_refused() -> TestResult {
 }
 
 #[test]
+fn each_document_of_a_file_is_kept() -> TestResult {
+    let dir = Scratch::new("investigation-documents");
+    let mut value = saved_json(&dir)?;
+    let paths: Vec<_> = (0..40).map(|n| dir.path(&format!("{n}.ivf"))).collect();
+    let many: Vec<_> = paths
+        .iter()
+        .map(|path| document(path, JournalOrigin::File))
+        .collect();
+    value["view"]["documents"] = json!(many);
+    let loaded = parse_value(&value, &dir.0)?;
+    let kept: Vec<_> = loaded.view.documents.iter().map(|doc| &doc.path).collect();
+    assert_eq!(kept, paths.iter().collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
 fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     let dir = Scratch::new("investigation-refused");
     let valid = saved_json(&dir)?;
@@ -805,8 +821,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
 
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
-    let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 11] = [
+    let limit: [&dyn Fn(&mut Value); 10] = [
         &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
@@ -819,7 +834,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
                 json!("AB".repeat(32));
         },
         &|v| v["view"]["documents"][0]["read"]["digest"]["sha256"] = json!("../".repeat(21) + "x"),
-        &|v| v["view"]["documents"] = docs(17),
         &|v| v["codec_revision"] = long(65),
     ];
     for (at, change) in limit.into_iter().enumerate() {

@@ -6,18 +6,21 @@
 use std::fs::File;
 
 use serde::Serialize;
-use studio_domain::analysis::{AnalysisFailure, Element, Framing, MAX_PAGE_ELEMENTS, SourceDigest};
+use studio_domain::analysis::{
+    AnalysisFailure, Element, Framing, MAX_PAGE_ELEMENTS, ObuFact, SourceDigest,
+};
 use studio_domain::analysis::{LocateTarget, RowFilter};
 use studio_domain::identity::{IdentityKind, IdentityPage, IdentitySummary};
 use studio_domain::layers::{LayerDecodeSelection, LayerEvidence, LayerRow};
 use studio_domain::preview::GrainPolicy;
-use studio_domain::syntax::{SyntaxEvent, SyntaxSummary};
+use studio_domain::statistics::StatisticsQuery;
+use studio_domain::syntax::{SyntaxEvent, SyntaxEvidence, SyntaxSummary};
 use studio_domain::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
 use studio_domain::validation::{
     Finding, ValidationEvidence, ValidationSettings, ValidationSummary,
 };
 
-use super::{Document, Item, PAGE_BUDGET, Refusal, Seek, SeekFrom, read_file_range};
+use super::{Document, Index, Item, PAGE_BUDGET, Refusal, Seek, SeekFrom, read_file_range};
 use crate::inspect::{
     ValidationResult, buffer, identity::IdentityIndex, layers, syntax, validation,
 };
@@ -32,12 +35,40 @@ pub(super) struct Evidence {
     trace: Option<(u64, u64, Vec<SyntaxEvent>)>,
     report: Option<(u64, Vec<Finding>)>,
     identity: Option<(u64, IdentityIndex)>,
-    hits: Option<crate::inspect::statistics::Index>,
+    statistics: Option<crate::inspect::statistics::Index>,
 }
 
 pub(in crate::inspect) struct EvidencePage<T> {
     pub total: u64,
     pub entries: Vec<T>,
+}
+
+pub(in crate::inspect) struct Structure(Index);
+
+impl Structure {
+    pub(in crate::inspect) fn obu(&self, offset: u64) -> Result<ObuFact, Refusal> {
+        let target = LocateTarget::Offset { offset };
+        match self.0.locate(RowFilter::default(), target)?.1.element {
+            Element::Obu { obu } => Ok(obu),
+            _ => Err(invalid("The structure has no OBU at this offset.")),
+        }
+    }
+}
+
+/// Reads the syntax of one indexed OBU from a file of `len` bytes.
+pub(in crate::inspect) fn observe(
+    file: &mut File,
+    len: u64,
+    obu: &ObuFact,
+) -> Result<SyntaxEvidence, Refusal> {
+    let read = if obu.obu.len <= syntax::MAX_OBU_BYTES {
+        obu.obu.len
+    } else {
+        obu.header.len
+    };
+    let read = u32::try_from(read).map_err(|_| invalid("The OBU size is out of range."))?;
+    let bytes = read_file_range(file, len, obu.obu.offset, read)?;
+    Ok(syntax::observe(obu, &bytes))
 }
 
 impl Document {
@@ -159,29 +190,21 @@ impl Document {
     pub(in crate::inspect) fn observe_syntax(
         &mut self,
         element: u64,
-    ) -> Result<studio_domain::syntax::SyntaxEvidence, Refusal> {
+    ) -> Result<SyntaxEvidence, Refusal> {
         self.check()?;
         let index = usize::try_from(element).unwrap_or(usize::MAX);
         let entry = self.index.item(index)?;
         let Some(Element::Obu { obu }) = entry.as_ref().map(Item::element) else {
             return Err(invalid("Select an indexed OBU for syntax observation."));
         };
-        let len = if obu.obu.len <= syntax::MAX_OBU_BYTES {
-            obu.obu.len
-        } else {
-            obu.header.len
-        };
-        let len = u32::try_from(len).map_err(|_| invalid("The OBU size is out of range."))?;
-        let read = read_file_range(
-            &mut self.file,
-            self.summary.fingerprint.len,
-            obu.obu.offset,
-            len,
-        );
+        let trace = observe(&mut self.file, self.summary.fingerprint.len, &obu);
         self.check()?;
-        let trace = syntax::observe(&obu, &read?);
-        self.check()?;
-        Ok(trace)
+        trace
+    }
+
+    /// The framing of a complete scan, for a thread that reads the file itself.
+    pub(in crate::inspect) fn structure(&self) -> Structure {
+        Structure(self.index.clone())
     }
 
     pub(in crate::inspect) fn syntax_page(
@@ -285,7 +308,7 @@ impl Document {
             ));
         }
         let index = IdentityIndex::new(grain, self.summary.fingerprint, selection)?;
-        self.evidence.hits = None;
+        self.evidence.statistics = None;
         self.evidence.identity = Some((request, index.clone()));
         Ok(index)
     }
@@ -301,22 +324,33 @@ impl Document {
         }
     }
 
-    pub(in crate::inspect) fn keep_hits(&mut self, index: crate::inspect::statistics::Index) {
-        self.evidence.hits = Some(index);
+    pub(in crate::inspect) fn keep_statistics(&mut self, index: crate::inspect::statistics::Index) {
+        self.evidence.statistics = Some(index);
     }
 
-    pub(in crate::inspect) fn hit_page(
+    pub(in crate::inspect) fn take_statistics(
+        &mut self,
+    ) -> Option<crate::inspect::statistics::Index> {
+        self.evidence.statistics.take()
+    }
+
+    /// Frees the results whose size depends on the stream.
+    pub(in crate::inspect) fn release_results(&mut self) {
+        self.evidence.statistics = None;
+        self.evidence.report = None;
+    }
+
+    /// The last statistics job, if it has this ID and query.
+    pub(in crate::inspect) fn statistics(
         &self,
         job: u64,
-        first: u64,
-        count: u32,
-    ) -> Result<studio_domain::statistics::HitPage, Refusal> {
+        query: Option<&StatisticsQuery>,
+    ) -> Result<&crate::inspect::statistics::Index, Refusal> {
         self.evidence
-            .hits
+            .statistics
             .as_ref()
-            .filter(|index| index.job == job)
-            .ok_or_else(|| invalid("The statistics results are no longer available."))?
-            .read(self, first, count)
+            .filter(|index| index.job == job && query.is_none_or(|query| *index.query == *query))
+            .ok_or_else(|| invalid("The statistics results are no longer available."))
     }
 
     pub(in crate::inspect) fn identity_index(

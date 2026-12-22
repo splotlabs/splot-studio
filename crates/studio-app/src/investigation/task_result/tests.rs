@@ -97,6 +97,11 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
     let renamed = scratch.path("result.html");
     fs::copy(&path, &renamed)?;
     assert!(matches!(read_open(&renamed)?, OpenFile::Result(_)));
+    let limit = "/result/outcome/validation/finding_limit";
+    let mut current = report();
+    *current.pointer_mut(limit).ok_or("report field missing")? = MAX_VALIDATION_FINDINGS.into();
+    fs::write(&path, serde_json::to_vec(&current)?)?;
+    assert!(matches!(read_open(&path)?, OpenFile::Result(_)));
 
     for (pointer, value) in [
         ("/schema", 9.into()),
@@ -106,6 +111,7 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
         ("/result/outcome/digest/bytes", 4.into()),
         ("/result/outcome/retained", 2.into()),
         ("/result/outcome/validation/checked_obus", 0.into()),
+        (limit, (MAX_VALIDATION_FINDINGS + 1).into()),
         (
             "/result/outcome/validation/last_checked_obu_end",
             Value::Null,

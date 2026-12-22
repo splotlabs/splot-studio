@@ -932,7 +932,7 @@ fn a_report_in_the_record_removes_the_settled_picture() {
 fn no_alignment_means_no_picture() {
     // Timestamps without a clock on either side map nothing.
     let mut refused = alike(0);
-    refused.setup.basis = AlignmentBasis::Timestamps;
+    refused.edit_setup(|setup| setup.basis = AlignmentBasis::Timestamps);
     let (mut pictures, effects) = shown(&refused);
     assert_eq!(effects, []);
     assert_eq!((pictures.rows(), pictures.position()), (0, None));
@@ -2072,6 +2072,7 @@ fn buffering_and_skips_belong_to_one_playback_generation() {
     use studio_domain::compare::WaitingSide;
     let mut session = alike(0);
     session.a.clock = Clock::constant(studio_domain::job::Rational { num: 25, den: 1 });
+    session.edit_setup(|_| {});
     let (mut pictures, effects) = shown(&session);
     show(&mut pictures, &effects);
     let status = view(&pictures).playback_status;

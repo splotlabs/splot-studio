@@ -463,7 +463,7 @@ fn a_new_compare_digest_supersedes_the_trial_check_at_the_same_path() {
 }
 
 #[test]
-fn matching_content_reuses_a_tab_at_capacity_despite_a_different_publication_time() {
+fn matching_content_reuses_a_tab_despite_a_different_publication_time() {
     let mut analysis = restored(moved());
     let expected = digest("ab", 1800);
     open_with(&mut analysis, read(200, expected.clone()));
@@ -476,14 +476,14 @@ fn matching_content_reuses_a_tab_at_capacity_despite_a_different_publication_tim
         file_id: None,
         digest: expected.clone(),
     };
-    let paths = (1..MAX_DOCUMENTS)
+    let paths = (1..8)
         .map(|i| PathBuf::from(format!("/media/other-{i}.obu")))
         .collect();
     let _ = analysis.input(Input::Open(paths));
     let effects = analysis
         .open_trial_file(path.clone(), Some(&published), expected, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
-    assert_eq!(analysis.documents().len(), MAX_DOCUMENTS);
+    assert_eq!(analysis.documents().len(), 8);
     assert_eq!(doc(&analysis).path(), path);
     assert!(effects.iter().any(|e| matches!(
         e.command,
@@ -642,7 +642,7 @@ fn a_legacy_view_cannot_restore_an_unverified_trial_by_time_and_size() {
     assert_eq!(restored.selected, Some(250));
 }
 
-fn batch_report(path: PathBuf) -> crate::batch::Report {
+pub(super) fn batch_report(path: PathBuf) -> crate::batch::Report {
     let (mut source, _) = opened(40);
     load_fixture_findings(&mut source);
     crate::batch::Report {
@@ -1079,7 +1079,6 @@ fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
             view: TimelineView::Output,
             first: 1,
             limit: 16,
-            buckets: 0,
         });
         let _ = analysis.event(
             range[0].request_id,

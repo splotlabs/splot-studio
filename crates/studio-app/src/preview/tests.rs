@@ -1699,6 +1699,92 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(preview.filmstrip().following);
 }
 
+/// A wide window has room for more thumbnails than the 24 of old.
+#[test]
+fn a_wide_filmstrip_decodes_each_thumbnail_that_fits() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let start = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 40,
+    });
+    none(preview.sync_filmstrip_timeline(7, Some(100), true, Vec::new()));
+    let mut request = only(&start).request_id;
+    for ordinal in 0..40 {
+        let next = preview.picture(output_picture(request, ordinal, None));
+        if ordinal == 39 {
+            none(next);
+        } else {
+            request = only(&next).request_id;
+        }
+    }
+    let strip = preview.filmstrip();
+    assert_eq!(strip.items.len(), 40);
+    assert!(
+        strip
+            .items
+            .iter()
+            .all(|cell| cell.state == FilmstripCellState::Picture)
+    );
+}
+
+/// At their full size, these thumbnails need more than the cache has.
+#[test]
+fn visible_thumbnails_over_the_cache_size_all_settle() {
+    const VISIBLE: u32 = 300;
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.input(Input::Resized {
+        stage: STAGE,
+        thumb: PictureBox::clamped(256, 144),
+    });
+    let total = u64::from(VISIBLE);
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: VISIBLE,
+    });
+    preview.sync_filmstrip_timeline(7, Some(total), true, Vec::new());
+    let full = PictureBox::clamped(384, 216);
+    assert!(
+        picture(header(
+            0,
+            PictureOrigin::Document,
+            0,
+            full.width,
+            full.height
+        ))
+        .bytes()
+            * 300
+            > CACHE_BYTES
+    );
+    let mut decoded = 0;
+    while let Some(Sent::Picture {
+        generation, key, ..
+    }) = &preview.inflight
+    {
+        let (generation, size) = (*generation, key.size);
+        let PictureFrame::Filmstrip { index } = key.frame else {
+            // The stage comes first, at its new size.
+            let ordinal = 0;
+            let _ = preview.picture(output_picture(generation, ordinal, None));
+            continue;
+        };
+        assert!(decoded < VISIBLE, "a thumbnail is decoded again");
+        decoded += 1;
+        let mut answer = output_picture(generation, index, None).header.clone();
+        (answer.width, answer.height) = (size.width, size.height);
+        let _ = preview.picture(picture(answer));
+    }
+    let strip = preview.filmstrip();
+    assert_eq!(strip.items.len(), VISIBLE as usize);
+    assert!(
+        strip
+            .items
+            .iter()
+            .all(|cell| cell.state == FilmstripCellState::Picture)
+    );
+}
+
 #[test]
 fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     let (mut preview, opening) = shown(document_subject(7));

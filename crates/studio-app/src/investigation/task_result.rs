@@ -16,8 +16,8 @@ use studio_domain::task::{
     ValidateResult,
 };
 use studio_domain::validation::{
-    ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, Severity, VALIDATION_SCHEMA,
-    ValidationCompletion, ValidationSummary,
+    ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, MAX_VALIDATION_FINDINGS, Severity,
+    VALIDATION_SCHEMA, ValidationCompletion, ValidationSummary,
 };
 
 use super::file::{
@@ -761,7 +761,7 @@ fn valid_findings(
     let retained = findings.len() as u64;
     let counts = [summary.errors, summary.warnings, summary.info];
     let total = counts.into_iter().try_fold(0_u64, u64::checked_add);
-    if summary.finding_limit > 4_096
+    if summary.finding_limit > MAX_VALIDATION_FINDINGS
         || retained > u64::from(summary.finding_limit)
         || total.is_none_or(|total| total.checked_sub(retained) != Some(summary.omitted))
         || summary.last_checked_obu_end.is_some() != (summary.checked_obus > 0)

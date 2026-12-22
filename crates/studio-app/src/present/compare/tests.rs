@@ -377,6 +377,17 @@ fn a_reference_with_applied_grain_offers_no_toggle_without_a_grain_signal() {
 }
 
 #[test]
+fn timestamps_over_the_memory_budget_name_the_reason() {
+    let text = clock_text(&Clock::Unusable {
+        fault: ClockFault::Irregular,
+    });
+    assert_eq!(
+        text,
+        "timestamps not usable: the cadence changes more than 1048576 times, the most that Studio keeps in memory"
+    );
+}
+
+#[test]
 fn refusals_faults_and_segments_are_said_in_words() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("one.ivf", None));

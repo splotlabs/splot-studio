@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Little-endian records after the envelope of a block map or an entropy
-//! capture.
+//! Little-endian records after the envelope of a block map, an entropy
+//! capture or another long list.
 //!
 //! A whole frame can hold a million records. They follow the envelope in
 //! chunks of whole records: a `u32` length of at most [`MAX_MESSAGE_BYTES`],
@@ -11,13 +11,20 @@
 use std::io::{Read, Write};
 
 use super::{
-    BlockBlend, BlockData, BlockId, BlockMotion, BlockPrediction, BlockRecord, BlockRect,
-    BlockReference, BlockRefinement, BlockTransform, BlockTransformDetails, BlockTransformId,
-    BlockTree, BlockVector, EntropyCdf, EntropyCoding, EntropyContext, EntropyState, EntropySymbol,
-    IntraAngleDelta, IntraPredictor, MAX_CDF_CUTOFFS, MAX_LABEL_BYTES,
+    BlockBlend, BlockCoverage, BlockData, BlockFrame, BlockId, BlockMotion, BlockPrediction,
+    BlockRecord, BlockRect, BlockReference, BlockRefinement, BlockTransform, BlockTransformDetails,
+    BlockTransformId, BlockTree, BlockVector, EntropyCdf, EntropyCoding, EntropyContext,
+    EntropyState, EntropySymbol, IntraAngleDelta, IntraPredictor, MAX_CDF_CUTOFFS, MAX_LABEL_BYTES,
 };
+use crate::compare::metrics::PairRun;
+use crate::compare::{ClockRun, Segment};
+use crate::identity::DecodeLayers;
 use crate::preview::SamplePlane;
 use crate::protocol::{MAX_MESSAGE_BYTES, ProtocolError, read_payload};
+use crate::statistics::{Cost, Costs, FrameStatistics, SequenceFlags, ToolCounts};
+use crate::timeline::{
+    ByteDistribution, TimelineBucket, TimelineEntry, TimelineQuantizer, TimelineTime,
+};
 
 /// Writes the records, then the end of the list.
 pub(crate) fn write_records<T: Wire>(
@@ -55,7 +62,7 @@ fn write_chunk(writer: &mut impl Write, chunk: &[u8]) -> Result<(), ProtocolErro
 /// read, and the list grows only with records that arrived.
 pub(crate) fn read_records<T: Wire>(
     reader: &mut impl Read,
-    limit: u32,
+    limit: u64,
 ) -> Result<Vec<T>, ProtocolError> {
     let mut records = Vec::new();
     let mut chunk = Vec::new();
@@ -73,7 +80,7 @@ pub(crate) fn read_records<T: Wire>(
         read_payload(reader, &mut chunk)?;
         let mut rest = chunk.as_slice();
         while !rest.is_empty() {
-            if records.len() >= limit as usize {
+            if records.len() as u64 >= limit {
                 return Err(ProtocolError::InvalidBlockRecords);
             }
             records.push(T::take(&mut rest).ok_or(ProtocolError::InvalidBlockRecords)?);
@@ -140,7 +147,7 @@ macro_rules! variants {
     };
 }
 
-integers!(u8, i8, i16, u16, u32, i32, i64, u64);
+integers!(u8, i8, i16, u16, u32, i32, i64, u64, u128);
 
 fields!(BlockRect {
     x,
@@ -202,6 +209,105 @@ fields!(EntropyCdf {
     updates
 });
 
+fields!(DecodeLayers {
+    extended,
+    embedded,
+    temporal
+});
+fields!(BlockFrame {
+    coded_offset,
+    sequence_offset,
+    layers
+});
+fields!(SequenceFlags {
+    cfl,
+    bawp,
+    adaptive_mvd
+});
+fields!(ToolCounts {
+    blocks,
+    with_chroma,
+    intra,
+    inter,
+    intra_copy,
+    chroma_predictors,
+    cfl,
+    bawp,
+    adaptive_mvd,
+    skip_mode
+});
+fields!(Cost {
+    observed,
+    priced,
+    microbits,
+    bypass_bits
+});
+fields!(Costs {
+    y,
+    u,
+    v,
+    shared_uv,
+    block
+});
+fields!(FrameStatistics {
+    ordinal,
+    frame,
+    enabled,
+    coverage,
+    shared,
+    luma,
+    chroma,
+    costs,
+    blocks,
+    complete_costs,
+    cost
+});
+
+fields!(TimelineTime { num, den });
+fields!(ByteDistribution { min, max, sum });
+fields!(TimelineBucket {
+    first,
+    count,
+    bytes,
+    entry
+});
+fields!(TimelineEntry {
+    ordinal,
+    coded_offset,
+    showing_offset,
+    sequence_offset,
+    coded_ordinal,
+    output_ordinal,
+    bytes,
+    time,
+    interval,
+    random_access,
+    quantizer
+});
+
+fields!(ClockRun { first, start, step });
+fields!(PairRun { a, b, count });
+
+variants!(Segment {
+    0 Matched { a, b, count }
+    1 OnlyA { first, count }
+    2 OnlyB { first, count }
+});
+variants!(TimelineQuantizer {
+    0 Unavailable {}
+    1 HeaderBase { value }
+    2 DerivedBase { value }
+    3 InheritedBase { value }
+});
+variants!(BlockCoverage {
+    0 Complete {}
+    1 Truncated {}
+    2 Cancelled {}
+    3 FrameNotFound {}
+    4 Unavailable {}
+    5 DecodeFailed {}
+    6 AllocationFailed {}
+});
 variants!(EntropyCoding {
     0 Cdf {}
     1 Bypass {}
