@@ -394,9 +394,7 @@ impl Analysis {
                     let document = doc.id;
                     doc.timeline.cancelling = true;
                     doc.timeline.pending_sync_output = None;
-                    if doc.auto_init == super::document::AutoInit::SyncSelectionWhenIndexed {
-                        doc.auto_init = super::document::AutoInit::Done;
-                    }
+                    doc.auto_init = super::document::AutoInit::Done;
                     self.send(
                         document,
                         Asked::Timeline(Request::Cancel),
@@ -455,7 +453,7 @@ impl Analysis {
         }
     }
 
-    fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
+    pub(super) fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         let timeline = &mut doc.timeline;
         if timeline.scan.is_none() || timeline.cancelling || timeline.has_pending_explicit_target()

@@ -1130,7 +1130,7 @@ pub enum Event {
         a: Option<u16>,
         /// The sample of side B, when the request named side B.
         b: Option<u16>,
-        /// The sample of side A minus the sample of side B, when asked for.
+        /// The sample of side B minus the sample of side A, when asked for.
         difference: Option<i32>,
     },
     /// Progress while the preview worker prepares a document picture.

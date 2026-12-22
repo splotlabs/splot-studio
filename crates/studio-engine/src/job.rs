@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use studio_domain::number;
 
 use splot_encode::trace::DecisionTrace;
 use splot_encode::{
@@ -829,7 +830,7 @@ fn encode_frames(
         .map_err(|e| {
             Stop::failed(
                 FailureCode::InvalidSource,
-                format!("frame {frames_read}: {e}"),
+                format!("frame {}: {e}", number(frames_read)),
             )
         })?;
         timed(&mut timing.encoder_us, || encoder.send_frame(frame)).map_err(encoder_error)?;

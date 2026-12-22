@@ -165,6 +165,7 @@ pub(super) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             details.push(item);
         }
         LayerFact::AtlasOutput { id, layout, configuration, segment, label, output, layers, coded, sequence } => {
+            let output = crate::present::number(output);
             let identity = format!("Extended layer {} · Embedded {} · Temporal {}", layers.extended, layers.embedded, layers.temporal);
             details.push(detail(format!("Output {output} · Atlas {id}"),
                 with_codes(&identity, &[optional("Segment", segment), optional("Label", label)]), &scope, row.origin));

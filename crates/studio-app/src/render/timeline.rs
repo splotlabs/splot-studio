@@ -17,7 +17,7 @@ use studio_domain::timeline::{
 
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, Document, Input, Phase, TimelineRange};
-use crate::present::count;
+use crate::present::{count, number};
 use crate::ui::{AppWindow, TimelineBar, TimelineRow, TimelineUi};
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
@@ -64,7 +64,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_selected_index(
         selection
             .and_then(|item| item.ordinal(view))
-            .map_or_else(String::new, |index| index.to_string())
+            .map_or_else(String::new, |index| number(index).to_string())
             .into(),
     );
     ui.set_selection_detail(selection.map_or_else(String::new, selection_line).into());
@@ -216,8 +216,8 @@ fn range_label(page: &TimelinePage) -> String {
         |bucket| {
             format!(
                 "{order} {}–{} · {} indexed",
-                count(page.first),
-                count(bucket.first.saturating_add(bucket.count.saturating_sub(1))),
+                count(number(page.first)),
+                count(bucket.first.saturating_add(bucket.count)),
                 count(page.total),
             )
         },
@@ -295,7 +295,7 @@ fn fraction(time: TimelineTime) -> String {
 fn entry_detail(entry: TimelineEntry) -> String {
     let samples = entry.output_ordinal.map_or_else(
         || "No output indexed".into(),
-        |output| format!("Output {output}"),
+        |output| format!("Output {}", number(output)),
     );
     let quantizer = match entry.quantizer {
         TimelineQuantizer::HeaderBase { value } => {
@@ -322,29 +322,33 @@ fn entry_detail(entry: TimelineEntry) -> String {
     });
     format!(
         "{} bytes · Coded {} · {samples} · Coded OBU byte {}{showing} · Sequence byte {} · {time}{interval} · {quantizer}{access}",
-        entry.bytes, entry.coded_ordinal, entry.coded_offset, entry.sequence_offset
+        entry.bytes,
+        number(entry.coded_ordinal),
+        entry.coded_offset,
+        entry.sequence_offset
     )
 }
 
 fn selection_line(selection: TimelineSelection) -> String {
     let output = selection.output_ordinal.map_or_else(
         || "No output indexed".into(),
-        |output| format!("Output {output}"),
+        |output| format!("Output {}", number(output)),
     );
     format!(
         "Coded {} · {output} · Coded OBU byte {}",
-        selection.coded_ordinal, selection.coded_offset
+        number(selection.coded_ordinal),
+        selection.coded_offset
     )
 }
 
 fn bucket_label(bucket: &TimelineBucket) -> String {
     if bucket.count == 1 {
-        count(bucket.first)
+        count(number(bucket.first))
     } else {
         format!(
             "{}–{}",
-            count(bucket.first),
-            count(bucket.first.saturating_add(bucket.count.saturating_sub(1)))
+            count(number(bucket.first)),
+            count(bucket.first.saturating_add(bucket.count))
         )
     }
 }
@@ -404,11 +408,11 @@ fn row(bucket: &TimelineBucket, selected: Option<u64>) -> TimelineRow {
     TimelineRow {
         label: bucket_label(bucket).into(),
         coded: entry
-            .map_or_else(unknown, |entry| count(entry.coded_ordinal))
+            .map_or_else(unknown, |entry| count(number(entry.coded_ordinal)))
             .into(),
         output: entry
             .and_then(|entry| entry.output_ordinal)
-            .map_or_else(unknown, count)
+            .map_or_else(unknown, |output| count(number(output)))
             .into(),
         time: entry
             .and_then(|entry| entry.time)
@@ -497,7 +501,7 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
                     if kind == 2 {
                         "Enter non-negative seconds or a fraction with a positive denominator."
                     } else {
-                        "Enter a non-negative frame index."
+                        "Enter a frame number from 1."
                     }
                     .into(),
                 );
@@ -610,10 +614,10 @@ fn target(kind: i32, text: &str) -> Option<TimelineTarget> {
     let text = text.trim();
     match kind {
         0 => Some(TimelineTarget::Coded {
-            index: text.parse().ok()?,
+            index: text.parse::<u64>().ok()?.checked_sub(1)?,
         }),
         1 => Some(TimelineTarget::Output {
-            index: text.parse().ok()?,
+            index: text.parse::<u64>().ok()?.checked_sub(1)?,
         }),
         2 => Some(TimelineTarget::Time {
             time: parse_seconds(text)?,

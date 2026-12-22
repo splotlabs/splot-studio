@@ -72,7 +72,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.window.global::<StatisticsUi>().invoke_timeline();
     rig.idle("the exact graph bucket");
     let timeline = rig.window.global::<TimelineUi>();
-    assert_eq!(timeline.get_selected_index(), "1");
+    assert_eq!(timeline.get_selected_index(), "2");
     assert!(timeline.get_summary().contains("File 118 bytes"));
     assert!(
         timeline
@@ -116,7 +116,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the matching timeline bucket");
     assert!(!rig.window.global::<StatisticsUi>().get_shown());
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
     unchanged_preview_after_supersession(rig);
     change_pending_hit(rig);
     replace_pending_jumps(rig);
@@ -176,7 +176,7 @@ fn unchanged_preview_after_supersession(rig: &mut Rig) {
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward after preview synchronization");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     rig.session.analysis_input(Input::Back);
     rig.idle("the query on output 1 again");
     rig.session
@@ -207,7 +207,7 @@ fn replace_pending_jumps(rig: &mut Rig) {
     }
     rig.idle("the replacement capture");
     assert_eq!(rig.selected(), before);
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
     assert_eq!(rig.window.global::<StatisticsUi>().get_retained(), 3);
 
     rig.session
@@ -244,7 +244,7 @@ fn change_pending_hit(rig: &mut Rig) {
     }
     rig.idle("the stale locate for the first hit");
     assert_eq!(rig.selected(), before);
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
     rig.session.analysis_input(Input::Back);
     rig.idle("the query before the stale locate");
@@ -331,7 +331,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
         .analysis_input(Input::Statistics(StatisticsInput::Timeline));
     rig.session.analysis_input(Input::Show(0));
     rig.idle("the jump in the same document");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     rig.session.analysis_input(Input::TogglePlayback);
     rig.idle("the closed picture");
     assert!(
@@ -348,7 +348,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis_input(Input::Statistics(action));
     }
     rig.idle("the other output");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
     rig.session.analysis_input(Input::Back);
     rig.idle("Back to the query with playback closed");
     assert!(
@@ -357,7 +357,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
             .shown()
             .is_some_and(studio_app::analysis::Document::playback_open)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the open picture");
     assert!(
@@ -366,7 +366,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
             .shown()
             .is_some_and(studio_app::analysis::Document::playback_open)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
 }
 
 /// The Entropy tab reads the symbols of the block when it is shown.
@@ -605,7 +605,7 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
         rig.window
             .global::<StatisticsUi>()
             .get_frame()
-            .contains("Coded 159")
+            .contains("Coded 160")
     );
     stop_and_continue(rig);
     sampled_and_short(rig);
@@ -680,7 +680,7 @@ fn sampled_and_short(rig: &mut Rig) {
     rig.window.global::<StatisticsUi>().invoke_timeline();
     rig.idle("the exact sampled bucket");
     let timeline = rig.window.global::<TimelineUi>();
-    assert_eq!(timeline.get_selected_index(), "62");
+    assert_eq!(timeline.get_selected_index(), "63");
     assert!(
         timeline
             .get_bars()
@@ -712,7 +712,7 @@ fn sampled_and_short(rig: &mut Rig) {
         rig.window
             .global::<StatisticsUi>()
             .get_frame()
-            .contains("Coded 62")
+            .contains("Coded 63")
     );
 
     rig.session.analysis_input(Input::Forward);
@@ -732,7 +732,7 @@ fn sampled_and_short(rig: &mut Rig) {
     let ui = rig.window.global::<StatisticsUi>();
     assert!(
         ui.get_result()
-            .contains("Read 49 of 160 coded frames, from coded frame 62."),
+            .contains("Read 49 of 160 coded frames, from coded frame 63."),
         "{}",
         ui.get_result()
     );
@@ -741,7 +741,7 @@ fn sampled_and_short(rig: &mut Rig) {
     let ui = rig.window.global::<StatisticsUi>();
     assert!(
         ui.get_result()
-            .contains("Read 1 of 160 coded frames, from coded frame 62.")
+            .contains("Read 1 of 160 coded frames, from coded frame 63.")
     );
     assert!(ui.get_can_run() && !ui.get_can_resume());
     rig.session.analysis_input(Input::Back);

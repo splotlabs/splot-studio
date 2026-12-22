@@ -293,7 +293,7 @@ fn a_row_asks_for_the_outputs_that_the_mapping_pairs() {
     assert_eq!(shown.stage, Stage::Picture);
     assert!(shown.row_unmatched);
     assert_eq!(shown.row_text, "Row 1 of 6");
-    assert_eq!(shown.panes[0].label, "Side B · output 0");
+    assert_eq!(shown.panes[0].label, "Side B · output 1");
 
     // The shared position names the outputs, not the row number.
     let pair = Position {
@@ -364,10 +364,10 @@ fn delayed_and_reordered_answers_never_show_another_row() {
     let shown = view(&pictures);
     assert_eq!((shown.stage, shown.message.as_str()), (Stage::Picture, ""));
     // In the single view the first pane is the shown side: side B.
-    assert_eq!(shown.panes[0].label, "Side B · output 3");
+    assert_eq!(shown.panes[0].label, "Side B · output 4");
     // A late copy of an old answer changes nothing.
     assert_eq!(pictures.pictures(answer(&requests[1], FRAME)), []);
-    assert_eq!(view(&pictures).panes[0].label, "Side B · output 3");
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 4");
 }
 
 #[test]
@@ -380,9 +380,9 @@ fn the_row_before_stays_labelled_as_itself_while_the_next_row_is_decoded() {
     // No flicker: the pictures of row 1 stay, with their own outputs.
     assert_eq!(waiting.stage, Stage::Picture);
     assert_eq!(waiting.row_text, "Row 2 of 5");
-    assert_eq!(waiting.panes[0].label, "Side B · output 0");
+    assert_eq!(waiting.panes[0].label, "Side B · output 1");
     assert!(waiting.message.contains("decodes"), "{}", waiting.message);
-    assert!(waiting.spoken.contains("output 0") && waiting.spoken.contains("decodes"));
+    assert!(waiting.spoken.contains("output 1") && waiting.spoken.contains("decodes"));
     pictures.progress(asked(&next).generation, PictureStage::Replay, 1, Some(2));
     assert!(view(&pictures).message.contains("1 of 2"));
     // Progress of a replaced request is not shown.
@@ -391,7 +391,7 @@ fn the_row_before_stays_labelled_as_itself_while_the_next_row_is_decoded() {
     show(&mut pictures, &next);
     let arrived = view(&pictures);
     assert_eq!((arrived.message.as_str(), arrived.row), ("", 1));
-    assert_eq!(arrived.panes[0].label, "Side B · output 1");
+    assert_eq!(arrived.panes[0].label, "Side B · output 2");
 }
 
 #[test]
@@ -405,9 +405,9 @@ fn toggle_hold_and_wipe_use_the_one_answer_on_screen() {
     // The single view switches between the two pictures of one answer.
     assert!(view(&pictures).showing_b);
     assert_eq!(pictures.input(Input::Show(Side::A)), []);
-    assert_eq!(view(&pictures).panes[0].label, "Side A · output 0");
+    assert_eq!(view(&pictures).panes[0].label, "Side A · output 1");
     assert_eq!(pictures.input(Input::Hold(true)), []);
-    assert_eq!(view(&pictures).panes[0].label, "Side B · output 0");
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 1");
     assert_eq!(pictures.input(Input::Hold(false)), []);
     assert!(!view(&pictures).showing_b);
     assert_eq!(pictures.picture_bytes(), bytes);
@@ -416,15 +416,15 @@ fn toggle_hold_and_wipe_use_the_one_answer_on_screen() {
     assert_eq!(pictures.input(mode(Mode::Wipe, &pictures)), []);
     let wipe = view(&pictures);
     assert_eq!(wipe.arrangement, Arrangement::Wipe);
-    assert_eq!(wipe.panes[0].label, "Side A · output 0");
-    assert_eq!(wipe.panes[1].label, "Side B · output 0");
+    assert_eq!(wipe.panes[0].label, "Side A · output 1");
+    assert_eq!(wipe.panes[1].label, "Side B · output 1");
     assert_eq!(pictures.input(Input::Wipe(250)), []);
     assert!((view(&pictures).wipe - 0.25).abs() < f32::EPSILON);
     assert_eq!(pictures.input(Input::Wipe(9_999)), []);
     assert!((view(&pictures).wipe - 1.0).abs() < f32::EPSILON);
     // Holding applies to the single view only.
     assert_eq!(pictures.input(Input::Hold(true)), []);
-    assert_eq!(view(&pictures).panes[0].label, "Side A · output 0");
+    assert_eq!(view(&pictures).panes[0].label, "Side A · output 1");
 
     // Side by side: each picture gets half of the area, in one request.
     let effects = pictures.input(mode(Mode::SideBySide, &pictures));
@@ -556,7 +556,7 @@ fn unmatched_rows_have_one_side_and_no_difference() {
     assert_eq!(pictures.input(mode(Mode::Wipe, &pictures)), []);
     let one = view(&pictures);
     assert_eq!(one.arrangement, Arrangement::One);
-    assert_eq!(one.panes[0].label, "Side B · output 0");
+    assert_eq!(one.panes[0].label, "Side B · output 1");
     // Side by side says which side is missing.
     let effects = pictures.input(mode(Mode::SideBySide, &pictures));
     show(&mut pictures, &effects);
@@ -583,7 +583,7 @@ fn unmatched_rows_have_one_side_and_no_difference() {
     assert_eq!(request.content, PairContent::Difference { display });
     show(&mut pictures, &effects);
     let difference = view(&pictures);
-    assert_eq!(difference.panes[0].label, "A − B · Y luma · signed · ×1");
+    assert_eq!(difference.panes[0].label, "B − A · Y luma · signed · ×1");
     assert!(
         difference
             .notes
@@ -648,7 +648,7 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
         sample_asked(&pictures.input(Input::Sample(Some(3), Some(4))));
     assert!(!difference);
     // A difference that nobody asked for is not shown.
-    pictures.sample_answer(generation, point, Some(255), Some(1023), Some(-768));
+    pictures.sample_answer(generation, point, Some(255), Some(1023), Some(768));
     let refused = view(&pictures);
     assert!(refused.sample_problem && refused.sample_copy.is_empty());
     let (generation, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(4))));
@@ -657,8 +657,8 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
         view(&pictures).sample_lines,
         [
             "Y luma (3, 4)",
-            "A = 255 (8 bits), output 0",
-            "B = 1023 (10 bits), output 0",
+            "A = 255 (8 bits), output 1",
+            "B = 1023 (10 bits), output 1",
             "No difference: the sample values cannot be compared.",
         ]
     );
@@ -742,26 +742,26 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     let marker = waiting.marker.unwrap_or_default();
     assert!((marker.0 - 32.5 / 64.0).abs() < 1e-6 && (marker.1 - 24.5 / 48.0).abs() < 1e-6);
 
-    // An answer for another coordinate, and one whose difference is not A − B.
+    // An answer for another coordinate, and one whose difference is not B − A.
     let other = SamplePoint { x: 31, ..point };
-    pictures.sample_answer(generation, other, Some(1), Some(2), Some(-1));
+    pictures.sample_answer(generation, other, Some(1), Some(2), Some(1));
     assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
-    pictures.sample_answer(generation, point, Some(512), Some(520), Some(8));
+    pictures.sample_answer(generation, point, Some(512), Some(520), Some(-8));
     assert!(view(&pictures).sample_problem);
 
     // The keyboard moves the sample by one. The values are read again.
     let (generation, _, point, _) = sample_asked(&pictures.input(Input::MoveSample(1, -1)));
     assert_eq!((point.x, point.y), (33, 23));
-    pictures.sample_answer(generation, point, Some(512), Some(520), Some(-8));
+    pictures.sample_answer(generation, point, Some(512), Some(520), Some(8));
     assert!(!pictures.update_busy());
     let read = view(&pictures);
     assert_eq!(
         read.sample_lines,
         [
             "Y luma (33, 23)",
-            "A = 512 (10 bits), output 0",
-            "B = 520 (10 bits), output 0",
-            "A − B = -8",
+            "A = 512 (10 bits), output 1",
+            "B = 520 (10 bits), output 1",
+            "B − A = +8",
         ]
     );
     assert_eq!(read.sample_copy, read.sample_lines.join("\n"));
@@ -771,7 +771,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     );
     // The same answer again changes nothing.
     pictures.sample_answer(generation, point, Some(1), Some(1), Some(0));
-    assert_eq!(view(&pictures).sample_lines[3], "A − B = -8");
+    assert_eq!(view(&pictures).sample_lines[3], "B − A = +8");
 
     // A step keeps the coordinate. The pictures come first, then the values.
     let effects = pictures.input(Input::Step(1));
@@ -978,7 +978,7 @@ fn a_policy_change_starts_a_new_epoch_and_keeps_the_outputs() {
     assert_eq!(pictures.pictures(answer(&old, FRAME)), []);
     assert_eq!(view(&pictures).stage, Stage::Loading);
     show(&mut pictures, &effects);
-    assert_eq!(view(&pictures).panes[0].label, "Side B · output 3");
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 4");
 
     // The film grain policy is part of each request.
     let mut grainless = alike(2);
@@ -1366,7 +1366,7 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
     let single = view(&pictures);
     assert_eq!(single.stage, Stage::Picture);
     assert!(single.showing_b && single.panes[0].pixels.is_some());
-    assert_eq!(single.panes[0].label, "Side B · output 0");
+    assert_eq!(single.panes[0].label, "Side B · output 1");
     // Single A shows the reason, with no new request. So does holding O.
     for (input, release) in [
         (Input::Show(Side::A), None),
@@ -1407,7 +1407,7 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
         (Stage::Picture, Arrangement::One)
     );
     assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
-    assert_eq!(wipe.panes[0].label, format!("Side B · output 0. {REASON}"));
+    assert_eq!(wipe.panes[0].label, format!("Side B · output 1. {REASON}"));
     assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
     assert!(!wipe.spoken.contains(".."), "{}", wipe.spoken);
 
@@ -1634,8 +1634,8 @@ fn a_partial_row_reads_the_sample_of_the_side_with_a_picture() {
         read.sample_lines,
         [
             "Y luma (3, 2)",
-            "A: no value. Studio cannot read output 0.",
-            "B = 77 (10 bits), output 0",
+            "A: no value. Studio cannot read output 1.",
+            "B = 77 (10 bits), output 1",
             "No difference: one side has no value.",
         ]
     );

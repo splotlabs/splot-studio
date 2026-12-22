@@ -10,6 +10,7 @@
 //! backward seeks. Foreground stage, reference, playback, and sample work
 //! always take precedence.
 
+use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use studio_domain::preview::{
@@ -533,7 +534,7 @@ impl Preview {
             .unwrap_or_default();
         let is_committed = committed == Some(ordinal);
         let is_pending = pending == Some(ordinal);
-        let one_based = ordinal.saturating_add(1);
+        let one_based = number(ordinal);
         let label = format!("#{one_based}");
         let mut accessible = format!("Output {one_based}");
         if !time_text.is_empty() {
@@ -578,18 +579,13 @@ fn filmstrip_status(
     } else if decoding {
         format!(
             "Outputs {}–{} of {} · decoding thumbnails ({}/{})",
-            first_visible.saturating_add(1),
+            number(first_visible),
             end,
             total,
             cached_in_view,
             end.saturating_sub(first_visible)
         )
     } else {
-        format!(
-            "Outputs {}–{} of {}",
-            first_visible.saturating_add(1),
-            end,
-            total
-        )
+        format!("Outputs {}–{} of {}", number(first_visible), end, total)
     }
 }

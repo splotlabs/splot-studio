@@ -216,7 +216,7 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
     );
     let lines = rig.sample(17, 9);
     assert_eq!(lines[0], "Y luma (17, 9)");
-    assert_eq!(lines[1], "A = 74 (8 bits), output 2");
+    assert_eq!(lines[1], "A = 74 (8 bits), output 3");
 
     let before = rig.session().identity();
     rig.pictured("release the reference", &[PictureInput::Sample(None, None)]);
@@ -251,7 +251,7 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
         &[PictureInput::Seek(2), PictureInput::Surface(1)],
     );
     let lines = rig.sample(17, 9);
-    assert_eq!(lines[1], "A = 75 (8 bits), output 2");
+    assert_eq!(lines[1], "A = 75 (8 bits), output 3");
     changed_reference_during_import(rig, scratch, layout, &mut bytes);
 
     // A valid JSON descriptor with an inconsistent stride must fail in the worker.

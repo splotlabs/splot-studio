@@ -11,7 +11,7 @@ use studio_domain::statistics::{BlockHit, Cost, Statistics, StatisticsEnd, Tool,
 
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, FrameRange, Input, InspectDetail, StatisticsInput};
-use crate::present::count;
+use crate::present::{count, number};
 use crate::ui::{AppWindow, HitRow, StatisticsUi};
 
 const TOOLS: [(&str, Option<Tool>); 8] = [
@@ -144,7 +144,8 @@ fn describe(ui: &StatisticsUi<'_>, report: &Statistics, running: bool) {
         _ if running => format!("Shows the first {frames}."),
         StatisticsEnd::EndOfStream if key.policy.first == 0 => format!("Read {frames}."),
         StatisticsEnd::EndOfStream | StatisticsEnd::EndOfRange => {
-            format!("Read {frames}, from coded frame {}.", key.policy.first)
+            let first = number(key.policy.first);
+            format!("Read {frames}, from coded frame {first}.")
         }
         StatisticsEnd::Cancelled => {
             format!("Stopped after {frames}. Select Continue to read the rest.")
@@ -247,7 +248,7 @@ fn detail(hit: BlockHit) -> String {
     let rect = hit.id.coded;
     let output = hit.output.map_or_else(
         || "no displayed output".into(),
-        |index| format!("output {index}"),
+        |index| format!("output {}", number(index)),
     );
     let estimate = hit.block_microbits.map_or_else(
         || "no complete estimate".into(),
@@ -255,7 +256,7 @@ fn detail(hit: BlockHit) -> String {
     );
     format!(
         "Coded {} · {output} · byte {} · {:?} {}×{} at {}, {} · Q {} · {estimate}",
-        hit.ordinal,
+        number(hit.ordinal),
         hit.frame.coded_offset,
         hit.id.tree,
         rect.width,
@@ -289,7 +290,9 @@ fn usage(report: &Statistics) -> String {
         let _ = write!(
             usage,
             "\nCoded {} · {:?} · {} leaves captured",
-            frame.ordinal, frame.coverage, frame.blocks
+            number(frame.ordinal),
+            frame.coverage,
+            frame.blocks
         );
     }
     let more = partial.count();
@@ -316,8 +319,9 @@ fn usage(report: &Statistics) -> String {
     if next < report.coded {
         let _ = write!(
             usage,
-            "\nCoded {next}–{} outside this capture.",
-            report.coded - 1
+            "\nCoded {}–{} outside this capture.",
+            number(next),
+            report.coded
         );
     }
     usage

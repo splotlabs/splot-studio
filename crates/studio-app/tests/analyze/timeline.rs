@@ -65,12 +65,12 @@ pub(super) fn controls(rig: &mut Rig, scratch: &Scratch) {
         .borrow_mut()
         .retain(|input| matches!(input, Input::TimelineStep(_)));
     rig.idle("the exact row chosen with the keyboard");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     assert!(
         rig.window
             .global::<TimelineUi>()
             .get_selection_detail()
-            .contains("Coded 0")
+            .contains("Coded 1")
     );
     assert!(rig.selected().is_some());
     assert!(rig.global().get_selected_offset().parse::<u64>().is_ok());
@@ -205,7 +205,7 @@ fn check_output_order(rig: &mut Rig) {
     rig.window.global::<TimelineUi>().invoke_reorder(1);
     rig.idle("the complete output timeline");
     assert_eq!(rig.window.global::<TimelineUi>().get_bars().row_count(), 3);
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "0");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
     assert!(
         rig.window
             .global::<TimelineUi>()
@@ -231,7 +231,7 @@ fn check_output_order(rig: &mut Rig) {
         .global::<TimelineUi>()
         .invoke_go_to(2, "1/100".into());
     rig.idle("a picture selected from exact time");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
     check_picture_and_byte(rig, 1);
     assert!(
         rig.window

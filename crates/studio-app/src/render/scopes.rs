@@ -9,6 +9,7 @@ use studio_domain::preview::scopes::{ScopeQuery, SignalScope};
 
 use super::{AppWindow, Preview, model};
 use crate::present;
+use crate::present::number;
 use crate::ui::{ScopeBar, ScopeColumn, Scopes};
 
 const GROUPS: usize = 128;
@@ -46,7 +47,7 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         ui.set_identity(
             format!(
                 "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}{coverage}",
-                q.output.ordinal.saturating_add(1),
+                number(q.output.ordinal),
                 q.plane,
                 r.width,
                 r.height,

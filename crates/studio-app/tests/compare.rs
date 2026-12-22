@@ -659,13 +659,13 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!((shown.rows, shown.row_text.as_str()), (5, "Row 1 of 5"));
     assert_eq!(
         shown.row_status,
-        "Output 0 of side A matches output 0 of side B."
+        "Output 1 of side A matches output 1 of side B."
     );
     assert_eq!(
         shown.modes,
         ["A or B", "Side by Side", "Wipe", "Difference"]
     );
-    assert_eq!(shown.panes[0].label, "Side B · output 0");
+    assert_eq!(shown.panes[0].label, "Side B · output 1");
     let area = rig.area();
     assert!(area.get_available() && area.get_shared() && area.get_single());
     assert_eq!(area.get_state(), StageState::Picture);
@@ -679,7 +679,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     assert_eq!(area.get_row_text(), "Row 1 of 5");
     assert!(
-        area.get_spoken().contains("Side B · output 0"),
+        area.get_spoken().contains("Side B · output 1"),
         "{}",
         area.get_spoken()
     );
@@ -694,7 +694,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         (
             number(&lines[1], "A = "),
             number(&lines[2], "B = "),
-            number(&lines[3], "A − B = "),
+            number(&lines[3], "B − A = "),
         )
     };
     for (x, y) in [(0, 0), (63, 35), (3, 2)] {
@@ -702,8 +702,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         assert_eq!(lines[0], format!("Y luma ({x}, {y})"));
         let (a, b, difference) = values(&lines);
         assert_eq!(a, i32::try_from(luma(x, y, 0)).ok(), "{lines:?}");
-        assert!(lines[1].ends_with("(8 bits), output 0"), "{lines:?}");
-        assert_eq!(difference, a.zip(b).map(|(a, b)| a - b), "{lines:?}");
+        assert!(lines[1].ends_with("(8 bits), output 1"), "{lines:?}");
+        assert_eq!(difference, a.zip(b).map(|(a, b)| b - a), "{lines:?}");
     }
     // One past the last column is refused before anything is sent.
     rig.pictured(
@@ -733,11 +733,11 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         "the second row",
         &[PictureInput::Surface(1), PictureInput::Step(1)],
     );
-    assert_eq!(stepped.panes[0].label, "Side B · output 1");
+    assert_eq!(stepped.panes[0].label, "Side B · output 2");
     let lines = rig.sample(3, 2);
     let (a, b, exact) = values(&lines);
     assert_eq!(a, i32::try_from(luma(3, 2, 1)).ok(), "{lines:?}");
-    assert!(lines[1].ends_with("output 1") && lines[2].ends_with("output 1"));
+    assert!(lines[1].ends_with("output 2") && lines[2].ends_with("output 2"));
     // The shared position is the row of both outputs.
     let second = studio_domain::compare::Position {
         a: Some(1),
@@ -752,7 +752,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         "the absolute difference",
         &[mode("Difference"), PictureInput::Signed(false)],
     );
-    assert_eq!(difference.panes[0].label, "A − B · Y luma · absolute · ×1");
+    assert_eq!(difference.panes[0].label, "B − A · Y luma · absolute · ×1");
     let pixels = difference.panes[0]
         .pixels
         .clone()
@@ -790,7 +790,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     assert_eq!(
         [two.panes[0].label.as_str(), two.panes[1].label.as_str()],
-        ["Side A · output 1", "Side B · output 1"]
+        ["Side A · output 2", "Side B · output 2"]
     );
     assert_eq!(rig.area().get_arrangement(), CompareArrangement::Two);
     rig.snapshot(
@@ -1223,14 +1223,14 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(tail.row_unmatched);
     assert_eq!(
         tail.row_status,
-        "Only side B has a picture in this row: output 6. Side A has no match."
+        "Only side B has a picture in this row: output 7. Side A has no match."
     );
     assert!(tail.panes[0].pixels.is_none() && tail.panes[1].pixels.is_some());
     assert_eq!(tail.panes[0].label, "Side A has no picture in this row");
     assert!(rig.area().get_row_unmatched() && !rig.area().get_has_first());
     let lines = rig.sample(3, 2);
     assert_eq!(lines[1], "A: no picture in this row");
-    assert!(lines[2].ends_with("(8 bits), output 6"), "{lines:?}");
+    assert!(lines[2].ends_with("(8 bits), output 7"), "{lines:?}");
     assert_eq!(lines[3], "No difference: the row has one side.");
     // Zooming at the right pane on an unmatched Side-B-only row uses Side B's geometry.
     let zoomed = rig.pictured(
@@ -1249,7 +1249,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(zoom > 1, "expected more than Fit from side B, got {zoom}");
     assert!(zoomed.panes[0].pixels.is_none());
     assert!(zoomed.panes[1].pixels.is_some());
-    assert_eq!(zoomed.panes[1].label, "Side B · output 6");
+    assert_eq!(zoomed.panes[1].label, "Side B · output 7");
     // Switching surface from Y to U chroma clears stale luma geometry safely before zoom.
     let chroma = rig.pictured(
         "chroma surface on unmatched row",
@@ -1276,10 +1276,10 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.area().get_state(), StageState::Unavailable);
     // A matched row of the two results has a difference.
     let matched = rig.pictured("a matched row", &[PictureInput::Seek(4)]);
-    assert_eq!(matched.panes[0].label, "A − B · Y luma · absolute · ×8");
+    assert_eq!(matched.panes[0].label, "B − A · Y luma · absolute · ×8");
     let lines = rig.sample(3, 2);
     let (a, b, exact) = values(&lines);
-    assert_eq!(exact, a.zip(b).map(|(a, b)| a - b), "{lines:?}");
+    assert_eq!(exact, a.zip(b).map(|(a, b)| b - a), "{lines:?}");
     rig.pictured("the single view again", &[mode("A or B")]);
 
     // An investigation saved on the unmatched tail opens on that row again.
@@ -1307,7 +1307,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     });
     let reopened = pictures::view(rig.session.compare_pictures());
     assert!(reopened.row_unmatched, "{}", reopened.row_status);
-    assert_eq!(reopened.panes[0].label, "Side B · output 6");
+    assert_eq!(reopened.panes[0].label, "Side B · output 7");
     assert!(reopened.panes[0].pixels.is_some());
     // An import also takes the focus while the opened comparison is read.
     let loaded = studio_app::investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
@@ -1393,7 +1393,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             fitted.panes[0].label.as_str(),
             fitted.panes[1].label.as_str()
         ],
-        ["Side A · output 1", "Side B · output 0"]
+        ["Side A · output 2", "Side B · output 1"]
     );
     let area = rig.area();
     assert!(!area.get_shared());
@@ -1957,9 +1957,9 @@ fn comparable_point_again(rig: &mut Rig, old_sample: &[String]) {
         old_sample,
         [
             "Y luma (0, 0)",
-            "A = 0 (8 bits), output 0",
-            "B = 36 (8 bits), output 0",
-            "A − B = -36"
+            "A = 0 (8 bits), output 1",
+            "B = 36 (8 bits), output 1",
+            "B − A = +36"
         ]
     );
 }

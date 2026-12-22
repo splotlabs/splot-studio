@@ -394,7 +394,7 @@ fn raw_reference_samples_distinguish_u_from_v_at_both_depths() -> TestResult {
             };
             assert_eq!(answered, point);
             assert_eq!((a, b), (Some(value), Some(midpoint)));
-            assert_eq!(difference, Some(i32::from(value) - i32::from(midpoint)));
+            assert_eq!(difference, Some(i32::from(midpoint) - i32::from(value)));
         }
     }
     Ok(())
@@ -556,7 +556,7 @@ fn y4m_uses_only_declared_timing_for_reference_alignment() -> TestResult {
                     Event::CompareSample {
                         a: Some(67),
                         b: Some(74),
-                        difference: Some(-7),
+                        difference: Some(7),
                         ..
                     }
                 ),
@@ -806,7 +806,7 @@ fn explicit_offset_maps_untimed_references_without_claiming_provenance() -> Test
             Event::CompareSample {
                 a: Some(67),
                 b: Some(74),
-                difference: Some(-7),
+                difference: Some(7),
                 ..
             }
         ),
@@ -1207,7 +1207,7 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
                     point: answered,
                     a: Some(17),
                     b: Some(16),
-                    difference: Some(1),
+                    difference: Some(-1),
                     ..
                 } if answered == point
             ),

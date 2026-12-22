@@ -6,7 +6,7 @@
 //!
 //! One answer carries all pictures of one row, so the two sides on screen
 //! always belong to the same request. A difference picture shows exact
-//! sample differences `A - B` of one native plane. Its amplification is a
+//! sample differences `B - A` of one native plane. Its amplification is a
 //! display effect. The sample values and the differences that the engine
 //! reports are never amplified.
 
@@ -35,8 +35,8 @@ pub struct PairedOutput {
 /// How a difference picture shows the exact differences. Display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DifferenceDisplay {
-    /// Signed: mid grey is zero, a lighter pixel means side A is larger and
-    /// a darker pixel means side B is larger. Not signed: black is zero and
+    /// Signed: mid grey is zero, a lighter pixel means side B is larger and
+    /// a darker pixel means side A is larger. Not signed: black is zero and
     /// the brightness is the absolute difference.
     pub signed: bool,
     /// The differences are multiplied by this before the display clips

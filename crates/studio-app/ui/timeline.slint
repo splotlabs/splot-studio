@@ -512,16 +512,16 @@ export component TimelinePane inherits VerticalLayout {
                         max-width: 136px;
                         current-index <=> root.go-to-kind;
                         model: TimelineUi.can-go-to-time
-                            ? ["Coded index", "Output index", "Time"]
-                            : ["Coded index", "Output index"];
+                            ? ["Coded frame", "Output", "Time"]
+                            : ["Coded frame", "Output"];
                         label: "Go to timeline target";
                     }
                     target := TextField {
                         compact: true;
                         width: 118px;
-                        placeholder: root.go-to-kind == 2 ? "Sec or frac" : "Index from 0";
-                        label: root.go-to-kind == 2 ? "Time in seconds" : "Frame index";
-                        description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                        placeholder: root.go-to-kind == 2 ? "Sec or frac" : "From 1";
+                        label: root.go-to-kind == 2 ? "Time in seconds" : "Frame number";
+                        description: "Numbers start at 1. Enter time as seconds or a fraction in seconds.";
                         accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
                     }
                     ActionButton {
@@ -607,8 +607,8 @@ export component TimelinePane inherits VerticalLayout {
                             max-width: 136px;
                             current-index <=> root.go-to-kind;
                             model: TimelineUi.can-go-to-time
-                                ? ["Coded index", "Output index", "Time"]
-                                : ["Coded index", "Output index"];
+                                ? ["Coded frame", "Output", "Time"]
+                                : ["Coded frame", "Output"];
                             label: "Go to timeline target";
                         }
                         compact-target := TextField {
@@ -616,9 +616,9 @@ export component TimelinePane inherits VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 84px;
                             max-width: 180px;
-                            placeholder: root.go-to-kind == 2 ? "Sec or frac" : "Index from 0";
-                            label: root.go-to-kind == 2 ? "Time in seconds" : "Frame index";
-                            description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                            placeholder: root.go-to-kind == 2 ? "Sec or frac" : "From 1";
+                            label: root.go-to-kind == 2 ? "Time in seconds" : "Frame number";
+                            description: "Numbers start at 1. Enter time as seconds or a fraction in seconds.";
                             accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
                         }
                         ActionButton {

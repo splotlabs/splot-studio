@@ -64,7 +64,13 @@ fn environment(record: &Record) -> String {
     let build = &record.data.build;
     let range = match request.range {
         ExportRange::All => "Whole stream".to_owned(),
-        ExportRange::Inclusive { first, last } => format!("Outputs {first}–{last}"),
+        ExportRange::Inclusive { first, last } => {
+            format!(
+                "Outputs {}–{}",
+                crate::present::number(first),
+                crate::present::number(last)
+            )
+        }
     };
     let sink = match settings.sink {
         BenchmarkSink::Null => "Null",

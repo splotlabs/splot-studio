@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::Instant;
+use studio_domain::number;
 
 use splot_core::stream_reader::TemporalUnitReader;
 use splot_decode::{DataProps, Decoder, FilmGrainState, Picture, SendStatus};
@@ -1000,7 +1001,10 @@ impl<R: Read> Pictures<'_, R> {
             .ok_or_else(|| {
                 Refusal::new(
                     AnalysisFailure::SourceChanged,
-                    format!("Side {side} ends before picture {ordinal}. Read both files again."),
+                    format!(
+                        "Side {side} ends before picture {}. Read both files again.",
+                        number(ordinal)
+                    ),
                 )
             })?;
             if at == ordinal {
