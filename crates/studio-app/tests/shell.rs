@@ -452,10 +452,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     investigation_offline_evidence_compact_bounds(&platform, &window);
     ds2_shell_shortcuts_appearance_drawers_and_file_drag(&platform, &window);
     decisions_panel_compact_layout_and_cmd_c_copy(&platform, &window, &clipboard);
-    // A copy keeps the exact text, also where it looks like markup.
-    let exact = "# *a* _b_ `c` [l](u) <b> &amp; \\ {x}\n\n  - 1.\tβ\n> q  \n";
-    window.invoke_copy_text(exact.into());
-    assert_eq!(*clipboard.borrow(), exact);
+    a_copy_keeps_the_exact_text(&window, &clipboard);
     probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
     compact_long_path_and_nondefault_dpi(&platform, &window);
@@ -1177,6 +1174,13 @@ fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
         .dispatch_event(WindowEvent::CloseRequested);
     assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
     assert!(studio.window().window().is_visible());
+}
+
+/// Also where the text looks like markup.
+fn a_copy_keeps_the_exact_text(window: &AppWindow, clipboard: &RefCell<String>) {
+    let exact = "# *a* _b_ `c` [l](u) <b> &amp; \\ {x}\n\n  - 1.\tβ\n> q  \n";
+    window.invoke_copy_text(exact.into());
+    assert_eq!(*clipboard.borrow(), exact);
 }
 
 fn files_open_in_the_workspace_that_reads_them() {
