@@ -213,6 +213,16 @@ pub struct PictureColor {
     pub full_range: bool,
 }
 
+/// Names explicit HDR transfers. Other H.273 codes do not establish SDR.
+#[must_use]
+pub const fn hdr_transfer_name(code: u8) -> Option<&'static str> {
+    match code {
+        16 => Some("PQ"),
+        18 => Some("HLG"),
+        _ => None,
+    }
+}
+
 /// Signaled AV2 chroma sample positions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PictureChromaPosition {

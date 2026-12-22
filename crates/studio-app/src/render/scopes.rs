@@ -63,10 +63,9 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
 
 pub(crate) fn identity(q: &ScopeQuery) -> String {
     let transfer = match q.info.color.map(|c| c.transfer) {
-        Some(16) => "PQ".to_owned(),
-        Some(18) => "HLG".to_owned(),
         None | Some(2) => "Unknown transfer".to_owned(),
-        Some(id) => format!("Transfer code {id}"),
+        Some(id) => studio_domain::preview::hdr_transfer_name(id)
+            .map_or_else(|| format!("Transfer code {id}"), str::to_owned),
     };
     let grain = match q.grain {
         GrainPolicy::Apply => "Grain enabled",

@@ -1030,6 +1030,75 @@ fn check_real_engine_in_flight_responsiveness(
         deadline,
         &dense,
     );
+    check_pq_fallback(platform, window, &mut session, &rx, &scratch);
+}
+
+fn check_pq_fallback(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    scratch: &ScratchDir,
+) {
+    use slint::Model;
+    use studio_domain::preview::PictureSurface;
+    let path = scratch.0.join("PQ.ivf");
+    fs::write(
+        &path,
+        include_bytes!("../../studio-engine/tests/preview/fixtures/syn-pq-420-10bit-64x64.ivf"),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    session.analysis_input(AnalysisInput::Open(vec![path]));
+    let show = |s: &mut Session| {
+        settle_session(s, rx, Instant::now() + Duration::from_secs(30), |session| {
+            // Foreground completion excludes background thumbnails.
+            !session.analysis().waiting()
+                && !session.preview().waiting()
+                && !session
+                    .preview()
+                    .filmstrip()
+                    .items
+                    .iter()
+                    .any(|cell| cell.state == studio_app::preview::FilmstripCellState::Decoding)
+        });
+        render_session_window(platform, window, s);
+    };
+    show(session);
+    let play = window.global::<Playback>();
+    assert_eq!(play.get_state(), StageState::Unavailable);
+    assert!(
+        play.get_message()
+            .contains("RGB preview is unavailable for PQ")
+    );
+    assert!(play.get_accessible().contains("Select Y luma"));
+    assert!(play.get_badge().is_empty());
+    let first = || window.global::<FilmstripUi>().get_items().row_data(0);
+    assert!(first().is_some_and(|cell| {
+        cell.state == FilmstripCellState::Unavailable
+            && !cell.pending
+            && cell.accessible.contains("thumbnail unavailable")
+            && !cell.accessible.contains("loading")
+    }));
+
+    assert!((0..120).any(|_| {
+        press(window, Key::Tab);
+        accessibility::focused(window, "Picture surface")
+    }));
+    press(window, Key::DownArrow);
+    assert_eq!(play.get_surface(), 1);
+    session.preview_input(PreviewInput::Surface(PictureSurface::Y));
+    show(session);
+    assert_eq!(play.get_state(), StageState::Picture);
+    assert!(play.get_badge().contains("PQ diagnostic"));
+    assert!(play.get_accessible().contains("PQ diagnostic"));
+    assert!(
+        play.get_viewer_policy()
+            .contains("HDR output and tone mapping are off")
+    );
+    assert!(play.get_message().is_empty());
+    assert!(
+        first().is_some_and(|cell| cell.state == FilmstripCellState::Picture && cell.committed)
+    );
 }
 
 fn settle_session(

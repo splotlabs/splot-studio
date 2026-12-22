@@ -281,15 +281,14 @@ impl Preview {
             return;
         }
         let result = matches!(key.target, PictureTarget::Result { .. });
-        self.stage_failure = Some(
-            if matches!(key.target, PictureTarget::Document { .. })
-                && code == PictureFailure::SourceChanged
-            {
+        self.stage_failure = Some(match (&key.target, code) {
+            (PictureTarget::Document { .. }, PictureFailure::SourceChanged) => {
                 text::DOCUMENT_CHANGED.into()
-            } else {
-                text::picture_failure(code, message, result)
-            },
-        );
+            }
+            // An unsupported view can still have usable native planes.
+            (PictureTarget::Document { .. }, PictureFailure::Unsupported) => message.to_owned(),
+            _ => text::picture_failure(code, message, result),
+        });
         self.document_progress.clear();
         self.failed = Some(key);
         self.dirty.thumbs = true;

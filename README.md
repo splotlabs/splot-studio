@@ -101,7 +101,10 @@ render calibrated HDR or accept HDR input for Encode.
 ### Measure native codes
 
 1. Pause on an output in **Analyze → Inspect**. Select **Y**, **U** or **V**.
-   Use these planes for PQ and HLG. The RGB view measures Y when available.
+   For PQ or HLG, select **Y luma** when RGB is unavailable. The picture
+   label identifies the diagnostic view. The gray image has 8-bit precision.
+   HDR output and tone mapping are off. The readout and Scopes retain the
+   native depth. For streams with an RGB preview, Scopes measures Y in RGB view.
 2. Open **Summary → Scopes**. From **Layers**, use **Scopes for Output …**
    when available. Check the output number. The displayed picture and the
    selected OBU can belong to different temporal units.

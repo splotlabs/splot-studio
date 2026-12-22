@@ -71,7 +71,7 @@ pub enum FilmstripCellState {
     Decoding,
     /// Decoded thumbnail pixels are cached and ready.
     Picture,
-    /// Decoding this ordinal failed; not retried automatically.
+    /// The thumbnail failed or the selected view cannot start thumbnail decoding.
     Unavailable,
 }
 
@@ -522,7 +522,9 @@ impl Preview {
             .is_some_and(|k| self.filmstrip.failures.contains(k));
         let state = if cached.is_some() {
             FilmstripCellState::Picture
-        } else if failed {
+        } else if failed || (self.shown.is_none() && self.stage_failure.is_some()) {
+            // next_filmstrip needs a displayed picture. A refused RGB view
+            // cannot start the queue. Do not cache a failure for the plane.
             FilmstripCellState::Unavailable
         } else if decoding_ordinal == Some(ordinal) {
             FilmstripCellState::Decoding
@@ -545,7 +547,7 @@ impl Preview {
             })
             .unwrap_or_default();
         let is_committed = committed == Some(ordinal);
-        let is_pending = pending == Some(ordinal);
+        let is_pending = pending == Some(ordinal) && self.stage_failure.is_none();
         let one_based = number(ordinal);
         let label = format!("#{one_based}");
         let mut accessible = format!("Output {one_based}");
@@ -563,6 +565,9 @@ impl Preview {
             accessible.push_str(", showing");
         } else if is_pending {
             accessible.push_str(", loading");
+        }
+        if state == FilmstripCellState::Unavailable {
+            accessible.push_str(", thumbnail unavailable");
         }
         FilmstripCellView {
             ordinal,

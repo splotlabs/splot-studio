@@ -156,11 +156,8 @@ fn color(header: &PictureHeader, color: Option<PictureColor>) -> String {
         12 => "Display P3".to_owned(),
         code => format!("Primaries code {code}"),
     };
-    let transfer = match color.transfer {
-        16 => ", HDR (PQ)",
-        18 => ", HDR (HLG)",
-        _ => "",
-    };
+    let transfer = studio_domain::preview::hdr_transfer_name(color.transfer)
+        .map_or_else(String::new, |name| format!(", HDR ({name})"));
     let range = if color.full_range { "full" } else { "limited" };
     format!("{primaries}{transfer}, {range} range")
 }
