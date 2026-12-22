@@ -728,7 +728,7 @@ export component InspectInspectorPane inherits VerticalLayout {
                                     horizontal-alignment: right;
                                     color: Tokens.text-secondary;
                                     text: location == "" ? "None" : location;
-                                    overflow: elide;
+                                    wrap: word-wrap;
                                     accessible-role: none;
                                 }
                             }
@@ -943,9 +943,9 @@ export component NavigationDock inherits PanelCard {
 
                     SelectField {
                         compact: true;
-                        min-width: 112px;
-                        preferred-width: 112px;
-                        max-width: 112px;
+                        min-width: 144px;
+                        preferred-width: 144px;
+                        max-width: 144px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
                         label: "Timeline order";

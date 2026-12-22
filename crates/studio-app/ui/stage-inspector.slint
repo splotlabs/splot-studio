@@ -425,7 +425,6 @@ export component StageControls inherits ScrollContainer {
         }
         if StageInspector.has-evidence && !StageInspector.browsing: Disclosure {
             text: "Choose another area";
-            summary: "Plane, position, full plane";
             open <=> StageInspector.setup-open;
         }
         StageSetup {
@@ -436,21 +435,25 @@ export component StageControls inherits ScrollContainer {
         if StageInspector.has-evidence && !root.explaining: VerticalLayout {
             spacing: Tokens.space-2;
             StagePictures { }
+            // One row for each side, so that the names of the stages fit.
             HorizontalLayout {
-                spacing: Tokens.space-1;
+                spacing: Tokens.space-2;
+                Caption { text: "A"; vertical-alignment: center; }
                 SelectField {
                     compact: true;
-                    min-width: 96px;
-                    preferred-width: 138px;
+                    horizontal-stretch: 1;
                     model: StageInspector.choices;
                     current-index <=> StageInspector.stage-a;
                     label: "Stage A";
                     selected => { StageInspector.choose(false, self.current-index); }
                 }
+            }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Caption { text: "B"; vertical-alignment: center; }
                 SelectField {
                     compact: true;
-                    min-width: 96px;
-                    preferred-width: 138px;
+                    horizontal-stretch: 1;
                     model: StageInspector.choices;
                     current-index <=> StageInspector.stage-b;
                     label: "Stage B";

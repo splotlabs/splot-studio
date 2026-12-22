@@ -444,3 +444,33 @@ fn leaving_the_output_keeps_a_hand_pick_of_the_jump_block() {
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), Some((9, ID)));
 }
+
+#[test]
+fn layers_of_the_shown_picture_load_without_a_selection() {
+    let mut analysis = verified();
+    assert!(doc(&analysis).selected().is_none());
+    let picture = picture(&analysis, 2, 64);
+    let _ = analysis.sync_shown_picture(Some(picture));
+    let located = |effects: &[Effect]| {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect.command,
+                    Command::AnalysisLocate {
+                        target: LocateTarget::Offset { offset: 18 },
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    let detail = crate::analysis::InspectDetail::Layers.as_index();
+    let mut shown = analysis.input(Input::ChooseInspectDetail(detail));
+    analysis.load_shown_detail(&mut shown);
+    assert_eq!(located(&shown), 1, "the element of the picture");
+    // An element that is not there is not asked for again and again.
+    let mut again = Vec::new();
+    analysis.load_shown_detail(&mut again);
+    assert_eq!(located(&again), 0);
+}

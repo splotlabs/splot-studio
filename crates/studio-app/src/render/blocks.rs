@@ -234,11 +234,12 @@ fn shares(evidence: &BlockEvidence) -> Vec<Share> {
 
 pub(super) fn row(record: &BlockRecord) -> BlockTableRow {
     let tree = match record.id.tree {
-        BlockTree::Shared => "Shared",
-        BlockTree::Luma => "Luma",
-        BlockTree::Chroma => "Chroma",
+        // One tree for all planes is the usual case.
+        BlockTree::Shared => "",
+        BlockTree::Luma => " · Luma tree",
+        BlockTree::Chroma => " · Chroma tree",
     };
-    let mut identity = format!("Tile {} · {tree} tree", record.id.tile);
+    let mut identity = format!("Tile {}{tree}", record.id.tile);
     let (kind, prediction, quantizer) = match &record.data {
         BlockData::Partition { split } => ("Partition", split.clone(), String::new()),
         BlockData::Coding {

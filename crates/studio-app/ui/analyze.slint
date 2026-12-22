@@ -169,26 +169,30 @@ component Navigator inherits KeyboardFocus {
                     accessible-role: none;
                 }
 
-                if row.detail != "": Text {
-                    text: row.detail;
-                    color: Tokens.text-secondary;
-                    font-size: Tokens.type-micro * 1rem;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-            }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
 
-            // As wide as the offset needs (16 hex digits at most), so it is
-            // never cut; the title gives up the room.
-            Text {
-                width: max(48px, self.preferred-width);
-                text: row.offset;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                font-family: "monospace";
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                accessible-role: none;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: row.detail;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-micro * 1rem;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    // As wide as the offset needs (16 hex digits at most), so
+                    // it is never cut; the detail gives up the room.
+                    Text {
+                        width: self.preferred-width;
+                        text: row.offset;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-micro * 1rem;
+                        font-family: "monospace";
+                        horizontal-alignment: right;
+                        accessible-role: none;
+                    }
+                }
             }
         }
     }
@@ -490,9 +494,8 @@ component EvidencePane inherits VerticalLayout {
 
         if root.findings: ActionButton {
             compact: true;
-            primary: !Analysis.validation-running;
             enabled: !Analysis.reading;
-            text: Analysis.validation-running ? "Cancel" : "Validate";
+            text: Analysis.validation-running ? "Cancel" : "Validate Again";
             description: Analysis.validation-running ? "Stop stream validation." : "Run validation on this stream.";
             clicked => {
                 if Analysis.validation-running {
@@ -1866,13 +1869,7 @@ export component AnalyzeView inherits Rectangle {
             vertical-stretch: 0;
             spacing: Tokens.space-2;
 
-            Caption {
-                horizontal-stretch: 1;
-                text: Analysis.summary-line + (Analysis.outcome-line != "" ? " · " + Analysis.outcome-line : "");
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
-            }
+            Rectangle { }
 
             ActionButton {
                 compact: true;

@@ -130,7 +130,7 @@ impl Default for WorkbenchLayout {
             inspector_open: true,
             dock_open: true,
             inspect_bytes_open: false,
-            navigator_width: 220,
+            navigator_width: 300,
             inspector_width: 320,
             dock_height: 188,
             focus_viewer: false,
@@ -383,23 +383,7 @@ impl Analysis {
                 if self.documents[at].evidence.tab > 1 {
                     self.documents[at].evidence.tab = 0;
                 }
-                if self.documents[at].selected.is_none()
-                    && let Some(offset) = self.documents[at].shown_picture_byte_offset()
-                    && self.documents[at].len().is_some_and(|len| offset < len)
-                {
-                    let doc = &mut self.documents[at];
-                    doc.bytes.cursor = offset;
-                    if !super::in_window(doc.bytes.offset, offset) {
-                        doc.bytes.offset = super::line_of(offset);
-                        doc.bytes.data = None;
-                    }
-                    self.locate(
-                        at,
-                        LocateTarget::Offset { offset },
-                        Purpose::Select { from_list: false },
-                        out,
-                    );
-                }
+                self.select_shown_picture(at, out);
                 self.fetch_bytes(at, out);
                 self.ensure_syntax(at, out);
             }
@@ -418,6 +402,27 @@ impl Analysis {
                 self.fetch_bytes(at, out);
                 self.ensure_syntax(at, out);
             }
+        }
+    }
+
+    /// Selects the element of the shown picture when nothing is selected.
+    fn select_shown_picture(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.selected.is_none()
+            && let Some(offset) = doc.shown_picture_byte_offset()
+            && doc.len().is_some_and(|len| offset < len)
+        {
+            doc.bytes.cursor = offset;
+            if !super::in_window(doc.bytes.offset, offset) {
+                doc.bytes.offset = super::line_of(offset);
+                doc.bytes.data = None;
+            }
+            self.locate(
+                at,
+                LocateTarget::Offset { offset },
+                Purpose::Select { from_list: false },
+                out,
+            );
         }
     }
 
@@ -550,6 +555,14 @@ impl Analysis {
                     && !self.documents[at].timeline.resolving() =>
             {
                 match self.workbench.inspect_detail {
+                    // The cursor is at the picture once it was asked for.
+                    InspectDetail::Layers
+                        if self.documents[at].locating.is_none()
+                            && self.documents[at].shown_picture_byte_offset()
+                                != Some(self.documents[at].bytes.cursor) =>
+                    {
+                        self.select_shown_picture(at, out);
+                    }
                     InspectDetail::References if self.documents[at].references.wanted() => {
                         self.request_references(at, out);
                     }

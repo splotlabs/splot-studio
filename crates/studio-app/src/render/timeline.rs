@@ -239,7 +239,7 @@ fn rate_line(page: &TimelinePage) -> String {
     if let Some(rate) = page.rate {
         return format!(
             "Rate {} bit/s over the output timestamp window.",
-            fraction(rate)
+            count(u64::try_from(rate.num / u128::from(rate.den.max(1))).unwrap_or(u64::MAX))
         );
     }
     let reason = match (page.view, page.clock) {
@@ -266,13 +266,17 @@ fn distribution_line(distribution: Option<ByteDistribution>, rows: u64) -> Strin
             count(bytes.sum),
             count(bytes.min),
             count(bytes.max),
-            fraction(TimelineTime {
-                num: u128::from(bytes.sum),
-                den: rows
-            })
+            count(bytes.sum.saturating_add(rows / 2) / rows)
         ),
         _ => "Byte statistics unavailable".into(),
     }
+}
+
+/// The time for a list. The detail of the entry shows the exact fraction.
+fn seconds(time: TimelineTime) -> String {
+    let den = u128::from(time.den);
+    let millis = time.num.saturating_mul(1000).saturating_add(den / 2) / den.max(1);
+    format!("{}.{:03} s", millis / 1000, millis % 1000)
 }
 
 fn fraction(time: TimelineTime) -> String {
@@ -417,7 +421,7 @@ fn row(bucket: &TimelineBucket, selected: Option<u64>) -> TimelineRow {
             .into(),
         time: entry
             .and_then(|entry| entry.time)
-            .map_or_else(unknown, |time| format!("{} s", fraction(time)))
+            .map_or_else(unknown, seconds)
             .into(),
         bytes: bytes.into(),
         quantizer: quantizer.into(),
