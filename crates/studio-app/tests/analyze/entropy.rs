@@ -19,6 +19,12 @@ const LOSSLESS: &[u8] = include_bytes!(
 
 pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>) {
     overlays::open(rig, scratch, "entropy symbols.ivf", RECTANGLE);
+    // The tab needs a block. It shows the one in the middle of the picture.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
+    rig.session.analysis_input(Input::EvidenceView(7));
+    rig.idle("the symbols of the middle block");
+    assert!(rig.session.analysis().selected_block().is_some());
+    assert!(view(rig).get_rows().row_count() > 0, "read without a click");
     rig.session.block_overlay_input(BlockOverlayInput::Mode(1));
     rig.idle("the coding block map");
     let pick = |rig: &mut Rig, y| {

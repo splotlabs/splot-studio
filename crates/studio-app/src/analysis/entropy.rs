@@ -185,8 +185,12 @@ impl Analysis {
         self.entropy = Entropy::default();
     }
 
-    /// Reads the selected block or transform once.
+    /// Reads the selected block or transform once. Without a selection it
+    /// reads the block in the middle of the view.
     pub(super) fn load_entropy(&mut self, out: &mut Vec<Effect>) {
+        if self.entropy_selection().is_none() {
+            self.select_middle_block();
+        }
         if self
             .entropy_selection()
             .is_some_and(|selection| self.entropy_for(selection).is_none())

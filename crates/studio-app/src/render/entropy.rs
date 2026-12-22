@@ -210,8 +210,14 @@ fn headline(
     if bits > 0 {
         let _ = write!(title, ", about {}", whole_bits(bits));
     }
-    if report.is_some_and(|report| report.coverage != BlockCoverage::Complete) || entropy.start > 0
-    {
+    let coverage = report.map(|report| report.coverage);
+    if coverage == Some(BlockCoverage::Truncated) && entropy.start == 0 {
+        return (
+            title,
+            format!("{place}. These are the first symbols. Read Next Symbols shows more."),
+        );
+    }
+    if coverage != Some(BlockCoverage::Complete) || entropy.start > 0 {
         return (title, format!("{place}. {status}"));
     }
     (title, place)

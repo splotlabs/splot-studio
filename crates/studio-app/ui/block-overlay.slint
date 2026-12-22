@@ -43,6 +43,8 @@ export global BlockOverlay {
     in property <int> first-row;
     in property <int> row-count;
     in property <string> status;
+    // The status when it is more than a complete capture.
+    in property <string> notice;
     in property <string> legend;
     // The selected block in plain words, its facts, and every exact detail.
     in property <string> title;
@@ -129,8 +131,8 @@ export component BlockOverlayPanel inherits VerticalLayout {
         detail: BlockOverlay.summary;
     }
 
-    if BlockOverlay.status != "": Caption {
-        text: BlockOverlay.status;
+    if BlockOverlay.notice != "": Caption {
+        text: BlockOverlay.notice;
         wrap: word-wrap;
         accessible-live-region: polite;
     }
@@ -311,6 +313,11 @@ export component BlockOverlayPanel inherits VerticalLayout {
 
         Caption {
             text: BlockOverlay.picked;
+            wrap: word-wrap;
+        }
+
+        Caption {
+            text: BlockOverlay.status;
             wrap: word-wrap;
         }
 

@@ -397,6 +397,22 @@ impl Overlay {
             .and_then(Key::of)
     }
 
+    /// The selection of `key` at `point` in the shown frame.
+    fn selection(&self, key: Key, point: (u32, u32), view: Option<HistoryView>) -> Option<History> {
+        let picture = self.picture?;
+        Some(History {
+            document: picture.document,
+            frame: self.map()?.frame()?,
+            output: picture.output.ordinal,
+            policy: picture.selection,
+            key,
+            point,
+            mode: self.mode,
+            plane: self.plane,
+            view,
+        })
+    }
+
     /// The selected record in the map, in view or not.
     fn selected_index(&self) -> Option<usize> {
         let selected = self.selected?;
@@ -905,30 +921,16 @@ impl Analysis {
         view: Option<HistoryView>,
         out: &mut Vec<Effect>,
     ) {
-        let Some(picture) = self.overlay.picture else {
-            return;
-        };
-        let Some(frame) = self.overlay.map().and_then(|map| map.frame()) else {
+        let Some(selected) = self.overlay.selection(key, point, view) else {
             return;
         };
         if self
             .overlay
             .selected
-            .is_some_and(|s| s.key == key && s.frame == frame)
+            .is_some_and(|s| s.key == key && s.frame == selected.frame)
         {
             return;
         }
-        let selected = History {
-            document: picture.document,
-            frame,
-            output: picture.output.ordinal,
-            policy: picture.selection,
-            key,
-            point,
-            mode: self.overlay.mode,
-            plane: self.overlay.plane,
-            view,
-        };
         self.overlay.selected = Some(selected);
         if let Some(doc) = self.documents.get_mut(self.shown) {
             doc.remember_selection();
@@ -938,6 +940,31 @@ impl Analysis {
         self.overlay.clear_coefficients();
         self.cancel_coefficients(out);
         self.settle_frame(out);
+    }
+
+    /// Shows a block to a panel that needs one and has none: the block in the
+    /// middle of the view. The user did not choose it, so Back has no entry
+    /// for it.
+    pub(super) fn select_middle_block(&mut self) {
+        let overlay = &mut self.overlay;
+        if overlay.mode == Mode::Off {
+            // The records arrive after the next picture sync.
+            overlay.mode = Mode::Partitions;
+            self.dirty = true;
+            return;
+        }
+        // A click that found no block has its own message.
+        if overlay.selected.is_some() || overlay.held_pick.is_some() || overlay.notice.is_some() {
+            return;
+        }
+        let Some(view) = overlay.picture.and_then(|p| p.viewport.region()) else {
+            return;
+        };
+        let middle = (view.x + view.width / 2, view.y + view.height / 2);
+        if let Some(key) = overlay.hit(middle.0, middle.1) {
+            overlay.selected = overlay.selection(key, middle, None);
+            self.dirty = true;
+        }
     }
 
     /// Asks for the records of the whole frame, unless that capture runs.

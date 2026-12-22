@@ -54,7 +54,14 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     view.set_busy(overlay.busy());
     view.set_has_selected(overlay.selected_record().is_some());
     view.set_can_select_parent(overlay.can_select_parent());
-    view.set_status(status(overlay).into());
+    let status = status(overlay);
+    let complete = !overlay.busy()
+        && overlay.notice.is_none()
+        && overlay
+            .map()
+            .is_some_and(|map| map.coverage() == BlockCoverage::Complete);
+    view.set_notice(if complete { "" } else { &status }.into());
+    view.set_status(status.into());
     view.set_legend(match overlay.mode {
         Mode::Off => "",
         Mode::Partitions => "SB is a superblock. P is a partition. B is a coding block. SB/B is an unsplit superblock.",
