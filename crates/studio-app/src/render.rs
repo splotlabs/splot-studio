@@ -21,7 +21,7 @@ mod investigation;
 pub(crate) mod layers;
 mod metrics;
 mod references;
-mod scopes;
+pub(crate) mod scopes;
 pub(crate) mod semantic;
 pub(crate) mod stages;
 pub(crate) mod statistics;

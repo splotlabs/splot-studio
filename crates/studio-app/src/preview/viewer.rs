@@ -1306,7 +1306,10 @@ const fn plane(surface: PictureSurface) -> SamplePlane {
     }
 }
 
-const fn plane_rect(info: DocumentPictureInfo, plane: SamplePlane) -> Option<SampleRect> {
+pub(crate) const fn plane_rect(
+    info: DocumentPictureInfo,
+    plane: SamplePlane,
+) -> Option<SampleRect> {
     match plane {
         SamplePlane::Y => Some(info.y),
         SamplePlane::U => info.u,
@@ -1320,6 +1323,21 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
         SamplePlane::U => "U chroma",
         SamplePlane::V => "V chroma",
     }
+}
+
+pub(crate) fn valid_scope(query: &studio_domain::preview::scopes::ScopeQuery) -> bool {
+    use studio_domain::preview::scopes::MAX_COLUMNS;
+    let Some(bounds) = plane_rect(query.info, query.plane) else {
+        return false;
+    };
+    let r = query.region;
+    valid_info(&query.info)
+        && (1..=MAX_COLUMNS).contains(&r.width)
+        && r.height > 0
+        && r.x.checked_add(r.width).is_some_and(|x| x <= bounds.width)
+        && r.y
+            .checked_add(r.height)
+            .is_some_and(|y| y <= bounds.height)
 }
 
 fn valid_info(info: &DocumentPictureInfo) -> bool {

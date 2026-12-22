@@ -77,6 +77,29 @@ The worker also measures the PQ fixture above. The HLG variant in
 Its SHA-256 is `56245b5a0523854d02eac9b7e2079086b84b95e15766964c1d5bdee5a3735f31`.
 The original source gives the expected Y code of 433 for both transfers.
 
+For the [HDR metadata vector](../../inspect/fixtures/README.md#c19-hdr-metadata),
+use the fourth output of the original multilayer stream. The metadata
+insertions do not change the coded samples. AVM revision
+`f99503b6fa8041aa1fefe374bd11169e9e0910a0` with
+`avmdec --all-layers --rawvideo -o - syn-mlayer2-crossref-10bit.obu` gives
+73728 bytes of 64 × 64 10-bit I420, SHA-256
+`22240aff68d5f8bcdd886248862456ebdc731b0a978520badece7509961774a3`.
+Read little-endian 16-bit Y at (38, 4), width 4 and height 5.
+
+```text
+932 946  825 801
+940 952  811 793
+946 954  801 788
+951 952  797 785
+815 798 1004  16
+```
+
+One code is below 64 and seven are above 940. The column extrema are
+815–951, 798–954, 797–1004 and 16–801. Pack all 1024 bin counts as
+little-endian u32 values, then the four min/max pairs as little-endian
+u16 values. The SHA-256 is
+`3faee86f77478493dc912532e80fb6c58d0abef2b58e1278a71002d9082f1ccf`.
+
 ## c18-coverage-gate
 
 Run the inspection and export vectors from the repository root.

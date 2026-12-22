@@ -276,7 +276,7 @@ impl ResultPictures {
         self.buffer = Vec::new();
     }
 
-    pub(super) fn canvas_file(&mut self) -> Outcome<(File, u64)> {
+    pub(super) fn replay_file(&mut self) -> Outcome<(File, u64)> {
         if self.document.is_none() || self.verified_bytes != self.fingerprint.len {
             return Err(unreadable(
                 "Wait for Studio to verify the complete document.",

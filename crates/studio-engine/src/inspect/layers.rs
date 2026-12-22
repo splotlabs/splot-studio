@@ -86,6 +86,48 @@ fn inspect_input(
     query: Query,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Report, Refusal> {
+    replay(input, query, cancelled).map(Replay::finish)
+}
+
+/// Resolve the displayed layer at the end of the showing temporal unit. The
+/// coded picture can belong to a different unit when a reference is shown.
+pub(crate) fn output_hdr(
+    mut file: File,
+    source_len: u64,
+    selection: LayerDecodeSelection,
+    output: studio_domain::preview::OutputEvent,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Box<LayerRow>> {
+    use std::io::Seek as _;
+    let offset = output.showing_offset?;
+    if output.extended_layer >= 31 || output.embedded_layer >= 8 || output.temporal_layer >= 8 {
+        return None;
+    }
+    file.rewind().ok()?;
+    let query = Query {
+        element: 0,
+        offset,
+        source_len,
+        selection,
+    };
+    let state = replay(file, query, cancelled).ok()?;
+    if !state.unit_complete || state.anchor_temporal.get() != output.temporal_layer {
+        return None;
+    }
+    let layer = ExtendedLayerId::from_bits(output.extended_layer);
+    let metadata = state.parser.hdr_metadata(
+        layer,
+        EmbeddedLayerId::from_bits(output.embedded_layer),
+        state.anchor_temporal,
+    );
+    Some(Box::new(LayerRow {
+        scope: scope(layer),
+        origin: Some(offset),
+        fact: hdr::declarations(metadata, output.embedded_layer, output.temporal_layer),
+    }))
+}
+
+fn replay(input: impl Read, query: Query, cancelled: &dyn Fn() -> bool) -> Result<Replay, Refusal> {
     if query.offset >= REPLAY_BYTES {
         return Err(Refusal::new(
             AnalysisFailure::LimitReached,
@@ -176,7 +218,7 @@ fn inspect_input(
             Refusal::new(AnalysisFailure::Unsupported, message)
         });
     }
-    Ok(evidence.finish())
+    Ok(evidence)
 }
 
 type Triple = (LayerScope, u8, u8);

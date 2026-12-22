@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+import { Analysis } from "analyze-state.slint";
 import { Tokens } from "tokens.slint";
 import { ActionButton, Caption, Label, MicroText, NumberStepper, NumericText, ScrollContainer, TextField } from "controls.slint";
 
@@ -11,6 +12,10 @@ export global Scopes {
     in property <bool> available;
     in property <bool> running;
     in property <string> identity;
+    in property <string> display;
+    in property <string> declarations;
+    in property <string> showing-byte;
+    in property <bool> repeated;
     in property <int> columns;
     in property <int> rows;
     in property <string> result-id;
@@ -92,6 +97,8 @@ component RegionField inherits VerticalLayout {
 export component ScopePane inherits ScrollContainer {
     callback back();
     property <bool> editing;
+    property <string> result: Scopes.result-id;
+    changed result => { root.editing = false; }
     property <bool> show-result: !root.editing && Scopes.summary != "";
     vertical-stretch: 1;
     min-height: 96px;
@@ -150,6 +157,7 @@ export component ScopePane inherits ScrollContainer {
             if Scopes.running: Caption { text: "Measuring native samples…"; }
             if root.show-result: VerticalLayout {
                 spacing: Tokens.space-2;
+                if Scopes.repeated: Caption { text: "The HDR record, histogram and column extrema match the report."; }
                 NumericText { text: Scopes.summary; wrap: word-wrap; }
                 Caption { text: Scopes.range-note; }
                 Label { text: "Histogram"; }
@@ -160,8 +168,19 @@ export component ScopePane inherits ScrollContainer {
                 SignalPlot { bars: Scopes.waveform; }
                 MicroText { text: Scopes.waveform-note; }
                 Readout {}
+                Label { text: "HDR declarations"; }
+                Caption { text: Scopes.declarations; wrap: word-wrap; }
+                if Scopes.showing-byte != "": ActionButton {
+                    compact: true;
+                    text: "Show " + Scopes.display + " in Layers";
+                    description: "Inspect the display OBU at byte " + Scopes.showing-byte + ". " + Scopes.declarations;
+                    clicked => {
+                        Analysis.go-to(Scopes.showing-byte);
+                        Analysis.evidence-view(3);
+                    }
+                }
             }
-            Caption { text: "Native code values only. No luminance conversion or tone mapping."; }
+            Caption { text: "Native codes only. No HDR display or luminance conversion. Unknown color and transfer codes stay uninterpreted."; }
         }
     }
 }

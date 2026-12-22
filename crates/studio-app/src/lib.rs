@@ -907,6 +907,7 @@ pub fn bind_report_files(
     global.on_relink_report(visit(Visit::Relink));
     global.on_report_element(visit(Visit::Element));
     global.on_report_finding(visit(Visit::Finding));
+    global.on_report_scope(visit(Visit::Scope));
     global.on_report_sample(visit(Visit::Sample));
 }
 

@@ -4,7 +4,8 @@
 //! A single cancellable measurement of the displayed document output.
 
 use super::{Command, Effect, PictureTarget, Preview, SampleRect, plane};
-use studio_domain::preview::scopes::{MAX_COLUMNS, PAGE_COLUMNS, ScopeQuery, SignalScope};
+use crate::investigation::offline::ScopeLocation;
+use studio_domain::preview::scopes::{PAGE_COLUMNS, ScopeQuery, SignalScope};
 
 #[derive(Debug)]
 pub(super) struct Scope {
@@ -12,6 +13,7 @@ pub(super) struct Scope {
     pub(super) query: ScopeQuery,
     pub(super) digest: Box<studio_domain::analysis::SourceDigest>,
     data: SignalScope,
+    expected: Option<Box<ScopeLocation>>,
     error: Option<String>,
 }
 
@@ -43,8 +45,27 @@ impl Scope {
             {
                 return false;
             }
+            let output = self.query.output;
+            if let Some(row) = &page.hdr {
+                use studio_domain::layers::{LayerFact, LayerScope};
+                if row.origin.is_none()
+                    || row.origin != output.showing_offset
+                    || row.scope
+                        != (LayerScope::Extended {
+                            id: output.extended_layer,
+                        })
+                    || !matches!(
+                        row.fact,
+                        LayerFact::Hdr { embedded, temporal, .. }
+                            if embedded == output.embedded_layer && temporal == output.temporal_layer
+                    )
+                {
+                    return false;
+                }
+            }
             self.data.histogram = page.histogram;
-        } else if !page.histogram.is_empty() {
+            self.data.hdr = page.hdr;
+        } else if page.hdr.is_some() || !page.histogram.is_empty() {
             return false;
         }
         if !page.columns.iter().all(|&[lo, hi]| {
@@ -108,19 +129,68 @@ impl Preview {
         ))
     }
 
+    pub(crate) fn report_scope(
+        &self,
+        doc: &crate::analysis::Document,
+    ) -> Option<(&ScopeQuery, &SignalScope)> {
+        let (_, query, result) = self.scope_result()?;
+        let scope = self.viewer.scope.as_ref()?;
+        let target = self.shown.as_ref()?.target.as_ref()?;
+        let PictureTarget::Document {
+            document,
+            digest,
+            selection,
+            ..
+        } = target
+        else {
+            return None;
+        };
+        let shown = self.scope_query()?;
+        (self.on_side(target)
+            && *document == doc.id()
+            && !doc.source_changed()
+            && doc.digest()? == digest.as_ref()
+            && *selection == doc.layer_decode_selection()
+            && *digest == scope.digest
+            && *query
+                == ScopeQuery {
+                    region: query.region,
+                    ..shown
+                })
+        .then_some((query, result.ok()?))
+    }
+
+    pub(crate) fn scope_repeated(&self) -> bool {
+        self.viewer
+            .scope
+            .as_ref()
+            .is_some_and(|s| s.expected.is_some() && s.pending().is_none() && s.error.is_none())
+    }
+
     pub(crate) fn measure_scope(&mut self, region: SampleRect) -> Vec<Effect> {
+        self.start_scope(region, None)
+    }
+
+    pub(crate) fn start_scope(
+        &mut self,
+        region: SampleRect,
+        expected: Option<Box<ScopeLocation>>,
+    ) -> Vec<Effect> {
         let Some(mut query) = self.scope_query() else {
             return Vec::new();
         };
         let Some(target) = self.shown.as_ref().and_then(|s| s.target.as_ref()) else {
             return Vec::new();
         };
-        let PictureTarget::Document { digest, .. } = target else {
+        let PictureTarget::Document {
+            digest, selection, ..
+        } = target
+        else {
             return Vec::new();
         };
+        let selection = *selection;
         let digest = digest.clone();
         let target = target.clone();
-        let bounds = query.region;
         query.region = region;
         // An invalid region sends no replacement command to the worker.
         let mut out = if self.viewer.pending_sample().is_some() {
@@ -134,20 +204,16 @@ impl Preview {
             digest,
             query,
             data: SignalScope::default(),
+            expected,
             error: None,
         };
-        if !matches!(query.info.bit_depth, 8 | 10)
-            || !(1..=MAX_COLUMNS).contains(&region.width)
-            || region.height == 0
-            || region
-                .x
-                .checked_add(region.width)
-                .is_none_or(|x| x > bounds.width)
-            || region
-                .y
-                .checked_add(region.height)
-                .is_none_or(|y| y > bounds.height)
+        if scope
+            .expected
+            .as_ref()
+            .is_some_and(|saved| saved.query != query || saved.selection != selection)
         {
+            scope.fail("The output or color information differs from the report. Select the matching source.");
+        } else if !super::valid_scope(&query) {
             scope.fail("Enter a nonempty region within the visible plane. The maximum width is 65536 samples.");
         } else {
             out.push(Effect {
@@ -186,6 +252,14 @@ impl Preview {
         }
         if scope.pending().is_some() {
             return Vec::new();
+        }
+        if scope.error.is_none()
+            && scope
+                .expected
+                .as_ref()
+                .is_some_and(|saved| !saved.matches(&scope.data))
+        {
+            scope.fail("The HDR declarations or measured codes differ from the report. Check the source and decoder.");
         }
         self.dirty.view = true;
         self.document_progress.clear();

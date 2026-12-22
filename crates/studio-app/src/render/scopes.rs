@@ -32,31 +32,16 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         } else {
             ""
         };
-        let transfer = match q.info.color.map(|c| c.transfer) {
-            Some(16) => "PQ".to_owned(),
-            Some(18) => "HLG".to_owned(),
-            None | Some(2) => "Unknown transfer".to_owned(),
-            Some(id) => format!("Transfer code {id}"),
-        };
-        let grain = match q.grain {
-            GrainPolicy::Apply => "Grain enabled",
-            GrainPolicy::Skip => "Before grain",
-        };
-        ui.set_identity(
-            format!(
-                "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}{coverage}",
-                q.output.ordinal.saturating_add(1),
-                q.plane,
-                r.width,
-                r.height,
-                q.info.bit_depth
-            )
-            .into(),
-        );
+        ui.set_display(format!("Output {}", q.output.ordinal.saturating_add(1)).into());
+        ui.set_identity(format!("{}{coverage}", identity(&q)).into());
     }
     let Some((id, query, result)) = preview.scope_result() else {
         if !ui.get_result_id().is_empty() {
             ui.set_result_id("".into());
+            ui.set_repeated(false);
+            ui.set_declarations("".into());
+            ui.set_showing_byte("".into());
+            ui.set_range_note("".into());
             ui.set_summary("".into());
             ui.set_error("".into());
             ui.set_bins(model(Vec::new()));
@@ -76,10 +61,61 @@ pub(super) fn render(window: &AppWindow, preview: &Preview) {
         Ok(data) => show(&ui, query, data),
         Err(error) => ui.set_error(error.into()),
     }
+    ui.set_repeated(preview.scope_repeated());
     ui.set_result_id(key.into());
 }
 
-fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
+pub(crate) fn identity(q: &ScopeQuery) -> String {
+    let transfer = match q.info.color.map(|c| c.transfer) {
+        Some(16) => "PQ".to_owned(),
+        Some(18) => "HLG".to_owned(),
+        None | Some(2) => "Unknown transfer".to_owned(),
+        Some(id) => format!("Transfer code {id}"),
+    };
+    let grain = match q.grain {
+        GrainPolicy::Apply => "Grain enabled",
+        GrainPolicy::Skip => "Before grain",
+    };
+    let area = crate::preview::plane_rect(q.info, q.plane).unwrap_or(q.region);
+    let output = q.output;
+    let layer = format!(
+        "Extended layer {}, embedded {}, temporal {}",
+        output.extended_layer, output.embedded_layer, output.temporal_layer
+    );
+    let showing = output.showing_offset.map_or_else(
+        || "Display byte unknown".to_owned(),
+        |b| format!("Display byte {b}"),
+    );
+    format!(
+        "Output {} · {:?} {} × {} · {}-bit · {transfer} · {grain}\n{layer} · {showing}",
+        output.ordinal.saturating_add(1),
+        q.plane,
+        area.width,
+        area.height,
+        q.info.bit_depth
+    )
+}
+
+pub(crate) fn declarations(data: &SignalScope) -> String {
+    use std::fmt::Write as _;
+    let Some(row) = data.hdr.as_deref() else {
+        return "Unavailable. Studio could not verify the display unit and layer.".into();
+    };
+    let mut text = String::new();
+    for field in crate::analysis::layers::detail_rows(row.clone()) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let _ = write!(text, "{} · {}", field.label, field.value);
+        if let Some(byte) = field.origin {
+            let _ = write!(text, " · OBU at byte {byte}");
+        }
+        let _ = write!(text, "\n{}", field.context);
+    }
+    text
+}
+
+pub(crate) fn measurement(query: &ScopeQuery, data: &SignalScope) -> (String, String) {
     let r = query.region;
     let count = u64::from(r.width) * u64::from(r.height);
     let low = data
@@ -97,12 +133,9 @@ fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
     } else {
         format!("All {count} samples")
     };
-    ui.set_summary(
-        format!(
-            "({}, {}) · {} × {} · {coverage}\nMin {low}  ·  Max {high}",
-            r.x, r.y, r.width, r.height
-        )
-        .into(),
+    let summary = format!(
+        "({}, {}) · {} × {} · {coverage}\nMin {low}  ·  Max {high}",
+        r.x, r.y, r.width, r.height
     );
     let note = query
         .nominal()
@@ -115,6 +148,20 @@ fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
             ))
         })
         .unwrap_or_else(|| "Nominal range unknown. No range counts.".into());
+    (summary, note)
+}
+
+fn show(ui: &Scopes<'_>, query: &ScopeQuery, data: &SignalScope) {
+    let (summary, note) = measurement(query, data);
+    ui.set_summary(summary.into());
+    ui.set_declarations(declarations(data).into());
+    ui.set_showing_byte(
+        query
+            .output
+            .showing_offset
+            .map_or_default(|v| v.to_string())
+            .into(),
+    );
     ui.set_range_note(note.into());
     ui.set_bins(model(
         data.histogram

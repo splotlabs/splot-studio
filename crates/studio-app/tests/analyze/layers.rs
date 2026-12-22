@@ -31,6 +31,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     inherited_unspecified_metadata(rig, scratch);
     hdr_sources_and_findings(rig, scratch);
     native_scopes(rig, scratch);
+    hdr_scope_report(rig, scratch);
     atlas_outputs(rig, scratch);
     alpha_inputs(rig, scratch);
     canvases::check(rig, scratch);
@@ -670,4 +671,164 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
+}
+
+fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
+    use std::time::Instant;
+    use studio_app::investigation::{offline::Visit, read_open};
+    use studio_app::{Scopes, preview::Input as PreviewInput};
+    use studio_domain::preview::{PictureSurface, SampleRect};
+    let bytes =
+        include_bytes!("../../../studio-engine/tests/inspect/fixtures/c19-hdr-metadata.obu");
+    open(rig, scratch, "HDR report.obu", bytes, 1421);
+    record(rig, |row| {
+        row.value.contains("MaxCLL 900") && row.origin == "Show OBU at byte 817"
+    });
+    rig.session
+        .preview_input(PreviewInput::Surface(PictureSurface::Y));
+    wait_picture(rig);
+    rig.session.preview_input(PreviewInput::SeekOutput(4));
+    wait_picture(rig);
+    assert_eq!(rig.window.global::<Scopes>().get_display(), "Output 4");
+    rig.animate();
+    assert!(
+        (0..120).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, "Scopes for Output 4")
+        }),
+        "The link from Layers must be reachable by keyboard"
+    );
+    rig.press(Key::Return);
+    rig.idle("the HDR output scopes");
+    assert_eq!(rig.global().get_inspect_detail(), 8);
+    let request = PreviewInput::MeasureScope(SampleRect {
+        x: 38,
+        y: 4,
+        width: 4,
+        height: 5,
+    });
+    rig.session.preview_input(request);
+    wait_picture(rig);
+    check_hdr_scope(rig, false);
+
+    let file = scratch.0.join("scope.html");
+    let visit = super::export_finding(rig, &file);
+    let html = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    check_scope_html(scratch, &html);
+    rig.session.preview_input(PreviewInput::SeekOutput(8));
+    wait_picture(rig);
+    assert_eq!(rig.window.global::<Scopes>().get_bins().row_count(), 0);
+    rig.session.preview_input(request);
+    wait_picture(rig);
+    let declarations = rig.window.global::<Scopes>().get_declarations();
+    assert!(
+        declarations.matches("No applicable declaration").count() == 2
+            && !declarations.contains("900"),
+        "{declarations}"
+    );
+    rig.window.invoke_show_investigation();
+    let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session
+        .investigation_file_opened(opened, Instant::now());
+    let wrong = scratch.0.join("wrong.obu");
+    let mut changed = bytes.to_vec();
+    changed[818] ^= 1;
+    fs::write(&wrong, changed).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(super::check_report(rig, Visit::Relink, Some(wrong)).is_err());
+    super::press_report_button(rig, "Repeat Scopes");
+    assert_eq!(visit.take(), Some(Visit::Scope));
+    let checked =
+        super::check_report(rig, Visit::Scope, None).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
+    rig.press(Key::Escape);
+    wait_picture(rig);
+    check_hdr_scope(rig, true);
+    rig.animate();
+    assert!(
+        (0..120).any(|_| {
+            rig.press(Key::Tab);
+            super::accessibility::focused(&rig.window, "Show Output 4 in Layers")
+        }),
+        "The declarations must be reachable by keyboard"
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "repeated-scopes.ppm",
+    );
+    rig.press(Key::Return);
+    rig.idle("the showing OBU for the measured picture");
+    assert_eq!(selected_header(rig), Some(1421));
+    assert!(rig.window.global::<Layers>().get_shown());
+    record(rig, |r| {
+        r.value.contains("MaxCLL 900") && r.origin == "Show OBU at byte 817"
+    });
+    rig.session.analysis_input(Input::ChooseInspectDetail(0));
+    rig.session
+        .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
+}
+
+fn check_scope_html(scratch: &Scratch, html: &str) {
+    use studio_app::investigation::{OpenFile, read_open};
+    for expected in [
+        r#""schema":3"#,
+        "176915163ee7f9473c872a8de9daf0ff91b2c11a41be524cdeb7dcb05d42772a",
+        "3faee86f77478493dc912532e80fb6c58d0abef2b58e1278a71002d9082f1ccf",
+        "Output 4",
+        "MaxCLL 900",
+        "OBU at byte 817",
+        "(38, 4) · 4 × 5",
+        "All 20 samples",
+        "Min 16  ·  Max 1004",
+        "1 below  ·  7 above",
+    ] {
+        assert!(html.contains(expected), "missing {expected}");
+    }
+    assert!(!html.contains("<img") && !html.contains(scratch.0.to_string_lossy().as_ref()));
+    let copy = scratch.0.join("schema.html");
+    let change = |schema: u32| {
+        let changed = html.replace(r#""schema":3"#, &format!(r#""schema":{schema}"#));
+        fs::write(&copy, changed).unwrap_or_else(|e| unreachable!("{e}"));
+        read_open(&copy)
+    };
+    assert!(change(2).is_err());
+    let Ok(OpenFile::Offline(unknown)) = change(4) else {
+        unreachable!("future report")
+    };
+    assert!(unknown.source().is_none());
+    assert!(unknown.for_source(None, None).is_err());
+}
+
+fn check_hdr_scope(rig: &Rig, repeated: bool) {
+    assert_eq!(rig.global().get_inspect_detail(), 8);
+    let ui = rig.window.global::<studio_app::Scopes>();
+    assert_eq!(ui.get_error(), "");
+    assert!(
+        ui.get_identity().contains("Output 4") && ui.get_identity().contains("PQ"),
+        "{}",
+        ui.get_identity()
+    );
+    assert_eq!(ui.get_repeated(), repeated);
+    assert!(
+        ui.get_summary()
+            .contains("(38, 4) · 4 × 5 · All 20 samples"),
+        "{}",
+        ui.get_summary()
+    );
+    assert!(ui.get_range_note().contains("1 below  ·  7 above"));
+    assert!(
+        ui.get_declarations().contains("MaxCLL 900")
+            && ui.get_declarations().contains("OBU at byte 817"),
+        "{}",
+        ui.get_declarations()
+    );
+    assert_eq!(ui.get_bins().row_data(940), Some(1));
+    assert_eq!(ui.get_bins().row_data(952), Some(2));
+    assert_eq!(
+        ui.get_extrema()
+            .iter()
+            .map(|c| [c.low, c.high])
+            .collect::<Vec<_>>(),
+        [[815, 951], [798, 954], [797, 1004], [16, 801]]
+    );
 }

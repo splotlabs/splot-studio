@@ -139,22 +139,34 @@ impl Session {
                 }
                 Ok(self.show_in_analyze(at, now, |a| a.go_to_finding(index)))
             }
-            Visit::Sample => {
-                let sample = locator.sample.ok_or("No sample was selected.")?;
+            Visit::Scope | Visit::Sample => {
+                use crate::session::difference::NativeRead;
+                let (output, selection, read) = if action == Visit::Scope {
+                    let scope = locator
+                        .scope
+                        .clone()
+                        .ok_or("No measurement was selected.")?;
+                    (
+                        scope.query.output.ordinal,
+                        scope.selection,
+                        NativeRead::Scope(scope),
+                    )
+                } else {
+                    let sample = locator.sample.ok_or("No sample was selected.")?;
+                    (
+                        sample.output,
+                        sample.selection,
+                        NativeRead::Sample(sample.point, sample.grain),
+                    )
+                };
                 let summary = doc.summary().ok_or("Read the source in Analyze.")?;
                 let target = analysis::OutputTarget::new(
-                    sample.output,
-                    sample.selection,
+                    output,
+                    selection,
                     summary.fingerprint,
                     Some(locator.source.clone()),
                 );
-                Ok(self.analyze_output(
-                    path,
-                    doc.origin().clone(),
-                    target,
-                    Some((sample.point, sample.grain)),
-                    now,
-                ))
+                Ok(self.analyze_output(path, doc.origin().clone(), target, Some(read), now))
             }
             Visit::Element => {
                 if let Some(op) = &locator.operation

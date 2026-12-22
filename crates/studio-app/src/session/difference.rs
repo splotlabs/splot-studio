@@ -40,13 +40,36 @@ pub(super) struct Difference {
     dirty: bool,
 }
 
+pub(super) enum NativeRead {
+    Sample(SamplePoint, GrainPolicy),
+    Scope(Box<crate::investigation::offline::ScopeLocation>),
+}
+
+impl NativeRead {
+    pub(super) fn origin(&self) -> (SamplePoint, GrainPolicy) {
+        match self {
+            Self::Sample(point, grain) => (*point, *grain),
+            Self::Scope(location) => {
+                let q = location.query;
+                (
+                    SamplePoint {
+                        plane: q.plane,
+                        x: q.region.x,
+                        y: q.region.y,
+                    },
+                    q.grain,
+                )
+            }
+        }
+    }
+}
+
 pub(super) struct AnalyzeSample {
     pub document: u64,
     pub digest: SourceDigest,
     pub selection: LayerDecodeSelection,
     pub output: u64,
-    pub point: SamplePoint,
-    pub grain: GrainPolicy,
+    pub read: NativeRead,
 }
 
 impl Session {
@@ -548,6 +571,7 @@ impl Session {
         else {
             return;
         };
+        let (point, grain) = sample.read.origin();
         if document.digest() != Some(&sample.digest)
             || document.layer_decode_selection() != sample.selection
             || document
@@ -555,19 +579,31 @@ impl Session {
                 .selection()
                 .and_then(|selection| selection.output_ordinal)
                 != Some(sample.output)
-            || !self.preview.shows_mismatch_sample(
-                sample.document,
-                sample.output,
-                sample.point,
-                sample.grain,
-            )
+            || !self
+                .preview
+                .shows_mismatch_sample(sample.document, sample.output, point, grain)
         {
             return;
         }
         let document = sample.document;
-        let point = sample.point;
+        if let Some(AnalyzeSample {
+            read: NativeRead::Scope(location),
+            ..
+        }) = self.difference.sample.take()
+        {
+            let effects = self
+                .analysis
+                .input(crate::analysis::Input::ChooseInspectDetail(
+                    crate::analysis::InspectDetail::Scopes.as_index(),
+                ));
+            self.send_inspect(effects);
+            let effects = self
+                .preview
+                .start_scope(location.query.region, Some(location));
+            self.send_preview(effects);
+            return;
+        }
         let picture = self.preview.block_picture();
-        self.difference.sample = None;
         let effects = self.preview.input(crate::preview::Input::ReadSample {
             x: Some(point.x),
             y: Some(point.y),

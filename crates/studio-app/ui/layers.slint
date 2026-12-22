@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ActionButton, Caption, NumericText, ScrollContainer, SegmentedStepper } from "controls.slint";
+import { Analysis } from "analyze-state.slint";
+import { Scopes } from "scopes.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -92,6 +94,15 @@ export component LayerPanel inherits VerticalLayout {
                     if self.has-focus { scroller.reveal(self.y, self.height); }
                 }
                 clicked => { Layers.metadata-findings(); }
+            }
+            if Layers.has-hdr && Scopes.available: signal := ActionButton {
+                compact: true;
+                text: "Scopes for " + Scopes.display;
+                description: Scopes.identity + ". Measure the displayed picture and check its HDR declarations.";
+                changed has-focus => {
+                    if self.has-focus { scroller.reveal(self.y, self.height); }
+                }
+                clicked => { Analysis.choose-inspect-detail(8); }
             }
             for row[index] in Layers.rows: entry := Rectangle {
                 border-radius: Tokens.radius-small;
