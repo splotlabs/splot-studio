@@ -132,16 +132,17 @@ impl Controller {
         window.on_quit_requested(move || {
             with(&weak, |ctl| {
                 if !ctl.apply_on_exit() {
-                    let _ = slint::quit_event_loop();
+                    let _ = ctl.graphics.quit();
                 }
             });
         });
         let weak = Rc::downgrade(self);
         window.window().on_close_requested(move || {
             // The normal run path hides the window after the loop returns.
-            if weak.upgrade().is_some_and(|ctl| ctl.apply_on_exit())
-                || slint::quit_event_loop().is_ok()
-            {
+            if weak.upgrade().map_or_else(
+                || slint::quit_event_loop().is_ok(),
+                |ctl| ctl.apply_on_exit() || ctl.graphics.quit().is_ok(),
+            ) {
                 CloseRequestResponse::KeepWindowShown
             } else {
                 CloseRequestResponse::HideWindow
@@ -378,7 +379,7 @@ impl Controller {
         {
             if preference_saved {
                 if !self.apply_on_exit() {
-                    let _ = slint::quit_event_loop();
+                    let _ = self.graphics.quit();
                 }
             } else if let Some(window) = self.window.upgrade() {
                 self.show_updates_when_unblocked(&window);
@@ -387,7 +388,7 @@ impl Controller {
         let applying = matches!(self.updates.transition.get(), Some(Transition::Applying));
         if applying && launched {
             self.session.borrow_mut().finish_update();
-            if let Err(error) = slint::quit_event_loop()
+            if let Err(error) = self.graphics.quit()
                 && error != slint::EventLoopError::EventLoopTerminated
             {
                 eprintln!(

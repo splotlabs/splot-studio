@@ -482,10 +482,17 @@ impl Session {
             shut_down: false,
         };
         session.compare_pictures.restore(comparison.as_ref());
-        session.note_storage();
+        session.show_start_notices();
         session.read_if_shown();
         session.persist();
         session
+    }
+
+    fn show_start_notices(&mut self) {
+        self.note_storage();
+        if let Some(reason) = self.state.graphics_lost() {
+            self.analysis.show_notice(reason);
+        }
     }
 
     /// Tells Analyze when its documents are not saved, as Encode's notices
@@ -2332,6 +2339,7 @@ mod tests {
                 problem: Some(JournalProblem::NoFolder(
                     "The data folder is unavailable".into(),
                 )),
+                graphics: None,
             }),
             Err("No engine in this test.".to_owned()),
             Arc::new(|_, _| {}),
@@ -2339,6 +2347,23 @@ mod tests {
         );
         let result = session.shutdown();
         assert!(result.is_err_and(|error| error.contains("The data folder is unavailable")));
+    }
+
+    #[test]
+    fn a_restart_for_the_graphics_device_says_why_in_analyze() {
+        let session = Session::new(
+            AppState::new(Startup {
+                graphics: Some("The graphics device stopped.".into()),
+                ..Startup::default()
+            }),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        assert_eq!(
+            session.analysis().notice(),
+            Some("The graphics device stopped.")
+        );
     }
 
     #[test]
@@ -2396,6 +2421,7 @@ mod tests {
             AppState::new(Startup {
                 recovered: Some(recovered),
                 problem: None,
+                graphics: None,
             }),
             Err("No engine in this test.".to_owned()),
             Arc::new(|_, _| {}),

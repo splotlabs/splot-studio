@@ -186,13 +186,13 @@ impl Controller {
     pub(crate) fn install_playback(
         self: &Rc<Self>,
         window: &AppWindow,
-        mut after_draw: impl FnMut() + 'static,
+        mut after_draw: impl FnMut(&GraphicsAPI<'_>) + 'static,
     ) {
         let weak = Rc::downgrade(self);
         // A software window without a rendering notifier keeps RGB.
         let _ = window.window().set_rendering_notifier(move |state, api| {
             if matches!(state, RenderingState::AfterRendering) {
-                after_draw();
+                after_draw(api);
                 return;
             }
             let (Some(ctl), GraphicsAPI::WGPU30 { device, queue, .. }) = (weak.upgrade(), api)
@@ -205,6 +205,7 @@ impl Controller {
             let playback = window.global::<Playback>();
             match state {
                 RenderingState::RenderingSetup => {
+                    ctl.graphics.follow(device);
                     let limits = device.limits();
                     let supported = limits.max_texture_dimension_2d >= u32::from(MAX_PICTURE_EDGE)
                         && limits.max_storage_buffers_per_shader_stage >= 1
@@ -219,6 +220,7 @@ impl Controller {
                     ctl.video_gpu.replace(gpu);
                 }
                 RenderingState::RenderingTeardown => {
+                    ctl.graphics.release(device);
                     ctl.session.borrow_mut().set_planar_playback(false);
                     ctl.finish_video();
                     ctl.video_gpu.take();

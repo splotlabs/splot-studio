@@ -660,6 +660,17 @@ impl Analysis {
         self.notice.as_deref()
     }
 
+    /// Shows a problem that is about no single document, after one that is
+    /// shown already.
+    pub(crate) fn show_notice(&mut self, notice: &str) {
+        let shown = self.notice.get_or_insert_default();
+        if !shown.is_empty() {
+            shown.push(' ');
+        }
+        shown.push_str(notice);
+        self.dirty = true;
+    }
+
     /// The one notice the workspace shows: the shown document's request
     /// problem, then a problem about no single document, then why the
     /// documents are not saved, then what stays true of the shown file.

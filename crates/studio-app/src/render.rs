@@ -186,6 +186,9 @@ fn render_notices(window: &AppWindow, state: &AppState) {
     if let Some(reason) = state.save_error() {
         notices.push(notice(text::save_failed(reason), ToneText::Warning));
     }
+    if let Some(reason) = state.graphics_lost() {
+        notices.push(notice(reason.to_owned(), ToneText::Warning));
+    }
     if let Some(problem) = state.journal_problem() {
         let (line, t) = text::journal_problem(problem);
         notices.push(notice(line, t));

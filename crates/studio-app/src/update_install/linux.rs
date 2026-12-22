@@ -11,6 +11,7 @@ mod runtime {
     use std::collections::HashSet;
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::sync::OnceLock;
 
     use velopack::locator::VelopackLocatorConfig;
@@ -63,6 +64,26 @@ mod runtime {
             .parent()
             .filter(|root| extracted_root(root))
             .map(|_| "--appimage-extract-and-run")
+    }
+
+    /// The command that starts this `AppImage` again.
+    pub(crate) fn appimage_command() -> Option<Command> {
+        let bin = binary_directory()?;
+        let image = appimage(&bin)?;
+        if !bin.parent()?.parent().is_some_and(extracted_root) {
+            return Some(Command::new(image));
+        }
+        // The runtime of an extracted image deletes its folder after Studio
+        // exits, and the next start uses the same folder.
+        let mut wait = Command::new("sh");
+        wait.args([
+            "-c",
+            "while kill -0 \"$0\" 2>/dev/null; do sleep 0.1; done; exec \"$@\"",
+        ])
+        .arg(std::os::unix::process::parent_id().to_string())
+        .arg(image)
+        .arg("--appimage-extract-and-run");
+        Some(wait)
     }
 
     pub(crate) fn owned_image(image: &Path) -> bool {
@@ -246,7 +267,8 @@ mod runtime {
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) use runtime::{
-    appimage_restart_arg, appimage_still_matches, bootstrap_locator, locate, owned_image,
+    appimage_command, appimage_restart_arg, appimage_still_matches, bootstrap_locator, locate,
+    owned_image,
 };
 
 fn same_linux_appimage(image: &Path, runtime: &Path) -> bool {
