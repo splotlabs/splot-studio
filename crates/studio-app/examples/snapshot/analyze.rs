@@ -168,7 +168,9 @@ impl Scenario {
     pub fn fill_views(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
         let views = self.views.take();
         if !views.is_empty() {
-            views.into_iter().for_each(|input| self.input(input));
+            for input in views {
+                self.input(input);
+            }
             self.settle()?;
             studio_app::render_analysis(window, self.session.analysis());
         }
@@ -206,6 +208,8 @@ impl Scenario {
                 | "analyze-extract-consent"
                 | "analyze-scopes"
                 | "analyze-hdr"
+                | "analyze-layers"
+                | "analyze-blocks-8bit"
         ) {
             show_inspector(window);
         }
@@ -1292,7 +1296,7 @@ fn stage_region(
 fn show_inspector(window: &studio_app::AppWindow) {
     if window.window().size().width == 460 {
         use slint::platform::{PointerEventButton, WindowEvent};
-        let position = slint::LogicalPosition::new(175., 197.);
+        let position = slint::LogicalPosition::new(175., 213.);
         let button = PointerEventButton::Left;
         window
             .window()

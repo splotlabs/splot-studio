@@ -309,6 +309,18 @@ fn decisions(window: &AppWindow) {
     view.set_shown(true);
 }
 
+/// Turns the wheel down over the middle of an item.
+fn wheel(window: &AppWindow, item: &ItemRc) {
+    let position = item.map_to_native_window(item.geometry().center());
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(position.x, position.y),
+            delta_x: 0.0,
+            delta_y: -120.0,
+        });
+}
+
 /// The top and the bottom of an item in the window.
 fn span(item: &ItemRc) -> (f32, f32) {
     let rect = item.geometry();
@@ -445,7 +457,13 @@ pub(super) fn check(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         press(window, Key::Home);
         render_once(platform, window);
         render_once(platform, window);
-        assert_eq!(whole_rows(window, table)[0].0, 0, "{label}");
+        let top = whole_rows(window, table);
+        assert_eq!(top[0].0, 0, "{label}");
+
+        wheel(window, &top[2].1);
+        sized(platform, window, (1320, 1300));
+        assert!(whole_rows(window, table)[0].0 > 0, "{label}: no wheel");
+        assert_eq!((table.selected)(window), 0, "{label}");
     }
     bytes(platform, window);
     window.global::<EncoderDecisions>().set_shown(false);
@@ -474,6 +492,14 @@ fn bytes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         short >= 5 && tall >= short + 5,
         "{short} lines, {tall} lines"
     );
+    let view = find(window, &|item| {
+        item.accessible_role() == AccessibleRole::TextInput && named(item, "Bytes")
+    });
+    wheel(
+        window,
+        &view.unwrap_or_else(|| unreachable!("no byte view")),
+    );
+    assert!(*first.borrow() > 0, "no wheel over the bytes");
     // Rust shows a byte of the last line: the view stays full.
     analysis.set_first_byte_line(COUNT - 1);
     sized(platform, window, (1320, 1300));

@@ -24,6 +24,7 @@ impl Bytes {
     }
 
     /// The byte at `offset`, once read.
+    #[must_use]
     pub fn get(&self, offset: u64) -> Option<u8> {
         let (start, data) = &self.data;
         let at = usize::try_from(offset.checked_sub(*start)?).ok()?;

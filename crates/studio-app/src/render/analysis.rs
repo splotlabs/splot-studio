@@ -106,6 +106,20 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     let elements = (!matches!(summary.outcome, ScanOutcome::Scanning)).then_some(summary.elements);
     global.set_rows_line(text::rows_line(filter, doc.total(), elements).into());
     global.set_hidden_note(text::hidden_note(doc.selected()).into());
+    render_rows(&global, doc, analysis);
+    global.set_can_back(doc.can_go_back());
+    global.set_can_forward(doc.can_go_forward());
+
+    super::evidence::render(
+        &global,
+        &doc.evidence,
+        doc.selection_pending(),
+        analysis.evidence_rows(),
+    );
+    render_inspector(&global, doc, summary, analysis);
+}
+
+fn render_rows(global: &Global<'_>, doc: &Document, analysis: &Analysis) {
     if let Some(rows) = refill(&global.get_rows(), rows(doc, analysis.visible_rows() + 2)) {
         global.set_rows(rows);
     }
@@ -117,16 +131,6 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
             .and_then(|selected| selected.position.row())
             .map_or(-1, int),
     );
-    global.set_can_back(doc.can_go_back());
-    global.set_can_forward(doc.can_go_forward());
-
-    super::evidence::render(
-        &global,
-        &doc.evidence,
-        doc.selection_pending(),
-        analysis.evidence_rows(),
-    );
-    render_inspector(&global, doc, summary, analysis);
 }
 
 fn render_workbench(global: &Global<'_>, wb: crate::analysis::WorkbenchLayout) {
@@ -411,9 +415,10 @@ fn render_bytes(
         })
     };
     // The lines in view, and a cut line at each edge.
-    let lines = (bytes.offset..end(lines + 2))
-        .step_by(LINE_BYTES as usize)
-        .map(|start| {
+    let first = bytes.offset / LINE_BYTES;
+    let lines = (first..end(lines + 2).div_ceil(LINE_BYTES))
+        .map(|line| {
+            let start = line * LINE_BYTES;
             let read = (start..start.saturating_add(LINE_BYTES))
                 .map_while(|at| Some((at, bytes.get(at)?)));
             ByteLine {

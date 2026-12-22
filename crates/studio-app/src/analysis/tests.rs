@@ -229,7 +229,7 @@ impl Engine {
 fn scrolled(first: i32) -> Input {
     Input::NavigatorView {
         first,
-        rows: DEFAULT_ROWS as i32,
+        rows: i32::try_from(DEFAULT_ROWS).unwrap_or(i32::MAX),
     }
 }
 

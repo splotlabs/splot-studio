@@ -1044,7 +1044,11 @@ fn populate_decisions(window: &studio_app::AppWindow) {
         )
     }));
     dec.set_events(list(48, &|at| {
-        let kind = ["Partition trial · SPLIT", "Mode trial · intra", "Committed"][at as usize % 3];
+        let kind = match at % 3 {
+            0 => "Partition trial · SPLIT",
+            1 => "Mode trial · intra",
+            _ => "Committed",
+        };
         (
             format!("{kind} · {0} × {0}", 64 >> (at % 4)),
             format!("cost {}", 42_110 + 97 * at),
