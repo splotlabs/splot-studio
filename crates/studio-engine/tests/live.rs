@@ -23,6 +23,7 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::{Command, Envelope, ErrorCode, Event, read_event, write_message};
 use studio_domain::settings::OutputKind;
+use studio_engine::live::INTERVAL;
 use studio_engine::picture::{self, Frame};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
@@ -484,9 +485,8 @@ fn live_requests_mid_job_change_nothing_at_both_depths() -> TestResult {
 
 fn toggled(colorspace: &'static str) -> TestResult {
     let dir = tempfile::tempdir()?;
-    let clip = Clip::new(64, 48, colorspace, 400);
+    let mut clip = Clip::new(64, 48, colorspace, 400);
     let src = dir.path().join("in.y4m");
-    clip.write(&src)?;
     // Key frames every four frames, so pictures start again soon.
     let job = |name: &str| {
         let mut job = spec(&src, &dir.path().join(name), OutputKind::Ivf);
@@ -495,19 +495,33 @@ fn toggled(colorspace: &'static str) -> TestResult {
             .insert("keyint".into(), OptionValue::Integer(4));
         job
     };
-    let plain = Worker::spawn()?.run(job("plain.ivf"), None)?;
-    assert!(matches!(plain.last(), Some((Event::Completed { .. }, _))));
-    assert_eq!(live_pictures(&plain).len(), 0);
+    // A picture comes at most once per interval. Half of the job follows the
+    // last request, so make the clip longer until the job takes four intervals.
+    loop {
+        clip.write(&src)?;
+        let plain = Worker::spawn()?.run(job("plain.ivf"), None)?;
+        assert_eq!(live_pictures(&plain).len(), 0);
+        let Some((Event::Completed { report }, _)) = plain.last() else {
+            return Err(format!("{:?}", plain.last()).into());
+        };
+        let timing = report.timing.ok_or("no timing")?;
+        if Duration::from_micros(timing.encoder_us) >= 4 * INTERVAL {
+            break;
+        }
+        fs::remove_file(dir.path().join("plain.ivf"))?;
+        clip.frames *= 2;
+    }
     let on = Worker::spawn()?.run(job("on.ivf"), Some(BOX))?;
     assert!(matches!(on.last(), Some((Event::Completed { .. }, _))));
 
     // From these encoded frame counts on: off, on smaller, off, on, smaller.
+    let tenth = u64::try_from(clip.frames / 10)?;
     let requests = [
-        (40, None),
-        (80, Some(SMALL)),
-        (120, None),
-        (160, Some(BOX)),
-        (200, Some(SMALL)),
+        (tenth, None),
+        (2 * tenth, Some(SMALL)),
+        (3 * tenth, None),
+        (4 * tenth, Some(BOX)),
+        (5 * tenth, Some(SMALL)),
     ];
     let mut boxes = vec![Some(BOX)];
     let mut worker = Worker::spawn()?;
