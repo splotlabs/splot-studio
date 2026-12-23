@@ -13,8 +13,9 @@ use super::{Analysis, Asked, Effect, LINE_BYTES, Purpose, Step, parse_offset};
 /// The bytes of one read.
 const READ_BYTES: u64 = MAX_BYTE_RANGE as u64;
 
-/// Slint rounds a row number above 2^24, so the view gets a part of a large
-/// file: this many lines before the ones that hold the view, and as many after.
+/// Slint rounds a row number above 2^24, so the view of a large file counts
+/// only three parts of this many lines: the one with the first line in view,
+/// and its neighbours.
 const PART_LINES: u64 = 1 << 22;
 
 impl Bytes {
@@ -28,11 +29,11 @@ impl Bytes {
     }
 
     /// The lines of a file of `len` bytes that the view counts. They change
-    /// only when the view leaves the middle [`PART_LINES`].
+    /// only when the first line in view enters another part.
     pub(crate) fn counted_lines(&self, len: u64) -> std::ops::Range<u64> {
         let part = self.offset.min(len) / LINE_BYTES / PART_LINES;
         let start = part.saturating_sub(1) * PART_LINES;
-        start..len.div_ceil(LINE_BYTES).min((part + 2) * PART_LINES)
+        start..len.div_ceil(LINE_BYTES).min(start + 3 * PART_LINES)
     }
 
     /// The byte at `offset`, once read.
@@ -77,15 +78,18 @@ impl Analysis {
         clippy::cast_sign_loss,
         reason = "a scrollbar has far fewer positions than a file has lines"
     )]
-    pub(super) fn scroll_bytes(&mut self, at: usize, share: f32, out: &mut Vec<Effect>) {
+    pub(super) fn scroll_bytes(&mut self, share: f32, out: &mut Vec<Effect>) {
         let shown = self.byte_lines();
+        let Some(at) = self.open_index() else {
+            return;
+        };
         let doc = &mut self.documents[at];
         let last = doc
             .len()
             .unwrap_or(0)
             .div_ceil(LINE_BYTES)
             .saturating_sub(shown);
-        let line = (f64::from(share.clamp(0.0, 1.0)) * last as f64) as u64;
+        let line = (f64::from(share) * last as f64) as u64;
         doc.bytes.offset = line.min(last) * LINE_BYTES;
         self.fetch_bytes(at, out);
     }

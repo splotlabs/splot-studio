@@ -2919,6 +2919,9 @@ export component RowList inherits PressFocus {
             root.told-first = to;
             root.told-rows = root.page;
             root.view(to, root.page);
+            // The owner can give the same row a new number.
+            root.placed = root.first;
+            root.told-first = root.first;
         }
     }
 
@@ -2942,8 +2945,8 @@ export component RowList inherits PressFocus {
 
     function scroll-to(share: float) {
         if root.rows-before + root.rows-after > 0 {
-            root.follow = false;
-            root.scrolled-to(clamp(share, 0, 1));
+            root.shift = 0px;
+            root.scrolled-to(share);
             return;
         }
         let to = clamp(share, 0, 1) * max(0, root.count - root.height / root.row-height);

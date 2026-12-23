@@ -261,7 +261,7 @@ fn clear(global: &Global<'_>) {
 
 /// A number of lines for the scrollbar, which needs no exact count.
 #[allow(clippy::cast_precision_loss)]
-const fn share(lines: u64) -> f32 {
+const fn approximate(lines: u64) -> f32 {
     lines as f32
 }
 
@@ -387,8 +387,8 @@ fn render_bytes(
     } else {
         -1
     });
-    global.set_byte_lines_before(share(counted.start));
-    global.set_byte_lines_after(share(total - counted.end));
+    global.set_byte_lines_before(approximate(counted.start));
+    global.set_byte_lines_after(approximate(total - counted.end));
     global.set_total_byte_lines(int(counted.end - counted.start));
     global.set_first_byte_line(int(bytes.offset / LINE_BYTES - counted.start));
     if let Some(legend) = refill(&global.get_legend(), legend(element)) {

@@ -942,7 +942,6 @@ impl Analysis {
                 }
             }
             Input::Move(step) => self.step(at, step, out),
-            Input::ByteScroll(share) => self.scroll_bytes(at, share, out),
             Input::ByteClicked(slot) => {
                 let Ok(slot) = u64::try_from(slot) else {
                     return;
@@ -1040,6 +1039,7 @@ impl Analysis {
             | Input::PlaybackByte { .. }
             | Input::NavigatorView { .. }
             | Input::ByteView { .. }
+            | Input::ByteScroll(_)
             | Input::TimelineBars(_)
             | Input::EvidenceRows(_)
             | Input::ClearCache => {}

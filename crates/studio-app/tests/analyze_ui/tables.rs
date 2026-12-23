@@ -594,6 +594,13 @@ fn bytes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         "{first}"
     );
     assert_eq!(analysis.get_first_byte_line(), first);
+    // `f32` cannot hold each number of these lines.
+    for total in [(1 << 24) + 101, (1 << 24) + 102] {
+        analysis.set_total_byte_lines(total);
+        analysis.set_first_byte_line(total - 1);
+        sized(platform, window, (1320, 1300));
+        assert_eq!(analysis.get_first_byte_line(), first + total - COUNT);
+    }
     analysis.set_bytes_shown(false);
 }
 
@@ -601,8 +608,8 @@ fn bytes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
 const LARGE: u64 = (1 << 40) + 5;
 
 /// What the engine says of a file of [`LARGE`] zeros.
-fn large_file_answer(command: Command) -> Option<Event> {
-    Some(match command {
+fn large_file_answer(command: &Command) -> Option<Event> {
+    Some(match *command {
         Command::AnalysisOpenProgressive { document, .. } => Event::AnalysisOpened {
             file: None,
             document,
@@ -645,7 +652,7 @@ fn large_file(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         move |input| {
             let mut effects = model.borrow_mut().input(input);
             while let Some(effect) = effects.pop() {
-                let Some(event) = large_file_answer(effect.command) else {
+                let Some(event) = large_file_answer(&effect.command) else {
                     continue;
                 };
                 effects.extend(model.borrow_mut().event(effect.request_id, event));
@@ -700,6 +707,11 @@ fn large_file(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert!(half.abs_diff(LARGE / 2) < LARGE / 50, "{half}");
     bar(0.0);
     assert_eq!(top(), 0, "the start of the scrollbar");
+    // The scrollbar leaves no cut line, so 14 px more stay in the first one.
+    wheel(window, &view, 5.0);
+    bar(0.0);
+    wheel(window, &view, 14.0);
+    assert_eq!(top(), 0, "a cut line at the start");
 
     send(AnalysisInput::Cursor(Step::End));
     assert_eq!(bottom(), (line(LAST_LINE), 5), "End");
@@ -715,6 +727,13 @@ fn large_file(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         for (lines, wanted) in [(-3_i8, edge - 3 * LINE_BYTES), (4, edge + LINE_BYTES)] {
             wheel(window, &view, f32::from(lines) * 18.0);
             assert_eq!(top(), wanted, "{lines} lines at {edge}");
+        }
+        // A smooth wheel moves by pixels there too: 16 px stay in one line.
+        wheel(window, &view, -18.0);
+        assert_eq!(top(), edge);
+        for up in [-2.0, -14.0] {
+            wheel(window, &view, up);
+            assert_eq!(top(), edge - LINE_BYTES, "{up} px at {edge}");
         }
     }
 }
