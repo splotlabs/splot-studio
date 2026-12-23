@@ -25,6 +25,7 @@ use studio_domain::job::{
     SourceFacts, SourceFingerprint, SourceReader, VideoTrack, WirePath,
 };
 use studio_domain::preview::ColorMatrix;
+use studio_domain::samples::{Operation, Samples};
 
 use crate::job::Stop;
 use crate::media::seek::{Finder, Start};
@@ -1077,12 +1078,12 @@ pub fn read_error(error: Y4mError) -> Stop {
 /// [`FailureCode::UnsupportedSource`], [`FailureCode::InvalidSource`] for an
 /// invalid aspect ratio, or [`FailureCode::TooLarge`].
 pub fn check_contract(header: &Y4mHeader) -> Result<u64, Stop> {
-    if !matches!(header.bit_depth, 8 | 10) {
-        return Err(unsupported(format!(
-            "{}-bit samples are not supported; use 8-bit or 10-bit input",
-            header.bit_depth
-        )));
-    }
+    Samples::planar(header.bit_depth, chroma(header.format))
+        .check(Operation::Encode {
+            full_range: header.color_range.map(|range| range == Y4mColorRange::Full),
+            transfer: None,
+        })
+        .map_err(|why| unsupported(why.to_string()))?;
     match header.aspect {
         (0, 0) => {}
         (0, _) | (_, 0) => {
@@ -1097,9 +1098,6 @@ pub fn check_contract(header: &Y4mHeader) -> Result<u64, Stop> {
             )));
         }
         _ => {}
-    }
-    if header.color_range == Some(Y4mColorRange::Full) {
-        return Err(unsupported("full-range samples are not supported yet"));
     }
     let bytes_per_sample = if header.bit_depth > 8 { 2 } else { 1 };
     let samples: u64 = header

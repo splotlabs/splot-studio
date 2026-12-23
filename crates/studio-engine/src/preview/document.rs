@@ -100,32 +100,8 @@ pub(super) fn display_matrix(
     matrix: u8,
     monochrome: bool,
 ) -> Outcome<Option<ColorMatrix>> {
-    let unsupported = |message| Stopped::unavailable(PictureFailure::Unsupported, message);
-    if let Some(name) = studio_domain::preview::hdr_transfer_name(transfer) {
-        return Err(Stopped::unavailable(
-            PictureFailure::Unsupported,
-            format!(
-                "RGB preview is unavailable for {name}. Select Y luma to inspect native samples."
-            ),
-        ));
-    }
-    if full_range {
-        return Err(unsupported(
-            "RGB preview supports limited-range SDR only. Select a native plane to inspect samples.",
-        ));
-    }
-    if monochrome {
-        return Ok(None);
-    }
-    match matrix {
-        1 => Ok(Some(ColorMatrix::Bt709)),
-        2 => Ok(None),
-        5 | 6 => Ok(Some(ColorMatrix::Bt601)),
-        9 => Ok(Some(ColorMatrix::Bt2020)),
-        _ => Err(unsupported(
-            "RGB preview does not support this matrix. Select a native plane to inspect samples.",
-        )),
-    }
+    studio_domain::samples::display_matrix(full_range, transfer, matrix, monochrome)
+        .map_err(|why| Stopped::unavailable(PictureFailure::Unsupported, why.to_string()))
 }
 
 impl DocumentPicture {

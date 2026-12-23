@@ -1103,6 +1103,14 @@ fn check_pq_fallback(
     show(session);
     assert_eq!(play.get_state(), StageState::Picture);
     assert!(play.get_badge().contains("PQ diagnostic"));
+    assert!(
+        play.get_viewer_policy()
+            .contains("16-bit little-endian words")
+    );
+    assert!(
+        play.get_viewer_policy()
+            .contains("Y4M cannot preserve the signaled color description")
+    );
     assert!(play.get_accessible().contains("PQ diagnostic"));
     assert!(
         play.get_viewer_policy()

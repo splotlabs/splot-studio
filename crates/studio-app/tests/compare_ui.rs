@@ -968,6 +968,13 @@ fn check_hdr_pair(
             ui.get_spoken()
                 .contains(&format!("RGB preview is unavailable for {name}"))
         );
+        assert!(
+            window
+                .global::<Comparison>()
+                .get_verdict_details()
+                .iter()
+                .any(|line| line.contains("10-bit PSNR peak is 1023"))
+        );
         session.compare_pictures_input(choose_y_plane(window));
         session.compare_pictures_input(PictureInput::Resized {
             width: 960,

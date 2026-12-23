@@ -331,12 +331,35 @@ const UNSUPPORTED_REMEDY: &str = "Splot Studio does not support this yet.";
 /// Label/value rows for the source sidebar, in reading order.
 #[must_use]
 pub fn facts(facts: &SourceFacts) -> Vec<(&'static str, String)> {
+    use studio_domain::samples::{Operation, Samples};
+
+    let format = Samples::planar(facts.bit_depth, facts.chroma);
+    let encode = format.check(Operation::Encode {
+        full_range: facts.color.full_range,
+        transfer: facts.color.transfer,
+    });
     let mut rows = vec![
         ("Video", reader(facts)),
         ("Size", format!("{} × {} pixels", facts.width, facts.height)),
         ("Frame rate", frame_rate(facts.frame_rate)),
         ("Bit depth", format!("{}-bit", facts.bit_depth)),
         ("Chroma", chroma(facts.chroma).to_owned()),
+        (
+            "Range",
+            match facts.color.full_range {
+                Some(false) => "Limited",
+                Some(true) => "Full",
+                None => "Not declared",
+            }
+            .to_owned(),
+        ),
+        (
+            "Encode",
+            encode.map_or_else(
+                |why| why.to_string(),
+                |()| "Sample format accepted".to_owned(),
+            ),
+        ),
         (
             "Frames",
             facts

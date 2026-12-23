@@ -29,6 +29,7 @@ pub mod preview;
 pub mod protocol;
 pub mod reduction;
 pub mod references;
+pub mod samples;
 pub mod settings;
 pub mod stages;
 pub mod statistics;

@@ -400,7 +400,7 @@ impl ExportRequest {
             return Ok(());
         }
         let expected = self.expected.ok_or(ExportRequestError::BitDepth)?;
-        if !matches!(expected.bit_depth, 8 | 10) {
+        if crate::samples::raw_storage(expected.bit_depth).is_none() {
             return Err(ExportRequestError::BitDepth);
         }
         if self
