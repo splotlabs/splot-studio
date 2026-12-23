@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs, io};
 
+/// The folder of `build.sh`, relative to this package.
+const VMAF_FOLDER: &str = "../../native/vmaf";
+
 fn main() -> io::Result<()> {
     const LOCKFILE: &str = "../../Cargo.lock";
     println!("cargo:rustc-check-cfg=cfg(vmaf_linked)");
@@ -83,19 +86,20 @@ fn configure_vmaf() -> io::Result<()> {
     };
     println!("cargo:rustc-env=SPLOT_VMAF_TARGET={lane}");
 
-    let root = match env::var_os("SPLOT_STUDIO_VMAF_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => {
-            let manifest_dir = env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?;
-            Path::new(&manifest_dir)
-                .join("../../native/vmaf/out")
-                .join(lane)
-        }
+    let chosen = env::var_os("SPLOT_STUDIO_VMAF_DIR").filter(|dir| !dir.is_empty());
+    let default_root = chosen.is_none();
+    let root = if let Some(dir) = chosen {
+        PathBuf::from(dir)
+    } else {
+        let manifest_dir = env::var("CARGO_MANIFEST_DIR").map_err(io::Error::other)?;
+        Path::new(&manifest_dir)
+            .join(VMAF_FOLDER)
+            .join("out")
+            .join(lane)
     };
     let root = fs::canonicalize(&root).unwrap_or(root);
     let manifest_path = root.join("MANIFEST.json");
     let lib_dir = root.join("lib");
-    println!("cargo:rerun-if-changed={}", manifest_path.display());
 
     let is_windows = env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
     let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
@@ -110,9 +114,16 @@ fn configure_vmaf() -> io::Result<()> {
         ("libvmaf.a", "vmaf")
     };
     let archive_path = lib_dir.join(lib_file);
-    println!("cargo:rerun-if-changed={}", archive_path.display());
-
-    if !manifest_path.is_file() || !archive_path.is_file() {
+    let available = manifest_path.is_file() && archive_path.is_file();
+    if available || !default_root {
+        println!("cargo:rerun-if-changed={}", manifest_path.display());
+        println!("cargo:rerun-if-changed={}", archive_path.display());
+    } else {
+        // Cargo rebuilds the engine on every build while a watched file is
+        // missing. Watch the folder where `build.sh` puts the files.
+        println!("cargo:rerun-if-changed={VMAF_FOLDER}");
+    }
+    if !available {
         return Ok(());
     }
 
