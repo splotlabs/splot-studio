@@ -44,6 +44,7 @@ pub(super) fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, wi
     playback.set_transport(true);
     playback.set_can_sample(true);
     check_scopes(platform, window);
+    check_pixel(platform, window, color);
     let picked = Rc::new(Cell::new((0, 0)));
     let result = picked.clone();
     playback.on_pick_sample(move |_, _, w, h| result.set((w, h)));
@@ -300,6 +301,112 @@ pub(super) fn scroll_thumbnails(platform: &MinimalSoftwareWindow, window: &AppWi
     strip.set_available(false);
 }
 
+/// A reading fills its place without moving a control, and the ring marks the
+/// pixel without covering it.
+fn check_pixel(platform: &MinimalSoftwareWindow, window: &AppWindow, color: Rgb8Pixel) {
+    let playback = window.global::<studio_app::Playback>();
+    let (width, height) = (1320, 840);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.window().set_size(PhysicalSize::new(width, height));
+    let render = || pixels_sized(platform, window, width, height);
+    let rect = |label: &str| {
+        find_item_rect(window, label, false, None)
+            .unwrap_or_else(|| unreachable!("Missing {label}"))
+    };
+    let controls = || ["Copy Values", "Zoom to Pixel", "Explain This Pixel"].map(rect);
+    playback.set_sample_title("Pixel".into());
+    render();
+    let empty = render();
+    let before = controls();
+    assert!(find_item_rect(window, "Sample", false, None).is_none());
+
+    // Enter reads the typed position. So does a move to the next control.
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let log = reads.clone();
+    playback.on_read_sample(move |x, y| log.borrow_mut().push((x.to_string(), y.to_string())));
+    let (x, y, right, bottom) = rect("Pixel column X");
+    click_at(window, x.midpoint(right), y.midpoint(bottom));
+    press(window, Key::Return);
+    press(window, Key::End);
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "7".into() });
+    press(window, Key::Tab);
+    let read = |x: &str, y: &str| (x.to_owned(), y.to_owned());
+    assert_eq!(reads.take(), [read("0", "0"), read("07", "0")]);
+    press(window, Key::Tab);
+    assert_eq!(reads.take(), [], "an unchanged field reads nothing");
+
+    playback.set_grid_width(1280);
+    playback.set_grid_height(720);
+    playback.set_has_sample_selection(true);
+    playback.set_sample_x("640".into());
+    playback.set_sample_y("360".into());
+    playback.set_sample_copy("Picture 1 · X 640, Y 360".into());
+    playback.set_pixel(studio_app::PixelReading {
+        known: true,
+        r: "21".into(),
+        g: "187".into(),
+        b: "93".into(),
+        y: "132".into(),
+        u: "106".into(),
+        v: "49".into(),
+        has_color: true,
+        color: slint::Color::from_rgb_u8(21, 187, 93),
+        depth: "8-bit".into(),
+    });
+    render();
+    assert_eq!(controls(), before, "a reading must not move the controls");
+    rect("Picture 1 · X 640, Y 360");
+
+    let width = width as usize;
+    let (left, top, right, bottom) = spot_in(&empty, width, color);
+    let ring = |column, row| {
+        playback.set_sample_column(column);
+        playback.set_sample_row(row);
+        render()
+    };
+    let changed = |frame: &[Rgb8Pixel]| {
+        (top..=bottom)
+            .flat_map(|y| (left..=right).map(move |x| y * width + x))
+            .filter(|&at| empty[at] == color && frame[at] != color)
+            .count()
+    };
+    let marked = ring(640, 360);
+    let (x, y) = (left.midpoint(right), top.midpoint(bottom));
+    assert_eq!(marked[y * width + x], color, "the pixel itself stays clean");
+    let edge: Vec<_> = (x..x + 16).map(|x| marked[y * width + x]).collect();
+    assert!(edge.iter().any(|p| p.r > 220 && p.g > 220), "{edge:?}");
+    assert!(edge.iter().any(|p| p.g < 100), "{edge:?}");
+    assert!(
+        (100..700).contains(&changed(&marked)),
+        "{}",
+        changed(&marked)
+    );
+    // The ring of a corner pixel ends at the edge of the picture area.
+    assert!(changed(&ring(0, 0)) > 0);
+    assert_eq!(changed(&ring(-1, -1)), 0);
+    playback.set_playing(true);
+    assert_eq!(changed(&ring(640, 360)), 0, "hidden during playback");
+    playback.set_playing(false);
+    ring(-1, -1);
+    playback.set_pixel(studio_app::PixelReading::default());
+    playback.set_has_sample_selection(false);
+    playback.set_sample_copy(SharedString::new());
+    playback.set_sample_x(SharedString::new());
+    playback.set_sample_y(SharedString::new());
+    // The reason for a missing value takes the place of the values.
+    playback.set_sample_text("Enter X from 0 to 1279.".into());
+    render();
+    assert_eq!(controls(), before);
+    rect("Enter X from 0 to 1279.");
+    playback.set_sample_text(SharedString::new());
+    playback.set_grid_width(0);
+    playback.set_grid_height(0);
+}
+
 fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let weak = window.as_weak();
     window
@@ -324,29 +431,28 @@ fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         );
         flag.set(true);
     });
-    let click = |label: &str| {
+    let click = |label: &str, role| {
         let size = window.window().size();
         pixels_sized(platform, window, size.width, size.height);
-        let (x, y, right, bottom) =
-            find_item_rect(window, label, false, Some(AccessibleRole::Button))
-                .unwrap_or_else(|| unreachable!("Missing {label}"));
+        let (x, y, right, bottom) = find_item_rect(window, label, false, Some(role))
+            .unwrap_or_else(|| unreachable!("Missing {label}"));
         click_at(window, x.midpoint(right), y.midpoint(bottom));
     };
-    click("Scopes");
+    click("Scopes", AccessibleRole::Tab);
     assert_eq!(
         window.global::<studio_app::Analysis>().get_inspect_detail(),
         8
     );
-    click("Measure");
+    click("Measure", AccessibleRole::Button);
     assert!(measured.get());
     ui.set_running(true);
     let cancelled = Rc::new(Cell::new(false));
     let flag = Rc::clone(&cancelled);
     ui.on_cancel(move || flag.set(true));
-    click("Cancel");
+    click("Cancel", AccessibleRole::Button);
     assert!(cancelled.get());
     ui.set_running(false);
-    click("Summary");
+    click("Summary", AccessibleRole::Tab);
     assert_eq!(
         window.global::<studio_app::Analysis>().get_inspect_detail(),
         0

@@ -980,7 +980,14 @@ fn check_mismatch(scratch: &Scratch, window: &AppWindow) -> Result<(), Box<dyn s
             stage: PictureBox::clamped(716, 240),
             thumb: PictureBox::clamped(64, 36),
         });
-    rig.wait(|s| s.preview().view().viewer.sample_copy == "128" && !s.analysis().waiting())?;
+    rig.wait(|s| {
+        s.preview()
+            .view()
+            .viewer
+            .reading
+            .is_some_and(|(point, color)| color.code(point.plane) == Some(128))
+            && !s.analysis().waiting()
+    })?;
     for input in [
         AnalysisInput::EvidenceView(4),
         AnalysisInput::PreviewExtraction,

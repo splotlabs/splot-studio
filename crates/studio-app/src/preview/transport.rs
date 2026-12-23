@@ -610,6 +610,7 @@ impl Preview {
             self.stop_playback(&mut out);
         }
         if self.inflight.is_none() {
+            out.extend(self.read_next_sample());
             if let Some(key) = self.next_reference() {
                 out.extend(self.cancel_sample());
                 self.send_picture(key, Purpose::Reference, &mut out);

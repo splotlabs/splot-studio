@@ -195,16 +195,14 @@ impl Preview {
     }
 
     pub(super) fn start_document_request(&mut self) {
-        if self.playing || self.viewer.pending_sample().is_some() {
-            self.viewer.clear_sample();
-        } else if let Some(ordinal) = self.current_frame() {
-            self.viewer.retain_sample_for(
+        self.viewer.drop_pending();
+        match self.current_frame() {
+            Some(ordinal) if !self.playing => self.viewer.retain_sample_for(
                 ordinal,
                 self.viewer.options.surface,
                 self.viewer.options.grain,
-            );
-        } else {
-            self.viewer.clear_sample();
+            ),
+            _ => self.viewer.clear_inspection(),
         }
         self.document_progress.clear();
         self.document_notice.clear();
@@ -283,7 +281,7 @@ impl Preview {
     }
 
     pub(super) fn fail_document(&mut self, message: String) {
-        self.viewer.clear_sample();
+        self.viewer.clear_inspection();
         self.playing = false;
         self.replay = false;
         self.before_next = None;
@@ -345,39 +343,32 @@ impl Preview {
 
     pub(super) fn document_view(&self, view: &mut StageView) {
         view.seek_error.clone_from(&self.document_notice);
-        if let Some(key) = self.viewer.canvas {
+        let decoding = self.document_decoding();
+        if decoding {
+            // Most requests end in milliseconds. A status for that time would
+            // only flash, so it waits for the progress of the engine.
+            view.decode_work.clone_from(&self.document_progress);
+        }
+        let started = if let Some(key) = self.viewer.canvas {
             view.frame_text = format!("Canvas · Atlas {}", key.id);
             view.time_text.clear();
             view.navigable = false;
-            if self.document_decoding() {
-                view.decode_work = "Reading canvas…".into();
-                if self.shown.is_none() {
-                    view.message.clone_from(&view.decode_work);
-                }
-            }
-            return;
-        }
-        view.position = self.current_frame().unwrap_or(0);
-        view.frames = self.frames.unwrap_or(0);
-        view.frame_text = format!(
-            "Output {}",
-            super::text::frame_of(view.position, self.frames)
-        );
-        if self.document_decoding() {
-            view.decode_work = if self.document_progress.is_empty() {
-                if self.scope_running() {
-                    "Measuring native samples…".into()
-                } else if self.viewer.pending_sample().is_some() {
-                    "Reading sample…".into()
-                } else {
-                    format!("Decoding to output {}…", number(view.position))
-                }
+            "Reading canvas…".into()
+        } else {
+            view.position = self.current_frame().unwrap_or(0);
+            view.frames = self.frames.unwrap_or(0);
+            view.frame_text = format!(
+                "Output {}",
+                super::text::frame_of(view.position, self.frames)
+            );
+            format!("Decoding to output {}…", number(view.position))
+        };
+        if decoding && self.shown.is_none() {
+            view.message = if view.decode_work.is_empty() {
+                started
             } else {
-                self.document_progress.clone()
+                view.decode_work.clone()
             };
-            if self.shown.is_none() {
-                view.message.clone_from(&view.decode_work);
-            }
         }
     }
 

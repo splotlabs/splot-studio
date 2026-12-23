@@ -112,9 +112,13 @@ In **Analyze → Inspect** or a **Compare** view with a shared sample grid, choo
 Click to inspect a sample or block. Drag a rectangle to see its size in source samples,
 then release to zoom in. Press **Esc** while dragging to cancel.
 
+A ring marks the selected pixel. **Summary → Pixel** shows its position, its RGB
+values on screen and its decoded YUV codes. To select another pixel, enter X and Y
+and press **Enter**. The copy button copies the position and all values.
+
 Double-click the picture to switch between **Fit** and **1:1**. Hold **Ctrl** and
 scroll to zoom at the pointer. When zoomed in, hold **Ctrl** and drag to pan.
-The inspector also offers **Zoom to Sample** or **Zoom to Block** for a selection.
+The inspector also offers **Zoom to Pixel** or **Zoom to Block** for a selection.
 
 ### Inspect HDR metadata
 
@@ -138,7 +142,7 @@ render calibrated HDR or accept HDR input for Encode.
    label identifies the diagnostic view. The gray image has 8-bit precision.
    HDR output and tone mapping are off. The readout and Scopes retain the
    native depth. For streams with an RGB preview, Scopes measures Y in RGB view.
-2. Open **Summary → Scopes**. From **Layers**, use **Scopes for Output …**
+2. Open the **Scopes** tab of the inspector. From **Layers**, use **Scopes for Output …**
    when available. Check the output number. The displayed picture and the
    selected OBU can belong to different temporal units.
 3. Studio measures the plane automatically. To change the area, select
@@ -281,10 +285,10 @@ It does not establish a cause. The comparison excludes implementation
 registers and estimated costs. The tile cursor cannot identify the bytes of
 an individual operation.
 
-### Explain this sample
+### Explain this pixel
 
-1. Pause the picture in **Analyze**. Read a native sample. You can also open a first difference or a selected comparison region in Analyze.
-2. Select **Explain This Sample**. Studio starts at luma reconstruction or chroma CCSO for the coded frame. The reference stage precedes display grain.
+1. Pause the picture in **Analyze**. Select a pixel. You can also open a first difference or a selected comparison region in Analyze.
+2. Select **Explain This Pixel**. Studio starts at luma reconstruction or chroma CCSO for the coded frame. The reference stage precedes display grain.
 3. Choose a recorded read or another stage at the same coordinate. Select **Follow**. An input link checks the observed value against the parent operation. A reference read ends at the recorded list, slot and coordinates.
 4. Use **Back** and **Forward** to visit up to 16 previous steps. Select **Back to Samples** to change the two stages. Studio shows B − A only for compatible samples.
 

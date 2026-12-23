@@ -14,7 +14,7 @@ use studio_domain::job::{
 };
 use studio_domain::preview::{
     CanvasInputs, ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent,
-    PictureHeader, SamplePlane, SamplePoint, SampleRect,
+    PictureHeader, SampleColor, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
@@ -162,6 +162,12 @@ fn none(effects: Vec<Effect>) {
 fn only(effects: &[Effect]) -> &Effect {
     assert_eq!(effects.len(), 1, "{effects:?}");
     &effects[0]
+}
+
+/// The code on screen in the plane of its coordinate.
+fn code(preview: &Preview) -> Option<u16> {
+    let (point, color) = preview.view().viewer.reading?;
+    color.code(point.plane)
 }
 
 fn requested(effect: &Effect) -> (PictureOrigin, PictureFrame, PictureView, PictureBox) {
@@ -1118,8 +1124,9 @@ fn reference_preview_verifies_the_coded_source_without_replacing_the_main_pictur
     assert!(matches!(cancel.command, Command::StopPlayback));
     assert_eq!(cancel.request_id, generation);
     assert!(!preview.document_decoding());
-    preview.sample_answer(generation, ordinal, grain, point, 10);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    let late = SampleColor::single(point.plane, 10);
+    preview.sample_answer(generation, ordinal, grain, point, late);
+    assert_eq!(code(&preview), None);
     assert!(matches!(
         request.command,
         Command::Picture {
@@ -1236,8 +1243,10 @@ fn rapid_document_seeks_and_cancel_discard_old_work() {
     let latest = only(&preview.input(Input::SeekOutput(3))).request_id;
     preview.progress(old, PictureStage::Replay, 25, Some(26));
     none(preview.picture(output_picture(old, 26, None)));
-    assert_eq!(preview.view().decode_work, "Decoding to output 3…");
-    assert!(preview.view().picture.is_none());
+    let view = preview.view();
+    assert_eq!(view.message, "Decoding to output 3…");
+    assert_eq!(view.decode_work, "", "no engine progress yet");
+    assert!(view.picture.is_none());
 
     let cancel = preview.input(Input::CancelDecode);
     assert_eq!(only(&cancel).command, Command::StopPlayback);
@@ -1386,19 +1395,23 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
         x: Some(point.x),
         y: Some(point.y),
     };
+    let chroma = |u, v| SampleColor {
+        codes: [None, Some(u), Some(v)],
+        rgb: None,
+    };
     let sample = preview.input(ask());
     assert!(matches!(only(&sample).command,
         Command::PictureSample { ordinal: 0, grain: GrainPolicy::Apply, point: sent, .. } if sent == point));
     let old_sample = only(&sample).request_id;
     assert!(preview.update_busy());
-    preview.sample_answer(old_sample, 1, GrainPolicy::Apply, point, 900);
+    preview.sample_answer(old_sample, 1, GrainPolicy::Apply, point, chroma(900, 1));
     assert!(preview.update_busy());
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    assert_eq!(code(&preview), None);
 
     let grain_request = preview.input(Input::Grain(GrainPolicy::Skip));
     assert!(preview.view().picture.is_none());
-    preview.sample_answer(old_sample, 0, GrainPolicy::Apply, point, 900);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    preview.sample_answer(old_sample, 0, GrainPolicy::Apply, point, chroma(900, 1));
+    assert_eq!(code(&preview), None);
     none(preview.picture(chroma_picture(plane_generation, GrainPolicy::Apply)));
     assert!(preview.view().picture.is_none());
     preview.picture(chroma_picture(
@@ -1408,16 +1421,18 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
 
     let sample = preview.input(ask());
     let exact = only(&sample).request_id;
-    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
+    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, chroma(1023, 512));
     assert!(!preview.update_busy());
-    assert_eq!(preview.view().viewer.sample_copy, "1023");
+    let view = preview.view().viewer;
+    assert_eq!(view.reading, Some((point, chroma(1023, 512))));
+    assert_eq!(view.sample_title, "Sample in the U plane");
     assert_eq!(
-        preview.view().viewer.sample_text,
-        "U chroma (959, 539) = 1023"
+        view.sample_copy,
+        "Picture 1 · U plane X 959, Y 539 · U 1023 · V 512"
     );
 
     let seek = preview.input(Input::Step(1));
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    assert_eq!(code(&preview), None);
     assert!(matches!(
         only(&seek).command,
         Command::Picture {
@@ -1428,8 +1443,116 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
             ..
         }
     ));
-    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, chroma(1023, 512));
+    assert_eq!(code(&preview), None);
+}
+
+/// A click must not blank the panel or move its rows for the time of a read.
+#[test]
+fn a_reading_stays_in_view_until_the_next_answer() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let at = |x, y| SamplePoint {
+        plane: SamplePlane::Y,
+        x,
+        y,
+    };
+    let read = |point: SamplePoint| Input::ReadSample {
+        x: Some(point.x),
+        y: Some(point.y),
+    };
+    let color = |code, red| SampleColor {
+        codes: [Some(code), Some(513), Some(514)],
+        rgb: Some([red, 2, 3]),
+    };
+    let answer = |preview: &mut Preview, id, point, color| {
+        none(preview.sample_answer(id, 0, GrainPolicy::Apply, point, color));
+    };
+    let first = only(&preview.input(read(at(2, 3)))).request_id;
+    let view = preview.view();
+    assert_eq!((view.decode_work.as_str(), view.viewer.reading), ("", None));
+    assert_eq!(view.viewer.sample_cell, Some((2, 3)), "marked at once");
+    answer(&mut preview, first, at(2, 3), color(700, 1));
+    let old = preview.view().viewer;
+    assert_eq!(
+        old.sample_copy,
+        "Picture 1 · X 2, Y 3 · RGB 1, 2, 3 · Y 700 · U 513 · V 514"
+    );
+
+    let second = only(&preview.input(read(at(4, 5)))).request_id;
+    let view = preview.view();
+    assert_eq!(view.decode_work, "");
+    assert_eq!(view.viewer.reading, old.reading);
+    assert_eq!(view.viewer.sample_copy, old.sample_copy);
+    assert_eq!(view.viewer.sample_cell, Some((4, 5)));
+    assert!(view.viewer.can_sample);
+    answer(&mut preview, second, at(4, 5), color(701, 9));
+    let new = Some((at(4, 5), color(701, 9)));
+    assert_eq!(preview.view().viewer.reading, new);
+
+    // A measurement leaves the pixel alone.
+    let scope = preview.load_scope();
+    assert!(matches!(only(&scope).command, Command::PictureScope { .. }));
+    assert_eq!(preview.view().viewer.reading, new);
+    preview.input(Input::CancelScope);
+    assert_eq!(preview.view().viewer.reading, new);
+
+    // Values never stand next to a position that they do not belong to.
+    none(preview.input(Input::ReadSample {
+        x: Some(u32::MAX),
+        y: Some(0),
+    }));
+    let view = preview.view().viewer;
+    assert!(view.sample_text.starts_with("Enter X from 0 to "));
+    assert_eq!((view.reading, view.sample_cell), (None, None));
+}
+
+#[test]
+fn a_click_during_a_zoom_is_read_from_the_new_picture() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let zoom = preview.input(Input::Zoom(4));
+    let Command::Picture { view: crop, .. } = only(&zoom).command else {
+        unreachable!("{zoom:?}");
+    };
+    assert!(preview.view().viewer.can_sample, "the fields stay enabled");
+    none(preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    }));
+    let mut picture = output_picture(only(&zoom).request_id, 0, None);
+    picture.header.view = crop;
+    let read = preview.picture(picture);
+    assert!(matches!(
+        only(&read).command,
+        Command::PictureSample {
+            point: SamplePoint { x: 2, y: 3, .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.view().viewer.sample_cell,
+        None,
+        "the crop in the middle does not show this pixel"
+    );
+    // Another picture ends a click that waits.
+    preview.input(Input::Zoom(8));
+    none(preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    }));
+    let step = preview.input(Input::Step(1));
+    let id = step
+        .iter()
+        .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        .unwrap_or_else(|| unreachable!("{step:?}"))
+        .request_id;
+    let effects = preview.picture(output_picture(id, 1, None));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect.command, Command::PictureSample { .. }))
+    );
 }
 
 #[test]
@@ -2039,7 +2162,7 @@ fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip()
             x: 2,
             y: 3,
         },
-        120,
+        SampleColor::single(SamplePlane::Y, 120),
     );
     assert!(matches!(
         only(&resumed).command,
@@ -2346,7 +2469,7 @@ fn change_grain_while_following_a_canvas_sample() {
             only(&read).request_id,
             key,
             point,
-            512,
+            SampleColor::single(SamplePlane::Y, 512),
             CanvasInputs::Single { source },
             &mut Vec::new(),
         )
@@ -2405,7 +2528,14 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
     let mut effects = Vec::new();
     assert!(
         preview
-            .canvas_answer(old, key, point, 11, CanvasInputs::Background, &mut effects)
+            .canvas_answer(
+                old,
+                key,
+                point,
+                SampleColor::single(SamplePlane::Y, 11),
+                CanvasInputs::Background,
+                &mut effects
+            )
             .is_none()
     );
     assert!(preview.waiting());
@@ -2413,12 +2543,18 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         latest,
         key,
         point,
-        512,
+        SampleColor::single(SamplePlane::Y, 512),
         CanvasInputs::Background,
         &mut effects,
     );
     assert!(preview.view().viewer.sample_text.contains("background"));
     let pending = only(&preview.input(read)).request_id;
+    let view = preview.view();
+    assert!(
+        view.viewer.sample_text.contains("background"),
+        "stays until the answer"
+    );
+    assert_eq!((view.decode_work.as_str(), code(&preview)), ("", Some(512)));
     let mut subject = document_subject(7);
     if let Subject::Document { selection, .. } = &mut subject {
         *selection = LayerDecodeSelection::OperatingPoint {
@@ -2432,7 +2568,7 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         pending,
         key,
         point,
-        27,
+        SampleColor::single(SamplePlane::Y, 27),
         CanvasInputs::Background,
         &mut effects,
     );
@@ -2476,7 +2612,7 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
         pending,
         key,
         point,
-        42,
+        SampleColor::single(SamplePlane::Y, 42),
         CanvasInputs::Background,
         &mut effects,
     );
@@ -2502,7 +2638,7 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
                     ask[1].request_id,
                     key,
                     point,
-                    value,
+                    SampleColor::single(SamplePlane::Y, value),
                     CanvasInputs::Background,
                     &mut thumbs
                 )

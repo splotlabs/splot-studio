@@ -782,7 +782,11 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     });
     playback.set_canvas(true);
     playback.set_can_choose_input(true);
-    playback.set_sample_text("Y (20, 8) = 47".into());
+    playback.set_sample_text("Background 47 · Weight 29/256".into());
+    playback.set_pixel(studio_app::PixelReading {
+        known: true,
+        ..Default::default()
+    });
     let _ = pixels(platform, window);
     for (label, mask) in [("Show Texture", false), ("Show Mask", true)] {
         let (x, y, right, bottom) =
@@ -813,6 +817,7 @@ fn atlas_origin(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     playback.set_can_set_canvas(false);
     playback.set_can_compare_canvas(false);
     playback.set_canvas(false);
+    playback.set_pixel(studio_app::PixelReading::default());
     playback.set_sample_text(slint::SharedString::new());
 }
 

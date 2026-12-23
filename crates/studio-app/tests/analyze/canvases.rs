@@ -3,7 +3,7 @@
 
 //! C15.4 uses the native V-plane oracle at the sequence reset.
 
-use super::{Input, Layers, Rig, Scratch, open, wait_picture};
+use super::{Input, Layers, Rig, Scratch, code, open, wait_picture};
 use slint::{ComponentHandle, Model, platform::Key};
 use std::{
     cell::{Cell, RefCell},
@@ -310,10 +310,7 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
         assert!(view.canvas && view.can_choose_input, "{}", view.sample_text);
         rig.session.follow_canvas_input(true);
         wait_picture(rig);
-        assert_eq!(
-            rig.session.preview().view().viewer.sample_copy,
-            if depth == 8 { "227" } else { "912" }
-        );
+        assert_eq!(code(rig), Some(if depth == 8 { 227 } else { 912 }));
         rig.session.analysis_input(Input::Back);
         wait_picture(rig);
         assert_eq!(
@@ -331,10 +328,7 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
         rig.session
             .show_compared_canvas(Side::A, Some(true), Instant::now());
         wait_picture(rig);
-        assert_eq!(
-            rig.session.preview().view().viewer.sample_copy,
-            if depth == 8 { "227" } else { "912" }
-        );
+        assert_eq!(code(rig), Some(if depth == 8 { 227 } else { 912 }));
         rig.session.analysis_input(Input::Back);
         wait_picture(rig);
         assert_eq!(

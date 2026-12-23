@@ -262,7 +262,7 @@ fn superseded_samples_are_not_queued() {
             x: 0,
             y: 0,
         },
-        value: 17,
+        color: studio_domain::preview::SampleColor::single(SamplePlane::Y, 17),
     });
     assert!(shared.lock().queue.is_empty());
 

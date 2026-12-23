@@ -745,13 +745,13 @@ impl Preview {
         if self.document_id().is_some() {
             self.promote_document_digest();
             if self.viewer.canvas.take().is_some() {
-                self.viewer.clear_sample();
+                self.viewer.clear_inspection();
                 self.shown = None;
                 self.dirty.picture = true;
             }
             self.before_next = None;
             if self.current_frame() != Some(frame) {
-                self.viewer.clear_sample();
+                self.viewer.clear_inspection();
             }
             self.clear_stage_failure();
             self.document_notice.clear();

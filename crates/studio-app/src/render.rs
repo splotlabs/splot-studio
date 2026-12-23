@@ -35,6 +35,7 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, SharedString, VecModel};
 use studio_domain::job::FailureCode;
+use studio_domain::preview::{SampleColor, SamplePlane};
 use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Phase};
@@ -50,8 +51,8 @@ use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::workspace::Workspace;
 use studio_ui::{
     AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, Playback, QueueRow, RowState, Share, SourceView, StageState, Tone,
-    ViewMode, WorkspaceView,
+    JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share, SourceView,
+    StageState, Tone, ViewMode, WorkspaceView,
 };
 
 pub use analysis::render_analysis;
@@ -636,24 +637,56 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_canvas(viewer.canvas);
     playback.set_viewer_geometry(viewer.geometry.into());
     playback.set_viewer_policy(viewer.policy.into());
-    playback.set_sample_plane(viewer.sample_plane.into());
+    playback.set_sample_title(viewer.sample_title.into());
     playback.set_can_sample(viewer.can_sample);
     playback.set_sample_text(viewer.sample_text.into());
     playback.set_can_choose_input(viewer.can_choose_input);
-    playback.set_sample_x(
-        viewer
-            .sample_point
-            .map_or_else(String::new, |p| p.x.to_string())
-            .into(),
-    );
-    playback.set_sample_y(
-        viewer
-            .sample_point
-            .map_or_else(String::new, |p| p.y.to_string())
-            .into(),
-    );
+    // The coordinates change together with the values that they belong to.
+    let point = viewer
+        .reading
+        .map(|(point, _)| point)
+        .or(viewer.sample_point);
+    playback.set_sample_x(point.map_or_else(String::new, |p| p.x.to_string()).into());
+    playback.set_sample_y(point.map_or_else(String::new, |p| p.y.to_string()).into());
+    playback.set_pixel(pixel_reading(
+        viewer.reading.map(|(_, color)| color),
+        viewer.bit_depth,
+    ));
+    let cell = |at: Option<u32>| at.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1);
+    playback.set_sample_column(cell(viewer.sample_cell.map(|at| at.0)));
+    playback.set_sample_row(cell(viewer.sample_cell.map(|at| at.1)));
     playback.set_sample_copy(viewer.sample_copy.into());
     playback.set_has_sample_selection(viewer.sample_point.is_some());
+}
+
+/// The values of one pixel. A dash stands for a missing value.
+fn pixel_reading(color: Option<SampleColor>, bit_depth: u8) -> PixelReading {
+    let Some(color) = color else {
+        return PixelReading::default();
+    };
+    let channel = |at: usize| {
+        color
+            .rgb
+            .map_or_else(|| "—".into(), |rgb| rgb[at].to_string().into())
+    };
+    let code = |plane| {
+        color
+            .code(plane)
+            .map_or_else(|| "—".into(), |code| code.to_string().into())
+    };
+    let [r, g, b] = color.rgb.unwrap_or_default();
+    PixelReading {
+        known: true,
+        r: channel(0),
+        g: channel(1),
+        b: channel(2),
+        y: code(SamplePlane::Y),
+        u: code(SamplePlane::U),
+        v: code(SamplePlane::V),
+        has_color: color.rgb.is_some(),
+        color: slint::Color::from_rgb_u8(r, g, b),
+        depth: format!("{bit_depth}-bit").into(),
+    }
 }
 
 /// Pushes the Analyze thumbnail filmstrip state into `FilmstripUi`.

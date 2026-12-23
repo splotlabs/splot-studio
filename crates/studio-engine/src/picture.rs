@@ -18,8 +18,8 @@
 
 use studio_domain::compare::DifferenceDisplay;
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SamplePlane, rgb_transform,
-    to_byte,
+    ColorBasis, ColorMatrix, PictureBox, PictureHeader, PictureView, SampleColor, SamplePlane,
+    SamplePoint, rgb_transform, to_byte,
 };
 
 pub mod scopes;
@@ -112,12 +112,18 @@ impl<'a> Plane<'a> {
         }
     }
 
-    /// Native views use the exact sample at each luma position. A short
-    /// chroma edge repeats its last sample, just as in the area filter.
-    fn native(&self, x: usize, y: usize, full: (usize, usize)) -> f32 {
+    /// The sample that covers a luma position. A short chroma edge repeats
+    /// its last sample, just as in the area filter.
+    fn position(&self, x: usize, y: usize, full: (usize, usize)) -> (usize, usize) {
         let x = if self.width < full.0 { x / 2 } else { x };
         let y = if self.height < full.1 { y / 2 } else { y };
-        let index = self.offset + y.min(self.height - 1) * self.stride + x.min(self.width - 1);
+        (x.min(self.width - 1), y.min(self.height - 1))
+    }
+
+    /// Native views use the exact sample at each luma position.
+    fn native(&self, x: usize, y: usize, full: (usize, usize)) -> f32 {
+        let (x, y) = self.position(x, y, full);
+        let index = self.offset + y * self.stride + x;
         match self.samples {
             Samples::Narrow(values) => f32::from(values[index]),
             Samples::Wide(values) => f32::from(values[index]),
@@ -257,6 +263,42 @@ impl<'a> Frame<'a> {
     #[must_use]
     pub const fn size(&self) -> (usize, usize) {
         (self.luma.width, self.luma.height)
+    }
+
+    /// The codes at `point`, and the color that a native RGB view converted
+    /// with `basis` shows there. `None` outside the plane.
+    #[must_use]
+    pub fn color(&self, point: SamplePoint, basis: Option<ColorBasis>) -> Option<SampleColor> {
+        let SamplePoint { plane, x, y } = point;
+        let own = self.plane(plane)?.sample(x, y)?;
+        if plane != SamplePlane::Y {
+            // Both chroma planes share one grid. Luma has several samples here.
+            let [u, v] = self.chroma?;
+            return Some(SampleColor {
+                codes: [None, u.sample(x, y), v.sample(x, y)],
+                rgb: None,
+            });
+        }
+        let full = self.size();
+        let (left, top) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
+        let code = |plane: Plane<'_>| {
+            let (x, y) = plane.position(left, top, full);
+            plane.sample(u32::try_from(x).ok()?, u32::try_from(y).ok()?)
+        };
+        let chroma = match self.chroma {
+            Some([u, v]) => Some((code(u)?, code(v)?)),
+            None => None,
+        };
+        let rgb = basis.map(|basis| {
+            rgb_transform(self.bit_depth, basis.matrix)(
+                f32::from(own),
+                chroma.map(|(u, v)| (f32::from(u), f32::from(v))),
+            )
+        });
+        Some(SampleColor {
+            codes: [Some(own), chroma.map(|c| c.0), chroma.map(|c| c.1)],
+            rgb,
+        })
     }
 }
 

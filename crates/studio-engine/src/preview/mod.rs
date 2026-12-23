@@ -1827,13 +1827,13 @@ impl Previews {
         point: SamplePoint,
     ) -> Outcome<()> {
         let picture = self.native_picture(context, target, ordinal, grain)?;
-        let value = picture.sample(point)?;
+        let color = picture.sample(point)?;
         context.event(Event::PictureSample {
             generation: context.generation,
             ordinal,
             grain,
             point,
-            value,
+            color,
         });
         Ok(())
     }
@@ -2194,15 +2194,7 @@ fn render_frame(
         )
     })?;
     let basis = || match source {
-        FrameSource::Document(picture) => {
-            let (w, h) = frame.size();
-            Ok(picture::basis(
-                picture.matrix()?,
-                frame.chroma.is_none(),
-                u32::try_from(w).unwrap_or(u32::MAX),
-                u32::try_from(h).unwrap_or(u32::MAX),
-            ))
-        }
+        FrameSource::Document(picture) => picture.basis(&frame),
         FrameSource::Other(open, ..) => open.basis(&frame),
     };
     let options = display.options;

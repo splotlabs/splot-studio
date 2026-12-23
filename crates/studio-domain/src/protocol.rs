@@ -45,7 +45,7 @@ use crate::layers::{LayerDecodeSelection, LayerEvidence, LayerRow};
 use crate::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
 use crate::preview::{
     GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
-    PictureStage, PictureSurface, PictureTarget, PictureView, SamplePoint,
+    PictureStage, PictureSurface, PictureTarget, PictureView, SampleColor, SamplePoint,
 };
 use crate::references::{ReferenceEvidence, ReferenceQuery};
 use crate::settings::OutputKind;
@@ -68,7 +68,7 @@ pub use frame::{
 pub use lists::{read_command_lists, write_command};
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 85;
+pub const PROTOCOL_VERSION: u32 = 86;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1091,7 +1091,7 @@ pub enum Event {
         /// Only the first page contains the histogram.
         page: crate::preview::scopes::SignalScope,
     },
-    /// One exact value from a decoded plane.
+    /// One exact sample of a decoded picture.
     PictureSample {
         /// The generation of the sample request.
         generation: u64,
@@ -1101,8 +1101,8 @@ pub enum Event {
         grain: GrainPolicy,
         /// The visible coordinate sampled.
         point: SamplePoint,
-        /// The decoded sample value.
-        value: u16,
+        /// The decoded codes and the displayed color.
+        color: SampleColor,
     },
     /// One exact sample from the composed atlas.
     CanvasSample {
@@ -1112,8 +1112,8 @@ pub enum Event {
         key: crate::preview::CanvasKey,
         /// The visible coordinate sampled.
         point: SamplePoint,
-        /// The native sample before conversion.
-        value: u16,
+        /// The composed codes and the displayed color.
+        color: SampleColor,
         /// Locations and native values of the contributing samples.
         inputs: crate::preview::CanvasInputs,
     },

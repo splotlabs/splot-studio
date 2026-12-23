@@ -323,7 +323,7 @@ impl Scenario {
         let stages = stage_scenario(name);
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
-            self.playback(stage_size(window), name)?;
+            self.playback(window, name)?;
             if inspect_tab(name).is_some() {
                 self.session.preview_input(preview::Input::Step(1));
                 self.settle()?;
@@ -653,7 +653,7 @@ impl Scenario {
         self.input(Input::GoTo("1877".into()));
         self.input(Input::EvidenceView(3));
         self.settle()?;
-        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.choose_canvas(window)?;
         self.wait_until(|s| !s.preview().waiting())?;
         self.session.set_canvas(true, Instant::now());
         self.wait_until(|s| !s.canvas_pending())?;
@@ -666,12 +666,27 @@ impl Scenario {
         Ok(())
     }
 
-    fn show_canvas(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+    /// Shows the canvas of the first layer row that has one.
+    fn choose_canvas(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+        studio_app::render_analysis(window, self.session.analysis());
+        let row = window
+            .global::<studio_app::Layers>()
+            .get_rows()
+            .iter()
+            .position(|row| row.can_show_canvas)
+            .and_then(|row| i32::try_from(row).ok())
+            .ok_or("No layer row has a canvas.")?;
+        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(row)));
+        Ok(())
+    }
+
+    fn show_canvas(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
+        let stage = stage_size(window);
         self.session.preview_input(preview::Input::Resized {
             stage,
             thumb: PictureBox::clamped(64, 36),
         });
-        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.choose_canvas(window)?;
         self.wait_until(|s| {
             s.preview().view().picture.is_some_and(|p| {
                 matches!(
@@ -803,12 +818,12 @@ impl Scenario {
         path.canonicalize().map_err(|e| e.to_string())
     }
 
-    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+    fn playback(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
         if canvas_scenario(name) {
-            return self.show_canvas(stage, name);
+            return self.show_canvas(window, name);
         }
         self.session.preview_input(preview::Input::Resized {
-            stage,
+            stage: stage_size(window),
             thumb: PictureBox::clamped(64, 36),
         });
         self.session
@@ -918,10 +933,12 @@ impl Scenario {
         });
         self.wait_until(|session| {
             let view = session.preview().view();
-            !view.viewer.sample_text.is_empty() || view.state == StageState::Unavailable
+            view.viewer.reading.is_some()
+                || !view.viewer.sample_text.is_empty()
+                || view.state == StageState::Unavailable
         })?;
         let view = self.session.preview().view();
-        if view.viewer.sample_copy.is_empty() {
+        if view.viewer.reading.is_none() {
             return Err(if view.viewer.sample_text.is_empty() {
                 view.message
             } else {

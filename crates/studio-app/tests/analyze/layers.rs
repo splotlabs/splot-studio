@@ -54,8 +54,8 @@ fn alpha_inputs(rig: &mut Rig, scratch: &Scratch) {
         move |mask| choice.set(Some(mask))
     });
     for (bytes, offset, blend, mask, texture) in [
-        (eight.as_slice(), 37, "202", (3, "227"), (7, "212")),
-        (ten.as_slice(), 38, "789", (2, "912"), (9, "823")),
+        (eight.as_slice(), 37, 202, (3, 227), (7, 212)),
+        (ten.as_slice(), 38, 789, (2, 912), (9, 823)),
     ] {
         open(rig, scratch, &format!("alpha-{offset}.obu"), bytes, offset);
         let (index, _) = select_canvas(rig);
@@ -71,7 +71,7 @@ fn alpha_inputs(rig: &mut Rig, scratch: &Scratch) {
         wait_picture(rig);
         let sample = rig.session.preview().view().viewer;
         assert!(sample.can_choose_input, "{}", sample.sample_text);
-        assert_eq!(sample.sample_copy, blend);
+        assert_eq!(code(rig), Some(blend));
         assert!(sample.sample_text.contains("Background"));
         for (label, is_mask, (layer, value), plane, x, y) in [
             ("Show Mask", true, mask, SamplePlane::Y, 62, 40),
@@ -94,13 +94,16 @@ fn alpha_inputs(rig: &mut Rig, scratch: &Scratch) {
                 source.viewer.sample_point,
                 Some(SamplePoint { plane, x, y })
             );
-            assert_eq!(source.viewer.sample_copy, value);
+            assert_eq!(code(rig), Some(value));
+            let (_, color) = source.viewer.reading.unwrap_or_else(|| unreachable!());
+            assert_eq!(color.rgb.is_some(), is_mask, "the whole pixel is read");
             assert!(!source.viewer.can_choose_input);
             rig.session.analysis_input(Input::Back);
             wait_picture(rig);
             let back = rig.session.preview().view().viewer;
             assert!(back.canvas && back.can_choose_input);
             assert_eq!(back.sample_text, sample.sample_text);
+            assert_eq!(back.reading, sample.reading);
             assert_eq!(back.sample_point, sample.sample_point);
         }
     }
@@ -144,6 +147,12 @@ fn atlas_outputs(rig: &mut Rig, scratch: &Scratch) {
     }
 }
 
+/// The code on screen in the plane of its coordinate.
+fn code(rig: &Rig) -> Option<u16> {
+    let (point, color) = rig.session.preview().view().viewer.reading?;
+    color.code(point.plane)
+}
+
 fn wait_picture(rig: &mut Rig) {
     rig.settle("the selected picture", |s| {
         !s.analysis().waiting() && !s.preview().waiting()
@@ -183,7 +192,7 @@ fn select_canvas_origin(rig: &mut Rig) {
     assert!(
         (0..100).any(|_| {
             rig.press(Key::Tab);
-            super::accessibility::focused(&rig.window, "Source")
+            super::accessibility::focused(&rig.window, "Pixel column X")
         }),
         "The keyboard did not reach the canvas sample action."
     );
@@ -641,11 +650,11 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     assert!(
         (0..120).any(|_| {
             rig.press(Key::Tab);
-            super::accessibility::focused(&rig.window, "Scopes")
+            super::accessibility::focused(&rig.window, "Contextual inspector")
         }),
-        "Scopes must be reachable by keyboard"
+        "The inspector tabs must be reachable by keyboard"
     );
-    rig.press(Key::Return);
+    rig.press(Key::RightArrow);
     rig.idle("native scope inspector");
     assert_eq!(rig.global().get_inspect_detail(), 8);
     wait_picture(rig);

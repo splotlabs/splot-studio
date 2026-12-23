@@ -141,6 +141,22 @@ fn whole_capture(rig: &mut Rig, scratch: &Scratch) {
     evidence_report(rig, scratch, count).unwrap_or_else(|error| unreachable!("{error}"));
 }
 
+/// Reads the pixel at (0, 0) and returns its Y code.
+fn first_luma_code(rig: &mut Rig) -> Result<u16, &'static str> {
+    rig.session
+        .preview_input(studio_app::preview::Input::ReadSample {
+            x: Some(0),
+            y: Some(0),
+        });
+    rig.settle("the native sample", |s| {
+        s.preview().view().viewer.reading.is_some()
+    });
+    let reading = rig.session.preview().view().viewer.reading;
+    reading
+        .and_then(|(point, color)| color.code(point.plane))
+        .ok_or("Missing sample")
+}
+
 /// c06-evidence-report. Keep the selected capture while measuring
 /// two copies of the lossless fixture and reading one native Y sample.
 fn evidence_report(
@@ -169,14 +185,7 @@ fn evidence_report(
     });
     rig.session.metrics_input(metrics::Input::Measure);
     rig.settle("lossless identity scores", |s| s.metrics().can_export());
-    rig.session.preview_input(preview::Input::ReadSample {
-        x: Some(0),
-        y: Some(0),
-    });
-    rig.settle("the native sample", |s| {
-        !s.preview().view().viewer.sample_copy.is_empty()
-    });
-    let sample = rig.session.preview().view().viewer.sample_copy;
+    let sample = first_luma_code(rig)?;
     let note = "<script>alert(1) </script>\n/private/My Videos/clip.ivf";
     rig.session
         .investigation_input(Note::Notes(note.into()), Instant::now());

@@ -260,6 +260,40 @@ export component ZoomBox inherits Rectangle {
     }
 }
 
+// A ring around the selected pixel. It stays outside the pixel and has a dark
+// and a light line, so it shows on every picture and never changes a color.
+component PixelMarker inherits Rectangle {
+    in property <length> pixel-x;
+    in property <length> pixel-y;
+    in property <length> pixel-width;
+    in property <length> pixel-height;
+    // A pixel can be smaller than one screen pixel. The ring keeps a readable size.
+    property <length> hole-width: max(root.pixel-width, 7px) + 2px;
+    property <length> hole-height: max(root.pixel-height, 7px) + 2px;
+    clip: true;
+    accessible-role: none;
+
+    Rectangle {
+        x: round((root.pixel-x + root.pixel-width / 2 - self.width / 2) / 1phx) * 1phx;
+        y: round((root.pixel-y + root.pixel-height / 2 - self.height / 2) / 1phx) * 1phx;
+        width: root.hole-width + 8px;
+        height: root.hole-height + 8px;
+        border-width: 4px;
+        border-radius: 4px;
+        border-color: Tokens.stage.with-alpha(0.75);
+
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            border-width: 2px;
+            border-radius: 3px;
+            border-color: Tokens.on-stage;
+        }
+    }
+}
+
 // The picture area: 16:9, the picture letterboxed (never stretched) or at
 // actual pixels, a label that says which side is visible, and the keys that
 // drive it. Press and hold (or hold O) shows the original; Space plays or
@@ -325,8 +359,8 @@ export component Stage inherits PressFocus {
         + (root.navigable && root.can-end ? " End goes to the last." : "")
         + (root.precise && root.use-block-overlay && root.tool == 0 ? " Drag to zoom into an area. Escape cancels. Double-click toggles Fit and actual pixels." : "")
         + (root.precise && root.tool == 0 && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
-            : root.precise && root.tool == 0 && root.can-sample ? " Click a sample or enter its coordinates in the inspector."
-            : root.precise && root.tool == 1 && root.can-sample ? " Enter sample coordinates in the inspector."
+            : root.precise && root.tool == 0 && root.can-sample ? " Click a pixel or enter its position in the inspector."
+            : root.precise && root.tool == 1 && root.can-sample ? " Enter a pixel position in the inspector."
             : "")
         + (root.precise && (root.magnification > 0 || root.linked-pan)
             ? (root.tool == 1 ? " Drag or press W, A, S or D to pan." : " Hold Ctrl and drag, or press W, A, S or D to pan.")
@@ -486,6 +520,16 @@ export component Stage inherits PressFocus {
             height: root.paint-height;
         }
 
+        if root.state == StageState.picture && root.precise && root.use-block-overlay
+            && Playback.sample-column >= 0 && !Playback.playing: PixelMarker {
+            width: 100%;
+            height: 100%;
+            pixel-width: root.paint-width / max(1, Playback.grid-width);
+            pixel-height: root.paint-height / max(1, Playback.grid-height);
+            pixel-x: root.paint-x + Playback.sample-column * self.pixel-width;
+            pixel-y: root.paint-y + Playback.sample-row * self.pixel-height;
+        }
+
         if root.state == StageState.loading || root.state == StageState.unavailable: Text {
             x: Tokens.space-6;
             width: parent.width - 2 * Tokens.space-6;
@@ -617,6 +661,20 @@ export component Stage inherits PressFocus {
     }
 }
 
+// The values at the selected position, as text.
+export struct PixelReading {
+    known: bool,
+    r: string,
+    g: string,
+    b: string,
+    y: string,
+    u: string,
+    v: string,
+    has-color: bool,
+    color: color,
+    depth: string,
+}
+
 export global Playback {
     in property <StageState> state;
     in property <image> image;
@@ -662,7 +720,7 @@ export global Playback {
     in property <bool> canvas;
     in property <string> viewer-geometry;
     in property <string> viewer-policy;
-    in property <string> sample-plane;
+    in property <string> sample-title;
     in property <bool> can-sample;
     in property <bool> has-sample-selection;
     in property <string> sample-text;
@@ -674,6 +732,10 @@ export global Playback {
     in property <string> sample-x;
     in property <string> sample-y;
     in property <string> sample-copy;
+    in property <PixelReading> pixel;
+    // The place of the selected sample in the picture on screen, or -1.
+    in property <int> sample-column: -1;
+    in property <int> sample-row: -1;
 
     callback choose-surface(int);
     callback choose-tool(int);

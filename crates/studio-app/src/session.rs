@@ -1742,13 +1742,13 @@ impl Session {
                 generation,
                 key,
                 point,
-                value,
+                color,
                 inputs,
             } => {
                 let mut effects = Vec::new();
                 if let Some((document, view, next)) =
                     self.preview
-                        .canvas_answer(generation, key, point, value, inputs, &mut effects)
+                        .canvas_answer(generation, key, point, color, inputs, &mut effects)
                 {
                     self.visit_input(document, view, next);
                 }
@@ -1765,10 +1765,10 @@ impl Session {
                 ordinal,
                 grain,
                 point,
-                value,
+                color,
             } => self
                 .preview
-                .sample_answer(generation, ordinal, grain, point, value),
+                .sample_answer(generation, ordinal, grain, point, color),
             Event::PictureProgress {
                 generation,
                 stage,

@@ -105,7 +105,7 @@ impl Preview {
     pub(crate) fn scope_query(&self) -> Option<ScopeQuery> {
         let header = &self.shown.as_ref()?.picture.header;
         let rect = self.viewer.rect()?;
-        if self.viewer.canvas.is_some() || !self.can_sample() {
+        if self.viewer.canvas.is_some() || !self.has_samples() {
             return None;
         }
         Some(ScopeQuery {
@@ -215,6 +215,13 @@ impl Preview {
         self.viewer.scope_cancelled = None;
         self.viewer.scope_region = Some((query, region));
         query.region = region;
+        if !self.can_sample() {
+            if expected.is_none() {
+                // `load_scope` measures this region when the picture arrives.
+                self.viewer.scope = None;
+            }
+            return Vec::new();
+        }
         // An invalid region sends no replacement command to the worker.
         let mut out = if self.viewer.pending_sample().is_some() {
             self.cancel_sample()

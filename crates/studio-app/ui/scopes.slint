@@ -98,7 +98,6 @@ component RegionField inherits VerticalLayout {
 }
 
 export component ScopePane inherits ScrollContainer {
-    callback back();
     property <bool> editing;
     property <string> result: Scopes.result-id;
     changed result => { root.editing = false; }
@@ -127,16 +126,9 @@ export component ScopePane inherits ScrollContainer {
             detail: !Scopes.available ? "Pause on a decoded output. Select Y, U or V for native diagnostics."
                 : root.show-result ? Scopes.display + " · " + Scopes.summary : Scopes.error;
         }
-        HorizontalLayout {
+        if root.show-result && Scopes.available: HorizontalLayout {
             alignment: start;
-            spacing: Tokens.space-1;
             ActionButton {
-                text: "Summary";
-                description: "Return to the sample and bitstream links.";
-                compact: true;
-                clicked => { root.back(); }
-            }
-            if root.show-result && Scopes.available: ActionButton {
                 text: "Edit Region";
                 compact: true;
                 clicked => { root.editing = true; }

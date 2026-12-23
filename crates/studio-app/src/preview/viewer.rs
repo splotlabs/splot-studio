@@ -8,7 +8,7 @@ use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
     CanvasInputs, CanvasKey, CanvasSource, DocumentPictureInfo, GrainPolicy, PictureBox,
     PictureFailure, PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureTarget,
-    PictureView, SamplePlane, SamplePoint, SampleRect,
+    PictureView, SampleColor, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Command;
 
@@ -261,6 +261,14 @@ pub(crate) fn sample_grid(view: PictureView, frame: (u32, u32), shown: (u16, u16
     }
 }
 
+/// The first column and row of the picture that a view shows.
+const fn crop_origin(view: PictureView) -> (u32, u32) {
+    match view {
+        PictureView::Fit => (0, 0),
+        PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => (x, y),
+    }
+}
+
 /// Map the drag relative to the pixels still on screen, even during a pending pan.
 pub(crate) fn region_zoom(
     view: PictureView,
@@ -270,10 +278,7 @@ pub(crate) fn region_zoom(
     viewport: PictureBox,
 ) -> Option<(u8, (u32, u32))> {
     let (columns, rows) = sample_grid(view, frame, shown);
-    let (left, top) = match view {
-        PictureView::Fit => (0, 0),
-        PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => (x, y),
-    };
+    let (left, top) = crop_origin(view);
     let axis = |origin: u32, size: u32, start: i32, span: i32| {
         let start = u32::try_from(start).ok()?;
         let span = u32::try_from(span).ok()?;
@@ -301,7 +306,7 @@ pub(crate) struct HistoryView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CanvasPick {
     point: SamplePoint,
-    value: u16,
+    color: SampleColor,
     inputs: CanvasInputs,
 }
 
@@ -316,7 +321,7 @@ impl CanvasPick {
     fn valid(self, depth: u8) -> bool {
         let fits = |v: u16| u32::from(v) < 1_u32 << depth.min(16);
         let location = |s: CanvasSource, plane| s.point.plane == plane && s.output != u64::MAX;
-        fits(self.value)
+        self.color.valid(self.point.plane, depth)
             && match self.inputs {
                 CanvasInputs::Background => true,
                 CanvasInputs::Single { source } => location(source, self.point.plane),
@@ -362,7 +367,7 @@ impl HistoryView {
     ) -> bool {
         CanvasPick {
             point,
-            value: reading.value,
+            color: SampleColor::single(point.plane, reading.value),
             inputs: reading.inputs,
         }
         .valid(reading.domain.bit_depth)
@@ -380,7 +385,7 @@ impl HistoryView {
         };
         view.pick = Some(CanvasPick {
             point,
-            value: reading.value,
+            color: SampleColor::single(point.plane, reading.value),
             inputs: reading.inputs,
         });
         view
@@ -389,7 +394,9 @@ impl HistoryView {
     pub(crate) fn contributor(self, use_mask: bool) -> Option<Self> {
         let pick = self.pick?;
         let (source, value) = match pick.inputs {
-            CanvasInputs::Single { source } if !use_mask => (source, pick.value),
+            CanvasInputs::Single { source } if !use_mask => {
+                (source, pick.color.code(pick.point.plane)?)
+            }
             CanvasInputs::Blend {
                 texture,
                 mask,
@@ -415,7 +422,7 @@ impl HistoryView {
         }
         next.pick = Some(CanvasPick {
             point: source.point,
-            value,
+            color: SampleColor::single(source.point.plane, value),
             inputs: CanvasInputs::Single { source },
         });
         Some(next)
@@ -452,8 +459,13 @@ pub(super) struct Viewer {
     /// measurement, and the next one takes the same region.
     scope_region: Option<(studio_domain::preview::scopes::ScopeQuery, SampleRect)>,
     sample: Option<Sample>,
+    /// The output and the position to read after the picture request in flight.
+    next_sample: Option<(u64, SamplePoint)>,
     sample_error: String,
 }
+
+/// A position and what the picture holds there.
+type Reading = (SamplePoint, SampleColor);
 
 #[derive(Debug)]
 struct Sample {
@@ -461,7 +473,10 @@ struct Sample {
     ordinal: u64,
     grain: GrainPolicy,
     point: SamplePoint,
-    value: Option<u16>,
+    color: Option<SampleColor>,
+    /// The previous reading and its canvas inputs. They stay in view until
+    /// the answer arrives.
+    before: Option<(Reading, Option<CanvasPick>)>,
 }
 
 /// The precise viewer controls and status.
@@ -490,15 +505,22 @@ pub struct ViewerView {
     pub geometry: String,
     /// Color metadata and display policy.
     pub policy: String,
-    /// The plane the coordinates refer to.
-    pub sample_plane: &'static str,
+    /// What the coordinates select: a pixel, or a sample of a chroma plane.
+    pub sample_title: &'static str,
     /// The picture can accept a sample query.
     pub can_sample: bool,
-    /// The exact value or the state of the query.
+    /// Why there is no value, or the inputs of a canvas sample.
     pub sample_text: String,
     /// The selected coordinate in the visible plane.
     pub sample_point: Option<SamplePoint>,
-    /// Text that copies the exact value.
+    /// The column and the row of the selected sample in the picture on
+    /// screen. `None` when a zoomed view leaves it outside.
+    pub sample_cell: Option<(u32, u32)>,
+    /// The latest answer.
+    pub reading: Option<(SamplePoint, SampleColor)>,
+    /// The bits of one code.
+    pub bit_depth: u8,
+    /// One line with the position and all values.
     pub sample_copy: String,
     /// A blend has separate texture and mask destinations.
     pub can_choose_input: bool,
@@ -563,13 +585,25 @@ impl Viewer {
             } else {
                 return;
             };
-            self.sample = Some(Sample {
-                generation: header.generation,
-                ordinal: header.frame,
-                grain: header.options.grain,
-                point,
-                value: Some(pick.value),
-            });
+            let (ordinal, grain) = (header.frame, header.options.grain);
+            // Another view of the same picture keeps the complete reading.
+            if self.sample.as_ref().is_none_or(|sample| {
+                (sample.ordinal, sample.grain, sample.point) != (ordinal, grain, point)
+                    || sample.color.is_none()
+            }) {
+                self.sample = Some(Sample {
+                    generation: header.generation,
+                    ordinal,
+                    grain,
+                    point,
+                    color: Some(pick.color),
+                    before: None,
+                });
+                if self.canvas.is_none() {
+                    // The canvas gave one code. The picture has the rest.
+                    self.next_sample.get_or_insert((ordinal, point));
+                }
+            }
         }
         self.info = header.document_info.as_deref().copied();
         if self.scope.as_ref().is_some_and(|s| {
@@ -591,14 +625,11 @@ impl Viewer {
         surface: PictureSurface,
         grain: GrainPolicy,
     ) {
-        if let Some(scope) = &self.scope {
+        if self.scope.as_ref().is_some_and(|scope| {
             let query = &scope.query;
-            if query.output.ordinal == ordinal
-                && query.plane == plane(surface)
-                && query.grain == grain
-            {
-                return;
-            }
+            query.output.ordinal != ordinal || query.plane != plane(surface) || query.grain != grain
+        }) {
+            self.scope = None;
         }
         let keep = if let Some(pick) = self.pick {
             // History can restore a pick before the first matching picture arrives.
@@ -621,19 +652,49 @@ impl Viewer {
         }
     }
 
-    pub(super) fn clear_sample(&mut self) {
-        self.scope = None;
+    /// The latest answer, with the inputs of a canvas sample.
+    fn reading(&self) -> Option<(Reading, Option<CanvasPick>)> {
+        let sample = self.sample.as_ref()?;
+        match sample.color {
+            Some(color) => Some(((sample.point, color), self.pick)),
+            None => sample.before,
+        }
+    }
+
+    fn clear_sample(&mut self) {
         self.pick = None;
         self.sample = None;
         self.sample_error.clear();
     }
 
-    pub(super) fn pending_sample(&self) -> Option<u64> {
-        if let Some(scope) = &self.scope {
-            return scope.pending();
+    /// Ends the sample and the measurement of the picture.
+    pub(super) fn clear_inspection(&mut self) {
+        self.scope = None;
+        self.next_sample = None;
+        self.clear_sample();
+    }
+
+    /// Drops the read in flight. A completed sample or measurement stays.
+    pub(super) fn drop_pending(&mut self) {
+        if self.scope.as_ref().is_some_and(|s| s.pending().is_some()) {
+            self.scope = None;
         }
-        let sample = self.sample.as_ref()?;
-        sample.value.is_none().then_some(sample.generation)
+        // A followed canvas input stays linked to its canvas without a sample.
+        if self.sample.as_ref().is_some_and(|s| s.color.is_none()) {
+            self.sample = None;
+        }
+    }
+
+    /// The sample or the measurement that waits for the engine. There is at
+    /// most one: both use the slot of the visible picture.
+    pub(super) fn pending_sample(&self) -> Option<u64> {
+        self.scope
+            .as_ref()
+            .and_then(scopes::Scope::pending)
+            .or_else(|| {
+                let sample = self.sample.as_ref()?;
+                sample.color.is_none().then_some(sample.generation)
+            })
     }
 }
 
@@ -664,7 +725,7 @@ impl Preview {
     pub(crate) fn restore_history_view(&mut self, document: u64, view: HistoryView) -> Vec<Effect> {
         if self.document_id() == Some(document) && self.history_view(document) != Some(view) {
             self.playing = false;
-            self.viewer.clear_sample();
+            self.viewer.clear_inspection();
             self.viewer.canvas = view.canvas;
             if view.atlas_view() {
                 self.position = view.output.or(Some(0));
@@ -875,7 +936,7 @@ impl Preview {
                 self.viewer.options.grain,
             );
         } else {
-            self.viewer.clear_sample();
+            self.viewer.clear_inspection();
         }
         self.viewer.pan_remainder = (0, 0);
         self.before_next = None;
@@ -939,7 +1000,7 @@ impl Preview {
             sample.point,
             sample.grain,
             self.viewer.info?.bit_depth,
-            sample.value?,
+            sample.color?.code(sample.point.plane)?,
         ))
     }
 
@@ -954,11 +1015,21 @@ impl Preview {
             )
     }
 
-    fn can_inspect_stage(&self) -> bool {
+    /// The paused picture on screen has native samples. This stays true
+    /// while the engine draws another view of the same picture.
+    fn has_samples(&self) -> bool {
         self.document_id().is_some()
             && self.visible
             && self.broken.is_none()
             && !self.playing
+            && self
+                .shown
+                .as_ref()
+                .is_some_and(|shown| shown.picture.header.document_info.is_some())
+    }
+
+    fn can_inspect_stage(&self) -> bool {
+        self.has_samples()
             && matches!(
                 self.inflight,
                 None | Some(
@@ -969,10 +1040,6 @@ impl Preview {
                         }
                 )
             )
-            && self
-                .shown
-                .as_ref()
-                .is_some_and(|shown| shown.picture.header.document_info.is_some())
     }
 
     pub(super) fn pick_sample(&mut self, x: i32, y: i32, width: i32, height: i32) -> Vec<Effect> {
@@ -998,17 +1065,14 @@ impl Preview {
                 command: Command::StopPlayback,
             });
         }
-        self.viewer.clear_sample();
+        self.viewer.drop_pending();
         self.document_progress.clear();
         self.dirty.view = true;
         out
     }
 
     pub(super) fn read_sample(&mut self, x: Option<u32>, y: Option<u32>) -> Vec<Effect> {
-        if !self.can_sample() {
-            return Vec::new();
-        }
-        let Some(rect) = self.viewer.rect() else {
+        let Some(rect) = self.viewer.rect().filter(|_| self.has_samples()) else {
             return Vec::new();
         };
         let (Some(x), Some(y)) = (
@@ -1016,6 +1080,7 @@ impl Preview {
             y.filter(|y| *y < rect.height),
         ) else {
             let effects = self.cancel_sample();
+            self.viewer.next_sample = None;
             self.viewer.clear_sample();
             self.viewer.sample_error = format!(
                 "Enter X from 0 to {} and Y from 0 to {}.",
@@ -1038,14 +1103,27 @@ impl Preview {
             x,
             y,
         };
+        if !self.can_sample() {
+            self.viewer.next_sample = Some((ordinal, point));
+            return Vec::new();
+        }
+        let before = self.viewer.reading();
+        // The read of a followed canvas input keeps the link to its canvas.
+        let followed = self
+            .viewer
+            .pick
+            .filter(|pick| self.viewer.canvas.is_none() && pick.point == point);
         let mut out = self.begin_inspection();
         let generation = self.take_generation();
+        self.viewer.clear_sample();
+        self.viewer.pick = followed;
         self.viewer.sample = Some(Sample {
             generation,
             ordinal,
             grain,
             point,
-            value: None,
+            color: None,
+            before,
         });
         self.dirty.view = true;
         out.push(Effect {
@@ -1070,11 +1148,25 @@ impl Preview {
         out
     }
 
+    /// The read that waited for the picture on screen.
+    pub(super) fn read_next_sample(&mut self) -> Vec<Effect> {
+        let next = self.viewer.next_sample.take();
+        match (next, &self.shown) {
+            (Some((ordinal, point)), Some(shown))
+                if shown.picture.header.frame == ordinal
+                    && plane(shown.picture.header.options.surface) == point.plane =>
+            {
+                self.read_sample(Some(point.x), Some(point.y))
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn cancel_sample(&mut self) -> Vec<Effect> {
         let Some(request_id) = self.viewer.pending_sample() else {
             return Vec::new();
         };
-        self.viewer.clear_sample();
+        self.viewer.drop_pending();
         self.document_progress.clear();
         self.dirty.view = true;
         vec![Effect {
@@ -1088,7 +1180,7 @@ impl Preview {
         generation: u64,
         key: CanvasKey,
         point: SamplePoint,
-        value: u16,
+        color: SampleColor,
         inputs: CanvasInputs,
         effects: &mut Vec<Effect>,
     ) -> Option<(u64, HistoryView, HistoryView)> {
@@ -1104,7 +1196,7 @@ impl Preview {
         self.dirty.view = true;
         let pick = CanvasPick {
             point,
-            value,
+            color,
             inputs,
         };
         if !pick.valid(info.bit_depth) {
@@ -1113,7 +1205,7 @@ impl Preview {
             effects.extend(self.pump());
             return None;
         }
-        self.viewer.sample.as_mut()?.value = Some(value);
+        self.viewer.sample.as_mut()?.color = Some(color);
         self.viewer.pick = Some(pick);
         if pick.single().is_none() {
             effects.extend(self.pump());
@@ -1170,7 +1262,7 @@ impl Preview {
         ordinal: u64,
         grain: GrainPolicy,
         point: SamplePoint,
-        value: u16,
+        color: SampleColor,
     ) -> Vec<Effect> {
         let Some(sample) = self.viewer.sample.as_mut() else {
             return Vec::new();
@@ -1180,16 +1272,16 @@ impl Preview {
             || sample.ordinal != ordinal
             || sample.grain != grain
             || sample.point != point
-            || sample.value.is_some()
+            || sample.color.is_some()
         {
             return Vec::new();
         }
-        let valid_value = self
+        if self
             .viewer
             .info
-            .is_some_and(|info| (1_u32 << info.bit_depth.min(16)) > u32::from(value));
-        if valid_value {
-            sample.value = Some(value);
+            .is_some_and(|info| color.valid(point.plane, info.bit_depth))
+        {
+            sample.color = Some(color);
         } else {
             self.viewer.clear_sample();
             self.viewer.sample_error = "The sample exceeds the decoded bit depth.".into();
@@ -1210,6 +1302,7 @@ impl Preview {
         }
         self.document_progress.clear();
         if let Some(scope) = &mut self.viewer.scope
+            && scope.pending().is_some()
             && code != PictureFailure::SourceChanged
         {
             scope.fail(message);
@@ -1228,7 +1321,6 @@ impl Preview {
 
     pub(super) fn viewer_view(&self, view: &mut StageView) {
         let surface = self.viewer.options.surface;
-        let sample_plane = plane(surface);
         let zoom_index = ZOOMS
             .iter()
             .position(|&factor| factor == self.viewer.zoom)
@@ -1258,73 +1350,89 @@ impl Preview {
             can_zoom_in: self.next_zoom(1) != self.viewer.zoom,
             canvas: self.viewer.canvas.is_some(),
             grain: self.viewer.options.grain == GrainPolicy::Apply,
-            sample_plane: plane_label(sample_plane),
-            can_sample: self.can_sample(),
+            sample_title: match surface {
+                PictureSurface::Rgb | PictureSurface::Y => "Pixel",
+                PictureSurface::U => "Sample in the U plane",
+                PictureSurface::V => "Sample in the V plane",
+            },
+            can_sample: self.has_samples(),
+            bit_depth: self.viewer.info.map_or(0, |info| info.bit_depth),
             ..ViewerView::default()
         };
         result.sample_text.clone_from(&self.viewer.sample_error);
-        result.sample_point = self.viewer.sample.as_ref().map(|sample| sample.point);
-        if let Some(sample) = &self.viewer.sample
-            && let Some(value) = sample.value
-        {
-            result.sample_text = format!(
-                "{} ({}, {}) = {value}",
-                plane_label(sample.point.plane),
-                sample.point.x,
-                sample.point.y
-            );
-            result.sample_copy = value.to_string();
-        }
-        if let Some(pick) = self.viewer.pick
-            && !result.sample_text.is_empty()
-        {
-            if let Some(source) = pick.single() {
-                use std::fmt::Write as _;
-                let _ = write!(
-                    result.sample_text,
-                    " · Segment {} · Stream {} · Embedded {} · Temporal {} · Output {} · Coded byte {}",
-                    source.segment,
-                    source.layers.extended,
-                    source.layers.embedded,
-                    source.layers.temporal,
-                    number(source.output),
-                    source.coded
+        if let Some(sample) = &self.viewer.sample {
+            result.sample_point = Some(sample.point);
+            result.reading = self.viewer.reading().map(|(reading, _)| reading);
+            result.sample_cell = view.picture.as_ref().and_then(|picture| {
+                let header = &picture.header;
+                let (left, top) = crop_origin(header.view);
+                let (columns, rows) = sample_grid(
+                    header.view,
+                    (header.frame_width, header.frame_height),
+                    (header.width, header.height),
                 );
-            } else if let CanvasInputs::Blend {
-                texture,
-                texture_value,
-                mask,
-                mask_value,
-                background,
-            } = pick.inputs
-                && let Some(info) = self.viewer.info
-            {
-                use std::fmt::Write as _;
-                let denominator = 1_u32 << info.bit_depth.min(16);
-                let _ = write!(
-                    result.sample_text,
-                    "\nTexture · Stream {} · {} ({}, {}) = {}\nMask · Stream {} · Y ({}, {}) = {}\nTexture weight {mask_value}/{denominator}\nBackground {} · Weight {}/{denominator}",
-                    texture.layers.extended,
-                    plane_label(texture.point.plane),
-                    texture.point.x,
-                    texture.point.y,
-                    texture_value,
-                    mask.layers.extended,
-                    mask.point.x,
-                    mask.point.y,
-                    mask_value,
-                    background,
-                    denominator.saturating_sub(u32::from(mask_value))
-                );
-                result.can_choose_input = result.can_sample && result.canvas;
-            } else {
-                result
-                    .sample_text
-                    .push_str(" · Canvas background. No input sample.");
+                let x = sample.point.x.checked_sub(left)?;
+                let y = sample.point.y.checked_sub(top)?;
+                (x < columns && y < rows).then_some((x, y))
+            });
+            if let Some(reading) = &result.reading {
+                let picture = if result.canvas {
+                    "Canvas".to_owned()
+                } else {
+                    format!("Picture {}", number(sample.ordinal))
+                };
+                result.sample_copy = format!("{picture} · {}", reading_line(reading));
             }
+        }
+        if let Some((_, Some(pick))) = self.viewer.reading()
+            && result.sample_text.is_empty()
+        {
+            result.sample_text = inputs_text(&pick.inputs, result.bit_depth);
+            result.can_choose_input = result.can_sample
+                && result.canvas
+                && matches!(pick.inputs, CanvasInputs::Blend { .. });
         }
         super::text::viewer_policy(&mut result, view.picture.as_ref().map(|p| &p.header));
         view.viewer = result;
+    }
+}
+
+/// The input samples of one canvas sample.
+fn inputs_text(inputs: &CanvasInputs, bit_depth: u8) -> String {
+    match inputs {
+        CanvasInputs::Single { source } => format!(
+            "Segment {} · Stream {} · Embedded {} · Temporal {} · Output {} · Coded byte {}",
+            source.segment,
+            source.layers.extended,
+            source.layers.embedded,
+            source.layers.temporal,
+            number(source.output),
+            source.coded
+        ),
+        CanvasInputs::Blend {
+            texture,
+            texture_value,
+            mask,
+            mask_value,
+            background,
+        } => {
+            let whole = 1_u32 << bit_depth.min(16);
+            format!(
+                "Texture · Stream {} · {} ({}, {}) = {texture_value}\n\
+                 Mask · Stream {} · Y ({}, {}) = {mask_value}\n\
+                 Texture weight {mask_value}/{whole}\n\
+                 Background {background} · Weight {}/{whole}",
+                texture.layers.extended,
+                plane_label(texture.point.plane),
+                texture.point.x,
+                texture.point.y,
+                mask.layers.extended,
+                mask.point.x,
+                mask.point.y,
+                whole.saturating_sub(u32::from(*mask_value))
+            )
+        }
+        CanvasInputs::Background => "Canvas background. No input sample.".into(),
     }
 }
 
@@ -1345,6 +1453,26 @@ pub(crate) const fn plane_rect(
         SamplePlane::U => info.u,
         SamplePlane::V => info.v,
     }
+}
+
+/// The position and every known value, for the clipboard and screen readers.
+fn reading_line((point, color): &Reading) -> String {
+    use std::fmt::Write as _;
+    let plane = match point.plane {
+        SamplePlane::Y => "",
+        SamplePlane::U => "U plane ",
+        SamplePlane::V => "V plane ",
+    };
+    let mut line = format!("{plane}X {}, Y {}", point.x, point.y);
+    if let Some([r, g, b]) = color.rgb {
+        let _ = write!(line, " · RGB {r}, {g}, {b}");
+    }
+    for (name, code) in ["Y", "U", "V"].into_iter().zip(color.codes) {
+        if let Some(code) = code {
+            let _ = write!(line, " · {name} {code}");
+        }
+    }
+    line
 }
 
 const fn plane_label(plane: SamplePlane) -> &'static str {

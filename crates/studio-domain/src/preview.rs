@@ -187,6 +187,44 @@ pub struct SamplePoint {
     pub y: u32,
 }
 
+/// The decoded codes at one sample and the color that the RGB view shows there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SampleColor {
+    /// The Y, U and V codes. A chroma sample can cover several pixels, so it
+    /// has no Y code. A monochrome picture has only Y.
+    pub codes: [Option<u16>; 3],
+    /// The 8-bit R, G and B of one pixel. `None` for a chroma sample and for
+    /// colors that Studio cannot show.
+    pub rgb: Option<[u8; 3]>,
+}
+
+impl SampleColor {
+    /// One known code, without the rest of the pixel.
+    #[must_use]
+    pub const fn single(plane: SamplePlane, code: u16) -> Self {
+        let mut codes = [None; 3];
+        codes[plane as usize] = Some(code);
+        Self { codes, rgb: None }
+    }
+
+    /// The code of `plane`.
+    #[must_use]
+    pub const fn code(&self, plane: SamplePlane) -> Option<u16> {
+        self.codes[plane as usize]
+    }
+
+    /// The codes fit the bit depth, and `plane` has one.
+    #[must_use]
+    pub fn valid(&self, plane: SamplePlane, bit_depth: u8) -> bool {
+        self.code(plane).is_some()
+            && self
+                .codes
+                .iter()
+                .flatten()
+                .all(|&code| u32::from(code) < 1_u32 << bit_depth.min(16))
+    }
+}
+
 /// A visible rectangle in the plane's decoded sample grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SampleRect {

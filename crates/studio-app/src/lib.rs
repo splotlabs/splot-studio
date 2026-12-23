@@ -101,8 +101,8 @@ pub use studio_ui::{
     CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
     EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
     FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
-    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, Playback, Property,
-    QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
+    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, PixelReading, Playback,
+    Property, QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
     StageState, StatisticsUi, TimelineBar, TimelineRow, TimelineUi, Tone, TooltipState, ViewMode,
     ViewerKeys, WorkspaceView,
 };

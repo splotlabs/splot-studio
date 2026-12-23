@@ -68,7 +68,9 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
             rig.session.block_overlay_input(action);
         }
         rig.settle(what, |session| {
-            session.preview().view().viewer.can_sample && !session.analysis().waiting()
+            session.preview().view().viewer.can_sample
+                && !session.preview().waiting()
+                && !session.analysis().waiting()
         });
         studio_app::render_preview(
             &rig.window,
