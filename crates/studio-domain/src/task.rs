@@ -12,7 +12,9 @@ use crate::validation::{ContextIdentity, Finding, ValidationCompletion, Validati
 /// Version of the task result envelope.
 pub const TASK_REPORT_SCHEMA: u16 = 1;
 
-/// Maximum encoded size, including the final newline, of a task report.
+/// The largest task report, including the final newline, that Studio or the engine reads.
+/// A report is untrusted input, and it is read whole. No limit applies to a report that
+/// the engine writes: the engine warns when a result is too large to open again.
 pub const MAX_TASK_REPORT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Metadata and command-specific evidence for one invocation.

@@ -97,9 +97,9 @@ means the engine installed the file and could not sync the directory. A value
 of `installation_unconfirmed` means the file can already exist. Check the
 destination before you retry.
 Metric reports contain each measured pair's output ordinals and native-plane
-scores. Reports omit paths. Reports have a 16 MiB limit. The engine checks the JSON size
-before publication. An oversized JSON result returns `result_encoding`.
-Use a smaller range for larger measurements. `--cancel-stdin` cancels on one byte
+scores. Reports omit paths. The engine writes a report of any size. Studio opens
+reports of at most 16 MiB, so the engine prints a warning on stderr for a larger one.
+Use a smaller range for a report that Studio can open. `--cancel-stdin` cancels on one byte
 or end of input. On Unix,
 SIGINT interrupts the CLI and closes the worker connection.
 

@@ -6,7 +6,7 @@
 use std::path::Path;
 use studio_domain::compare::metrics::{MetricEnd, MetricReportFormat};
 use studio_domain::compare::rd::report::{self, Error, Excluded, Outcome, Pair, Report, Series};
-use studio_domain::task::{MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport};
+use studio_domain::task::{TASK_REPORT_SCHEMA, TaskReport};
 
 use super::{Experiment, Lab, Selection, Trial, TrialOutcome};
 use crate::journal::Staging;
@@ -142,9 +142,6 @@ impl Export {
         };
         let mut bytes = serde_json::to_vec(&task).map_err(|_| Error::Evidence)?;
         bytes.push(b'\n');
-        if bytes.len() > MAX_TASK_REPORT_BYTES {
-            return Err(Error::Limit);
-        }
         Report::read(&bytes)?;
         Ok(bytes)
     }

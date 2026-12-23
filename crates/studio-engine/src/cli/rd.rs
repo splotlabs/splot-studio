@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::AnalysisFailure;
-use studio_domain::compare::rd::report::{COMMAND, MAX_SOURCES, Report};
+use studio_domain::compare::rd::report::{COMMAND, Report};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::task::{MAX_TASK_REPORT_BYTES, TaskFailure, TaskStatus};
 
@@ -42,12 +42,7 @@ pub(super) fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Cli, Usa
                 cmd.output.report = Some(path("--report")?);
             }
             Some("--csv") if cmd.csv.is_none() => cmd.csv = Some(path("--csv")?),
-            _ => {
-                if cmd.inputs.len() == MAX_SOURCES {
-                    return Err(UsageError::MetricOptions("Use at most 32 reports."));
-                }
-                cmd.inputs.push(task_path("BD-rate report", arg)?);
-            }
+            _ => cmd.inputs.push(task_path("BD-rate report", arg)?),
         }
     }
     if cmd.inputs.is_empty() {
@@ -103,14 +98,11 @@ fn collect(cmd: &Command, cancelled: &dyn Fn() -> bool) -> Result<Report, TaskFa
     for path in &cmd.inputs {
         let bytes = read(path, remaining, cancelled).map_err(|_| TaskFailure {
             code: AnalysisFailure::Io,
-            reason: "Cannot read a stable set of regular reports within 16 MiB.".into(),
+            reason: "Cannot read the reports. Use regular files that do not change, with at most 16 MiB in total. Check a larger set in parts.".into(),
         })?;
         remaining -= bytes.len();
         let file = Report::read(&bytes).map_err(invalid)?;
         pairs.extend(file.result.into_pairs());
-        if pairs.len() > MAX_SOURCES || cancelled() {
-            return Err(invalid(studio_domain::compare::rd::report::Error::Limit));
-        }
     }
     Report::new(pairs).map_err(invalid)
 }
@@ -178,7 +170,7 @@ pub fn run(cmd: &Command) -> Result<TaskStatus, OutputError> {
         &sources,
         |out, _| {
             if failed {
-                return writeln!(out, "The CSV report exceeds the byte limit.");
+                return writeln!(out, "The CSV report could not be made.");
             }
             writeln!(out, "{}\n{}", report.summary(), report.policy())?;
             for (heading, description) in report.details() {

@@ -21,11 +21,12 @@ use studio_domain::validation::{
 
 mod statistics;
 
-use super::task::{self, Cancellation, OutputError, Worker, WorkerError};
+use super::task::{self, Cancellation, OutputError, Worker, WorkerError, note};
 use super::{TaskCommand, TaskOutput};
 use crate::inspect::{report, validation};
 
-/// Room in a report for the source name, its identity and the task result.
+/// Room in a report for the source name, its identity and the task result. A validation report
+/// stays within [`MAX_TASK_REPORT_BYTES`], so that Investigation can open it.
 const ENVELOPE_BYTES: usize = 16 << 10;
 
 /// Performs one task and prints its final result.
@@ -438,10 +439,6 @@ fn failure(code: AnalysisFailure) -> TaskFailure {
         code,
         reason: report::failure_reason(code).into(),
     }
-}
-
-fn note(message: impl std::fmt::Display) {
-    let _ = writeln!(io::stderr(), "{}: {message}", crate::ENGINE_NAME);
 }
 
 fn write_analyze(
