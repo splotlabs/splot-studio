@@ -145,9 +145,10 @@ fn decode(mut decoder: Decoder, bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>>
 }
 
 fn append(picture: &splot_decode::Picture, output: &mut Vec<u8>) -> TestResult {
+    let simd = picture.simd_backend();
     match picture.decoded_frame().ok_or("Missing reconstruction")? {
-        PictureFrame::Eight(frame) => frame.write_raw(output)?,
-        PictureFrame::Ten(frame) => frame.write_raw(output)?,
+        PictureFrame::Eight(frame) => frame.write_raw(simd, output)?,
+        PictureFrame::Ten(frame) => frame.write_raw(simd, output)?,
     }
     Ok(())
 }

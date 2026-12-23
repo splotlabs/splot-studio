@@ -136,7 +136,8 @@ impl Workload<'_> {
                 let frame = samples::frame(&output.picture)?;
                 let before = now()?;
                 if let Some(hash) = &mut digest {
-                    frame.for_each_visible_byte_chunk(|chunk| hash.update(chunk));
+                    let simd = output.picture.simd_backend();
+                    frame.for_each_visible_byte_chunk(simd, |chunk| hash.update(chunk));
                 }
                 drop(output);
                 let after = now()?;

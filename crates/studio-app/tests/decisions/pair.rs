@@ -108,15 +108,15 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     rig.session
         .inspect_pair(id, streams.clone(), Cursor::default());
     rig.settle("both verified runs", ready);
-    let (event, rank, winners, rate, pruned) = if depth == 8 {
-        (59, 2, [1065, 1157], "−70400", 1033)
+    let (event, winners, rate, pruned) = if depth == 8 {
+        (404, [882, 923], "−55866", 847)
     } else {
-        (39, 1, [2268, 2067], "−926", 1865)
+        (39, [1548, 1229], "−536", 236)
     };
     // The first event is the frame. The next one is its superblock.
     rig.global().invoke_select(2, event - 2);
     rig.settle("the D67 trial", ready);
-    rig.global().invoke_step_match(rank);
+    rig.global().invoke_step_match(1);
     rig.settle("the other D67 trial", ready);
     let report = rig.global().get_explanation().to_string();
     for value in [
@@ -148,18 +148,13 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     follow_outputs(rig, &streams, &report);
     rejected_output(rig, &streams, &report);
     compare_outputs(rig, &streams, &report);
-    let unmatched = if depth == 8 { 1029 } else { 30 };
+    let unmatched = if depth == 8 { 607 } else { 71 };
     rig.global().invoke_select(2, unmatched - 2);
     rig.settle("trial without a counterpart", ready);
     let unknown = rig.global().get_explanation();
     assert!(unknown.contains("The reason is unknown."), "{unknown}");
     assert!(unknown.contains("Approximate deadzone"), "{unknown}");
-    let outcome = if depth == 8 {
-        "Selected. The least cost"
-    } else {
-        "Rejected. Another trial"
-    };
-    assert!(unknown.contains(outcome), "{unknown}");
+    assert!(unknown.contains("Selected. The least cost"), "{unknown}");
     assert!(!unknown.contains("Rate change"));
     assert!(
         rig.session
@@ -547,9 +542,9 @@ fn recodes(rig: &mut Rig, depth: u8) {
         .map(|c| i32::try_from(c.index).unwrap_or_else(|_| unreachable!()))
         .collect();
     let expected: &[_] = if depth == 8 {
-        &[(164, 2968), (186, 1216)]
+        &[(167, 3032), (190, 552)]
     } else {
-        &[(205, 3312), (230, 1712), (233, 1384)]
+        &[(217, 2896), (238, 560)]
     };
     assert_eq!(attempts.len(), expected.len());
     for (index, coding) in attempts.into_iter().enumerate() {

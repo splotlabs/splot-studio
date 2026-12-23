@@ -119,7 +119,7 @@ fn block_query_preserves_tile_intra_and_budget_coverage() -> TestResult {
 fn a_frame_query_returns_every_block_of_a_dense_frame() -> TestResult {
     let dir = tempfile::tempdir()?;
     for (name, colorspace) in [("dense8", "420"), ("dense10", "420p10")] {
-        let clip = Clip::new(640, 480, colorspace, 1);
+        let clip = Clip::new(960, 544, colorspace, 1);
         let (job, _) = encoded(dir.path(), &clip, name, OutputKind::Ivf)?;
         let mut inspect = Inspect::spawn()?;
         inspect.open(1, &job.destination.to_path_buf()?)?;
@@ -153,7 +153,7 @@ fn a_frame_query_returns_every_block_of_a_dense_frame() -> TestResult {
                 .filter_map(|record| record.visible)
                 .map(|rect| u64::from(rect.width) * u64::from(rect.height))
                 .sum();
-            assert_eq!(area, 640 * 480, "{name} {kind:?}");
+            assert_eq!(area, 960 * 544, "{name} {kind:?}");
         }
     }
     Ok(())

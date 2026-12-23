@@ -365,12 +365,13 @@ fn decode_streaming_recon(stream: Vec<u8>) -> Result<Vec<u8>, Box<dyn std::error
 
 fn drain_pictures(decoder: &mut Decoder, out: &mut Vec<u8>) -> Result<(), String> {
     while let Some(picture) = decoder.get_picture().map_err(|e| e.to_string())? {
+        let simd = picture.simd_backend();
         match picture
             .decoded_frame()
             .ok_or_else(|| "decoded picture had no backing frame".to_owned())?
         {
-            PictureFrame::Eight(frame) => frame.write_raw(out),
-            PictureFrame::Ten(frame) => frame.write_raw(out),
+            PictureFrame::Eight(frame) => frame.write_raw(simd, out),
+            PictureFrame::Ten(frame) => frame.write_raw(simd, out),
         }
         .map_err(|e| e.to_string())?;
     }

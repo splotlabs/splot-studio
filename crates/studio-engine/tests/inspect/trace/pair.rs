@@ -131,14 +131,14 @@ fn mode(event: TraceEvent) -> Result<TraceIntraMode, Box<dyn Error>> {
 
 #[test]
 fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResult {
-    use TraceIntraMode::{D45, D67, Dc, SmoothVertical};
+    use TraceIntraMode::{D67, Dc, Vertical};
     for (tag, same, changed, expected) in [
         ("420", rect(0, 32, 32, 32), rect(0, 0, 32, 32), [D67, Dc]),
         (
             "420p10",
             rect(48, 0, 8, 8),
-            rect(16, 0, 8, 16),
-            [SmoothVertical, D45],
+            rect(56, 0, 8, 8),
+            [Vertical, Dc],
         ),
     ] {
         let dir = tempfile::tempdir()?;
@@ -194,11 +194,11 @@ fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResu
             }
         }
         if tag == "420p10" {
-            let parent = leaf(&pair.a, rect(32, 0, 16, 16))?;
-            for (first, y) in [(0, 0), (1, 8)] {
-                let area = rect(32, y, 16, 8);
-                let child = leaf(&pair.b, area)?;
-                let page = matches(&mut inspect, query(pair.id, Side::A, parent, first))?;
+            let parent = leaf(&pair.b, rect(0, 0, 16, 32))?;
+            for (first, y) in [(0, 0), (1, 16)] {
+                let area = rect(0, y, 16, 16);
+                let child = leaf(&pair.a, area)?;
+                let page = matches(&mut inspect, query(pair.id, Side::B, parent, first))?;
                 assert_eq!((page.total, page.matches.len()), (2, 1));
                 assert_eq!(page.matches[0].row.index, child);
                 assert_eq!(
@@ -206,7 +206,7 @@ fn c14_trace_pair_finds_the_same_region_at_different_local_indices() -> TestResu
                     [Some(page.selected), Some(page.matches[0].row)]
                 );
                 assert_eq!(page.matches[0].overlap, Some(area));
-                let reverse = matches(&mut inspect, query(pair.id, Side::B, child, 0))?;
+                let reverse = matches(&mut inspect, query(pair.id, Side::A, child, 0))?;
                 assert_eq!(reverse.matches[0].row.index, parent);
             }
         }

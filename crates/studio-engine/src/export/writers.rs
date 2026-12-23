@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use splot_core::simd::SimdBackend;
 use splot_decode::{Picture, PictureFrame};
 use splot_recon::{DecodedFrame, ReconSample, Y4mError, Y4mFrameRate, Y4mWriter};
 use studio_domain::analysis::SourceDigest;
@@ -102,18 +103,19 @@ impl<'a> Writers<'a> {
             metadata,
         };
         let header = Header::of(request);
+        let simd = output.picture.simd_backend();
         match self {
             Self::Y4m(video) => {
                 metadata.check_y4m(samples::sample_format(&output.picture))?;
                 video.push(output.picture, timing, control)
             }
             Self::Raw(raw) => match samples::frame(&output.picture)? {
-                PictureFrame::Eight(frame) => raw.push(frame, record, header, control),
-                PictureFrame::Ten(frame) => raw.push(frame, record, header, control),
+                PictureFrame::Eight(frame) => raw.push(frame, simd, record, header, control),
+                PictureFrame::Ten(frame) => raw.push(frame, simd, record, header, control),
             },
             Self::Hashes(report) => match samples::frame(&output.picture)? {
-                PictureFrame::Eight(frame) => hash(report, frame, record, header, control),
-                PictureFrame::Ten(frame) => hash(report, frame, record, header, control),
+                PictureFrame::Eight(frame) => hash(report, frame, simd, record, header, control),
+                PictureFrame::Ten(frame) => hash(report, frame, simd, record, header, control),
             },
         }
     }
@@ -236,9 +238,10 @@ impl Video<'_> {
 
 impl VideoWriter<'_> {
     fn write(&mut self, picture: &Picture, control: &dyn ExportControl) -> Result<(), Stop> {
+        let simd = picture.simd_backend();
         match samples::frame(picture)? {
-            PictureFrame::Eight(frame) => self.writer.write_frame(frame),
-            PictureFrame::Ten(frame) => self.writer.write_frame(frame),
+            PictureFrame::Eight(frame) => self.writer.write_frame(simd, frame),
+            PictureFrame::Ten(frame) => self.writer.write_frame(simd, frame),
         }
         .map_err(|e| y4m_failed(control, e))
     }
@@ -266,6 +269,7 @@ impl Raw<'_> {
     fn push<T: ReconSample>(
         &mut self,
         frame: &DecodedFrame<T>,
+        simd: SimdBackend,
         record: Record,
         common: Header<'_>,
         control: &dyn ExportControl,
@@ -300,7 +304,7 @@ impl Raw<'_> {
             .checked_mul(layout.frame_bytes)
             .ok_or_else(|| unsupported("The packed sample file is too large."))?;
         frame
-            .write_raw(&mut self.samples)
+            .write_raw(simd, &mut self.samples)
             .map_err(|e| artifact::failed(control, e))?;
         self.description.add(&RawRecord { record, offset }, control)
     }
@@ -323,6 +327,7 @@ impl Raw<'_> {
 fn hash<T: ReconSample>(
     report: &mut Report<'_>,
     frame: &DecodedFrame<T>,
+    simd: SimdBackend,
     record: Record,
     common: Header<'_>,
     control: &dyn ExportControl,
@@ -341,7 +346,7 @@ fn hash<T: ReconSample>(
         )?;
     }
     let mut digest = Sha256::new();
-    frame.for_each_visible_byte_chunk(|chunk| digest.update(chunk));
+    frame.for_each_visible_byte_chunk(simd, |chunk| digest.update(chunk));
     let hash = crate::artifact::hex(&digest.finalize());
     report.add(
         &HashRecord {
