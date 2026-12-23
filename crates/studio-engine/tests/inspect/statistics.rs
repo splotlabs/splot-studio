@@ -344,6 +344,15 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
         assert_eq!(result.chroma.intra, count * 3 / 2);
         assert_eq!(result.bytes.timeline.file, 32 + 64 * 266);
     }
+    // The last job is complete, so this cancel is always late.
+    let job = engine.next_id - 1;
+    assert!(matches!(
+        engine.ask(Command::StatisticsCancel { document: 1, job })?,
+        Event::Error {
+            code: ErrorCode::WrongState,
+            ..
+        }
+    ));
     #[cfg(unix)]
     {
         fs::copy(fixture(TEN), &path)?;
