@@ -62,10 +62,15 @@ compatibility details for the pair.
 | Measure | MSE and PSNR use aligned native samples. The peak is 255 or 1023, including for full range. Structural metrics require sufficient plane sizes. SDR VMAF models exclude PQ and HLG. |
 | Encode | Use progressive SDR with square pixels and a constant frame rate. The range can be limited or unspecified. Full range, HDR, RGB input and extra alpha channels are unavailable. |
 
-Raw files store 8-bit samples in bytes. Each 10-bit sample uses the low
-bits of a 16-bit little-endian word. Studio rejects a raw reference with
-a different packing or nonzero unused bits. The FFmpeg input reader can
-repack NV12 and P010LE to planar 4:2:0 at the original depth.
+Before you import a raw reference, verify the packing and byte order
+against the source. Use one byte per 8-bit sample. Store each 10-bit
+sample in the low bits of a 16-bit little-endian word. Studio rejects
+unsupported layout declarations and 10-bit sample values above 1023.
+An incorrect declaration can still give valid but wrong values. For
+example, Studio reads the bytes `00 01` as 256 in little-endian order.
+
+The FFmpeg input reader can repack NV12 and P010LE to planar 4:2:0 at
+the original depth.
 
 [AV2 1.0, Table 6.3](https://av2.aomedia.org/v1.0.0/index.html) defines
 only 8-bit and 10-bit samples. Studio refuses 12-bit input without
