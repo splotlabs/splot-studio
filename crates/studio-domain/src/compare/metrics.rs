@@ -135,7 +135,9 @@ impl PictureFormat {
     #[must_use]
     pub fn is_supported(self) -> bool {
         let side = 1..=MAX_PICTURE_SIDE;
-        matches!(self.bit_depth, 8 | 10)
+        crate::samples::Samples::planar(self.bit_depth, self.chroma)
+            .check(crate::samples::Operation::Measure)
+            .is_ok()
             && side.contains(&self.width)
             && side.contains(&self.height)
     }

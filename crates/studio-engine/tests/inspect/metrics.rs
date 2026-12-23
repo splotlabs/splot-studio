@@ -410,8 +410,11 @@ fn an_encode_is_measured_against_its_source_at_both_depths() -> TestResult {
         ("ten", "420p10", OutputKind::Av2AnnexB),
         ("full", "444p10", OutputKind::Ivf),
         ("grey", "mono", OutputKind::Ivf),
+        ("grey-ten", "mono10", OutputKind::Ivf),
+        ("full-eight", "444", OutputKind::Ivf),
+        ("horizontal-eight", "422", OutputKind::Ivf),
+        ("horizontal-ten", "422p10", OutputKind::Ivf),
     ] {
-        // An odd size: the chroma planes round up.
         let clip = Clip::new(66, 50, colorspace, 5);
         let (job, provenance) = encoded(dir.path(), &clip, name, kind)?;
         let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));

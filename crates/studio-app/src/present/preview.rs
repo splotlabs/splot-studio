@@ -298,7 +298,8 @@ pub(crate) fn viewer_policy(view: &mut crate::preview::ViewerView, header: Optio
             )
         },
     );
-    view.policy = format!("{display} {scale} {grain} {color} {siting}");
+    let formats = sample_formats(info);
+    view.policy = format!("{display} {scale} {grain} {color} {siting}\n\n{formats}");
     let visible = |rect: studio_domain::preview::SampleRect| {
         format!(
             "{} × {} at ({}, {})",
@@ -322,6 +323,30 @@ pub(crate) fn viewer_policy(view: &mut crate::preview::ViewerView, header: Optio
         info.coded_height,
         visible(info.y)
     );
+}
+
+fn sample_formats(info: &studio_domain::preview::DocumentPictureInfo) -> String {
+    use studio_domain::samples::{Operation, Samples, raw_storage};
+
+    let samples = Samples::planar(info.bit_depth, info.chroma);
+    let storage = match raw_storage(info.bit_depth) {
+        Some((8, _)) => "one byte per sample",
+        Some(_) => "16-bit little-endian words",
+        None => return "The sample depth is unsupported.".into(),
+    };
+    let mut text = format!("Raw export uses {storage}.");
+    if let Err(why) = samples.check(Operation::Y4mExport {
+        color: info.color,
+        chroma_position: info.chroma_position.is_some(),
+    }) {
+        let _ = write!(text, " {why}");
+    } else {
+        text.push_str(" Y4M also requires compatible timing and metadata.");
+    }
+    if samples.check(Operation::RgbPreview(info.color)).is_err() {
+        text.push_str(" RGB preview is unavailable.");
+    }
+    text
 }
 
 #[cfg(test)]

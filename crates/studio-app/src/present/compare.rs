@@ -587,7 +587,19 @@ fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
                     names.join(", ")
                 ));
             }
-            details.push(NO_CONVERSION.to_owned());
+            let mut policy = NO_CONVERSION.to_owned();
+            if let Some(domain) = &session.a.domain {
+                let format = studio_domain::compare::metrics::PictureFormat::of(domain);
+                if format.is_supported() {
+                    let _ = write!(
+                        policy,
+                        " MSE and PSNR use aligned native samples. The {}-bit PSNR peak is {}.",
+                        format.bit_depth,
+                        format.peak()
+                    );
+                }
+            }
+            details.push(policy);
             (
                 "Sample values can be compared without a conversion.".to_owned(),
                 false,

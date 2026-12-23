@@ -106,7 +106,7 @@ impl<'a> Writers<'a> {
         let simd = output.picture.simd_backend();
         match self {
             Self::Y4m(video) => {
-                metadata.check_y4m()?;
+                metadata.check_y4m(samples::sample_format(&output.picture))?;
                 video.push(output.picture, timing, control)
             }
             Self::Raw(raw) => match samples::frame(&output.picture)? {
