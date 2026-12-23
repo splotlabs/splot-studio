@@ -665,9 +665,6 @@ fn pick_compare_pair(
         height: 360,
         gap: 4,
     });
-    settle_session(session, rx, deadline, |s| {
-        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
-    });
 }
 
 fn verify_exported_json_report(
@@ -720,6 +717,9 @@ fn check_real_incompatible_pair(
     let _ = session.compare_input(CompareInput::Close, Instant::now());
     render_compare_session(platform, window, session);
     pick_compare_pair(session, rx, deadline, a_path, b10_path);
+    settle_session(session, rx, deadline, |s| {
+        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
+    });
     assert!(matches!(
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Refused { .. })
@@ -778,6 +778,9 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     let deadline = Instant::now() + Duration::from_secs(30);
 
     pick_compare_pair(&mut session, &rx, deadline, a_path.clone(), b_path);
+    settle_session(&mut session, &rx, deadline, |s| {
+        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
+    });
     assert!(matches!(
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Exact { .. })
@@ -865,7 +868,147 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
         a_path,
         b10_path,
     );
+    check_hdr_pair(platform, window, &mut session, &rx, &scratch);
     let _ = session.shutdown();
+}
+
+fn choose_y_plane(window: &AppWindow) -> PictureInput {
+    use PictureInput::Surface;
+
+    let selected = Rc::new(std::cell::Cell::new(None));
+    studio_app::bind_compare_pictures(window, {
+        let selected = selected.clone();
+        move |input| {
+            if let Surface(_) = input {
+                selected.set(Some(input));
+            }
+        }
+    });
+    let inner = WindowInner::from_pub(window.window());
+    assert!((0..120).any(|_| {
+        press(window, Key::Tab);
+        inner.focus_item.borrow().upgrade().is_some_and(|item| {
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .as_deref()
+                == Some("Surface")
+        })
+    }));
+    press(window, Key::DownArrow);
+    let input = selected
+        .take()
+        .unwrap_or_else(|| unreachable!("No surface selection"));
+    assert_eq!(input, Surface(1));
+    input
+}
+
+fn check_diagnostic_pixels(view: &pictures::PicturesView, point: u32, gray: [u8; 2]) {
+    for (pane, value) in view.panes.iter().zip(gray) {
+        let pixels = pane
+            .pixels
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("Missing Y plane"));
+        assert_eq!((pixels.width(), pixels.height()), (384, 384));
+        let index = usize::try_from(point * pixels.width() + point)
+            .unwrap_or_else(|_| unreachable!("Sample index is too large"));
+        assert_eq!(
+            pixels.as_slice()[index],
+            Rgb8Pixel::new(value, value, value)
+        );
+    }
+}
+
+fn check_hdr_pair(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    scratch: &ScratchDir,
+) {
+    use PictureInput::{Mode, Sample, Surface};
+    use slint::Model;
+
+    let ui = window.global::<ComparePictures>();
+    for (name, a, b, point, codes, gray) in [
+        (
+            "PQ",
+            include_bytes!("../../../tests/fixtures/c20-comparison/pq-a.ivf").as_slice(),
+            include_bytes!("../../../tests/fixtures/c20-comparison/pq-b.ivf").as_slice(),
+            31,
+            [64, 65],
+            [16, 16],
+        ),
+        (
+            "HLG",
+            include_bytes!("../../../tests/fixtures/c20-comparison/hlg-a.ivf").as_slice(),
+            include_bytes!("../../../tests/fixtures/c20-comparison/hlg-b.ivf").as_slice(),
+            367,
+            [941, 940],
+            [235, 234],
+        ),
+    ] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        session.compare_input(CompareInput::Close, Instant::now());
+        let a = scratch.write_new(&format!("{name}-a.ivf"), a);
+        let b = scratch.write_new(&format!("{name}-b.ivf"), b);
+        pick_compare_pair(session, rx, deadline, a, b);
+        session.compare_pictures_input(Mode(1));
+        session.compare_pictures_input(Surface(0));
+        settle_session(session, rx, deadline, |s| {
+            pictures::view(s.compare_pictures()).stage == PictureStage::Unavailable
+        });
+        render_compare_session(platform, window, session);
+        assert!(
+            ui.get_spoken()
+                .contains(&format!("RGB preview is unavailable for {name}"))
+        );
+        session.compare_pictures_input(choose_y_plane(window));
+        session.compare_pictures_input(PictureInput::Resized {
+            width: 960,
+            height: 420,
+            gap: 4,
+        });
+        session.compare_pictures_input(PictureInput::Zoom(1));
+        session.compare_pictures_input(Sample(Some(point), Some(point)));
+        for mode in [1, 3] {
+            session.compare_pictures_input(Mode(mode));
+            settle_session(session, rx, deadline, |s| {
+                let v = pictures::view(s.compare_pictures());
+                v.current && !v.sample_copy.is_empty()
+            });
+            render_compare_session(platform, window, session);
+            let label = format!("{name} diagnostic");
+            assert!(ui.get_first_label().contains(&label));
+            assert!(ui.get_spoken().contains(&label));
+            assert!(
+                ui.get_notes()
+                    .iter()
+                    .any(|note| note.contains("HDR output and tone mapping are off"))
+            );
+            let view = pictures::view(session.compare_pictures());
+            let [from, to] = codes;
+            assert_eq!(
+                view.sample_lines,
+                [
+                    format!("Y luma ({point}, {point})"),
+                    format!("A = {from} (10 bits), output 1"),
+                    format!("B = {to} (10 bits), output 1"),
+                    format!("B − A = {:+}", to - from),
+                ]
+            );
+            if mode == 1 {
+                assert!(ui.get_second_label().contains(&label));
+                check_diagnostic_pixels(&view, point, gray);
+            }
+        }
+        session.metrics_input(MetricInput::Measure);
+        settle_session(session, rx, deadline, |s| s.metrics().can_export());
+        assert!(
+            session
+                .metrics()
+                .saved()
+                .is_some_and(|saved| saved.sse == [1, 0, 0])
+        );
+    }
 }
 
 fn find_semantic_control(window: &AppWindow, label: &str) -> Option<(f32, f32, f32, f32, String)> {

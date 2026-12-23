@@ -101,7 +101,7 @@ pub fn live_failure(message: &str) -> String {
     format!("No live picture: {message}")
 }
 
-fn hdr_transfer(header: &PictureHeader) -> Option<&'static str> {
+pub(crate) fn hdr_transfer(header: &PictureHeader) -> Option<&'static str> {
     let color = header.document_info.as_ref()?.color?;
     studio_domain::preview::hdr_transfer_name(color.transfer)
 }

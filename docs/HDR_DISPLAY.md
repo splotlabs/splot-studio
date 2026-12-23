@@ -82,6 +82,34 @@ Stop the transform if these fields are missing or incompatible. Preserve
 native readout. Do not infer the transfer from bit depth. Display selection
 does not change comparisons, metric eligibility or Encode admission.
 
+## Compare native samples
+
+In **Compare**, open both files of a [C20 pair](../tests/fixtures/c20-comparison/README.md).
+Select **Y plane** or **Difference**. Read the values with **Read Sample**.
+The badge identifies the diagnostic picture. A display gain changes only
+the difference image. Studio calculates B − A before it rounds the image
+to 8 bits. Both PQ samples at (31, 31) display as 16. The native codes
+are 64 and 65.
+
+The measurement policy in the app and the JSON and CSV reports applies
+to visible native codes. MSE and PSNR use the native error. SSIM and
+MS-SSIM describe structure in these codes. The structural reports record
+the declared sample domains and the calculation. These scores cannot
+establish HDR viewing quality. Studio refuses the SDR VMAF models for PQ
+and HLG. Different declared transfers prevent native subtraction, even
+when the samples match.
+
+| Platform | Diagnostic evidence | Physical HDR output |
+| --- | --- | --- |
+| macOS, Apple silicon | [Built-in display and Metal probe](https://github.com/splotlabs/splot-studio/pull/517), [software viewer](https://github.com/splotlabs/splot-studio/actions/runs/51228921769/job/158237137551). Current headroom varied. Reference mode was unavailable. | Off. External screens, mixed displays and panel luminance are unverified. |
+| Linux, x86-64 | [Software viewer](https://github.com/splotlabs/splot-studio/actions/runs/51228921769/job/158237137944). The [connection probe](https://github.com/splotlabs/splot-studio/pull/528) distinguishes Wayland and X11. | Off. [Desktop verification](https://github.com/splotlabs/splot-studio/issues/516) is pending. |
+| Windows | The [automated regression suite](https://github.com/splotlabs/splot-studio/actions/runs/51228921769/job/158237137965) ran. Physical testing is deferred. | Off. No qualified display path. |
+
+A monitor move or renderer restart cannot enable HDR. The viewer has no
+qualified surface to retain. The developer probe samples the display again.
+The source identities, alignment and sample domains determine the native
+comparison. No monitor measurement enters the result.
+
 ## Numerical reference
 
 The [test equations](../crates/studio-app/examples/display_probe/signal.rs)

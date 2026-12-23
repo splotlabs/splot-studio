@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Checks the c03-ui-metrics fixture through the real worker and report writers.
+//! Checks the C03 and C20 fixtures through the real worker and report writers.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -145,6 +145,97 @@ fn check_report_domain(metadata: &Value, request: &MetricRequest) -> TestResult 
     assert_eq!(
         metadata["comparison"]["film_grain"],
         serde_json::to_value(request.identity.grain)?
+    );
+    Ok(())
+}
+
+#[test]
+fn pq_and_hlg_preserve_one_native_code_in_scores_and_reports() -> TestResult {
+    use studio_domain::compare::metrics::{VmafModel, VmafRequest};
+
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let fixture = |name: &str| -> Result<StreamInput, Box<dyn Error>> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/c20-comparison")
+            .join(name);
+        Ok(StreamInput {
+            path: WirePath::from_path(&path.canonicalize()?),
+            selection: studio_domain::layers::LayerDecodeSelection::Default,
+            encode: None,
+        })
+    };
+    // Independent single-sample calculation in tests/fixtures/c20-comparison.
+    for (name, transfer, ssim, multiscale) in [
+        ("pq", 16, 0.999_999_992_648_069_3, 0.999_999_998_971_386_9),
+        ("hlg", 18, 0.999_999_992_678_401_8, 0.999_999_999_107_757_5),
+    ] {
+        let a = fixture(&format!("{name}-a.ivf"))?;
+        let b = fixture(&format!("{name}-b.ivf"))?;
+        let pair = session(&mut inspect, ComparisonSetup::new(Reference::Stream(a), b))?;
+        assert_eq!(
+            MetricRequest::of_with_vmaf(
+                &pair,
+                MetricRange::All,
+                Some(VmafRequest::new(VmafModel::VmafV061))
+            ),
+            Err(MetricRefusal::VmafUnsupportedTransfer { transfer })
+        );
+        for (metric, y) in [(SSIM, ssim), (MS_SSIM, multiscale)] {
+            let request = MetricRequest::of_with_structural(&pair, MetricRange::All, Some(metric))?;
+            let (id, rows, end) = measure(&mut inspect, &request)?;
+            assert_eq!(end, MetricEnd::Complete);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].sse, [1, 0, 0]);
+            let result: Value = serde_json::from_str(&report(
+                &mut inspect,
+                id,
+                &dir.path().join(format!("{id}.json")),
+                MetricReportFormat::Json,
+            )?)?;
+            let meta = &result["metadata"];
+            assert_eq!(meta["coverage"]["inputs_verified"], true);
+            assert_eq!(meta["metric"]["policy"]["peak"], 1023);
+            assert_eq!(meta["metric"]["structural"]["id"], metric.id());
+            for side in 0..2 {
+                let domain = &meta["comparison"]["native_domains"][side];
+                assert_eq!(domain["transfer"], transfer);
+                assert_eq!(domain["full_range"], false);
+                assert_eq!(domain["primaries"], 9);
+                assert_eq!(domain["matrix"], 9);
+            }
+            json_scores(
+                &result["frames"][0]["structural"],
+                [y, 1.0, 1.0, (2.0 * y + 1.0) / 3.0],
+            )?;
+            let csv = report(
+                &mut inspect,
+                id,
+                &dir.path().join(format!("{id}.csv")),
+                MetricReportFormat::Csv,
+            )?;
+            assert!(csv.contains(&format!(
+                "comparison.native_domains.0.transfer,{transfer}\n"
+            )));
+            let area = meta["metric"]["policy"]["area"]
+                .as_str()
+                .ok_or("Missing area policy.")?;
+            for text in [area, csv.as_str()] {
+                assert!(text.contains("native codes"));
+                assert!(text.contains("HDR output and tone mapping are off"));
+            }
+        }
+    }
+    let mixed = session(
+        &mut inspect,
+        ComparisonSetup::new(
+            Reference::Stream(fixture("pq-a.ivf")?),
+            fixture("hlg-b.ivf")?,
+        ),
+    )?;
+    assert_eq!(
+        MetricRequest::of(&mixed, MetricRange::All),
+        Err(MetricRefusal::Incompatible)
     );
     Ok(())
 }
