@@ -18,8 +18,9 @@ available for individual inspection.
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
-A search can select a mode without comparing several candidates. The trace
-contains only the trials that the encoder recorded. Check the event counts
+A search can select a mode without comparing several candidates. Presets 6 to
+10 record no mode trials. The trace contains only the trials that the encoder
+recorded. Check the event counts
 before you compare costs.
 
 ## Compare two jobs or trials
@@ -169,11 +170,11 @@ events for this revision. They are never keys across runs.
 
 | Depth | Luma region | CRF 22 → 44 | Expected decision |
 | --- | --- | --- | --- |
-| 8 | (0, 0) 32×32 | 1065 → 1157 | D67 → DC |
-| 8 | (0, 32) 32×32 | 1068 → 1160 | Same candidate |
-| 10 | (16, 0) 8×16 | 2270 → 2070 | Smooth vertical → D45 |
-| 10 | (48, 0) 8×8 | 2286 → 2078 | Same candidate |
-| 10 | (32, 0) 16×16 | 2283 → 2076 and 2081 | 16×8 at y = 0 and y = 8 |
+| 8 | (0, 0) 32×32 | 879 → 920 | D67 → DC |
+| 8 | (0, 32) 32×32 | 882 → 923 | Same candidate |
+| 10 | (56, 0) 8×8 | 1569 → 1237 | Vertical → DC |
+| 10 | (48, 0) 8×8 | 1566 → 1236 | Same candidate |
+| 10 | (0, 0) 16×32 | 1548 and 1555 → 1229 | 16×16 at y = 0 and y = 16 → 16×32 |
 
 The individual traces also give these luma deadzone observations.
 The D67 trial changes from selected to rejected. The columns give the
@@ -181,13 +182,13 @@ differences from CRF 22 to CRF 44. Both energy penalties are zero.
 
 | Depth | Region | Events | Rate | Distortion | Lambda Q16 | Total Q24 | Measured frame bits |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 8 | (16, 0) 8×8 | 59 → 60 | −70400 | +50962 | +72247607 | +2177634133842 | −23024 |
-| 10 | (0, 8) 8×8 | 39 → 36 | −926 | +13433 | +1155961710 | +3849507636618 | −7656 |
+| 8 | (24, 32) 8×8 | 404 → 423 | −55866 | +41274 | +72247607 | +1877859697079 | −23808 |
+| 10 | (0, 8) 8×8 | 39 → 40 | −536 | +19839 | +1155961710 | +3959819642614 | −7240 |
 
-Both searches reject D67 at (16, 0) 16×8 for 8-bit input (55 → 56)
-and vertical prediction at (0, 8) 16×8 for 10-bit input (35 → 32).
-For a 16×64 vertical partition at (48, 0) in 8-bit (1033 → 1125)
-and (16, 0) in 10-bit (1865 → 1774), the first search stops at
+Both searches reject D67 at (48, 16) 8×16 for 8-bit input (298 → 312)
+and vertical prediction at (0, 8) 16×8 for 10-bit input (35 → 36).
+For a vertical partition of the 16×64 node at (48, 0) in 8-bit (847 → 888)
+and the 16×32 node at (16, 0) in 10-bit (236 → 195), the first search stops at
 the bound. The second skips the shape because of early exit.
 
 The `clip` generator in `crates/studio-engine/src/inspect/trace/tests.rs`
@@ -200,8 +201,8 @@ capture. Only the last attempt has output bytes.
 
 | Depth | Source SHA-256 | Quantizer index and measured bits in attempt order |
 | --- | --- | --- |
-| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (164, 2968), (186, 1216) |
-| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (205, 3312), (230, 1712), (233, 1384) |
+| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (167, 3032), (190, 552) |
+| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (217, 2896), (238, 560) |
 
 With one frame from this generator, change only `preset.psy_rd` from
 0 to 37. The matching modes retain their outcomes and report incompatible
