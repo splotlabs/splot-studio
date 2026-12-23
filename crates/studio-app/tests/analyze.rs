@@ -1529,15 +1529,20 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     let links = references.get_links();
     assert_eq!(links.row_count(), 1);
     let link = links.row_data(0).unwrap_or_default();
-    assert!(link.detail.contains("Bridge source"));
-    assert!(format!("{} {}", link.label, link.detail).contains("Coded frame at byte 71"));
-    assert!(link.detail.contains("64 × 64 luma samples"));
+    assert_eq!(references.get_title(), "Built from 1 picture");
+    assert_eq!((link.label.as_str(), link.index), ("Picture 1", 0));
     assert!(link.available);
     assert!(
         references
             .get_slots()
             .iter()
-            .any(|row| row.before.contains("Coded frame at byte 71"))
+            .any(|row| row.before == "Picture 1")
+    );
+    let technical = references.get_technical();
+    assert!(
+        technical.contains("Bridge source")
+            && technical.contains("Coded frame at byte 71 · 64 × 64 luma samples"),
+        "{technical}"
     );
 
     assert!(references.get_output().contains("records no output"));

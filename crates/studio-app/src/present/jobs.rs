@@ -122,6 +122,27 @@ pub fn line(job: &Job<'_>) -> Line {
     }
 }
 
+/// What a running job does, in one line.
+#[must_use]
+pub fn working(job: &Job<'_>) -> String {
+    let line = line(job);
+    let doing = match job.work {
+        Work::Convert(item) if is_first_pass(item) => "Analyzing",
+        Work::Convert(_) => "Converting",
+        Work::Scope(_) => return "Measuring samples".to_owned(),
+        Work::Inspect(..) => "Reading",
+        Work::Validate(_) => "Validating",
+        Work::Compare(_) => "Comparing",
+        Work::Measure(_) => "Measuring",
+        Work::Difference(_) => return "Finding the first difference".to_owned(),
+        Work::Export(_) => "Exporting from",
+    };
+    let share = line.fraction.map_or_else(String::new, |share| {
+        format!(" \u{b7} {:.0}%", share * 100.0)
+    });
+    format!("{doing} {}{share}", line.name)
+}
+
 /// A state in one word.
 #[must_use]
 pub const fn state_word(state: State) -> &'static str {

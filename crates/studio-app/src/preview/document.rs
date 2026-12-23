@@ -224,6 +224,39 @@ impl Preview {
         self.document_request_generation().is_some() || self.viewer.pending_sample().is_some()
     }
 
+    /// What the user waits for on the stage.
+    pub(crate) fn work(&self) -> Option<&str> {
+        if self.playing {
+            return None;
+        }
+        if self.scope_running() {
+            return Some("Measuring samples");
+        }
+        if !self.document_progress.is_empty() {
+            return Some(&self.document_progress);
+        }
+        match self.inflight {
+            _ if self.viewer.pending_sample().is_some() => Some("Reading the pixel"),
+            Some(Sent::Picture { purpose, .. }) => match purpose {
+                super::Purpose::Stage => Some("Decoding the picture"),
+                super::Purpose::Reference => Some("Decoding the reference picture"),
+                super::Purpose::Thumbnail | super::Purpose::Filmstrip => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Thumbnails are on their way. Nobody waits for them.
+    pub(crate) const fn making_thumbnails(&self) -> bool {
+        matches!(
+            self.inflight,
+            Some(Sent::Picture {
+                purpose: super::Purpose::Thumbnail | super::Purpose::Filmstrip,
+                ..
+            })
+        )
+    }
+
     pub(super) fn document_decoding(&self) -> bool {
         self.viewer.pending_sample().is_some()
             || self.document_request_generation().is_some()
@@ -270,6 +303,7 @@ impl Preview {
             self.document_notice = message;
         } else {
             self.held = None;
+            self.next = None;
             self.dirty.thumbs = true;
             self.stage_failure = Some(message);
             self.dirty.picture = true;
@@ -287,6 +321,7 @@ impl Preview {
         self.before_next = None;
         self.shown = None;
         self.held = None;
+        self.next = None;
         self.document_progress.clear();
         self.dirty.thumbs = true;
         self.stage_failure = Some(message);
@@ -372,6 +407,7 @@ impl Preview {
                 }
             }
             view.frame_text = format!("Output {}", super::text::frame_of(named, self.frames));
+            view.output_number = number(named).to_string();
             started
         };
         if decoding && self.on_screen().is_none() {

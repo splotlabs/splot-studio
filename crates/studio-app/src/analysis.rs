@@ -706,6 +706,38 @@ impl Analysis {
         self.cache_clear.is_some() || !self.pending.is_empty()
     }
 
+    /// What a panel waits for. The jobs name the read of a file, and the
+    /// block outlines have their own entry.
+    pub(crate) fn work(&self) -> Option<&'static str> {
+        let rank = |asked: &Asked| {
+            Some(match asked {
+                Asked::Extraction(_) => (0, "Making the clip"),
+                Asked::References(_) => (1, "Reading the references"),
+                Asked::Entropy(_) => (2, "Reading the entropy decoder"),
+                Asked::Blocks(_) => (3, "Reading the blocks"),
+                Asked::ReferencePreview(_) => (4, "Reading the reference block"),
+                Asked::Layers(_) => (5, "Reading the layers"),
+                Asked::Evidence(_) => (6, "Reading the syntax"),
+                Asked::Buffer => (7, "Checking the decoder buffer"),
+                Asked::Statistics => (8, "Counting coding tools"),
+                Asked::Timeline(_) => (9, "Reading the pictures"),
+                Asked::VerifySource => (10, "Checking the file"),
+                Asked::Open
+                | Asked::CancelLayers
+                | Asked::StageIdentity
+                | Asked::Overlay(_)
+                | Asked::Cancel
+                | Asked::Release
+                | Asked::Close
+                | Asked::Page { .. }
+                | Asked::Locate { .. }
+                | Asked::Bytes { .. } => return None,
+            })
+        };
+        let first = self.pending.values().filter_map(|(_, asked)| rank(asked));
+        first.min().map(|(_, text)| text)
+    }
+
     /// Whether the cache clear request is still pending.
     #[must_use]
     pub const fn clearing_cache(&self) -> bool {

@@ -29,8 +29,9 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
 
 pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
     let target = window.global::<Layers>();
-    let Some(doc) = document.filter(|doc| doc.summary().is_some() && doc.layers.shown) else {
-        if target.get_shown() {
+    let Some(doc) = document.filter(|doc| doc.summary().is_some()) else {
+        if !target.get_document().is_empty() {
+            target.set_document(SharedString::default());
             target.set_shown(false);
             target.set_has_hdr(false);
             target.set_rows(model(Vec::new()));
@@ -44,7 +45,18 @@ pub(super) fn render(window: &AppWindow, document: Option<&Document>) {
         return;
     };
     let state = &doc.layers;
-    target.set_shown(true);
+    let id = doc.id().to_string();
+    target.set_shown(state.shown);
+    if !state.shown {
+        // The next look at the panel starts with these records.
+        return;
+    }
+    if state.loading() && target.get_document() == id.as_str() {
+        // The records of the previous picture stay until the next ones arrive,
+        // so a step does not blank the panel. The top bar says when it is late.
+        return;
+    }
+    target.set_document(id.into());
     let (title, summary) = headline(state);
     target.set_title(title.into());
     target.set_summary(summary.into());

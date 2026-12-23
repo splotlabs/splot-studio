@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, Label, PanelHeadline, ScrollContainer } from "controls.slint";
+import { ActionButton, Caption, Disclosure, Icons, Label, MicroText, PanelHeadline, ScrollContainer } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct ReferenceLinkRow {
+    // Its place in the reference list, for `follow`.
+    index: int,
     label: string,
     detail: string,
     available: bool,
+}
+
+// A picture in the map: a source at `index`, or the selected one at -1. The
+// stream never shows a picture without a label.
+export struct ReferenceNode {
+    label: string,
+    index: int,
 }
 
 export struct ReferenceSlotRow {
@@ -18,6 +27,8 @@ export struct ReferenceSlotRow {
 }
 
 export global References {
+    // The document of these facts. They stay while the next ones are read.
+    in property <string> document;
     in property <string> status;
     in property <bool> busy;
     in property <bool> can-inspect;
@@ -31,6 +42,11 @@ export global References {
     in property <string> context;
     in property <string> output;
     in property <[ReferenceLinkRow]> links;
+    // In the order on screen. Empty when a picture has no known place.
+    in property <[ReferenceNode]> nodes;
+    in property <int> current-node;
+    // The exact reference list and slots.
+    in property <string> technical;
     in property <[ReferenceSlotRow]> slots;
     in property <bool> can-preview;
     in property <string> range;
@@ -86,6 +102,112 @@ export component ReductionActions inherits VerticalLayout {
     }
 }
 
+// Arcs from the pictures that the selected one uses, in the order on screen.
+// The list below has the same pictures, with buttons for the keyboard.
+component ReferenceMap inherits Rectangle {
+    callback picked(int);
+    property <length> pitch: root.width / max(1, References.nodes.length);
+    property <length> arcs: 44px;
+    property <length> target: (References.current-node + 0.5) * root.pitch;
+    height: root.arcs + 24px + Tokens.space-1 + ends.preferred-height;
+    vertical-stretch: 0;
+    accessible-role: image;
+    accessible-label: "The pictures that this one uses, in the order on screen. The list below has the same pictures.";
+
+    for node[i] in References.nodes: Path {
+        property <length> from: (i + 0.5) * root.pitch;
+        // The control point of the arc, twice as high as the arc.
+        property <length> rise: min(2 * root.arcs - 12px, 32px + abs(i - References.current-node) * 12px);
+        width: root.width;
+        height: root.arcs;
+        x: 0px;
+        y: 0px;
+        visible: i != References.current-node;
+        viewbox-width: self.width / 1px;
+        viewbox-height: self.height / 1px;
+        stroke: Tokens.accent;
+        stroke-width: 1.5px;
+        accessible-role: none;
+
+        MoveTo {
+            x: from / 1px;
+            y: (root.arcs - 2px) / 1px;
+        }
+        QuadraticTo {
+            control-x: (from + root.target) / 2px;
+            control-y: (root.arcs - rise) / 1px;
+            x: root.target / 1px;
+            y: (root.arcs - 6px) / 1px;
+        }
+    }
+
+    Path {
+        x: root.target - self.width / 2;
+        y: root.arcs - self.height - 2px;
+        width: 9px;
+        height: 6px;
+        viewbox-width: 9;
+        viewbox-height: 6;
+        commands: "M 0 0 L 9 0 L 4.5 6 Z";
+        fill: Tokens.accent;
+        accessible-role: none;
+    }
+
+    for node[i] in References.nodes: Rectangle {
+        property <bool> current: i == References.current-node;
+        x: (i + 0.5) * root.pitch - self.width / 2;
+        y: root.arcs;
+        width: min(root.pitch - Tokens.space-1, max(28px, name.preferred-width + Tokens.space-3));
+        height: 24px;
+        border-radius: self.height / 2;
+        background: self.current ? Tokens.accent : touch.has-hover ? Tokens.control-hover : Tokens.control-bg;
+        border-width: self.current ? 0px : 1px;
+        border-color: Tokens.border-strong;
+        accessible-role: none;
+
+        name := MicroText {
+            width: parent.width;
+            height: 100%;
+            text: node.label;
+            color: parent.current ? Tokens.on-accent : Tokens.text;
+            font-weight: Tokens.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+            accessible-role: none;
+        }
+
+        if node.label == "": Path {
+            width: 14px;
+            height: 14px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: Icons.eye-off;
+            fill: transparent;
+            stroke: Tokens.text;
+            stroke-width: 1.2px;
+            stroke-line-cap: round;
+            accessible-role: none;
+        }
+
+        touch := TouchArea {
+            enabled: !parent.current;
+            mouse-cursor: pointer;
+            clicked => { root.picked(node.index); }
+        }
+    }
+
+    ends := HorizontalLayout {
+        y: root.arcs + 24px + Tokens.space-1;
+        height: self.preferred-height;
+
+        MicroText { text: "Earlier"; accessible-role: none; }
+        Rectangle { horizontal-stretch: 1; }
+        MicroText { text: "Later"; accessible-role: none; }
+    }
+}
+
 component CellText inherits Caption {
     wrap: word-wrap;
     color: Tokens.text;
@@ -100,6 +222,12 @@ export component ReferencePane inherits VerticalLayout {
     callback followed(int, string, bool);
     callback consume-restore();
     spacing: Tokens.space-2;
+
+    function follow(index: int, from-key: bool) {
+        let scope = References.frame;
+        References.follow(index);
+        root.followed(index, scope, from-key);
+    }
 
     ref-scroll := ScrollContainer {
         vertical-stretch: 1;
@@ -140,9 +268,13 @@ export component ReferencePane inherits VerticalLayout {
                 if References.busy: ActionButton {
                     compact: true;
                     text: "Stop";
-                    description: "Stop reference inspection or extraction preview.";
+                    description: "Stop the extraction preview.";
                     clicked => { References.cancel(); }
                 }
+            }
+
+            if References.nodes.length > 0: ReferenceMap {
+                picked(index) => { root.follow(index, false); }
             }
 
             if References.links.length > 0: Rectangle {
@@ -153,8 +285,8 @@ export component ReferencePane inherits VerticalLayout {
                 clip: true;
 
                 VerticalLayout {
-                    for link[index] in References.links: Rectangle {
-                        if index > 0: Rectangle {
+                    for link[row] in References.links: Rectangle {
+                        if row > 0: Rectangle {
                             y: 0px;
                             height: 1px;
                             background: Tokens.border-subtle;
@@ -163,9 +295,11 @@ export component ReferencePane inherits VerticalLayout {
 
                         HorizontalLayout {
                             padding: Tokens.space-2;
+                            padding-left: Tokens.space-3;
                             spacing: Tokens.space-2;
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                alignment: center;
                                 spacing: 2px;
                                 Label { text: link.label; wrap: word-wrap; }
                                 Caption { text: link.detail; wrap: word-wrap; }
@@ -177,7 +311,7 @@ export component ReferencePane inherits VerticalLayout {
                                     property <string> scope-now: References.frame;
                                     function try-restore() {
                                         if root.restore-pending
-                                            && root.restore-index == index
+                                            && root.restore-index == link.index
                                             && (root.restore-scope == "" || References.frame == root.restore-scope)
                                         {
                                             let show-ring = root.restore-ring;
@@ -193,14 +327,9 @@ export component ReferencePane inherits VerticalLayout {
                                     changed pending => { self.try-restore(); }
                                     changed scope-now => { self.try-restore(); }
                                     compact: true;
-                                    text: "Follow";
-                                    description: "Follow reference. " + link.label + ". " + link.detail;
-                                    clicked => {
-                                        let from-key = self.ring;
-                                        let scope = References.frame;
-                                        References.follow(index);
-                                        root.followed(index, scope, from-key);
-                                    }
+                                    text: "Show";
+                                    description: "Go to this picture. " + link.label + ". " + link.detail;
+                                    clicked => { root.follow(link.index, self.ring); }
                                 }
                             }
                         }
@@ -210,6 +339,53 @@ export component ReferencePane inherits VerticalLayout {
 
             VerticalLayout {
                 spacing: Tokens.space-1;
+
+                if References.slots.length > 0: Disclosure {
+                    text: "Decoder memory";
+                    summary: "Pictures kept for later";
+                    open <=> References.buffer-open;
+                }
+                if References.slots.length > 0 && References.buffer-open: VerticalLayout {
+                    spacing: 0px;
+                    HorizontalLayout {
+                        padding: Tokens.space-1;
+                        padding-left: Tokens.space-2;
+                        padding-right: Tokens.space-2;
+                        spacing: Tokens.space-2;
+                        Caption { text: "Slot"; width: 32px; font-weight: Tokens.weight-semibold; }
+                        Caption { text: "Before"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
+                        Caption { text: "After"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
+                    }
+
+                    VerticalLayout {
+                        accessible-role: list;
+                        accessible-label: "Decoder memory before and after this picture.";
+                        for row[index] in References.slots: Rectangle {
+                            border-radius: Tokens.radius-small;
+                            accessible-role: list-item;
+                            accessible-label: "Slot " + row.slot + ". Before. " + row.before + ". After. " + row.after;
+                            accessible-item-index: index;
+                            accessible-item-count: References.slots.length;
+                            background: Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
+                            HorizontalLayout {
+                                padding-left: Tokens.space-2;
+                                padding-right: Tokens.space-2;
+                                padding-top: Tokens.space-1;
+                                padding-bottom: Tokens.space-1;
+                                spacing: Tokens.space-2;
+                                CellText { width: 32px; text: row.slot; }
+                                CellText { text: row.before; horizontal-stretch: 1; preferred-width: 0px; }
+                                CellText {
+                                    text: row.changed ? row.after : "No change";
+                                    color: row.changed ? Tokens.text : Tokens.text-secondary;
+                                    font-weight: row.changed ? Tokens.weight-semibold : Tokens.weight-regular;
+                                    horizontal-stretch: 1;
+                                    preferred-width: 0px;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if References.can-preview: Disclosure {
                     text: "Save as a small clip";
@@ -273,47 +449,6 @@ export component ReferencePane inherits VerticalLayout {
                 }
                 if References.can-reduce: ReductionActions {}
 
-                if References.slots.length > 0: Disclosure {
-                    text: "Reference buffer";
-                    summary: "Before and after";
-                    open <=> References.buffer-open;
-                }
-                if References.slots.length > 0 && References.buffer-open: VerticalLayout {
-                    spacing: 0px;
-                    HorizontalLayout {
-                        padding: Tokens.space-1;
-                        padding-left: Tokens.space-2;
-                        padding-right: Tokens.space-2;
-                        spacing: Tokens.space-2;
-                        Caption { text: "Slot"; width: 32px; font-weight: Tokens.weight-semibold; }
-                        Caption { text: "Before"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
-                        Caption { text: "After"; horizontal-stretch: 1; preferred-width: 0px; font-weight: Tokens.weight-semibold; }
-                    }
-
-                    VerticalLayout {
-                        accessible-role: list;
-                        accessible-label: "Reference buffer slots before and after the coded frame.";
-                        for row[index] in References.slots: Rectangle {
-                            border-radius: Tokens.radius-small;
-                            accessible-role: list-item;
-                            accessible-label: "Slot " + row.slot + ". Before. " + row.before + ". After. " + row.after;
-                            accessible-item-index: index;
-                            accessible-item-count: References.slots.length;
-                            background: row.changed ? Tokens.row-selected : Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
-                            HorizontalLayout {
-                                padding-left: Tokens.space-2;
-                                padding-right: Tokens.space-2;
-                                padding-top: Tokens.space-1;
-                                padding-bottom: Tokens.space-1;
-                                spacing: Tokens.space-2;
-                                CellText { width: 32px; text: row.slot; }
-                                CellText { text: row.before; horizontal-stretch: 1; preferred-width: 0px; }
-                                CellText { text: row.after; horizontal-stretch: 1; preferred-width: 0px; }
-                            }
-                        }
-                    }
-                }
-
                 if References.frame != "": Disclosure {
                     text: "Technical details";
                     open <=> References.details-open;
@@ -324,6 +459,7 @@ export component ReferencePane inherits VerticalLayout {
                     Caption { text: References.frame; color: Tokens.text; wrap: word-wrap; }
                     Caption { text: References.context; wrap: word-wrap; }
                     if References.output != "": Caption { text: References.output; wrap: word-wrap; }
+                    if References.technical != "": Caption { text: References.technical; wrap: word-wrap; }
                 }
             }
         }

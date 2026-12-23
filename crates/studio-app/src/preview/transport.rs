@@ -111,7 +111,7 @@ impl Preview {
                         self.native = Some((x, y));
                     }
                     let origin = self.viewer.origin;
-                    self.show(Shown {
+                    self.receive(Shown {
                         poster: key.frame == PictureFrame::Poster,
                         target: Some(key.target),
                         size: key.size,
@@ -296,6 +296,7 @@ impl Preview {
         self.dirty.thumbs = true;
         self.shown = None;
         self.held = None;
+        self.next = None;
         self.playing = false;
         self.dirty.picture = true;
         self.dirty.view = true;
@@ -509,6 +510,9 @@ impl Preview {
             self.stop_playback(&mut out);
             return out;
         }
+        if self.playing {
+            self.next = None;
+        }
         match self.want() {
             Some(Want::Play {
                 target,
@@ -539,7 +543,9 @@ impl Preview {
                 Some(Sent::Picture { .. }) => {}
             },
             Some(Want::Picture(key)) => {
-                let shown = self.shown.as_ref().is_some_and(|s| s.shows(&key));
+                self.next.take_if(|next| !next.shows(&key));
+                let shown = self.next.as_ref().or(self.shown.as_ref());
+                let shown = shown.is_some_and(|s| s.shows(&key));
                 if shown
                     && matches!(key.target, PictureTarget::Document { .. })
                     && let Some(Sent::Picture {
@@ -579,7 +585,7 @@ impl Preview {
                         let generation = self.take_generation();
                         self.stage_generation = generation;
                         picture.header.generation = generation;
-                        self.show(Shown {
+                        self.receive(Shown {
                             poster: key.frame == PictureFrame::Poster,
                             size: key.size,
                             target: Some(key.target),

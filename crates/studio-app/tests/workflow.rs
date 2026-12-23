@@ -692,12 +692,12 @@ fn references_and_back(rig: &Rig) {
     });
     // Output 4 is an inter frame: it has references.
     let before = timeline.get_selection_detail();
-    let at = references
+    let link = references
         .get_links()
         .iter()
-        .position(|link| link.available)
+        .find(|link| link.available)
         .unwrap_or_else(|| unreachable!("{}", references.get_status()));
-    references.invoke_follow(i32::try_from(at).unwrap_or(0));
+    references.invoke_follow(link.index);
     rig.until("the referenced frame", ANSWER_TIMEOUT, |_| {
         timeline.get_selection_detail() != before
     });

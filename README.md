@@ -142,18 +142,19 @@ render calibrated HDR or accept HDR input for Encode.
    label identifies the diagnostic view. The gray image has 8-bit precision.
    HDR output and tone mapping are off. The readout and Scopes retain the
    native depth. For streams with an RGB preview, Scopes measures Y in RGB view.
-2. Open the **Scopes** tab of the inspector. From **Layers**, use **Scopes for Output …**
-   when available. Check the output number. The displayed picture and the
-   selected OBU can belong to different temporal units.
-3. Studio measures the plane automatically. To change the area, select
-   **Edit Region**. Enter X, Y, width and height in visible plane samples.
-   The top left sample is (0, 0). Select **Measure**.
-4. Check the output and measured rectangle. Open **About these values**
-   to check the layer, transfer and grain setting. To stop a measurement,
-   select **Cancel** here or in **Jobs**.
-5. Enter a code below the histogram for its exact count. Enter a column below
-   the waveform for its minimum and maximum. The graphs group adjacent codes
-   or columns. Zoom and screen size have no effect on the counts.
+2. Open the **Scopes** tab of the inspector. Check the output number. The
+   displayed picture and the selected OBU can belong to different temporal
+   units.
+3. Studio measures the part of the picture in view. To measure a smaller area,
+   zoom in or drag a box on the picture. Select **Whole Picture** to measure
+   all of the plane at each zoom.
+4. Check the output and measured rectangle. The top left sample is (0, 0).
+   Open **About these values** to check the layer, transfer and grain setting.
+   To stop a measurement, select **Stop** in the top bar or **Cancel** in
+   **Jobs**. Select **Measure Again** to start it again.
+5. Point to the first plot for the exact count of a code. Point to the second
+   plot for the lowest and highest code of a picture column. The arrow keys
+   move through the plots too. The plots group adjacent codes or columns.
 
 Each measurement covers every sample in one region of one decoded output.
 It does not establish coverage of the stream. Studio uses one bin per native
@@ -162,9 +163,9 @@ For example, limited-range 10-bit Y uses 64–940. An unknown range has no
 range counts. Values outside the range alone do not prove clipping.
 Transfer codes identify declarations only. Scopes do not calculate luminance.
 
-Below the graphs, check the HDR declarations for the displayed layer at
-the end of its showing temporal unit. Use **Show Output … in Layers** to
-inspect the OBU that requested display. If Studio cannot verify the metadata,
+Below the plots, check the HDR declarations for the displayed layer at
+the end of its showing temporal unit. The **Layers** tab has the OBU that
+requested display. If Studio cannot verify the metadata,
 the declarations are unavailable. This includes a repeated picture whose
 temporal layer differs from the display OBU. You can still measure its
 native codes. An absent declaration means that Studio checked the unit

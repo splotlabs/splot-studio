@@ -40,6 +40,7 @@ use crate::preview::{self, Dirty, Preview};
 use crate::recovery::{Disk, RealDisk};
 use crate::source::ProbeFailure;
 use crate::state::{AppState, Effect, Intent, JournalProblem};
+use crate::work;
 use crate::workspace::Workspace;
 
 mod advanced;
@@ -917,7 +918,25 @@ impl Session {
     }
 
     fn sync_block_overlay(&mut self) {
-        let block_picture = if self.state.workspace() == Workspace::Analyze {
+        let analyze = self.state.workspace() == Workspace::Analyze;
+        let outlines =
+            analyze && self.analysis.overlay().mode != analysis::block_overlay::Mode::Off;
+        self.preview.wait_for_blocks(outlines);
+        let mut effects = Vec::new();
+        if self.preview.is_playing() {
+            // A capture for the output that playback leaves must not compete
+            // with the decoder of the pictures.
+            self.analysis.cancel_overlay(&mut effects);
+        }
+        let picture = self.preview.outlined_picture().filter(|_| outlines);
+        effects.extend(self.analysis.sync_overlay(picture));
+        self.send_inspect(effects);
+        if !self.analysis.overlay().reads_frame() {
+            let shown = self.preview.show_next();
+            self.send_preview(shown);
+        }
+        self.analysis.keep_outlines(self.preview.changing_picture());
+        let block_picture = if analyze {
             self.sync_mismatch_analysis_sample();
             self.preview.block_picture()
         } else {
@@ -930,14 +949,6 @@ impl Session {
         } else {
             self.analysis.sync_shown_picture(block_picture)
         };
-        let picture = block_picture
-            .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
-        if self.preview.is_playing() {
-            // A capture for the output that playback leaves must not compete
-            // with the decoder of the pictures.
-            self.analysis.cancel_overlay(&mut effects);
-        }
-        effects.extend(self.analysis.sync_overlay(picture));
         self.analysis.load_shown_detail(&mut effects);
         if !effects.is_empty() {
             self.send_inspect(effects);
@@ -959,7 +970,15 @@ impl Session {
             let pause = self.preview.pause_document();
             self.send_preview(pause);
         }
-        let picture = self.preview.block_picture();
+        let picture = self.preview.outlined_picture();
+        if picture.is_none()
+            && matches!(input, analysis::BlockOverlayInput::Pick { .. })
+            && self.preview.changing_picture()
+        {
+            // The picture under the pointer is on its way out, and its records
+            // are gone.
+            return self.preview_outcome();
+        }
         let view = picture.and_then(|picture| self.preview.history_view(picture.document));
         let point = if let analysis::BlockOverlayInput::Pick {
             x,
@@ -1199,6 +1218,59 @@ impl Session {
         // A batch can have thousands of files, so the other jobs come first.
         jobs.extend(self.batch.files.iter().map(jobs::validation));
         jobs
+    }
+
+    /// What Studio works on, the work that the user waits for first.
+    #[must_use]
+    pub fn work(&self) -> Option<work::Work> {
+        let of = |source, text: &str, can_stop| work::Work {
+            source,
+            text: text.to_owned(),
+            can_stop,
+        };
+        if let Some(text) = self.preview.work() {
+            return Some(of(work::Source::Picture, text, self.preview.waiting()));
+        }
+        if self.analysis.overlay().busy() {
+            return Some(of(work::Source::Blocks, "Reading the blocks", true));
+        }
+        if let Some(text) = self.analysis.work() {
+            let references = self
+                .analysis
+                .shown()
+                .is_some_and(|doc| doc.references.busy());
+            return Some(of(work::Source::Panel, text, references));
+        }
+        let jobs = self.jobs();
+        let running = jobs
+            .iter()
+            .position(|job| matches!(job.state, jobs::State::Running | jobs::State::Cancelling));
+        if let Some(at) = running {
+            let text = crate::present::jobs::working(&jobs[at]);
+            return Some(of(work::Source::Job(at), &text, jobs[at].can_cancel()));
+        }
+        if self.compare_pictures.update_busy() && !self.compare_pictures.is_playing() {
+            return Some(of(work::Source::Panel, "Decoding the pictures", false));
+        }
+        self.preview
+            .making_thumbnails()
+            .then(|| of(work::Source::Background, "Making thumbnails", false))
+    }
+
+    /// Stops the work of `source`, the one that the window names. Other work
+    /// can run by now, and it goes on.
+    pub fn stop_work(&mut self, source: work::Source, now: Instant) -> Outcome {
+        let work = self.work();
+        match work.filter(|work| work.can_stop && work.source == source) {
+            Some(work) => match work.source {
+                work::Source::Picture => self.preview_input(preview::Input::CancelDecode),
+                work::Source::Blocks => self.block_overlay_input(analysis::BlockOverlayInput::Stop),
+                work::Source::Job(index) => self.cancel_job(index, now),
+                work::Source::Panel => self.analysis_input(analysis::Input::StopReferences),
+                work::Source::Background => Outcome::nothing(),
+            },
+            None => Outcome::nothing(),
+        }
     }
 
     /// Shows the job at `index` of [`Self::jobs`] where it belongs: its

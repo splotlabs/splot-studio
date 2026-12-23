@@ -176,6 +176,25 @@ fn wait_picture(rig: &mut Rig) {
     );
 }
 
+/// Zooms until these samples fill the stage. The Scopes panel measures them.
+fn look_at(rig: &mut Rig, [x, y, width, height]: [u16; 4]) {
+    use studio_app::preview::Input as PreviewInput;
+    let size = PictureBox::clamped(16 * u32::from(width), 16 * u32::from(height));
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: size,
+        thumb: size,
+    });
+    rig.session.preview_input(PreviewInput::Zoom(0));
+    wait_picture(rig);
+    rig.session.preview_input(PreviewInput::ZoomRegion(
+        [x, y, width, height].map(i32::from),
+    ));
+    wait_picture(rig);
+    let at = format!("{width} × {height} at ({x}, {y})");
+    let ui = rig.window.global::<studio_app::Scopes>();
+    assert!(ui.get_detail().ends_with(&at), "{}", ui.get_detail());
+}
+
 fn select_canvas_origin(rig: &mut Rig) {
     use std::{cell::RefCell, rc::Rc};
     use studio_app::preview::Input as PreviewInput;
@@ -622,7 +641,7 @@ fn hdr_sources_and_findings(rig: &mut Rig, scratch: &Scratch) {
 
 fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     use studio_app::{Scopes, preview::Input as PreviewInput};
-    use studio_domain::preview::{PictureSurface, SampleRect};
+    use studio_domain::preview::PictureSurface;
     let path = scratch.0.join("PQ.ivf");
     fs::write(
         &path,
@@ -660,38 +679,48 @@ fn native_scopes(rig: &mut Rig, scratch: &Scratch) {
     wait_picture(rig);
     let whole = rig.window.global::<Scopes>();
     assert_eq!(whole.get_bins().row_count(), 1024, "read without a click");
-    assert_eq!((whole.get_columns(), whole.get_rows()), (64, 64));
-    let request = PreviewInput::MeasureScope(SampleRect {
-        x: 3,
-        y: 5,
-        width: 1,
-        height: 1,
-    });
-    rig.session.preview_input(request);
+    assert_eq!(whole.get_columns().row_count(), 64);
+    assert_eq!(whole.get_title(), "Luma values");
+    assert_eq!(whole.get_detail(), "Output 1 · Whole picture · 64 × 64");
+    look_at(rig, [2, 4, 2, 2]);
+    rig.session.preview_input(PreviewInput::ScopeWhole(true));
     let jobs = rig.session.jobs();
     let index = jobs.len() - 1;
     assert!(jobs[index].can_cancel());
     rig.session.cancel_job(index, std::time::Instant::now());
     assert!(!rig.session.preview().waiting());
-    rig.session.preview_input(request);
+    rig.session.preview_input(PreviewInput::ScopeWhole(false));
     wait_picture(rig);
     let ui = rig.window.global::<Scopes>();
     assert!(ui.get_identity().contains("PQ"));
     assert_eq!(ui.get_bins().row_count(), 1024);
-    assert_eq!(ui.get_bins().row_data(433), Some(1));
-    assert!(ui.get_range_note().contains("64–940"));
+    assert_eq!(ui.get_bins().iter().sum::<i32>(), 4);
+    let facts: Vec<_> = ui.get_facts().iter().collect();
     assert!(
-        ui.get_extrema()
-            .row_data(0)
-            .is_some_and(|c| c.low == 433 && c.high == 433)
+        facts
+            .iter()
+            .any(|fact| fact.label == "Outside" && fact.value.contains("64 to 940")),
+        "{facts:?}"
+    );
+    // The sample at column 3 and row 5 is 433.
+    assert!(ui.get_bins().row_data(433).is_some_and(|count| count > 0));
+    assert!(
+        ui.get_columns()
+            .row_data(1)
+            .is_some_and(|column| (column.low..=column.high).contains(&433))
     );
     rig.snapshot(slint::language::ColorScheme::Dark, 2.0, "native-scopes.ppm");
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::U));
     wait_picture(rig);
     let ui = rig.window.global::<Scopes>();
-    assert_eq!(ui.get_bins().row_count(), 1024);
-    assert_eq!(ui.get_columns(), 32, "the whole chroma plane");
+    assert_eq!(ui.get_title(), "Blue difference (U) values");
+    rig.session.preview_input(PreviewInput::ScopeWhole(true));
+    wait_picture(rig);
+    let ui = rig.window.global::<Scopes>();
+    assert_eq!(ui.get_columns().row_count(), 32, "the whole chroma plane");
+    rig.session.preview_input(PreviewInput::ScopeWhole(false));
+    rig.session.preview_input(PreviewInput::Zoom(0));
     rig.session.analysis_input(Input::ChooseInspectDetail(0));
     rig.session
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
@@ -701,7 +730,7 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     use std::time::Instant;
     use studio_app::investigation::{offline::Visit, read_open};
     use studio_app::{Scopes, preview::Input as PreviewInput};
-    use studio_domain::preview::{PictureSurface, SampleRect};
+    use studio_domain::preview::PictureSurface;
     let bytes =
         include_bytes!("../../../studio-engine/tests/inspect/fixtures/c19-hdr-metadata.obu");
     open(rig, scratch, "HDR report.obu", bytes, 1421);
@@ -713,38 +742,28 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     wait_picture(rig);
     rig.session.preview_input(PreviewInput::SeekOutput(4));
     wait_picture(rig);
-    assert_eq!(rig.window.global::<Scopes>().get_display(), "Output 4");
-    focus_scope_link(rig, "Scopes for Output 4");
-    rig.press(Key::Return);
+    rig.session.analysis_input(Input::ChooseInspectDetail(8));
     rig.idle("the HDR output scopes");
-    assert_eq!(rig.global().get_inspect_detail(), 8);
-    let request = PreviewInput::MeasureScope(SampleRect {
-        x: 38,
-        y: 4,
-        width: 4,
-        height: 5,
-    });
-    rig.session.preview_input(request);
-    wait_picture(rig);
+    look_at(rig, [38, 4, 4, 5]);
     check_hdr_scope(rig, false);
 
     let file = scratch.0.join("scope.html");
     super::export_finding(rig, &file);
     let html = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
     check_scope_html(scratch, &html);
-    check_rejected_region(rig);
+    check_cancelled_measurement(rig);
     let rejected = scratch.0.join("rejected.html");
     super::export_finding(rig, &rejected);
+    rig.session.preview_input(PreviewInput::ScopeWhole(false));
     rig.session.preview_input(PreviewInput::SeekOutput(8));
     wait_picture(rig);
     let reset = rig.window.global::<Scopes>();
-    assert_eq!(reset.get_display(), "Output 8");
+    assert_eq!(reset.get_detail(), "Output 8 · 4 × 5 at (38, 4)");
     assert_eq!(reset.get_bins().row_count(), 1024);
-    assert!(!reset.get_declarations().contains("MaxCLL 900"));
+    assert_eq!(reset.get_hdr().row_count(), 0);
+    assert_eq!(reset.get_hdr_note(), "This picture has no HDR metadata.");
     assert!(!reset.get_repeated());
-    rig.session.preview_input(request);
-    wait_picture(rig);
-    let declarations = rig.window.global::<Scopes>().get_declarations();
+    let declarations = reset.get_declarations();
     assert!(
         declarations.matches("No applicable declaration").count() == 2
             && !declarations.contains("900"),
@@ -770,14 +789,14 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
     rig.press(Key::Escape);
     wait_picture(rig);
     check_hdr_scope(rig, true);
-    focus_scope_link(rig, "Show Output 4 in Layers");
+    focus_plot(rig, "How common each value is");
     rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
         "repeated-scopes.ppm",
     );
-    rig.press(Key::Return);
-    rig.idle("the showing OBU for the measured picture");
+    rig.session.analysis_input(Input::ChooseInspectDetail(3));
+    rig.idle("the layers of the measured picture");
     assert_eq!(selected_header(rig), Some(1421));
     assert!(rig.window.global::<Layers>().get_shown());
     record(rig, |r| {
@@ -788,29 +807,22 @@ fn hdr_scope_report(rig: &mut Rig, scratch: &Scratch) {
         .preview_input(PreviewInput::Surface(PictureSurface::Rgb));
 }
 
-fn check_rejected_region(rig: &mut Rig) {
+fn check_cancelled_measurement(rig: &mut Rig) {
     use studio_app::{Scopes, preview::Input};
-    use studio_domain::preview::SampleRect;
-    rig.session.preview_input(Input::MeasureScope(SampleRect {
-        x: 38,
-        y: 4,
-        width: 0,
-        height: 5,
-    }));
+    rig.session.preview_input(Input::ScopeWhole(true));
+    rig.session.preview_input(Input::CancelScope);
     wait_picture(rig);
     let ui = rig.window.global::<Scopes>();
-    assert!(!ui.get_error().is_empty());
-    assert!(ui.get_summary().is_empty() && ui.get_title().is_empty());
-    assert!(ui.get_declarations().is_empty() && ui.get_showing_byte().is_empty());
-    assert!(ui.get_range_note().is_empty());
-    assert!(ui.get_histogram_note().is_empty() && ui.get_waveform_note().is_empty());
-    assert_eq!(ui.get_histogram().row_count(), 0);
-    assert_eq!(ui.get_waveform().row_count(), 0);
+    assert!(!ui.get_measured() && !ui.get_running());
+    assert_eq!(ui.get_error(), "");
+    assert!(ui.get_declarations().is_empty() && ui.get_hdr_note().is_empty());
+    assert_eq!(ui.get_facts().row_count(), 0);
+    assert_eq!(ui.get_hdr().row_count(), 0);
     assert_eq!(ui.get_bins().row_count(), 0);
-    assert_eq!(ui.get_extrema().row_count(), 0);
+    assert_eq!(ui.get_columns().row_count(), 0);
 }
 
-fn focus_scope_link(rig: &mut Rig, label: &str) {
+fn focus_plot(rig: &mut Rig, label: &str) {
     rig.animate();
     assert!(
         (0..120).any(|_| {
@@ -821,9 +833,9 @@ fn focus_scope_link(rig: &mut Rig, label: &str) {
     );
     rig.animate();
     let (_, top, _, bottom) = rig.ring();
-    // The compact button is 28 px high. The ring extends 3 px on each side.
+    // The plot is 88 px high. The ring extends 3 px on each side.
     assert!(
-        bottom + 1 - top >= 34,
+        bottom + 1 - top >= 94,
         "Clipped focus ring at {top}..{bottom}"
     );
 }
@@ -872,10 +884,10 @@ fn check_replaced_report(
     );
     wait_picture(rig);
     let ui = rig.window.global::<studio_app::Scopes>();
-    assert_eq!(ui.get_display(), "Output 8");
+    assert!(ui.get_detail().starts_with("Output 8 "));
     assert!(!ui.get_repeated());
 
-    // A rejected region removes the measurement but keeps the selected element.
+    // A cancelled measurement leaves the report but keeps the selected element.
     let html = fs::read_to_string(rejected).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(html.contains(r#""schema":1"#) && !html.contains("MaxCLL 900"));
     open(rig, rejected);
@@ -949,13 +961,21 @@ fn check_hdr_scope(rig: &Rig, repeated: bool) {
             "scope-match-dark.ppm",
         );
     }
-    assert_eq!(ui.get_title(), "Values from 16 to 1004");
+    assert_eq!(ui.get_title(), "Luma values");
+    assert_eq!(ui.get_detail(), "Output 4 · 4 × 5 at (38, 4)");
+    let fact = |label| {
+        let fact = ui.get_facts().iter().find(|fact| fact.label == label);
+        fact.unwrap_or_default().value
+    };
+    assert_eq!(fact("Range"), "16 to 1004, of 0 to 1023");
+    assert_eq!(fact("Outside"), "1 below 64, 7 above 940");
     assert!(
-        ui.get_summary().contains("20 Y samples, 4 × 5 at (38, 4)"),
-        "{}",
-        ui.get_summary()
+        ui.get_hdr()
+            .iter()
+            .any(|fact| fact.value.contains("MaxCLL 900")),
+        "{:?}",
+        ui.get_hdr().iter().collect::<Vec<_>>()
     );
-    assert!(ui.get_range_note().contains("1 below, 7 above"));
     assert!(
         ui.get_declarations().contains("MaxCLL 900")
             && ui.get_declarations().contains("OBU at byte 817"),
@@ -965,7 +985,7 @@ fn check_hdr_scope(rig: &Rig, repeated: bool) {
     assert_eq!(ui.get_bins().row_data(940), Some(1));
     assert_eq!(ui.get_bins().row_data(952), Some(2));
     assert_eq!(
-        ui.get_extrema()
+        ui.get_columns()
             .iter()
             .map(|c| [c.low, c.high])
             .collect::<Vec<_>>(),

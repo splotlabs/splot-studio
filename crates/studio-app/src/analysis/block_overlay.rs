@@ -282,6 +282,9 @@ pub(crate) struct Overlay {
     /// the user made by hand never is.
     jump_block: Option<History>,
     pub(crate) notice: Option<String>,
+    /// The picture on screen is the one before `picture`, so its outlines
+    /// stay.
+    pub(crate) kept: bool,
     /// The user turned the overlay off while Entropy was on screen, so that
     /// panel does not turn it on again.
     pub(super) off_for_entropy: bool,
@@ -290,6 +293,11 @@ pub(crate) struct Overlay {
 impl Overlay {
     pub(crate) const fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The records of the frame are on their way.
+    pub(crate) const fn reads_frame(&self) -> bool {
+        self.picture.is_some() && matches!(self.pending, Some((_, Capture::Frame(_))))
     }
 
     /// The records of the frame that the picture shows, after their capture.
@@ -708,6 +716,12 @@ impl Analysis {
         }
         self.settle_frame(&mut out);
         out
+    }
+
+    /// Whether the previous picture is on screen, with its outlines.
+    pub(crate) const fn keep_outlines(&mut self, kept: bool) {
+        self.dirty |= self.overlay.kept != kept;
+        self.overlay.kept = kept;
     }
 
     /// The user moved to another output or document. A held pick is of the

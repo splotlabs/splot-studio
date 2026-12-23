@@ -44,6 +44,9 @@ pub(super) fn analyze_fit_and_actual_pixels(platform: &MinimalSoftwareWindow, wi
     playback.set_transport(true);
     playback.set_can_sample(true);
     check_scopes(platform, window);
+    check_inspector_tabs(platform, window);
+    check_output_number(platform, window);
+    check_activity(platform, window);
     check_pixel(platform, window, color);
     let picked = Rc::new(Cell::new((0, 0)));
     let result = picked.clone();
@@ -407,7 +410,18 @@ fn check_pixel(platform: &MinimalSoftwareWindow, window: &AppWindow, color: Rgb8
     playback.set_grid_height(0);
 }
 
-fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+/// Clicks the middle of an item. The first drawing gives it its place, and the
+/// second one lets it see the pointer.
+fn click(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str, role: AccessibleRole) {
+    let size = window.window().size();
+    pixels_sized(platform, window, size.width, size.height);
+    let (x, y, right, bottom) = find_item_rect(window, label, false, Some(role))
+        .unwrap_or_else(|| unreachable!("Missing {label}"));
+    click_at(window, x.midpoint(right), y.midpoint(bottom));
+    pixels_sized(platform, window, size.width, size.height);
+}
+
+fn follow_inspector_tabs(window: &AppWindow) {
     let weak = window.as_weak();
     window
         .global::<studio_app::Analysis>()
@@ -418,44 +432,234 @@ fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
                     .set_inspect_detail(index);
             }
         });
+}
+
+fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    follow_inspector_tabs(window);
+    let analysis = window.global::<studio_app::Analysis>();
     let ui = window.global::<studio_app::Scopes>();
-    ui.set_columns(1280);
-    ui.set_rows(720);
-    ui.set_available(true);
-    let measured = Rc::new(Cell::new(false));
-    let flag = Rc::clone(&measured);
-    ui.on_measure(move |x, y, w, h| {
-        assert_eq!(
-            (x.as_str(), y.as_str(), w.as_str(), h.as_str()),
-            ("0", "0", "1280", "720")
-        );
-        flag.set(true);
-    });
-    let click = |label: &str, role| {
+    let shown = |label: &str| {
         let size = window.window().size();
         pixels_sized(platform, window, size.width, size.height);
-        let (x, y, right, bottom) = find_item_rect(window, label, false, Some(role))
-            .unwrap_or_else(|| unreachable!("Missing {label}"));
-        click_at(window, x.midpoint(right), y.midpoint(bottom));
+        find_item_rect(window, label, false, None)
     };
-    click("Scopes", AccessibleRole::Tab);
-    assert_eq!(
-        window.global::<studio_app::Analysis>().get_inspect_detail(),
-        8
+    ui.set_available(true);
+    ui.set_title("Luma values".into());
+    ui.set_detail("Output 1 · Whole picture · 1280 × 720".into());
+    click(platform, window, "Scopes", AccessibleRole::Tab);
+    assert_eq!(analysis.get_inspect_detail(), 8);
+
+    let whole = Rc::new(Cell::new(None));
+    let choice = Rc::clone(&whole);
+    ui.on_choose_whole(move |on| choice.set(Some(on)));
+    click(
+        platform,
+        window,
+        "Whole Picture",
+        AccessibleRole::RadioButton,
     );
-    click("Measure", AccessibleRole::Button);
-    assert!(measured.get());
+    assert_eq!(whole.get(), Some(true));
+
+    // Only a stopped measurement needs a button.
+    let measured = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&measured);
+    ui.on_measure(move || flag.set(true));
     ui.set_running(true);
-    let cancelled = Rc::new(Cell::new(false));
-    let flag = Rc::clone(&cancelled);
-    ui.on_cancel(move || flag.set(true));
-    click("Cancel", AccessibleRole::Button);
-    assert!(cancelled.get());
+    assert!(shown("Measure Again").is_none());
     ui.set_running(false);
-    click("Summary", AccessibleRole::Tab);
-    assert_eq!(
-        window.global::<studio_app::Analysis>().get_inspect_detail(),
-        0
+    click(platform, window, "Measure Again", AccessibleRole::Button);
+    assert!(measured.get());
+
+    let mut bins = vec![0; 256];
+    bins[16] = 3;
+    bins[200] = 1;
+    ui.set_bins(Rc::new(slint::VecModel::from(bins)).into());
+    ui.set_measured(true);
+    assert!(shown("Measure Again").is_none());
+    // The keyboard reads the exact values of the plot.
+    click(
+        platform,
+        window,
+        "How common each value is",
+        AccessibleRole::Slider,
     );
+    press(window, Key::Home);
+    assert!(shown("Value 0 · 0 samples").is_some());
+    for _ in 0..16 {
+        press(window, Key::RightArrow);
+    }
+    assert!(shown("Value 16 · 3 samples, 75.0%").is_some());
+    press(window, Key::Escape);
+    assert!(shown("Value 16 · 3 samples, 75.0%").is_none());
+
+    click(platform, window, "Summary", AccessibleRole::Tab);
+    assert_eq!(analysis.get_inspect_detail(), 0);
+    ui.set_measured(false);
     ui.set_available(false);
+}
+
+/// Every view of the inspector stays in reach when its panel is narrow.
+fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    const VIEWS: [(&str, i32); 7] = [
+        ("Summary", 0),
+        ("Scopes", 8),
+        ("Layers", 3),
+        ("Refs", 4),
+        ("Blocks", 5),
+        ("Stages", 6),
+        ("Entropy", 7),
+    ];
+    follow_inspector_tabs(window);
+    let analysis = window.global::<studio_app::Analysis>();
+    let before = analysis.get_inspector_width();
+    let inner = WindowInner::from_pub(window.window());
+    let size = window.window().size();
+    let render = || pixels_sized(platform, window, size.width, size.height);
+    let tab = |label: &str| find_item_rect(window, label, false, Some(AccessibleRole::Tab));
+
+    analysis.set_inspector_width(420);
+    render();
+    render();
+    let menu = || find_item_rect(window, "All views", false, Some(AccessibleRole::Button));
+    assert!(menu().is_none());
+    for (label, detail) in VIEWS {
+        click(platform, window, label, AccessibleRole::Tab);
+        assert_eq!(analysis.get_inspect_detail(), detail, "{label}");
+    }
+
+    analysis.set_inspector_width(300);
+    analysis.set_inspect_detail(0);
+    render();
+    render();
+    let (menu_left, top, menu_right, bottom) =
+        menu().unwrap_or_else(|| unreachable!("Missing the menu of all views"));
+    let on_strip: Vec<_> = VIEWS.iter().filter_map(|(label, _)| tab(label)).collect();
+    assert!((2..7).contains(&on_strip.len()), "{on_strip:?}");
+    assert!(
+        on_strip.iter().all(|&(_, _, right, _)| right <= menu_left),
+        "{on_strip:?} go under the menu at {menu_left}"
+    );
+    assert!(tab("Entropy").is_none());
+    click_at(window, menu_left.midpoint(menu_right), top.midpoint(bottom));
+    assert_eq!(inner.active_popups().len(), 1);
+    render();
+    let (left, top, right, bottom) = find_item_rect(window, "Entropy", true, None)
+        .unwrap_or_else(|| unreachable!("The menu has no Entropy"));
+    click_at(window, left.midpoint(right), top.midpoint(bottom));
+    assert!(inner.active_popups().is_empty());
+    assert_eq!(analysis.get_inspect_detail(), 7);
+    // The keys go through all views, also the ones without a tab.
+    click(platform, window, "Summary", AccessibleRole::Tab);
+    for (label, detail) in &VIEWS[1..] {
+        press(window, Key::RightArrow);
+        assert_eq!(analysis.get_inspect_detail(), *detail, "{label}");
+    }
+    press(window, Key::Home);
+    assert_eq!(analysis.get_inspect_detail(), 0);
+    analysis.set_inspector_width(before);
+    render();
+}
+
+/// The number between the transport buttons goes to a picture.
+fn check_output_number(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let playback = window.global::<studio_app::Playback>();
+    let size = window.window().size();
+    let render = || pixels_sized(platform, window, size.width, size.height);
+    playback.set_navigable(true);
+    playback.set_frames(570);
+    playback.set_output_number("12".into());
+    let sought = Rc::new(RefCell::new(Vec::new()));
+    let log = sought.clone();
+    let weak = window.as_weak();
+    playback.on_seek_output(move |text| {
+        log.borrow_mut().push(text.to_string());
+        let problem = text.parse::<u32>().map_or(true, |number| number > 570);
+        if let Some(window) = weak.upgrade() {
+            let error = if problem {
+                "Enter a number from 1 to 570."
+            } else {
+                ""
+            };
+            window
+                .global::<studio_app::Playback>()
+                .set_seek_error(error.into());
+        }
+    });
+    let steps = Rc::new(Cell::new(0));
+    let count = steps.clone();
+    playback.on_step(move |by| count.set(count.get() + by));
+    let field = || {
+        render();
+        find_item_rect(window, "Output number", false, None)
+            .unwrap_or_else(|| unreachable!("Missing the output number"))
+    };
+    let place = field();
+    let (left, top, right, bottom) = place;
+    click_at(window, left.midpoint(right), top.midpoint(bottom));
+    for digit in ["9", "9", "9"] {
+        press(window, digit);
+    }
+    press(window, Key::Return);
+    assert_eq!(sought.borrow().as_slice(), ["999"], "the click selects all");
+    assert!(find_item_rect(window, "Enter a number from 1 to 570.", false, None).is_some());
+    press(window, "7");
+    press(window, Key::Return);
+    assert_eq!(sought.borrow().as_slice(), ["999", "7"]);
+    // The keys belong to the picture again.
+    press(window, Key::RightArrow);
+    assert_eq!(steps.get(), 1);
+    // The number of the shown picture goes nowhere, so the keys stay.
+    field();
+    click_at(window, left.midpoint(right), top.midpoint(bottom));
+    press(window, Key::Return);
+    press(window, Key::RightArrow);
+    assert_eq!((sought.borrow().len(), steps.get()), (2, 1));
+    // A longer number does not move the controls.
+    playback.set_output_number("570".into());
+    assert_eq!(field(), place);
+    playback.set_output_number(SharedString::new());
+    playback.set_frames(0);
+    playback.set_navigable(false);
+}
+
+/// One place says that Studio works. It takes no room from the controls.
+fn check_activity(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let activity = window.global::<studio_app::Activity>();
+    let size = window.window().size();
+    let render = || pixels_sized(platform, window, size.width, size.height);
+    let progress = |label: &str| {
+        find_item_rect(
+            window,
+            label,
+            false,
+            Some(AccessibleRole::ProgressIndicator),
+        )
+    };
+    let tasks = || {
+        ["Inspect", "Bitstream", "Statistics", "Findings"]
+            .map(|label| find_item_rect(window, label, false, Some(AccessibleRole::Tab)))
+    };
+    render();
+    let idle = render();
+    let before = tasks();
+    let stops = Rc::new(Cell::new(0));
+    let count = stops.clone();
+    activity.on_stop(move || count.set(count.get() + 1));
+    activity.set_text("Decoding the picture".into());
+    activity.set_can_stop(true);
+    render();
+    let place = progress("Decoding the picture");
+    assert!(place.is_some());
+    assert_eq!(tasks(), before);
+    click(platform, window, "Stop", AccessibleRole::Button);
+    assert_eq!(stops.get(), 1);
+    activity.set_text("Making thumbnails".into());
+    activity.set_can_stop(false);
+    render();
+    assert_eq!(progress("Making thumbnails"), place);
+    assert!(find_item_rect(window, "Stop", false, Some(AccessibleRole::Button)).is_none());
+    activity.set_text(SharedString::new());
+    window.window().dispatch_event(WindowEvent::PointerExited);
+    animate(platform, window);
+    assert!(render() == idle, "an idle window shows nothing of it");
 }

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, ListRow, NumericText, PanelHeadline, RowList, ScrollContainer } from "controls.slint";
-import { Analysis } from "analyze-state.slint";
-import { Scopes } from "scopes.slint";
+import { ActionButton, Caption, Disclosure, Label, ListRow, NumericText, PanelHeadline, RowList, ScrollContainer } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -19,6 +17,8 @@ export struct LayerDetail {
 
 export global Layers {
     in property <bool> shown;
+    // The document of these records. They stay while the next ones are read.
+    in property <string> document;
     // The answer in plain words, above the exact records.
     in property <string> title;
     in property <string> summary;
@@ -45,24 +45,21 @@ component LayerRecord inherits Rectangle {
     in property <LayerDetail> record;
 
     vertical-stretch: 0;
-    border-radius: Tokens.radius-small;
+    border-radius: Tokens.radius-medium;
     background: Tokens.raised;
     border-width: 1px;
     border-color: Tokens.border-subtle;
 
     VerticalLayout {
-        padding: Tokens.space-2;
-        spacing: Tokens.space-1;
+        padding: Tokens.space-3;
+        spacing: Tokens.space-2;
 
         HorizontalLayout {
             spacing: Tokens.space-2;
 
-            Text {
+            Label {
                 horizontal-stretch: 1;
                 text: root.record.label;
-                color: Tokens.text;
-                font-size: Tokens.type-body * 1rem;
-                font-weight: Tokens.weight-semibold;
                 wrap: word-wrap;
             }
 
@@ -73,9 +70,10 @@ component LayerRecord inherits Rectangle {
             }
         }
 
-        Caption {
+        Text {
             text: root.record.value;
             color: Tokens.text;
+            font-size: Tokens.type-body * 1rem;
             wrap: word-wrap;
         }
 
@@ -129,7 +127,7 @@ export component LayerPanel inherits ScrollContainer {
         padding-left: 4px;
         padding-right: Tokens.space-3;
         padding-bottom: Tokens.space-4;
-        spacing: Tokens.space-2;
+        spacing: Tokens.space-3;
 
         PanelHeadline {
             title: Layers.title;
@@ -155,37 +153,12 @@ export component LayerPanel inherits ScrollContainer {
             }
         }
 
-        if Layers.has-hdr && Scopes.available: HorizontalLayout {
-            alignment: start;
-
-            ActionButton {
-                compact: true;
-                text: "Scopes for " + Scopes.display;
-                description: Scopes.identity + ". Measure the displayed picture and check its HDR declarations.";
-                clicked => { Analysis.choose-inspect-detail(8); }
-            }
-        }
-
-        Disclosure {
-            text: "Technical details";
-            open <=> Layers.details-open;
-        }
-
-        if Layers.details-open: VerticalLayout {
-            padding-left: Tokens.space-3 + Tokens.space-1;
-            spacing: 2px;
-
-            for line in [Layers.status, Layers.request, Layers.decode]: Caption {
-                text: line;
-                wrap: word-wrap;
-            }
-        }
-
         if Layers.rows.length > 0: list := RowList {
-            row-height: 38px;
+            // Two lines of text and the space that keeps the records apart.
+            row-height: 52px;
             count: Layers.rows.length;
             selected: Layers.selected;
-            min-rows: max(3, floor(root.visible-height / 3 / self.row-height));
+            min-rows: max(5, floor(root.visible-height / 3 / self.row-height));
             accessible-label: "Layer and metadata records";
             accessible-description: "Use Up or Down to select a record. Use Page Up or Page Down to move by a page. The full record and its actions are after the list.";
             move(step) => { Layers.move(step); }
@@ -199,13 +172,13 @@ export component LayerPanel inherits ScrollContainer {
                 picked => { Layers.select(self.index); }
 
                 VerticalLayout {
-                    padding-left: Tokens.space-2;
+                    padding-left: Tokens.space-3;
                     padding-right: Tokens.space-2;
+                    spacing: 3px;
                     alignment: center;
 
-                    Caption {
+                    Label {
                         text: record.label;
-                        color: Tokens.text;
                         font-weight: item.selected ? Tokens.weight-semibold : Tokens.weight-regular;
                         overflow: elide;
                         wrap: no-wrap;
@@ -225,6 +198,21 @@ export component LayerPanel inherits ScrollContainer {
         if Layers.rows.length > 0: LayerRecord {
             index: Layers.selected;
             record: Layers.rows[Layers.selected];
+        }
+
+        Disclosure {
+            text: "Technical details";
+            open <=> Layers.details-open;
+        }
+
+        if Layers.details-open: VerticalLayout {
+            padding-left: Tokens.space-3 + Tokens.space-1;
+            spacing: 2px;
+
+            for line in [Layers.status, Layers.request, Layers.decode]: Caption {
+                text: line;
+                wrap: word-wrap;
+            }
         }
 
         Rectangle { }

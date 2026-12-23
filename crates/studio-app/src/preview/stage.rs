@@ -48,6 +48,9 @@ pub struct StageView {
     pub position: u64,
     /// `12 / 300`.
     pub frame_text: String,
+    /// The output number alone, for the field that also changes it. Empty where
+    /// the user cannot choose an output.
+    pub output_number: String,
     /// `0:00.40`, or empty when the time is not known.
     pub time_text: String,
     /// The preview process failed, so asking again can bring the picture.

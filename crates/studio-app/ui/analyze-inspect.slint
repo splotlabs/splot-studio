@@ -596,48 +596,9 @@ export component InspectInspectorPane inherits VerticalLayout {
                     padding: 0px;
                     spacing: Tokens.space-3;
 
-                    VerticalLayout {
-                        spacing: Tokens.space-2;
-
-                        PanelHeadline {
-                            title: PictureFacts.title;
-                            // The status takes this line, so no row moves.
-                            detail: Playback.state != StageState.loading && Playback.decode-work != ""
-                                ? Playback.decode-work : PictureFacts.detail;
-                        }
-
-                        if Playback.seek-error != "": Caption {
-                            text: Playback.seek-error;
-                            color: Tokens.warning;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-
-                        HorizontalLayout {
-                            spacing: Tokens.space-1;
-
-                            TextField {
-                                compact: true;
-                                horizontal-stretch: 1;
-                                min-width: 88px;
-                                placeholder: "Go to picture number";
-                                label: "Go to output number";
-                                description: "Enter a positive output number.";
-                                enabled: Playback.navigable;
-                                accepted(text) => {
-                                    Playback.seek-output(text);
-                                }
-                            }
-
-                            if Playback.decode-work != "": ActionButton {
-                                compact: true;
-                                text: "Cancel";
-                                description: "Stop reading or decoding this picture.";
-                                clicked => {
-                                    Playback.cancel-decode();
-                                }
-                            }
-                        }
+                    PanelHeadline {
+                        title: PictureFacts.title;
+                        detail: PictureFacts.detail;
                     }
 
                     // The rows keep their place while a read is in flight.

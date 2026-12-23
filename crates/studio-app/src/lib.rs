@@ -72,6 +72,7 @@ pub mod trace;
 pub mod update_install;
 pub mod update_service;
 pub mod update_trust;
+pub mod work;
 pub mod workspace;
 
 use std::path::PathBuf;
@@ -96,7 +97,7 @@ pub use render::{
     render_picture, render_preview, render_trace,
 };
 pub use studio_ui::{
-    AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
+    Activity, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
     BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView,
     CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
     EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
@@ -390,6 +391,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
         &workspace::Workspace::OFFERED.map(workspace::Workspace::label),
     ));
     render::bind_block_drawing(&window);
+    render::bind_scope_drawing(&window);
     render::render_analysis(&window, &analysis::Analysis::new());
     render::render_filmstrip(&window, &preview::Preview::new());
     render::render_compare(&window, &compare::Compare::default());
@@ -434,7 +436,6 @@ pub fn bind_block_overlay(
     });
     let parent = send.clone();
     overlay.on_select_parent(move || parent(Input::SelectParent));
-    overlay.on_stop(move || send(Input::Stop));
 }
 
 /// Wires the Compare workspace's callbacks to `send`, as the app does.

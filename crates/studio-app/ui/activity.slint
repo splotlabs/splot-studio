@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The one place in the window that says that Studio works, for all workspaces.
+// Rust decides when work lasts long enough to show.
+
+import { Motion, Tokens } from "tokens.slint";
+import { Caption, IconButton, Icons } from "controls.slint";
+
+export global Activity {
+    // What Studio does now, or "".
+    in property <string> text;
+    in property <bool> can-stop;
+    callback stop();
+}
+
+// Three quarters of a ring that turns once in 900 ms.
+component Spinner inherits Path {
+    property <angle> turn: Motion.freeze ? 0deg : Math.mod(animation-tick(), 900ms) / 900ms * 360deg;
+    property <angle> end: root.turn + 270deg;
+    viewbox-width: 16;
+    viewbox-height: 16;
+    fill: transparent;
+    stroke: Tokens.accent;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    accessible-role: none;
+
+    MoveTo {
+        x: 8 + 6 * sin(root.turn);
+        y: 8 - 6 * cos(root.turn);
+    }
+    ArcTo {
+        x: 8 + 6 * sin(root.end);
+        y: 8 - 6 * cos(root.end);
+        radius-x: 6;
+        radius-y: 6;
+        sweep: true;
+        large-arc: true;
+    }
+}
+
+// The spinner keeps its place when the words change. The words go away first
+// when the bar has no room for them.
+export component ActivityIndicator inherits Rectangle {
+    horizontal-stretch: 1;
+    opacity: Activity.text != "" ? 1 : 0;
+    animate opacity { duration: Tokens.motion-medium; easing: ease-out; }
+
+    // A bar without room for the spinner and Stop shows neither.
+    if Activity.text != "" && root.width >= 16px + Tokens.space-1 + Tokens.compact-control-height: Rectangle {
+        property <length> room: self.width - spinner.width - Tokens.space-2
+            - (Activity.can-stop ? stop-room.width + Tokens.space-1 : 0px);
+        property <bool> worded: self.room >= 64px;
+        width: 100%;
+        height: 100%;
+        accessible-role: progress-indicator;
+        accessible-label: Activity.text;
+        accessible-value: "";
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 1;
+
+        spinner := Spinner {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+        }
+
+        words := Caption {
+            x: spinner.width + Tokens.space-2;
+            y: 0px;
+            width: min(self.preferred-width, max(0px, parent.room));
+            height: 100%;
+            visible: parent.worded;
+            text: Activity.text;
+            wrap: no-wrap;
+            overflow: elide;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        stop-room := Rectangle {
+            x: parent.worded ? words.x + words.width + Tokens.space-1 : spinner.width + Tokens.space-1;
+            y: (parent.height - self.height) / 2;
+            width: Tokens.compact-control-height;
+            height: Tokens.compact-control-height;
+
+            if Activity.can-stop: IconButton {
+                compact: true;
+                stroked: true;
+                show-tooltip: true;
+                icon: Icons.close;
+                label: "Stop";
+                description: "Stop: " + Activity.text;
+                clicked => { Activity.stop(); }
+            }
+        }
+    }
+}

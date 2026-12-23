@@ -29,6 +29,7 @@ export global Icons {
     out property <string> monitor: "M 2 3 H 14 V 10.5 H 2 Z M 5.5 13 H 10.5 M 8 10.5 V 13";
     out property <string> upload: "M 8 11.5 V 3.5 M 4.5 7 L 8 3.5 L 11.5 7 M 3 12.5 H 13";
     out property <string> check: "M 3.5 8.5 L 6.5 11.5 L 12.5 4.8";
+    out property <string> eye-off: "M 1.8 8 C 3.4 5 5.6 3.6 8 3.6 C 10.4 3.6 12.6 5 14.2 8 C 12.6 11 10.4 12.4 8 12.4 C 5.6 12.4 3.4 11 1.8 8 Z M 8 6.2 A 1.8 1.8 0 1 0 8 9.8 A 1.8 1.8 0 1 0 8 6.2 Z M 3 13 L 13 3";
     out property <string> focus-frame: "M 3 6 V 3 H 6 M 10 3 H 13 V 6 M 13 10 V 13 H 10 M 6 13 H 3 V 10";
 }
 
@@ -736,8 +737,76 @@ export component WorkspaceSwitch inherits KeyboardFocus {
     }
 }
 
-// Horizontal tab bar for sub-inspectors (e.g. the 8 Analyze inspector tabs).
-// One Tab stop; Left/Right/Home/End switch tabs.
+// One place in a tab bar.
+component InspectorTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    // It opens a menu.
+    in property <bool> menu: false;
+    out property <length> text-width: label.preferred-width;
+    callback clicked();
+
+    height: 30px;
+    border-radius: Tokens.radius-small;
+    background: root.on && root.enabled ? Tokens.accent-subtle : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
+    animate background { duration: Tokens.motion-short; easing: ease-out; }
+
+    label := Text {
+        x: 0px;
+        width: parent.width - (root.menu ? 14px : 0px);
+        text: root.text;
+        color: !root.enabled ? Tokens.text-disabled : root.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
+        font-size: Tokens.type-micro * 1rem;
+        font-weight: root.on ? Tokens.weight-semibold : Tokens.weight-regular;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    if root.menu: Path {
+        x: parent.width - self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: Icons.chevron-down;
+        fill: transparent;
+        stroke: root.on || touch.has-hover ? Tokens.text : Tokens.text-secondary;
+        stroke-width: 1.5px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        accessible-role: none;
+    }
+
+    if root.on: Rectangle {
+        y: parent.height - 2px;
+        height: 2px;
+        width: max(12px, parent.width - Tokens.space-2);
+        x: (parent.width - self.width) / 2;
+        border-radius: 1px;
+        background: root.enabled ? Tokens.accent : Tokens.text-disabled;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TabMeasure inherits MicroText {
+    visible: false;
+    wrap: no-wrap;
+    accessible-role: none;
+}
+
+// Horizontal tab bar for sub-inspectors (e.g. the Analyze inspector tabs).
+// One Tab stop; Left/Right/Home/End switch tabs. In a panel too narrow for all
+// tabs, the last place opens a menu with every view. It has the name of the
+// selected view when that view has no tab.
 export component InspectorTabs inherits KeyboardFocus {
     in property <[string]> options;
     in property <int> selected;
@@ -745,7 +814,16 @@ export component InspectorTabs inherits KeyboardFocus {
     callback chosen(int);
 
     property <int> count: root.options.length;
-    min-height: 32px;
+    // A semibold name, the selected one, takes up to 4px more.
+    property <length> natural: all.preferred-width + 4px;
+    property <bool> fits: root.width >= root.natural;
+    property <length> menu-width: longest.preferred-width + Tokens.space-6;
+    // Where the tabs end when the menu takes the last place.
+    property <length> tabs-end: root.width - root.menu-width - 2px;
+    property <bool> hides-selected: to-selected.preferred-width - 2px > root.tabs-end;
+    min-width: min(root.natural, 96px);
+    preferred-width: root.natural;
+    height: 32px;
     focus-on-tab-navigation: root.enabled;
     accessible-role: tab-list;
     accessible-label: root.label;
@@ -777,6 +855,36 @@ export component InspectorTabs inherits KeyboardFocus {
         reject
     }
 
+    // The sizes that the properties above compare. Nothing here shows.
+    Rectangle {
+        width: 0px;
+        height: 0px;
+        visible: false;
+
+        all := HorizontalLayout {
+            spacing: 2px;
+            for option in root.options: TabMeasure {
+                min-width: self.preferred-width + Tokens.space-1;
+                text: option;
+            }
+        }
+
+        longest := VerticalLayout {
+            for option in root.options: TabMeasure {
+                text: option;
+                font-weight: Tokens.weight-semibold;
+            }
+        }
+
+        to-selected := HorizontalLayout {
+            for option[i] in root.options: TabMeasure {
+                min-width: self.preferred-width + (i <= root.selected ? Tokens.space-1 + 2px : 0px);
+                text: i <= root.selected ? option : "";
+                font-weight: Tokens.weight-semibold;
+            }
+        }
+    }
+
     FocusRing {
         shown: root.ring;
         x: -2px;
@@ -786,16 +894,35 @@ export component InspectorTabs inherits KeyboardFocus {
         radius: Tokens.radius-small;
     }
 
+    views := ContextMenuArea {
+        enabled: root.enabled && !root.fits;
+
+        Menu {
+            for option[i] in root.options: MenuItem {
+                title: option;
+                checkable: true;
+                checked: i == root.selected;
+                activated => { root.chosen(i); }
+            }
+        }
+    }
+
     HorizontalLayout {
+        // The place keeps the size of the tabs out of the size of the panel.
+        x: 0px;
+        y: 0px;
+        height: 100%;
+        // Only the tabs that fit show when the menu has the last place.
+        width: root.fits ? root.width : self.preferred-width;
         spacing: 2px;
 
-        for option[i] in root.options: Rectangle {
-            property <bool> on: i == root.selected;
+        for option[i] in root.options: InspectorTab {
+            text: option;
+            on: i == root.selected;
+            enabled: root.enabled;
+            visible: root.fits || self.x + self.width <= root.tabs-end;
             horizontal-stretch: 1;
-            min-width: label.preferred-width + Tokens.space-1;
-            height: 30px;
-            border-radius: Tokens.radius-small;
-            background: self.on && root.enabled ? Tokens.accent-subtle : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
+            min-width: (root.fits ? self.text-width : bold.preferred-width) + Tokens.space-1;
             accessible-role: tab;
             accessible-label: option;
             accessible-item-selectable: true;
@@ -808,36 +935,34 @@ export component InspectorTabs inherits KeyboardFocus {
                     root.chosen(i);
                 }
             }
-            animate background { duration: Tokens.motion-short; easing: ease-out; }
+            clicked => {
+                root.focus();
+                root.chosen(i);
+            }
 
-            label := Text {
+            bold := TabMeasure {
                 text: option;
-                color: !root.enabled ? Tokens.text-disabled : parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
-                font-size: Tokens.type-micro * 1rem;
-                font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-                overflow: elide;
-                accessible-role: none;
+                font-weight: Tokens.weight-semibold;
             }
+        }
+    }
 
-            if self.on: Rectangle {
-                y: parent.height - 2px;
-                height: 2px;
-                width: max(12px, parent.width - Tokens.space-2);
-                x: (parent.width - self.width) / 2;
-                border-radius: 1px;
-                background: root.enabled ? Tokens.accent : Tokens.text-disabled;
-            }
-
-            touch := TouchArea {
-                enabled: root.enabled;
-                mouse-cursor: root.enabled ? pointer : default;
-                clicked => {
-                    root.focus();
-                    root.chosen(i);
-                }
-            }
+    if !root.fits: InspectorTab {
+        x: root.width - self.width;
+        width: root.menu-width;
+        text: root.hides-selected && root.selected >= 0 && root.selected < root.count
+            ? root.options[root.selected] : "More";
+        on: root.hides-selected;
+        menu: true;
+        enabled: root.enabled;
+        accessible-role: button;
+        accessible-label: "All views";
+        accessible-description: self.on ? root.options[root.selected] + " is open." : "Show every view of this panel.";
+        accessible-enabled: root.enabled;
+        accessible-action-default => { views.show({ x: self.x, y: root.height }); }
+        clicked => {
+            root.focus();
+            views.show({ x: self.x, y: root.height });
         }
     }
 }

@@ -456,11 +456,10 @@ pub(super) struct Viewer {
     /// The measurement of the previous picture. The panel draws it until the
     /// next one is complete.
     scope_before: Option<scopes::Scope>,
-    /// The plane whose measurement the user cancelled. It waits for Measure.
+    /// The measurement that the user cancelled. It waits for Measure.
     scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
-    /// The plane and the region of the last measurement. A resize ends a
-    /// measurement, and the next one takes the same region.
-    scope_region: Option<(studio_domain::preview::scopes::ScopeQuery, SampleRect)>,
+    /// Measure the whole picture, not only the part in view.
+    scope_whole: bool,
     sample: Option<Sample>,
     sample_error: String,
 }

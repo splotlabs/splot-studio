@@ -26,7 +26,6 @@ export global BlockOverlay {
     in-out property <int> plane;
     in-out property <int> tool;
     in property <bool> can-pick;
-    in property <bool> busy;
     in property <bool> has-selected;
     in property <bool> can-select-parent;
     in property <int> sample-width: 1;
@@ -59,7 +58,6 @@ export global BlockOverlay {
     callback select(int);
     callback move(int);
     callback select-parent();
-    callback stop();
 }
 
 export component BlockOverlayMenu inherits SelectField {
@@ -97,13 +95,6 @@ component BlockOverlayToolbar inherits HorizontalLayout {
     }
 
     Rectangle { horizontal-stretch: 1; }
-
-    if BlockOverlay.busy: ActionButton {
-        compact: true;
-        text: "Stop";
-        description: "Stop capturing decoder evidence.";
-        clicked => { BlockOverlay.stop(); }
-    }
 }
 
 export component BlockOverlayPanel inherits VerticalLayout {

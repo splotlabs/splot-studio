@@ -147,8 +147,10 @@ pub enum Input {
         /// The painted image height in physical pixels.
         height: i32,
     },
-    /// Measure a region in the selected visible plane.
-    MeasureScope(studio_domain::preview::SampleRect),
+    /// Measure the area in view again, after a cancel or a failure.
+    MeasureScope,
+    /// Measure the whole picture, or only the part in view.
+    ScopeWhole(bool),
     /// Cancel the current measurement.
     CancelScope,
     /// Read a sample at typed coordinates in the selected visible plane.
@@ -301,6 +303,12 @@ pub struct Preview {
     /// arrives. Only the drawing uses it: samples, links and exports come from
     /// `shown`.
     held: Option<Shown>,
+    /// The next picture waits for its block outlines, so that both change at
+    /// once.
+    with_blocks: bool,
+    /// The wanted picture, complete, while its block outlines are read. `held`
+    /// is on screen meanwhile.
+    next: Option<Shown>,
     viewer: Viewer,
     /// The stage request that failed, not asked again.
     failed: Option<Key>,
@@ -372,6 +380,8 @@ impl Preview {
             document_digest: None,
             before_next: None,
             held: None,
+            with_blocks: false,
+            next: None,
             viewer: Viewer::default(),
             failed: None,
             live: None,
@@ -483,6 +493,7 @@ impl Preview {
             self.live = None;
             self.live_note = None;
             self.held = None;
+            self.next = None;
             if !keep {
                 self.shown = None;
             }
@@ -601,7 +612,8 @@ impl Preview {
                 }
                 return out;
             }
-            Input::MeasureScope(region) => return self.measure_scope(region),
+            Input::MeasureScope => return self.measure_scope(),
+            Input::ScopeWhole(whole) => return self.choose_scope_area(whole),
             Input::ReadSample { x, y } => {
                 let mut out = Vec::new();
                 if self.playing {
@@ -806,12 +818,43 @@ impl Preview {
             });
         self.shown = Some(shown);
         self.held = None;
+        self.next = None;
         self.follow_filmstrip();
         self.clear_stage_failure();
         self.process_failed = false;
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
+    }
+
+    /// Shows the wanted picture, or keeps it until its block outlines are
+    /// ready. Without an old picture there is nothing to look at meanwhile.
+    fn receive(&mut self, shown: Shown) {
+        if self.with_blocks && self.held.is_some() && self.document_id().is_some() {
+            self.next = Some(shown);
+            self.dirty.view = true;
+        } else {
+            self.show(shown);
+        }
+    }
+
+    /// Whether the block outlines are on, and with them [`Self::next`].
+    pub(crate) const fn wait_for_blocks(&mut self, on: bool) {
+        self.with_blocks = on;
+    }
+
+    /// The block outlines are ready, or there are none to wait for.
+    pub(crate) fn show_next(&mut self) -> Vec<Effect> {
+        let Some(next) = self.next.take() else {
+            return Vec::new();
+        };
+        self.show(next);
+        self.pump()
+    }
+
+    /// The previous picture is on screen until the wanted one is ready.
+    pub(crate) const fn changing_picture(&self) -> bool {
+        self.held.is_some()
     }
 
     /// Asks for another document picture. The old one stays on screen.

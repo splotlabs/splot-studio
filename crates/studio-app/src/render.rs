@@ -68,6 +68,7 @@ pub use investigation::render_investigation;
 pub(crate) use investigation::{show_bookmark, show_report_line, show_result_source};
 pub use metrics::render_metrics;
 pub use picture::render_picture;
+pub(crate) use scopes::bind_drawing as bind_scope_drawing;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
@@ -581,6 +582,7 @@ pub(crate) fn render_stage(
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
         playback.set_frame_text(view.frame_text.into());
+        playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
         playback.set_can_retry(view.can_retry);
         playback.set_can_play(view.can_play);
@@ -592,7 +594,6 @@ pub(crate) fn render_stage(
         playback.set_comparing(view.comparing);
         playback.set_can_native(view.can_native);
         playback.set_native_on(view.native_on);
-        playback.set_decode_work(view.decode_work.into());
         render_viewer(&playback, view.viewer);
     }
     if dirty.thumbs {

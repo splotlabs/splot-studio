@@ -51,16 +51,16 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     });
     view.set_tool(overlay.tool);
     view.set_can_pick(overlay.picture.is_some());
-    view.set_busy(overlay.busy());
     view.set_has_selected(overlay.selected_record().is_some());
     view.set_can_select_parent(overlay.can_select_parent());
     let status = status(overlay);
-    let complete = !overlay.busy()
-        && overlay.notice.is_none()
-        && overlay
-            .map()
-            .is_some_and(|map| map.coverage() == BlockCoverage::Complete);
-    view.set_notice(if complete { "" } else { &status }.into());
+    // The top bar says that a capture runs.
+    let quiet = overlay.notice.is_none()
+        && (overlay.busy()
+            || overlay
+                .map()
+                .is_some_and(|map| map.coverage() == BlockCoverage::Complete));
+    view.set_notice(if quiet { "" } else { &status }.into());
     view.set_status(status.into());
     view.set_legend(match overlay.mode {
         Mode::Off => "",

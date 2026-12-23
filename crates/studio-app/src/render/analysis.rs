@@ -21,11 +21,12 @@ use studio_ui::{
 ///
 /// Public so renderer snapshots and UI tests can show a state.
 pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
-    super::block_overlay::render(
-        &window.global::<studio_ui::BlockOverlay>(),
-        analysis.overlay(),
-    );
-    super::coefficients::render(window, analysis.overlay());
+    let overlay = analysis.overlay();
+    // The outlines and their panel change together with the picture.
+    if !overlay.kept {
+        super::block_overlay::render(&window.global::<studio_ui::BlockOverlay>(), overlay);
+        super::coefficients::render(window, overlay);
+    }
     super::timeline::render(window, analysis);
     super::stages::render(window, analysis);
     super::block_motion::render(window, analysis);

@@ -159,6 +159,7 @@ fn none(effects: Vec<Effect>) {
     assert_eq!(effects, []);
 }
 
+#[track_caller]
 fn only(effects: &[Effect]) -> &Effect {
     assert_eq!(effects.len(), 1, "{effects:?}");
     &effects[0]
@@ -1553,6 +1554,60 @@ fn a_step_keeps_the_picture_and_the_pixel_until_the_next_ones_arrive() {
     let view = preview.view();
     assert_eq!(view.state, StageState::Unavailable);
     assert!(view.picture.is_none() && !view.viewer.can_sample);
+}
+
+/// New block outlines over the old picture, or the picture without them, read
+/// as a blink on every step.
+#[test]
+fn the_next_picture_waits_for_its_block_outlines() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.wait_for_blocks(true);
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let on_screen = |preview: &Preview| preview.view().picture.map(|p| p.header.frame);
+    let outlined = |preview: &Preview| preview.outlined_picture().map(|p| p.output.ordinal);
+    assert_eq!(on_screen(&preview), Some(0), "nothing else to look at");
+    assert_eq!(outlined(&preview), Some(0));
+    let step = |preview: &mut Preview| {
+        let effects = preview.input(Input::Step(1));
+        let Some(picture) = effects
+            .iter()
+            .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        else {
+            unreachable!("{effects:?}")
+        };
+        picture.request_id
+    };
+
+    let request = step(&mut preview);
+    assert_eq!(outlined(&preview), None);
+    preview.picture(output_picture(request, 1, None));
+    assert!(preview.changing_picture());
+    assert_eq!(
+        (on_screen(&preview), outlined(&preview)),
+        (Some(0), Some(1))
+    );
+    preview.show_next();
+    assert!(!preview.changing_picture());
+    assert_eq!(
+        (on_screen(&preview), outlined(&preview)),
+        (Some(1), Some(1))
+    );
+
+    // The user went on, so the picture that waited is of no use.
+    let request = step(&mut preview);
+    preview.picture(output_picture(request, 2, None));
+    let request = step(&mut preview);
+    none(preview.show_next());
+    assert_eq!((on_screen(&preview), outlined(&preview)), (Some(1), None));
+    preview.picture(output_picture(request, 3, None));
+    preview.show_next();
+    assert_eq!(on_screen(&preview), Some(3));
+
+    // Without outlines nothing waits.
+    preview.wait_for_blocks(false);
+    let request = step(&mut preview);
+    preview.picture(output_picture(request, 4, None));
+    assert_eq!(on_screen(&preview), Some(4));
 }
 
 /// A click must not blank the panel or move its rows for the time of a read.

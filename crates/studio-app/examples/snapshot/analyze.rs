@@ -22,6 +22,8 @@
 //! byte-offset notice and scrolls a longer filmstrip). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-activity` shows long work in the top bar, and the last inspector view
+//! in a panel too narrow for all its tabs.
 //! `analyze-surface-menu` and `analyze-overlay-menu` hover the final viewer menu option.
 //! `analyze-native` shows the decoded frame at one sample per physical pixel.
 //! `analyze-region` shows the sample count while dragging a zoom rectangle.
@@ -230,6 +232,14 @@ impl Scenario {
         ) {
             show_inspector(window);
         }
+        if name == "analyze-activity" {
+            let activity = window.global::<studio_app::Activity>();
+            activity.set_text("Decoding to output 42".into());
+            activity.set_can_stop(true);
+            let analysis = window.global::<studio_app::Analysis>();
+            analysis.set_inspector_width(300);
+            analysis.set_inspect_detail(7);
+        }
         if name == "analyze-trace-return" {
             window
                 .global::<studio_app::EncoderDecisions>()
@@ -407,7 +417,7 @@ impl Scenario {
             self.paint_preview(window);
             if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
                 let ui = window.global::<studio_app::Scopes>();
-                if ui.get_summary().is_empty() {
+                if !ui.get_measured() {
                     return Err(format!("Missing measurement. {}", ui.get_error()).into());
                 }
                 studio_app::render_analysis(window, self.session.analysis());
@@ -549,7 +559,7 @@ impl Scenario {
         self.settle()?;
         studio_app::render_analysis(window, self.session.analysis());
         let refs = window.global::<studio_app::References>();
-        if !refs.get_range().contains("Keep units 0–2") {
+        if !refs.get_range().contains("Keep unit indices 0–2") {
             return Err(format!("Missing output 2. {}", refs.get_status()));
         }
         Ok(())
@@ -865,33 +875,16 @@ impl Scenario {
             return Err("The inspection engine could not verify the file for playback.".into());
         }
         if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
-            use studio_domain::preview::SampleRect;
             self.input(Input::ChooseInspectDetail(
                 studio_app::analysis::InspectDetail::Scopes.as_index(),
             ));
             self.session
                 .preview_input(preview::Input::Surface(PictureSurface::Y));
             self.wait_until(|session| !session.preview().waiting())?;
-            let region = if name == "analyze-hdr-scopes" {
+            if name == "analyze-hdr-scopes" {
                 self.session.preview_input(preview::Input::SeekOutput(4));
                 self.wait_until(|session| !session.preview().waiting())?;
-                SampleRect {
-                    x: 38,
-                    y: 4,
-                    width: 4,
-                    height: 5,
-                }
-            } else {
-                SampleRect {
-                    x: 0,
-                    y: 0,
-                    width: 134,
-                    height: 69,
-                }
-            };
-            self.session
-                .preview_input(preview::Input::MeasureScope(region));
-            self.wait_until(|session| !session.preview().waiting())?;
+            }
         }
         let view = self.session.preview().view();
         if name == "analyze-pq-rgb" {
@@ -1097,6 +1090,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-export-setup"
         | "analyze-benchmark"
         | "analyze-focus-viewer"
+        | "analyze-activity"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some()
             || stage_scenario(name)
@@ -1300,6 +1294,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-results-pair"
                 | "analyze-benchmark"
                 | "analyze-focus-viewer"
+                | "analyze-activity"
                 | "analyze-statistics"
         )
 }
