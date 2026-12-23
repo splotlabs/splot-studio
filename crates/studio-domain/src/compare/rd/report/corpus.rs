@@ -3,7 +3,7 @@
 
 //! Group only compatible directed comparisons. Source numbers are one-based.
 
-use super::{Error, MAX_SOURCES, Pair, Report, Series, close};
+use super::{Error, Pair, Report, Series, close};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
@@ -35,11 +35,11 @@ impl Group {
 }
 
 pub(super) fn groups(pairs: &[Pair]) -> Result<Vec<Group>, Error> {
-    if !(1..=MAX_SOURCES).contains(&pairs.len()) {
+    if pairs.is_empty() {
         return Err(Error::Limit);
     }
     let mut groups: Vec<Group> = Vec::new();
-    let mut ratios = [0.; MAX_SOURCES];
+    let mut ratios = vec![0.; pairs.len()];
     for (index, pair) in pairs.iter().enumerate() {
         let Some(log_ratio) = pair.check()? else {
             continue;

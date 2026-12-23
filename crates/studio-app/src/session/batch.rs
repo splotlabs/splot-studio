@@ -41,6 +41,18 @@ impl Session {
         self.perform_batch(effect, Instant::now())
     }
 
+    /// Whether Jobs has several finished validations to clear.
+    #[must_use]
+    pub fn batch_can_clear(&self) -> bool {
+        self.batch.can_clear()
+    }
+
+    /// Removes the finished validations from Jobs.
+    pub fn batch_clear_finished(&mut self) -> Outcome {
+        let effect = self.batch.clear_finished();
+        self.perform_batch(effect, Instant::now())
+    }
+
     /// Identifies a report before the user chooses a destination.
     #[must_use]
     pub fn batch_export_target(&self, index: usize) -> Option<(u64, String)> {

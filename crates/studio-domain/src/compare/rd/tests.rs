@@ -378,10 +378,11 @@ fn incompatible_trials_do_not_produce_a_percentage() -> TestResult {
 
 // c13-rd-report. All digests in this vector are synthetic.
 fn report_pair(
-    source: char,
+    source: impl std::fmt::Display,
     unit: u64,
     scale: u128,
 ) -> Result<report::Pair, Box<dyn std::error::Error>> {
+    let source = source.to_string();
     let series = |mut points: [Trial; POINTS],
                   factor,
                   preset|
@@ -393,7 +394,7 @@ fn report_pair(
                 .digest
                 .as_mut()
                 .ok_or("no digest")?
-                .sha256 = source.to_string().repeat(64);
+                .sha256 = source.repeat(64 / source.len());
             t.encode.requested.base.preset = SpeedPreset::new(preset)?;
             t.error.sse *= factor;
         }
@@ -480,6 +481,23 @@ fn report_retains_the_analytic_sources_and_the_exclusion() -> TestResult {
     }
     assert!(checked.result.summary().contains("2 of 3"));
     assert_eq!(checked.result.details().count(), 24);
+    Ok(())
+}
+
+#[test]
+fn a_corpus_has_no_fixed_number_of_sources() -> TestResult {
+    use report::Report;
+    let pairs = (0..100_u8)
+        .map(|source| report_pair(format_args!("{source:02x}"), 80, 1))
+        .collect::<Result<_, _>>()?;
+    let file = task(Report::new(pairs)?);
+    let checked = Report::read(&serde_json::to_vec(&file)?)?;
+    let value = serde_json::to_value(&checked.result)?;
+    let group = &value["groups"][0];
+    assert_eq!(group["sources"].as_array().map(Vec::len), Some(100));
+    close(group["percent"].as_f64().ok_or("no corpus result")?, -20.);
+    assert_eq!(checked.result.csv()?.split(|b| *b == b'\n').count(), 802);
+    assert_eq!(Report::new(Vec::new()), Err(report::Error::Limit));
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 // save, open and report an investigation. Rust owns every value and string.
 // The window shows the panel in a popup over the shown workspace.
 
-import { ActionButton, Caption, CheckField, DrawerSheet, InlineNotice, Label, MultilineTextField, NumericText, ScrollContainer, SectionTitle, SegmentedStepper, TextField, Tone } from "controls.slint";
+import { ActionButton, Caption, CheckField, DrawerSheet, InlineNotice, Label, ListPager, MultilineTextField, NumericText, ScrollContainer, SectionTitle, SegmentedStepper, TextField, Tone } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -29,7 +29,11 @@ export global Investigation {
     // "Investigation", or "Investigation · 3" with bookmarks.
     in property <string> label: "Investigation";
     in-out property <string> notes;
+    // One part of the list, with the number of bookmarks before and after it.
     in property <[BookmarkRow]> bookmarks;
+    in property <int> bookmark-first;
+    in property <int> bookmark-after;
+    out property <int> bookmark-count: self.bookmark-first + self.bookmarks.length + self.bookmark-after;
     // Changes when Studio opens a file. Rust owns it.
     in-out property <int> generation;
     in property <bool> can-bookmark;
@@ -52,7 +56,10 @@ export global Investigation {
     in property <string> result-detail;
     in property <string> result-position;
     in property <string> result-notes;
+    // One part of the sources, with the number of sources before and after it.
     in property <[ResultSourceRow]> result-sources;
+    in property <int> result-source-first;
+    in property <int> result-source-after;
     in property <bool> result-previous;
     in property <bool> result-next;
     in property <bool> result-relinking;
@@ -62,13 +69,19 @@ export global Investigation {
     callback open-pair();
     callback remove-pair();
     callback add-bookmark();
+    // Shows the part of the list that has this bookmark.
+    callback bookmark-page(int);
     callback go(int);
     callback remove(int);
     callback edit-note(int, string);
     callback save();
     callback open();
     callback confirm-open-answer(bool);
+    // One part of the report text, with the number of lines before, in and after it.
     in property <string> preview-text;
+    in property <int> preview-first;
+    in property <int> preview-shown;
+    in property <int> preview-after;
     in property <string> crop-caption;
     in property <image> crop-picture;
     in property <bool> html-fits;
@@ -82,6 +95,8 @@ export global Investigation {
     in property <bool> has-report-sample;
     in property <bool> has-report-scope;
     callback preview-report(bool);
+    // Shows the part of the report text that has this line.
+    callback preview-page(int);
     callback export-offline(bool);
     callback relink-report();
     callback report-element();
@@ -90,6 +105,8 @@ export global Investigation {
     callback report-scope();
     callback export-report();
     callback relink-result(int);
+    // Shows the part of the sources that has this source.
+    callback result-source-page(int);
     callback cancel-result-relink();
     callback step-result(bool);
 }
@@ -104,9 +121,18 @@ component ReportPreview inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    MultilineTextField {
+    if Investigation.preview-first > 0 || Investigation.preview-after > 0: ListPager {
+        items: "lines";
+        first: Investigation.preview-first;
+        shown: Investigation.preview-shown;
+        after: Investigation.preview-after;
+        show(at) => { Investigation.preview-page(at); }
+    }
+
+    // Each part has a new field, so it starts at its first line.
+    for part in [Investigation.preview-text]: MultilineTextField {
         label: "Report text";
-        text: Investigation.preview-text;
+        text: part;
         read-only: true;
         monospace: true;
         min-height: 48px;
@@ -120,7 +146,7 @@ component ReportPreview inherits VerticalLayout {
     }
 
     if !Investigation.html-fits || (Investigation.crop-caption != "" && !Investigation.crop-fits): Caption {
-        text: !Investigation.html-fits ? "The HTML file exceeds 1 MiB. Save the text or shorten the report." : "The crop would exceed the 1 MiB limit. Save without the crop.";
+        text: !Investigation.html-fits ? "The HTML file would exceed 16 MiB. Save the text, or remove bookmarks and preview the report again." : "The crop would exceed the 16 MiB limit. Save without the crop.";
         accessible-live-region: polite;
     }
     if Investigation.html-fits && Investigation.crop-caption == "": Caption {
@@ -300,8 +326,8 @@ export component InvestigationPanel inherits Rectangle {
             width: 100%;
             height: 100%;
             title: root.previewing ? "Report preview" : "Investigation";
-            badge-text: !root.previewing && Investigation.bookmarks.length > 0
-                ? (Investigation.bookmarks.length == 1 ? "1 bookmark" : Investigation.bookmarks.length + " bookmarks")
+            badge-text: !root.previewing && Investigation.bookmark-count > 0
+                ? (Investigation.bookmark-count == 1 ? "1 bookmark" : Investigation.bookmark-count + " bookmarks")
                 : "";
             dismissed => {
                 if root.previewing {
@@ -547,6 +573,14 @@ export component InvestigationPanel inherits Rectangle {
 
                             SectionTitle { text: "Sources"; }
 
+                            if Investigation.result-source-first > 0 || Investigation.result-source-after > 0: ListPager {
+                                items: "sources";
+                                first: Investigation.result-source-first;
+                                shown: Investigation.result-sources.length;
+                                after: Investigation.result-source-after;
+                                show(at) => { Investigation.result-source-page(at); }
+                            }
+
                             for source[i] in Investigation.result-sources: VerticalLayout {
                                 spacing: Tokens.space-1;
 
@@ -566,7 +600,7 @@ export component InvestigationPanel inherits Rectangle {
                                         accessible-label: "Relink " + source.label;
                                         description: "Choose a local file. Studio checks its SHA-256.";
                                         enabled: !Investigation.busy;
-                                        clicked => { Investigation.relink-result(i); }
+                                        clicked => { Investigation.relink-result(Investigation.result-source-first + i); }
                                     }
                                 }
 
@@ -666,15 +700,24 @@ export component InvestigationPanel inherits Rectangle {
                         text: Investigation.bookmark-hint;
                     }
 
-                    for mark[i] in Investigation.bookmarks: VerticalLayout {
+                    if Investigation.bookmark-count > Investigation.bookmarks.length: ListPager {
+                        items: "bookmarks";
+                        first: Investigation.bookmark-first;
+                        shown: Investigation.bookmarks.length;
+                        after: Investigation.bookmark-after;
+                        show(at) => { Investigation.bookmark-page(at); }
+                    }
+
+                    for mark[i] in Investigation.bookmarks: row := VerticalLayout {
+                        property <int> at: Investigation.bookmark-first + i;
                         spacing: Tokens.space-1;
                         accessible-role: list-item;
-                        accessible-label: "Bookmark " + (i + 1) + ": " + mark.title + ". " + mark.state;
-                        accessible-item-index: i;
-                        accessible-item-count: Investigation.bookmarks.length;
+                        accessible-label: "Bookmark " + (row.at + 1) + ": " + mark.title + ". " + mark.state;
+                        accessible-item-index: row.at;
+                        accessible-item-count: Investigation.bookmark-count;
 
                         Label {
-                            text: (i + 1) + ". " + mark.title;
+                            text: (row.at + 1) + ". " + mark.title;
                             wrap: char-wrap;
                             accessible-role: none;
                         }
@@ -689,9 +732,9 @@ export component InvestigationPanel inherits Rectangle {
                             compact: true;
                             text: mark.note;
                             placeholder: "Note";
-                            label: "Note of bookmark " + (i + 1);
+                            label: "Note of bookmark " + (row.at + 1);
                             edited(text) => {
-                                Investigation.edit-note(i, text);
+                                Investigation.edit-note(row.at, text);
                             }
                         }
 
@@ -703,11 +746,11 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 text: "Go to";
                                 description: mark.usable
-                                    ? "Show bookmark " + (i + 1) + " in " + mark.workspace
+                                    ? "Show bookmark " + (row.at + 1) + " in " + mark.workspace
                                     : mark.state;
                                 enabled: mark.usable;
                                 clicked => {
-                                    Investigation.go(i);
+                                    Investigation.go(row.at);
                                     root.close();
                                 }
                             }
@@ -715,9 +758,9 @@ export component InvestigationPanel inherits Rectangle {
                             ActionButton {
                                 compact: true;
                                 text: "Remove";
-                                description: "Remove bookmark " + (i + 1) + " and its note";
+                                description: "Remove bookmark " + (row.at + 1) + " and its note";
                                 clicked => {
-                                    Investigation.remove(i);
+                                    Investigation.remove(row.at);
                                     drawer.focus-close(false);
                                 }
                             }

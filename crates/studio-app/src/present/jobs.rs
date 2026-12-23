@@ -6,7 +6,7 @@
 
 use studio_domain::analysis::{DocumentSummary, ScanOutcome};
 use studio_domain::export::{ExportFormat, ExportOutcome, ExportStage};
-use studio_domain::validation::{BatchOutcome, ValidationCompletion};
+use studio_domain::validation::{BatchOutcome, ValidationCompletion, ValidationSummary};
 
 use super::{Tone, analysis::plural, bytes, count, file_name, queue::is_first_pass};
 use crate::activity::Phase as JobPhase;
@@ -105,7 +105,10 @@ pub fn line(job: &Job<'_>) -> Line {
                     BatchOutcome::Validated { summary, .. } if summary.policy_failed() => {
                         Tone::Error
                     }
-                    BatchOutcome::Validated { summary, .. } if summary.omitted != 0 => {
+                    BatchOutcome::Validated { summary, .. }
+                        if summary.omitted != 0
+                            || summary.buffer.as_ref().is_some_and(|check| check.omitted) =>
+                    {
                         Tone::Warning
                     }
                     _ => Tone::Neutral,
@@ -472,11 +475,38 @@ fn validation_result(report: &BatchOutcome) -> String {
                 .buffer
                 .as_ref()
                 .map_or_else(String::new, |check| format!("{} ", check.description()));
+            let events = summary.buffer.as_ref().is_some_and(|check| check.omitted);
+            let action = if events && summary.omitted == 0 {
+                CLEAR
+            } else {
+                ""
+            };
             format!(
-                "{model}{scope} {policy} {}, {}.",
+                "{model}{scope} {policy} {}, {}.{}{action}",
                 plural(summary.errors, "error", "errors"),
                 plural(summary.warnings, "warning", "warnings"),
+                omitted_findings(summary),
             )
         }
     }
+}
+
+/// How to get the details that a report leaves out because Jobs has many reports.
+const CLEAR: &str = " Clear finished validations in Jobs, then validate this file again.";
+
+/// Says which findings a report leaves out and how to get them. Empty when it has all.
+pub(crate) fn omitted_findings(summary: &ValidationSummary) -> String {
+    if summary.omitted == 0 {
+        return String::new();
+    }
+    let omitted = plural(summary.omitted, "finding", "findings");
+    let retained = (summary.errors + summary.warnings + summary.info).checked_sub(summary.omitted);
+    // A report below its own limit is short because the reports in Jobs share one memory budget.
+    let action = if retained.is_some_and(|kept| kept < u64::from(summary.finding_limit)) {
+        CLEAR
+    } else {
+        " Correct the findings in the list and check the stream again, or check a clip that starts \
+         later."
+    };
+    format!(" The list omits {omitted} to limit memory.{action}")
 }

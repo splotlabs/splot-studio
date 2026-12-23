@@ -234,14 +234,7 @@ pub(crate) fn findings_status(evidence: &Evidence) -> String {
     if report.strict && report.warnings > 0 {
         text.push_str(" Strict policy treats warnings as a failure.");
     }
-    if report.omitted > 0 {
-        let omitted = plural(report.omitted, "finding", "findings");
-        let _ = write!(
-            text,
-            " The list omits {omitted} to limit memory. Correct the findings in the list and check \
-             the stream again, or check a clip that starts later."
-        );
-    }
+    text.push_str(&crate::present::jobs::omitted_findings(report));
     if evidence.findings_loading {
         text.push_str(" Reading more rows…");
     }

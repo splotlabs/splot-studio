@@ -1249,6 +1249,28 @@ fn bookmark_notes_at_the_scroll_boundary(window: &AppWindow) {
         }
         press(window, Key::Escape);
     }
+    // On a later page the controls name the place in the whole list.
+    inv.set_bookmark_first(100);
+    inv.set_bookmark_after(47);
+    let page = Rc::new(Cell::new(None));
+    inv.on_bookmark_page({
+        let page = page.clone();
+        move |at| page.set(Some(at))
+    });
+    window.invoke_show_investigation();
+    press(window, Key::Tab); // Add Bookmark
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(page.take(), Some(99), "previous page");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(page.take(), Some(103), "next page");
+    press(window, Key::Tab);
+    press(window, "x");
+    assert_eq!(edited.take(), Some(100));
+    press(window, Key::Escape);
+    inv.set_bookmark_first(0);
+    inv.set_bookmark_after(0);
     inv.set_bookmarks(original);
     inv.set_can_bookmark(can_add);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
@@ -1815,6 +1837,70 @@ fn find_control_bounds(window: &AppWindow, label: &str) -> Option<(f32, f32, Str
     visit(&root, label)
 }
 
+fn report_parts_start_at_their_top(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let inv = window.global::<studio_app::Investigation>();
+    // Each part of a long report starts at its first line.
+    let show = |name: &str| {
+        let lines: Vec<_> = (0..500).map(|line| format!("{name} {line}\n")).collect();
+        inv.set_preview_text(lines.concat().into());
+        let _ = pixels_sized(platform, window, 460, 540);
+        pixels_sized(platform, window, 460, 540)
+    };
+    inv.set_preview_first(500);
+    inv.set_preview_shown(500);
+    inv.set_preview_after(7);
+    let scroll = |delta_y| {
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(230.0, 300.0),
+                delta_x: 0.0,
+                delta_y,
+            });
+    };
+    // The pointer shows the scrollbar in each picture.
+    scroll(0.0);
+    let second = show("second");
+    let first = show("first");
+    scroll(-400.0);
+    let _ = pixels_sized(platform, window, 460, 540);
+    assert!(
+        first != pixels_sized(platform, window, 460, 540),
+        "the text scrolls"
+    );
+    assert!(second == show("second"), "a new part starts at its top");
+    for label in ["Previous lines", "Next lines"] {
+        let (x0, x1, _) = find_control_bounds(window, label)
+            .unwrap_or_else(|| unreachable!("{label} must be visible at 460x540"));
+        assert!(x0 >= 0.0 && x1 <= 460.0, "{label}");
+    }
+    inv.set_preview_first(0);
+    inv.set_preview_shown(0);
+    inv.set_preview_after(0);
+}
+
+fn long_notes_follow_the_cursor(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let inv = window.global::<studio_app::Investigation>();
+    // The last line of long notes stays in view while the user types.
+    let notes = inv.get_notes();
+    inv.set_notes("".into());
+    window.invoke_show_investigation();
+    for _ in 0..30 {
+        press(window, Key::Return);
+    }
+    let _ = pixels_sized(platform, window, 460, 540);
+    let before = pixels_sized(platform, window, 460, 540);
+    press(window, "MMMM");
+    let _ = pixels_sized(platform, window, 460, 540);
+    assert!(inv.get_notes().ends_with("MMMM"));
+    assert!(
+        before != pixels_sized(platform, window, 460, 540),
+        "the typed text is in view"
+    );
+    inv.set_notes(notes);
+    press(window, Key::Escape);
+}
+
 fn investigation_offline_evidence_compact_bounds(
     platform: &MinimalSoftwareWindow,
     window: &AppWindow,
@@ -1873,6 +1959,7 @@ fn investigation_offline_evidence_compact_bounds(
         );
     }
 
+    report_parts_start_at_their_top(platform, window);
     inv.set_preview_text("".into());
     inv.set_offline_status("".into());
     inv.set_can_relink_report(false);
@@ -1882,6 +1969,7 @@ fn investigation_offline_evidence_compact_bounds(
     inv.set_has_report_sample(false);
     inv.set_has_report_scope(false);
     press(window, Key::Escape);
+    long_notes_follow_the_cursor(platform, window);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     let _ = pixels(platform, window);
 }

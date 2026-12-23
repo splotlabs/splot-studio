@@ -126,7 +126,6 @@ fn finish(
         Some(OutputFile::EncodingFailed) => TaskStatus::InfrastructureFailure,
         _ => result.status(),
     };
-    let publication_requested = file.is_some() || options.output.report.is_some();
     match task::finish(
         command,
         (status, file),
@@ -138,23 +137,6 @@ fn finish(
     ) {
         Ok(()) => ExitCode::from(status.exit_code()),
         Err(task::OutputError::Cancelled) => ExitCode::from(TaskStatus::Cancelled.exit_code()),
-        Err(error @ task::OutputError::Encode(_)) if options.output.json => {
-            report_error(&error);
-            let failure = MetricResult::from(MetricDiagnostic::ResultEncoding);
-            let file = publication_requested.then_some(OutputFile::EncodingFailed);
-            if let Err(error) = task::finish(
-                command,
-                (failure.status(), file),
-                &failure,
-                &options.output,
-                sources,
-                |out, status| render(out, command, status, &failure),
-                &|| false,
-            ) {
-                report_error(&error);
-            }
-            ExitCode::from(failure.status().exit_code())
-        }
         Err(error) => {
             report_error(&error);
             ExitCode::from(TaskStatus::InfrastructureFailure.exit_code())

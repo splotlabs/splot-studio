@@ -65,7 +65,60 @@ fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
 
 pub(super) fn jobs_panel_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     benchmark_results_keys(platform, window);
+    a_long_list_has_pages(platform, window);
     jobs_panel_background_updates_do_not_steal_focus(platform, window);
+}
+
+fn a_long_list_has_pages(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let row = studio_app::JobRow {
+        key: "validate:9".into(),
+        kind: "Validate".into(),
+        name: "stream.obu".into(),
+        can_remove: true,
+        ..Default::default()
+    };
+    window.set_jobs(slint::ModelRc::new(slint::VecModel::from(vec![row; 2])));
+    window.set_jobs_first(100);
+    window.set_jobs_after(7);
+    let asked = Rc::new(Cell::new(None));
+    window.on_jobs_page({
+        let asked = asked.clone();
+        move |at| asked.set(Some(at))
+    });
+    let removed = Rc::new(Cell::new(None));
+    window.on_job_remove({
+        let removed = removed.clone();
+        move |at| removed.set(Some(at))
+    });
+    window.set_can_clear_validations(true);
+    let cleared = Rc::new(Cell::new(false));
+    window.on_clear_validations({
+        let cleared = cleared.clone();
+        move || cleared.set(true)
+    });
+    window.invoke_show_jobs();
+    animate(platform, window);
+    assert_eq!(asked.take(), Some(-1), "the panel opens at the running job");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert!(cleared.take(), "clear the finished validations");
+    window.set_can_clear_validations(false);
+    animate(platform, window);
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(asked.take(), Some(99), "previous page");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(asked.take(), Some(102), "next page");
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(removed.take(), Some(101));
+    window.invoke_close_jobs();
+    window.set_jobs(slint::ModelRc::default());
+    window.set_jobs_first(0);
+    window.set_jobs_after(0);
+    animate(platform, window);
 }
 
 fn benchmark_results_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) {

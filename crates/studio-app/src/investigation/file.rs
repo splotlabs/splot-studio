@@ -38,8 +38,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::scan::{ScanOutcome, ScanResult};
@@ -49,7 +48,7 @@ use studio_domain::compare::{
 use studio_domain::job::WirePath;
 use studio_domain::task::MAX_TASK_REPORT_BYTES;
 
-use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
+use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
 use crate::compare::semantic::Selection;
 use crate::experiment::{Experiment, Trial, TrialOutcome};
@@ -90,8 +89,10 @@ pub const OLDEST_VERSION: u32 = 1;
 /// The file name the Save dialog suggests.
 pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
 
-/// The largest investigation file this build writes or reads.
-pub const MAX_FILE_BYTES: u64 = 1 << 20;
+/// The largest file that Investigation opens: an investigation, an offline report or a CLI
+/// result. The file is untrusted, and Studio reads all of it. A save has the same limit, so a
+/// saved file always opens.
+pub const MAX_FILE_BYTES: u64 = MAX_TASK_REPORT_BYTES as u64;
 
 pub(super) const READ_CHUNK_BYTES: usize = 16 << 10;
 
@@ -111,8 +112,8 @@ pub enum FileError {
     File(io::Error),
     /// The data is larger than [`MAX_FILE_BYTES`].
     Size,
-    /// The CLI result exceeds its format's byte limit.
-    ResultSize,
+    /// The data to save is larger than [`MAX_FILE_BYTES`].
+    SaveSize,
     /// The CLI result uses a schema this version of Studio cannot read.
     ResultSchema(u32),
     /// A field of a CLI result is malformed.
@@ -132,13 +133,12 @@ impl fmt::Display for FileError {
                 f.write_str("A file already uses this name. Choose a new name.")
             }
             Self::File(error) => write!(f, "Cannot read or create the file. {error}"),
-            Self::Size => write!(
+            Self::Size => write!(f, "Use a file of at most {} MiB.", MAX_FILE_BYTES >> 20),
+            Self::SaveSize => write!(
                 f,
-                "Use an investigation file of at most {MAX_FILE_BYTES} bytes."
-            ),
-            Self::ResultSize => write!(
-                f,
-                "Use a CLI result of at most {MAX_TASK_REPORT_BYTES} bytes."
+                "The investigation needs more than {} MiB. Studio cannot open a larger file. \
+                 Remove bookmarks or shorten notes, then try again.",
+                MAX_FILE_BYTES >> 20
             ),
             Self::ResultSchema(version) => {
                 write!(f, "Studio cannot open CLI result schema {version}.")
@@ -312,11 +312,10 @@ pub fn save(
     };
     // The same limits as an open, so a saved file always opens.
     check(&file)?;
-    // Indentation alone can push two four-point curves past the file limit.
     let mut bytes = serde_json::to_vec(&file)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err(FileError::Size);
+        return Err(FileError::SaveSize);
     }
     Ok(new_file(&path, &bytes, staging)?)
 }
@@ -382,50 +381,32 @@ pub(super) fn read_open_bytes(
 ) -> Result<Vec<u8>, FileError> {
     check_cancelled(cancelled)?;
     let file = open_regular(path)?;
-    if file.metadata()?.len() > MAX_TASK_REPORT_BYTES as u64 {
-        return Err(FileError::ResultSize);
+    if file.metadata()?.len() > MAX_FILE_BYTES {
+        return Err(FileError::Size);
     }
     read_open_contents(file, cancelled)
 }
 
 fn read_open_contents(
-    mut reader: impl Read,
+    reader: impl Read,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, FileError> {
+    let mut reader = reader.take(MAX_FILE_BYTES + 1);
     let mut bytes = Vec::new();
-    let prefix = MAX_FILE_BYTES + 1;
-    append_bounded(&mut reader, &mut bytes, prefix, cancelled)?;
-    if bytes.len() as u64 <= MAX_FILE_BYTES {
-        return Ok(bytes);
-    }
-    if super::offline::is_report(&bytes) || has_native_prefix(&bytes) {
-        return Err(FileError::Size);
-    }
-    let max = MAX_TASK_REPORT_BYTES as u64;
-    append_bounded(reader, &mut bytes, max + 1 - prefix, cancelled)?;
-    if bytes.len() as u64 > max {
-        return Err(FileError::ResultSize);
-    }
-    Ok(bytes)
-}
-
-fn append_bounded(
-    reader: impl Read,
-    bytes: &mut Vec<u8>,
-    count: u64,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<(), FileError> {
-    let mut reader = reader.take(count);
     let mut chunk = [0; READ_CHUNK_BYTES];
     loop {
         check_cancelled(cancelled)?;
         match reader.read(&mut chunk) {
-            Ok(0) => return Ok(()),
+            Ok(0) => break,
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error.into()),
         }
     }
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(FileError::Size);
+    }
+    Ok(bytes)
 }
 
 pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), FileError> {
@@ -437,51 +418,6 @@ pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), FileEr
         .into());
     }
     Ok(())
-}
-
-// A CLI report cannot contain these native fields. If the prefix does
-// not identify the format, keep the CLI budget for reordered reports.
-fn has_native_prefix(bytes: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    #[serde(field_identifier, rename_all = "snake_case")]
-    enum Field {
-        Version,
-        View,
-        Root,
-        AppVersion,
-        CodecRevision,
-        #[serde(other)]
-        Other,
-    }
-
-    struct Probe<'a>(&'a mut bool);
-
-    impl<'de> Visitor<'de> for Probe<'_> {
-        type Value = ();
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a file header")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            let mut field = map.next_key()?;
-            if matches!(field, Some(Field::CodecRevision)) {
-                map.next_value::<IgnoredAny>()?;
-                field = map.next_key()?;
-            }
-            *self.0 = matches!(
-                field,
-                Some(Field::Version | Field::View | Field::Root | Field::AppVersion)
-            );
-            Ok(())
-        }
-    }
-
-    let mut native = false;
-    // The visitor stops before the first format-specific value. The full
-    // parser checks the complete document after the read.
-    let _ = serde_json::Deserializer::from_slice(bytes).deserialize_map(Probe(&mut native));
-    native
 }
 
 fn clean_record(record: &mut super::Record) {
@@ -768,9 +704,6 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     }
     if long(&record.notes, MAX_NOTES) {
         return Err(FileError::Limit("notes that are too long"));
-    }
-    if record.bookmarks.len() > MAX_BOOKMARKS {
-        return Err(FileError::Limit("too many bookmarks"));
     }
     for Bookmark { note, target } in &record.bookmarks {
         let (name, element) = target.labels();
@@ -1293,32 +1226,21 @@ mod io_tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn oversized_native_open_stops_at_its_bound_with_reordered_fields() -> TestResult {
-        for start in [
-            br#"{ "version": 8, "#.as_slice(),
-            br#"{ "view": {}, "#,
-            br#"{ "root": {}, "#,
-            br#"{ "app_version": "0.2.0", "#,
-            br#"{ "codec_revision": null, "view": {}, "#,
-        ] {
-            let mut bytes = start.to_vec();
-            bytes.resize(2 * usize::try_from(MAX_FILE_BYTES)?, b' ');
-            bytes.extend_from_slice(br#""field": null }"#);
-            let mut reader = Cursor::new(bytes);
-            assert!(matches!(
-                read_open_contents(&mut reader, &|| false),
-                Err(FileError::Size)
-            ));
-            assert_eq!(reader.position(), MAX_FILE_BYTES + 1);
-        }
-        Ok(())
+    fn an_open_stops_one_byte_past_its_bound() {
+        let length = 2 * MAX_FILE_BYTES;
+        let mut reader = io::repeat(b' ').take(length);
+        assert!(matches!(
+            read_open_contents(&mut reader, &|| false),
+            Err(FileError::Size)
+        ));
+        assert_eq!(length - reader.limit(), MAX_FILE_BYTES + 1);
     }
 
     #[test]
-    fn the_cli_budget_accepts_a_later_schema_field() -> TestResult {
+    fn a_cli_result_opens_with_its_schema_field_last() -> TestResult {
         let mut bytes =
             br#"{"codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#.to_vec();
-        bytes.resize(usize::try_from(MAX_FILE_BYTES)? + 32, b' ');
+        bytes.resize(4 * READ_CHUNK_BYTES, b' ');
         bytes.extend_from_slice(
             br#""engine_version":"0.2.0","command":"analyze",
                 "status":"unsupported","result":{
