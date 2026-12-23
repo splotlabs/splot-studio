@@ -306,10 +306,10 @@ predictions. One unavailable prediction contributes no tool denominator.
 For the reset test, keep the 10-bit IVF header, set the packet count to 128
 and append 64 copies of bytes 32 through 297. The resulting SHA-256 is
 `b10d25036cfdeae7fdcae32f5468fa031943d8933051e72e4c4d494df405d2a3`.
-Each of four ranges covers 16 complete sequences. The raw extended-layer
+The cancellation test appends 1000 copies. The raw extended-layer
 fixture alternates sequences at offsets 14 and 2473. The bridge fixture
 has three coded identities but only two outputs. Its middle coded frame
-has no block evidence, so the aggregate has partial coverage.
+has only a header, so its zero blocks are complete coverage.
 
 For the combined synthetic test, use the two coded identities of the 8-bit
 file. Supply three adjacent 4 × 4 coding leaves in a truncated frame. Only
@@ -349,12 +349,10 @@ unknown prediction and cost independently at an inclusive threshold.
 
 For the raw 10-bit extended-layer fixture above, default selection gives
 157, 231, 61, 77, 80 and 104 leaves. Zero-based matches 156 and 157
-belong to layers 3 and 7 respectively. The index retains the first
-512 locators. The count still includes all 710 leaves.
+belong to layers 3 and 7 respectively. The index retains the
+locators of all 710 leaves.
 
-The first luma and chroma leaves in both streams have recorded transform
-owners on Y and U respectively. Replay each observed transform by its full
-ID. In the extended-layer test, hits 255 and 256 are separate chroma leaves
+In the extended-layer test, hits 255 and 256 are separate chroma leaves
 at (16, 24) and (24, 24) in the frame at byte 2505. Reading 37 entries at
 a time must preserve the order of the larger pages.
 

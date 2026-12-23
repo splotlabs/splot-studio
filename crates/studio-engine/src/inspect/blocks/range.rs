@@ -80,7 +80,7 @@ pub(in crate::inspect) fn walk(
                     .records
                     .iter()
                     .filter_map(|row| match row.data {
-                        BlockEvidenceData::EntropyCosts(costs) => Some((row.id, costs)),
+                        BlockEvidenceData::EntropyCosts(ref costs) => Some((row.id, costs)),
                         _ => None,
                     })
                     .collect();
@@ -92,7 +92,7 @@ pub(in crate::inspect) fn walk(
                         let costs = matches!(row.data, BlockEvidenceData::Block(_))
                             .then(|| costs.get(&row.id).copied())
                             .flatten();
-                        Ok((record(row)?, costs.map(entropy::wire_costs)))
+                        Ok((record(row)?, costs.map(|costs| entropy::wire_costs(*costs))))
                     });
                 visit(frame, coverage, &mut blocks)?;
             }

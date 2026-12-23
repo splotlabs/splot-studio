@@ -243,7 +243,8 @@ fn a_failed_job_keeps_the_frames_before_the_failure() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The records fail inside the first frame, and the codec unwinds after it. Both keep what was read, so the job can still continue.
+/// The records fail inside the first frame, and the codec unwinds after it.
+/// Both keep what was read, so the job can still continue.
 #[test]
 fn a_failure_inside_a_job_never_loses_the_frames_before_it() -> Result<(), Refusal> {
     let (mut doc, mut query) = fixture()?;
@@ -265,8 +266,6 @@ fn a_failure_inside_a_job_never_loses_the_frames_before_it() -> Result<(), Refus
         &mut [Ok((leaf(0, None), None)), Err(invalid("Invalid record."))].into_iter(),
     );
     assert!(read.is_err());
-    assert_eq!(task.reading.report.records, 1);
-    task.reading.drop_frame_without_row();
     let Task {
         query: asked,
         reading,

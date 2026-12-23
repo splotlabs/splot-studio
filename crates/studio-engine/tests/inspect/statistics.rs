@@ -14,7 +14,7 @@ use studio_domain::identity::IdentityCompletion;
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
-use studio_domain::protocol::{Command, ErrorCode, Event};
+use studio_domain::protocol::{Command, Event};
 use studio_domain::statistics::{
     CapturePolicy, STATISTICS_SCHEMA, Statistics, StatisticsCoverage, StatisticsEnd, StatisticsKey,
     StatisticsQuery,
@@ -289,24 +289,9 @@ fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
             Event::StatisticsProgress { .. } => {}
             Event::StatisticsReady { report } => {
                 assert_eq!(reply.request_id, job);
-                if report.end == StatisticsEnd::Cancelled {
-                    assert!(acknowledged);
-                    assert_eq!(report.coverage(), StatisticsCoverage::Partial);
-                } else {
-                    assert_eq!(report.end, StatisticsEnd::EndOfStream);
-                    assert_eq!(report.frames.len() as u64, report.coded);
-                }
-                if !acknowledged {
-                    let late = engine.next()?;
-                    assert_eq!(late.request_id, job + 1);
-                    assert!(matches!(
-                        late.body,
-                        Event::Error {
-                            code: ErrorCode::WrongState,
-                            ..
-                        }
-                    ));
-                }
+                assert!(acknowledged);
+                assert_eq!(report.end, StatisticsEnd::Cancelled);
+                assert_eq!(report.coverage(), StatisticsCoverage::Partial);
                 break;
             }
             other => return Err(format!("Unexpected cancellation reply {other:?}").into()),
@@ -319,10 +304,14 @@ fn cancel_range(engine: &mut Inspect, q: &StatisticsQuery) -> TestResult {
 fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("repeat.ivf");
+    // Long enough that the cancel always comes before the end.
+    repeat(&path, 1000)?;
+    let mut engine = Inspect::spawn()?;
+    let q = open(&mut engine, &path)?;
+    cancel_range(&mut engine, &q)?;
     repeat(&path, 64)?;
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &path)?;
-    cancel_range(&mut engine, &q)?;
     q.key.policy.costs = false;
     // One job reads the whole range, also past the 32 frames of a former page.
     for (first, frames, end) in [

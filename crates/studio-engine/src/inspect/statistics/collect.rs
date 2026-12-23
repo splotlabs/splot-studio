@@ -45,7 +45,9 @@ impl<'a> Reducer<'a> {
         // One temporal unit can have many frames.
         self.cancel.give_way();
         self.reading.settle();
-        let row = self.read_frame(ordinal, frame, enabled, coverage, blocks)?;
+        let row = self
+            .read_frame(ordinal, frame, enabled, coverage, blocks)
+            .inspect_err(|_| self.reading.roll_back())?;
         self.reading.report.frames.push(row);
         (self.progress)(&self.reading.report);
         Ok(())

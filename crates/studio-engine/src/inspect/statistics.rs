@@ -63,7 +63,6 @@ fn verify(doc: &Document, query: &StatisticsQuery) -> Result<IdentitySummary, Re
 /// The totals of a report that a frame adds to.
 #[derive(Debug, Default)]
 struct Totals {
-    frames: usize,
     trees: [ToolCounts; 3],
     costs: Costs,
     hits: Option<HitCounts>,
@@ -83,7 +82,6 @@ impl Reading {
     fn settle(&mut self) {
         let r = &self.report;
         self.settled = Totals {
-            frames: r.frames.len(),
             trees: [r.shared, r.luma, r.chroma],
             costs: r.costs,
             hits: r.hits,
@@ -104,13 +102,6 @@ impl Reading {
             .pop_if(|frame| frame.is_interrupted())
             .is_some()
         {
-            self.roll_back();
-        }
-    }
-
-    /// Takes back the counts of a frame that has no row, after a failure.
-    fn drop_frame_without_row(&mut self) {
-        if self.report.frames.len() == self.settled.frames {
             self.roll_back();
         }
     }
@@ -279,9 +270,6 @@ impl Task {
                 "The evidence thread stopped.",
             ))
         });
-        if result.is_err() {
-            self.reading.drop_frame_without_row();
-        }
         let read = self.reading.finished_frames();
         let report = &mut *self.reading.report;
         let policy = report.key.policy;

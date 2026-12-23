@@ -25,8 +25,6 @@ const TOOLS: [(&str, Option<Tool>); 8] = [
     ("Skip mode", Some(Tool::SkipMode)),
 ];
 
-/// Block costs by the index of the choice.
-const COSTS: [bool; 2] = [false, true];
 const FRAMES: [FrameRange; 3] = [
     FrameRange::All,
     FrameRange::FromSelected,
@@ -60,13 +58,11 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         }
     });
     ui.on_configure(move |tool, costs, frames| {
-        if let (Some((_, tool)), Some(&costs), Some(&frames)) = (
-            choice(&TOOLS, tool),
-            choice(&COSTS, costs),
-            choice(&FRAMES, frames),
-        ) {
+        if let (Some((_, tool)), Some(&frames)) = (choice(&TOOLS, tool), choice(&FRAMES, frames)) {
             send(Input::Statistics(StatisticsInput::Configure(
-                *tool, costs, frames,
+                *tool,
+                costs == 1,
+                frames,
             )));
         }
     });
@@ -105,7 +101,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let tool = key.filter.and_then(|f| f.tool);
     let (draft, costs) = view.draft.unwrap_or((tool, key.policy.costs));
     ui.set_tool(position(&TOOLS.map(|(_, tool)| tool), &draft));
-    ui.set_costs_choice(position(&COSTS, &costs));
+    ui.set_costs_choice(costs.into());
     ui.set_frames_choice(position(&FRAMES, &view.frames));
     ui.set_status(view.notice.as_str().into());
     let Some(report) = view.report.as_deref() else {
