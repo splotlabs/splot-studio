@@ -34,6 +34,16 @@ Press Escape to stop early. Changes between samples can go undetected.
   can be unavailable. These are component ratios. Do not convert them to
   cd/m² without a measured white level. A missing screen, inconsistent limits
   or a platform without a display query gives **unknown**.
+- **Linux.** Each sample checks the
+  [Slint window handle](https://docs.slint.dev/latest/docs/rust/slint/struct.WindowHandle).
+  Read the connection in the terminal. An X11 client on a Wayland desktop
+  reports X11. A missing or unrecognized handle gives an unknown connection.
+  On [Wayland](https://wayland.app/protocols/color-management-v1), Studio
+  does not request color feedback or set an HDR image description for this
+  surface. On X11, Studio cannot verify the output color space. Both paths
+  report **Compositor HDR unknown** and use the diagnostic picture.
+  Repeat with `--software --watch` to check the same monitor changes without
+  GPU import. To test another connection, restart the probe in that session.
 - **Renderer.** At each wgpu setup the probe imports a one-pixel 8-bit texture
   and a half-float texture on the window's device. The result describes only
   [Slint image import](https://docs.slint.dev/latest/docs/rust/slint/wgpu_30/enum.TextureImportError).

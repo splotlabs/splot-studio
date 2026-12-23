@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use slint::wgpu_30::{TextureImportError, WGPUConfiguration, wgpu};
+#[cfg(any(target_os = "linux", test))]
+use slint::winit_030::winit::raw_window_handle::RawDisplayHandle;
 use slint::winit_030::{WinitWindowAccessor, winit::monitor::MonitorHandle};
 use slint::{ComponentHandle, GraphicsAPI, RenderingState};
 use studio_app::NoticeWindow;
@@ -83,6 +85,20 @@ fn headroom(_: &MonitorHandle) -> Option<Headroom> {
     None
 }
 
+// A Wayland session can host an X11 window. Only the window handle
+// identifies this connection. Neither path verifies the surface color.
+#[cfg(any(target_os = "linux", test))]
+fn linux_status(display: Option<RawDisplayHandle>) -> String {
+    let path = match display {
+        Some(RawDisplayHandle::Wayland(_)) => "Wayland. Studio has no surface color feedback.",
+        Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => {
+            "X11. Studio cannot verify the output color space."
+        }
+        _ => "Unknown display connection.",
+    };
+    format!("{path} Compositor HDR unknown. Diagnostic picture only.")
+}
+
 fn sample(window: &slint::Window) {
     // Read both values on every sample. The same monitor can lose headroom
     // without a move, a resize or a change to the scale factor.
@@ -92,6 +108,13 @@ fn sample(window: &slint::Window) {
     let name = monitor.as_ref().and_then(MonitorHandle::name);
     let range = monitor.as_ref().and_then(headroom);
     println!("{}", describe(name.as_deref(), range));
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::winit::raw_window_handle::HasDisplayHandle;
+        let window = window.window_handle();
+        let display = window.display_handle().ok().map(|handle| handle.as_raw());
+        println!("{}", linux_status(display));
+    }
 }
 
 fn describe(name: Option<&str>, range: Option<Headroom>) -> String {
@@ -265,6 +288,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     window.run()?;
     Ok(())
+}
+
+#[test]
+fn linux_connections_never_qualify_the_display() {
+    use slint::winit_030::winit::raw_window_handle::{
+        AppKitDisplayHandle, WaylandDisplayHandle, XcbDisplayHandle, XlibDisplayHandle,
+    };
+
+    // Only the handle variant is read. No display server is involved.
+    let mut token = 0_u8;
+    let wayland = WaylandDisplayHandle::new(std::ptr::NonNull::from(&mut token).cast());
+    for (display, connection) in [
+        (Some(wayland.into()), "Wayland."),
+        (Some(XlibDisplayHandle::new(None, 0).into()), "X11."),
+        (Some(XcbDisplayHandle::new(None, 0).into()), "X11."),
+        (
+            Some(AppKitDisplayHandle::new().into()),
+            "Unknown display connection.",
+        ),
+        (None, "Unknown display connection."),
+    ] {
+        let reading = linux_status(display);
+        assert!(reading.starts_with(connection), "{reading}");
+        assert!(reading.contains("Compositor HDR unknown. Diagnostic picture only."));
+    }
 }
 
 #[test]
