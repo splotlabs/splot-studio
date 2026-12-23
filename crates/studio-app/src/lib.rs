@@ -1160,6 +1160,10 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
         let send = send.clone();
         move |first, lines| send(Input::ByteView { first, lines })
     });
+    global.on_scroll_bytes({
+        let send = send.clone();
+        move |share| send(Input::ByteScroll(share))
+    });
     global.on_go_to({
         let send = send.clone();
         move |text| send(Input::GoTo(text.to_string()))

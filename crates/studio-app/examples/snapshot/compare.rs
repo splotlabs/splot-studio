@@ -10,6 +10,7 @@
 //! `compare-empty` shows the unpaired Side A / Side B cards (no engine needed).
 //! `compare-reference-setup` shows the external reference import setup
 //! (with a raw-layout validation error when `long` is passed; no engine needed).
+//! `compare-pq` shows native Y planes and `compare-hlg` shows a signed difference.
 //! `compare-seek` shows the last requested pair after three playback seeks.
 //! `compare-zoom-pending` retains both panes during a scale change.
 //! `compare-ready` pairs two compatible 8-bit AV2 streams, renders their
@@ -27,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use slint::{ComponentHandle as _, Model as _};
 use studio_app::compare::pictures::{self, Stage};
 use studio_app::compare::{self, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
@@ -61,7 +63,6 @@ fn create_unique_dir() -> Result<PathBuf, String> {
         .map_or((0, 0), |d| (d.as_secs(), u64::from(d.subsec_nanos())));
     for _ in 0..64 {
         let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        // Constant-length name avoids wrapping jitter in views that display the file path.
         let tag =
             secs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (nanos << 32) ^ (u64::from(pid) << 16) ^ seq;
         let dir = base.join(format!("studio-cmp-{tag:016x}"));
@@ -153,6 +154,18 @@ impl Scenario {
         b: (&str, &[u8]),
         mode: Option<usize>,
     ) -> Result<(), String> {
+        self.open_pair(a, b)?;
+        if let Some(mode) = mode {
+            let _ = self
+                .session
+                .compare_pictures_input(pictures::Input::Mode(mode));
+        }
+        self.wait_until(|session| {
+            pictures::view(session.compare_pictures()).stage == Stage::Picture
+        })
+    }
+
+    fn open_pair(&mut self, a: (&str, &[u8]), b: (&str, &[u8])) -> Result<(), String> {
         let a_path = self.file(a.0, a.1)?;
         let b_path = self.file(b.0, b.1)?;
         self.pick_side(Side::A, a_path);
@@ -167,14 +180,7 @@ impl Scenario {
                 height: 360,
                 gap: 4,
             });
-        if let Some(mode) = mode {
-            let _ = self
-                .session
-                .compare_pictures_input(pictures::Input::Mode(mode));
-        }
-        self.wait_until(|session| {
-            pictures::view(session.compare_pictures()).stage == Stage::Picture
-        })
+        Ok(())
     }
 
     /// Stop at the first displayed pair of this generation, before the end event.
@@ -197,6 +203,21 @@ impl Scenario {
         Ok(())
     }
 
+    /// Shows the files in a fixed folder. The width of the real path decides
+    /// how many lines it takes, and the real folder has a random name.
+    fn fix_paths(&self, window: &studio_app::AppWindow) {
+        let folder = self.folder.display().to_string();
+        let comparison = window.global::<studio_app::Comparison<'_>>();
+        for side in [comparison.get_a(), comparison.get_b()] {
+            for (row, text) in side.exact.iter().enumerate() {
+                if text.contains(&folder) {
+                    let shown = text.replace(&folder, "/tmp/studio-compare");
+                    side.exact.set_row_data(row, shown.into());
+                }
+            }
+        }
+    }
+
     /// Renders all Compare workspace globals onto `window`.
     pub fn render(&self, window: &studio_app::AppWindow) {
         let view = self.view.clone();
@@ -207,6 +228,7 @@ impl Scenario {
         });
         studio_app::render(window, self.session.state(), Instant::now());
         studio_app::render_compare(window, self.session.compare());
+        self.fix_paths(window);
         studio_app::render_first_difference(window, &self.session);
         studio_app::render_metrics(window, self.session.compare(), self.session.metrics());
         studio_app::render_compare_pictures(window, self.session.compare_pictures());
@@ -234,9 +256,12 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
         "compare-empty" | "compare-reference-setup" => {
             Err("No engine is required for this compare snapshot scenario.".to_owned())
         }
-        "compare-ready" | "compare-zoom-pending" | "compare-seek" | "compare-incompatible" => {
-            Ok(find_engine()?)
-        }
+        "compare-ready"
+        | "compare-zoom-pending"
+        | "compare-seek"
+        | "compare-incompatible"
+        | "compare-pq"
+        | "compare-hlg" => Ok(find_engine()?),
         other => return Err(format!("unknown compare scenario {other:?}")),
     };
     let folder = create_unique_dir()?;
@@ -285,6 +310,7 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
             }
         }
         "compare-ready" => run_ready(&mut scenario)?,
+        "compare-pq" | "compare-hlg" => run_hdr(&mut scenario, name == "compare-pq")?,
         "compare-zoom-pending" => {
             scenario.load_pair(
                 ("baseline-8bit.ivf", IVF_8BIT_A),
@@ -316,6 +342,35 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
     }
 
     Ok(Some(scenario))
+}
+
+fn run_hdr(scenario: &mut Scenario, pq: bool) -> Result<(), String> {
+    let (a, b, point) = if pq {
+        (
+            include_bytes!("../../../../tests/fixtures/c20-comparison/pq-a.ivf").as_slice(),
+            include_bytes!("../../../../tests/fixtures/c20-comparison/pq-b.ivf").as_slice(),
+            31,
+        )
+    } else {
+        (
+            include_bytes!("../../../../tests/fixtures/c20-comparison/hlg-a.ivf").as_slice(),
+            include_bytes!("../../../../tests/fixtures/c20-comparison/hlg-b.ivf").as_slice(),
+            367,
+        )
+    };
+    scenario.open_pair(("reference.ivf", a), ("candidate.ivf", b))?;
+    let session = &mut scenario.session;
+    session.compare_pictures_input(pictures::Input::Mode(1));
+    session.compare_pictures_input(pictures::Input::Surface(1));
+    if !pq {
+        session.compare_pictures_input(pictures::Input::Mode(3));
+        session.compare_pictures_input(pictures::Input::Signed(true));
+    }
+    session.compare_pictures_input(pictures::Input::Sample(Some(point), Some(point)));
+    scenario.wait_until(|session| {
+        let view = pictures::view(session.compare_pictures());
+        view.current && !view.sample_copy.is_empty()
+    })
 }
 
 fn run_ready(scenario: &mut Scenario) -> Result<(), String> {

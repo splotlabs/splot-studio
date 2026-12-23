@@ -234,6 +234,9 @@ pub enum Input {
         /// The whole lines that fit.
         lines: i32,
     },
+    /// The scrollbar of the byte view moved to this share of a file with more
+    /// lines than the view counts.
+    ByteScroll(f32),
     /// A byte of the byte window, by its slot.
     ByteClicked(i32),
     /// Move the byte cursor.
@@ -1036,6 +1039,7 @@ impl Analysis {
             | Input::PlaybackByte { .. }
             | Input::NavigatorView { .. }
             | Input::ByteView { .. }
+            | Input::ByteScroll(_)
             | Input::TimelineBars(_)
             | Input::EvidenceRows(_)
             | Input::ClearCache => {}

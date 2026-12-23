@@ -174,10 +174,13 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
     }
 }
 
-fn side_label(side: Side, ordinal: Option<u64>) -> String {
-    match ordinal {
-        Some(ordinal) => format!("Side {side} · output {}", number(ordinal)),
-        None => format!("Side {side} has no picture in this row"),
+fn side_label(side: Side, ordinal: Option<u64>, hdr: Option<&str>) -> String {
+    match (ordinal, hdr) {
+        (Some(index), Some(name)) => {
+            format!("Side {side} · {name} diagnostic · output {}", number(index))
+        }
+        (Some(index), None) => format!("Side {side} · output {}", number(index)),
+        (None, _) => format!("Side {side} has no picture in this row"),
     }
 }
 
@@ -261,11 +264,33 @@ impl Pictures {
         (false, String::new(), false)
     }
 
+    fn hdr_transfer(&self, side: Side) -> Option<&'static str> {
+        // Use the displayed output when a stream changes its color declaration.
+        // References and difference images have no document picture header.
+        let picture = self.shown.as_ref().and_then(|shown| match side {
+            Side::A => shown.pictures.a.as_ref(),
+            Side::B => shown.pictures.b.as_ref(),
+        });
+        if let Some(picture) = picture
+            && picture.header.document_info.is_some()
+        {
+            return crate::present::preview::hdr_transfer(&picture.header);
+        }
+        let domain = self.plan.as_ref()?.domains[side as usize]?;
+        studio_domain::preview::hdr_transfer_name(domain.transfer?)
+    }
+
     fn notes(&self) -> Vec<String> {
         let mut notes: Vec<String> = self.view_note.iter().cloned().collect();
         let Some(plan) = &self.plan else {
             return notes;
         };
+        if [Side::A, Side::B]
+            .into_iter()
+            .any(|side| self.hdr_transfer(side).is_some())
+        {
+            notes.push("The diagnostic picture uses 8 bits. HDR output and tone mapping are off. Sample values keep their native depth.".into());
+        }
         if plan.common().is_none() {
             notes.push(
                 "The sides do not have one picture size and one chroma layout. Studio scales \
@@ -426,7 +451,7 @@ impl Pictures {
             // The pane shows the label as text when it has no picture.
             let label = match &pictures.refused[side as usize] {
                 Some(refusal) => refusal.message.clone(),
-                None => side_label(side, ordinal),
+                None => side_label(side, ordinal, self.hdr_transfer(side)),
             };
             Pane {
                 pixels: picture.as_ref().map(crate::engine::Picture::rgb),
@@ -436,8 +461,13 @@ impl Pictures {
         if let (PairContent::Difference { display }, Some(difference)) =
             (shown.key.content, &pictures.difference)
         {
+            let hdr = match (self.hdr_transfer(Side::A), self.hdr_transfer(Side::B)) {
+                (Some(a), Some(b)) if a == b => format!("{a} diagnostic · "),
+                (None, None) => String::new(),
+                _ => "Diagnostic · ".to_owned(),
+            };
             let label = format!(
-                "B − A · {} · {} · ×{}",
+                "B − A · {hdr}{} · {} · ×{}",
                 plane_label(difference.header.plane),
                 if display.signed { "signed" } else { "absolute" },
                 display.gain

@@ -2829,6 +2829,11 @@ export component RowList inherits PressFocus {
     // The first row in view. A pixel offset has too few digits for millions
     // of rows.
     in-out property <int> first;
+    // The rows that `count` leaves out, for an owner with too many rows for
+    // exact row numbers. The scrollbar has all rows, and `scrolled-to` asks
+    // the owner for another part of them.
+    in property <float> rows-before;
+    in property <float> rows-after;
     // The owner holds `first`, and its value wins over the selection. A
     // document or a pane that comes back then has its rows.
     in property <bool> keeps-first;
@@ -2856,6 +2861,8 @@ export component RowList inherits PressFocus {
     // The first row in view and the whole rows that fit, for an owner that
     // holds only the rows in view.
     callback view(int, int);
+    // The scrollbar moved to this share of all rows.
+    callback scrolled-to(float);
     // A key that does not move the selection.
     callback other-key(KeyEvent) -> EventResult;
 
@@ -2872,6 +2879,7 @@ export component RowList inherits PressFocus {
     // The selection stays in view until the user scrolls.
     property <bool> follow: true;
     property <int> end: root.first-with-last(root.count - 1);
+    property <float> all: root.rows-before + root.count + root.rows-after;
 
     min-height: min(root.count, root.min-rows) * root.row-height;
     preferred-height: self.min-height;
@@ -2901,7 +2909,9 @@ export component RowList inherits PressFocus {
         }
         let end-shift = root.rest > 0px ? root.row-height - root.rest : 0px;
         let past-end = row > root.end || (row == root.end && shift > end-shift);
-        let to = max(0, past-end ? root.end : row);
+        // `max` rounds a row number above 2^24.
+        let last = past-end ? root.end : row;
+        let to = last < 0 ? 0 : last;
         root.shift = row < 0 || root.end < 0 ? 0px : past-end ? end-shift : shift;
         root.placed = to;
         root.first = to;
@@ -2909,6 +2919,9 @@ export component RowList inherits PressFocus {
             root.told-first = to;
             root.told-rows = root.page;
             root.view(to, root.page);
+            // The owner can give the same row a new number.
+            root.placed = root.first;
+            root.told-first = root.first;
         }
     }
 
@@ -2931,6 +2944,11 @@ export component RowList inherits PressFocus {
     }
 
     function scroll-to(share: float) {
+        if root.rows-before + root.rows-after > 0 {
+            root.shift = 0px;
+            root.scrolled-to(share);
+            return;
+        }
         let to = clamp(share, 0, 1) * max(0, root.count - root.height / root.row-height);
         root.scroll(floor(to), (to - floor(to)) * root.row-height);
     }
@@ -3017,7 +3035,7 @@ export component RowList inherits PressFocus {
 
     // Where the rows in view are among all of them; drag or click to move.
     if root.count > root.page: Rectangle {
-        property <length> thumb: max(24px, self.height * root.height / (root.count * root.row-height));
+        property <length> thumb: max(24px, self.height * root.height / (root.all * root.row-height));
         x: root.bar-right - self.width;
         width: 7px;
         border-radius: self.width / 2;
@@ -3028,8 +3046,8 @@ export component RowList inherits PressFocus {
         }
 
         Rectangle {
-            y: (parent.height - self.height) * min(1, (root.first + root.shift / root.row-height)
-                / max(0.001, root.count - root.height / root.row-height));
+            y: (parent.height - self.height) * min(1, (root.rows-before + root.first + root.shift / root.row-height)
+                / max(0.001, root.all - root.height / root.row-height));
             width: parent.width;
             height: parent.thumb;
             border-radius: self.width / 2;

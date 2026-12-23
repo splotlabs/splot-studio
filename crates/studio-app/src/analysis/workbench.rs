@@ -227,6 +227,7 @@ impl Analysis {
             }
             Input::NavigatorView { first, rows } => self.view_navigator(first, rows, out),
             Input::ByteView { first, lines } => self.view_bytes(first, lines, out),
+            Input::ByteScroll(share) => self.scroll_bytes(share, out),
             Input::TimelineBars(bars) => self.set_timeline_bars(bars),
             Input::EvidenceRows(rows) => {
                 let rows = u64::try_from(rows)
