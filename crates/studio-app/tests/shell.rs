@@ -585,6 +585,11 @@ fn probe_refusals_disable_convert(window: &AppWindow) {
     );
     disabled_convert_cannot_invoke(
         window,
+        FailureCode::UnsupportedSource,
+        &studio_domain::samples::Refusal::Depth(12).to_string(),
+    );
+    disabled_convert_cannot_invoke(
+        window,
         FailureCode::TooLarge,
         "a 4160x2160 job needs about 8226 MiB, over the 8192 MiB budget",
     );
@@ -1012,6 +1017,12 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         effects.extend(state.apply(answer, now).effects);
     }
     studio_app::render(window, &state, now);
+    assert!(
+        window
+            .get_source_facts()
+            .iter()
+            .any(|row| row.label == "Encode" && row.value == "Sample format accepted")
+    );
     let expected_name = "2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m";
     assert_eq!(
         window.get_source_name().as_str(),

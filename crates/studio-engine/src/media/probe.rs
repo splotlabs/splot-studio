@@ -29,6 +29,7 @@ use studio_domain::job::{
 };
 
 use studio_domain::preview::ColorMatrix;
+use studio_domain::samples::Refusal;
 
 use super::{Program, Tool, command, process};
 use crate::job::Stop;
@@ -395,15 +396,25 @@ fn pixel_format(name: &str) -> Option<(PixelFormat, u8, Option<&'static str>)> {
 
 fn pixel_format_refusal(name: &str) -> String {
     let reason = if name.starts_with("yuvj") {
-        "full-range (JPEG) samples are not supported yet"
-    } else if name.contains("yuva") || name.contains("rgba") || name.contains("bgra") {
-        "it has an alpha channel"
+        Refusal::FullRange.to_string()
+    } else if [
+        "yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+    {
+        Refusal::Alpha.to_string()
     } else if name.contains("rgb") || name.contains("bgr") || name.starts_with("gbr") {
-        "RGB samples are not encoded; only YUV"
+        Refusal::Rgb.to_string()
+    } else if matches!(
+        name,
+        "yuv420p12le" | "yuv422p12le" | "yuv444p12le" | "gray12le"
+    ) {
+        Refusal::Depth(12).to_string()
     } else {
-        "only planar 8-bit or 10-bit YUV 4:2:0, 4:2:2, 4:4:4 or greyscale is encoded"
+        "Use planar 8-bit or little-endian 10-bit YUV or grayscale, NV12 or P010LE.".into()
     };
-    format!("the video's pixel format {name} is not supported: {reason}")
+    format!("Encode cannot read the pixel format {name}. {reason}")
 }
 
 /// A colour field the source actually states.
@@ -461,9 +472,7 @@ fn samples(
         .iter()
         .any(|(k, v)| k.eq_ignore_ascii_case("alpha_mode") && v.as_str() != Some("0"))
     {
-        return Err(unsupported(
-            "the video has an alpha channel, which is not encoded",
-        ));
+        return Err(unsupported(Refusal::Alpha.to_string()));
     }
     Ok((pix_fmt.to_owned(), format, bit_depth, repack))
 }
@@ -960,6 +969,30 @@ mod tests {
         let rotated = "\n00000000:            0      -65536           0\n00000001:        65536           0           0\n00000002:            0           0  1073741824\n";
         assert_ne!(matrix(rotated), Some(IDENTITY));
         assert_eq!(matrix("garbage"), None);
+    }
+
+    #[test]
+    fn c21_capabilities_explain_unsupported_input_before_decode() {
+        for (format, reason) in [
+            ("rgb24", "RGB"),
+            ("gbrp10le", "RGB"),
+            ("gbrap10le", "alpha"),
+            ("rgba", "alpha"),
+            ("yuva444p", "alpha"),
+            ("yuvj422p", "full-range"),
+            ("yuv420p12le", "12-bit"),
+            ("yuv444p10be", "little-endian"),
+        ] {
+            let video = Stream {
+                pix_fmt: Some(format.into()),
+                ..Stream::default()
+            };
+            let Err(Stop::Failed(failure)) = samples(&video, "") else {
+                unreachable!("Expected a format refusal for {format}");
+            };
+            assert_eq!(failure.code, FailureCode::UnsupportedSource);
+            assert!(failure.message.contains(reason), "{}", failure.message);
+        }
     }
 
     #[test]

@@ -420,7 +420,7 @@ pub const fn check_vmaf_domain(
     model: VmafModel,
     domain: &SampleDomain,
 ) -> Result<(), MetricRefusal> {
-    if !matches!(domain.bit_depth, 8 | 10) {
+    if crate::samples::raw_storage(domain.bit_depth).is_none() {
         return Err(MetricRefusal::Unsupported);
     }
     let format = PictureFormat::of(domain);

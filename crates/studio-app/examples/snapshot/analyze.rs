@@ -39,7 +39,7 @@
 //! `analyze-extract-consent` shows the media confirmation for that range.
 //! `analyze-scopes` measures a native region beside the picture.
 //! `analyze-pq-rgb` shows why RGB is unavailable for PQ.
-//! `analyze-pq-y` shows the same output as diagnostic luma.
+//! `analyze-pq-y` shows diagnostic luma and the format restrictions.
 //! `analyze-hdr-scopes` measures a region after a content light update.
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
@@ -170,7 +170,7 @@ impl Scenario {
     }
 
     /// Fills the lists for the views of the last frame, as the app does.
-    pub fn fill_views(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+    pub fn fill_views(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
         let views = self.views.take();
         if !views.is_empty() {
             for input in views {
@@ -178,6 +178,12 @@ impl Scenario {
             }
             self.settle()?;
             studio_app::render_analysis(window, self.session.analysis());
+        }
+        if name == "analyze-pq-y" {
+            show_inspector(window);
+            let native = window.window();
+            let width = native.size().to_logical(native.scale_factor()).width;
+            scroll_inspector(window, width - 130., 300., 1000.);
         }
         Ok(())
     }
@@ -205,6 +211,11 @@ impl Scenario {
     }
 
     pub fn apply_post_render(window: &studio_app::AppWindow, name: &str, long: bool) {
+        if name == "analyze-pq-y" {
+            let facts = window.global::<studio_app::PictureFacts>();
+            facts.set_file_open(false);
+            facts.set_details_open(true);
+        }
         if matches!(
             name,
             "analyze-atlas"
@@ -1368,7 +1379,7 @@ fn stage_region(
 fn show_inspector(window: &studio_app::AppWindow) {
     if window.window().size().width == 460 {
         use slint::platform::{PointerEventButton, WindowEvent};
-        let position = slint::LogicalPosition::new(175., 213.);
+        let position = slint::LogicalPosition::new(175., 197.);
         let button = PointerEventButton::Left;
         window
             .window()

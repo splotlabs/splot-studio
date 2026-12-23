@@ -1285,7 +1285,7 @@ fn render_headless_case(
             analyze.zoom_viewer(&window, name)?;
         }
         runtime.capture_rgb(&adapter, width, height)?;
-        analyze.fill_views(&window)?;
+        analyze.fill_views(&window, name)?;
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
             if blocks.get_rows().row_count() == 0 {
@@ -1592,7 +1592,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         window.show()?;
         window.window().take_snapshot()?;
-        analyze.fill_views(&window)?;
+        analyze.fill_views(&window, name)?;
         if name.starts_with("analyze-results") {
             analyze.results(&window, name)?;
         } else if matches!(name, "analyze-export-setup" | "analyze-benchmark") {

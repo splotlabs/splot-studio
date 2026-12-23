@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! c18-coverage-gate. Check native exports against independent AVM samples.
+//! Check C18 native exports against AVM and C21 lossless exports against source planes.
 
 use super::*;
 use serde::Deserialize;
@@ -232,5 +232,103 @@ fn c18_coverage_gate_raw_pq_retains_native_samples_and_per_output_color() -> Tes
         sha(PQ),
         env!("SPLOT_CODEC_REVISION")
     );
+    Ok(())
+}
+
+#[test]
+fn c21_capabilities_preserve_native_samples_from_probe_to_raw_export() -> TestResult {
+    use crate::common::{Clip, run_job, spec};
+    use ChromaLayout::{Monochrome, Yuv420, Yuv422, Yuv444};
+    use studio_domain::compare::RawReferenceLayout;
+    use studio_domain::samples::{Operation, Samples, raw_storage};
+    use studio_domain::settings::OutputKind;
+
+    for (tag, chroma) in [
+        ("mono", Monochrome),
+        ("mono10", Monochrome),
+        ("420", Yuv420),
+        ("420p10", Yuv420),
+        ("422", Yuv422),
+        ("422p10", Yuv422),
+        ("444", Yuv444),
+        ("444p10", Yuv444),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let clip = Clip::new(33, 17, tag, 1);
+        let source = dir.path().join("input.y4m");
+        let stream = dir.path().join("output.ivf");
+        let samples = dir.path().join("raw.yuv");
+        let description = dir.path().join("layout.json");
+        clip.write(&source)?;
+        let facts = studio_engine::source::probe(&source, None).map_err(|e| e.to_string())?;
+        let depth = u8::try_from(clip.depth())?;
+        assert_eq!((facts.bit_depth, facts.chroma), (depth, chroma));
+        let format = Samples::planar(facts.bit_depth, facts.chroma);
+        for operation in [
+            Operation::Inspect,
+            Operation::Decode,
+            Operation::RawExport,
+            Operation::Encode {
+                full_range: facts.color.full_range,
+                transfer: facts.color.transfer,
+            },
+        ] {
+            format.check(operation)?;
+        }
+
+        let mut job = spec(&source, &stream, OutputKind::Ivf);
+        job.settings.values.insert(
+            "rate_control".into(),
+            serde_json::from_str(r#"{"mode":"constant_qp","qp":0}"#)?,
+        );
+        let (_, end) = run_job(job, |_, _| {});
+        assert!(matches!(end, Event::Completed { .. }), "{tag}: {end:?}");
+        let export = request(&stream, depth, chroma, raw(&samples, &description))?;
+        done(&run(export)?, 1, 2);
+        let report: serde_json::Value = serde_json::from_reader(fs::File::open(description)?)?;
+        let layout: RawReferenceLayout = serde_json::from_value(report["compare_layout"].clone())?;
+        assert_eq!(
+            layout.sample_format,
+            ExportSampleFormat {
+                bit_depth: depth,
+                chroma
+            }
+        );
+        assert_eq!(
+            raw_storage(depth),
+            Some((layout.storage_bits, layout.endianness))
+        );
+        let bytes = clip.bytes();
+        let original = &bytes[clip.header().len() + b"FRAME\n".len()..];
+        assert_eq!(fs::read(&samples)?, original, "{tag}");
+        assert_eq!(fs::read(&source)?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn c21_capabilities_refuse_a_12_bit_export_before_creating_files() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = input(dir.path(), "input.ivf", IVF_10)?;
+    let samples = dir.path().join("output.yuv");
+    let layout = dir.path().join("layout.json");
+    let export = request(&source, 12, ChromaLayout::Yuv420, raw(&samples, &layout))?;
+    let mut worker = Live::spawn()?;
+    worker.send(
+        REQUEST,
+        Command::ExportPrepare {
+            export: Box::new(export),
+        },
+    )?;
+    // Even a temporary output would send a creation event before the refusal.
+    let first = worker.next()?;
+    assert_eq!(first.request_id, REQUEST);
+    let Event::ExportFinished { outcome } = first.body else {
+        return Err(format!("Unexpected export event: {:?}", first.body).into());
+    };
+    refused(&outcome, FailureCode::InvalidSettings);
+    close(worker)?;
+    assert_eq!(leftovers(dir.path(), &[&source]), [] as [PathBuf; 0]);
+    assert_eq!(fs::read(source)?, IVF_10);
     Ok(())
 }

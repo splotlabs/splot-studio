@@ -6,11 +6,12 @@
 use serde::Serialize;
 use splot_core::headers::metadata::MetadataPayload;
 use splot_decode::{Picture, PictureFrame};
-use splot_recon::{BitDepth, DecodedFrame, PixelFormat, ReconSample};
+use splot_recon::{DecodedFrame, PixelFormat, ReconSample};
 use studio_domain::compare::{RawReferenceLayout, ReferenceEndianness, ReferencePlane};
 use studio_domain::export::{ExportLayer, ExportSampleFormat};
 use studio_domain::job::{ChromaLayout, FailureCode, Rational};
 use studio_domain::preview::{PictureChromaPosition, PictureColor, SamplePlane};
+use studio_domain::samples::{Operation, Samples, raw_storage};
 
 use crate::job::Stop;
 
@@ -27,11 +28,9 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn of<T: ReconSample>(frame: &DecodedFrame<T>) -> Result<Self, Stop> {
-        let bytes_per_sample = if frame.bit_depth() == BitDepth::Eight {
-            1
-        } else {
-            2
-        };
+        let (storage_bits, endianness) = raw_storage(frame.bit_depth().bits())
+            .ok_or_else(|| unsupported("Studio cannot store this sample depth."))?;
+        let bytes_per_sample = storage_bits / 8;
         let y = frame.y().visible_size();
         let planes = [
             (SamplePlane::Y, Some(frame.y())),
@@ -57,12 +56,8 @@ impl Layout {
         Ok(Self {
             width: dimension(y.width())?,
             height: dimension(y.height())?,
-            storage_bits: bytes_per_sample * 8,
-            endianness: if bytes_per_sample == 1 {
-                ReferenceEndianness::None
-            } else {
-                ReferenceEndianness::Little
-            },
+            storage_bits,
+            endianness,
             padding: "none",
             planes: layout,
             frame_bytes: frame_bytes as u64,
@@ -184,7 +179,7 @@ impl Metadata {
         })
     }
 
-    pub fn check_y4m(self) -> Result<(), Stop> {
+    pub fn check_y4m(self, format: ExportSampleFormat) -> Result<(), Stop> {
         let reason = if matches!(self.scan_type, Some(2 | 3)) {
             "Y4M cannot preserve signaled interlace."
         } else if self
@@ -192,15 +187,11 @@ impl Metadata {
             .is_some_and(|mps| mps.picture_structure != 0)
         {
             "Y4M cannot preserve the signaled picture structure."
-        } else if self.color.is_some_and(|c| c.full_range) {
-            "Y4M cannot preserve the signaled full sample range."
-        } else if self
-            .color
-            .is_some_and(|c| c.primaries != 2 || c.transfer != 2 || c.matrix != 2)
-        {
-            "Y4M cannot preserve the signaled color description."
-        } else if self.chroma_position.is_some() {
-            "Y4M cannot preserve the signaled chroma position."
+        } else if let Err(why) = Samples::Planar(format).check(Operation::Y4mExport {
+            color: self.color,
+            chroma_position: self.chroma_position.is_some(),
+        }) {
+            return Err(unsupported(format!("{why} Choose raw samples.")));
         } else if self
             .sample_aspect_ratio
             .is_some_and(|ar| ar.num != 0 && ar.den != 0)
