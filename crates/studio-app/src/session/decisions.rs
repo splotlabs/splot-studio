@@ -276,22 +276,12 @@ impl Session {
             block: place.event.map(|(_, block)| block),
             element: clean(&element, MAX_LABEL, false),
         };
-        let before = self.investigation.record().bookmarks.len();
         self.investigation.add(Bookmark {
             note: String::new(),
             target,
         });
-        if self.investigation.record().bookmarks.len() > before {
-            self.decisions
-                .say("Studio added a bookmark to the investigation.", false);
-        } else {
-            self.decisions.say(
-                self.investigation
-                    .status()
-                    .map_or_else(String::new, |(text, _)| text.to_owned()),
-                true,
-            );
-        }
+        self.decisions
+            .say("Studio added a bookmark to the investigation.", false);
         self.persist();
     }
 }

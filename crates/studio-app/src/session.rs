@@ -1186,7 +1186,6 @@ impl Session {
     #[must_use]
     pub fn jobs(&self) -> Vec<jobs::Job<'_>> {
         let mut jobs = jobs::list(&self.state, &self.analysis);
-        jobs.extend(self.batch.files.iter().map(jobs::validation));
         jobs.extend(self.exports.rows().iter().map(jobs::export));
         jobs.extend(jobs::comparison(&self.compare));
         jobs.extend(jobs::measurement(&self.metrics));
@@ -1197,6 +1196,8 @@ impl Session {
                 state: jobs::State::Running,
             });
         }
+        // A batch can have thousands of files, so the other jobs come first.
+        jobs.extend(self.batch.files.iter().map(jobs::validation));
         jobs
     }
 
@@ -2254,7 +2255,7 @@ fn document_subject(doc: &analysis::Document) -> Option<preview::Subject> {
     })
 }
 
-fn int(index: usize) -> i32 {
+pub(crate) fn int(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
 }
 

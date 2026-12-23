@@ -713,7 +713,6 @@ fn cli_bd_rate_refuses_invalid_or_unreadable_inputs_before_publication() -> Test
         vec!["--json", "--json"],
         vec!["--csv", "a", "--report", "b"],
         vec!["--report"],
-        vec!["file"; 32],
     ] {
         exit(&run("bd-rate", &source, &args)?, 2);
     }

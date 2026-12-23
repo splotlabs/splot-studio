@@ -8,7 +8,7 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::validation::{
-    BatchOutcome, MAX_BATCH_FILES, ReportFormat, ValidationCompletion, ValidationSettings,
+    BatchOutcome, ReportFormat, ValidationCompletion, ValidationSettings,
 };
 
 use super::{Clip, Inspect, TestResult, encode, long_stream};
@@ -272,12 +272,12 @@ fn a_report_waiting_for_its_record_ends_with_the_input() -> TestResult {
 }
 
 #[test]
-fn archive_caps_retained_reports_and_only_forgets_on_request() -> TestResult {
+fn archive_keeps_every_report_until_a_request_forgets_it() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("missing.obu");
     let mut inspect = Inspect::spawn()?;
     let first = inspect.next_id;
-    for _ in 0..MAX_BATCH_FILES {
+    for _ in 0..40 {
         let id = inspect.next_id;
         inspect.send(vec![validate(&path)])?;
         assert!(matches!(
@@ -285,13 +285,6 @@ fn archive_caps_retained_reports_and_only_forgets_on_request() -> TestResult {
             BatchOutcome::Failed { .. }
         ));
     }
-    assert!(matches!(
-        inspect.ask(validate(&path))?,
-        Event::Error {
-            code: ErrorCode::Busy,
-            ..
-        }
-    ));
     assert!(matches!(
         inspect.ask(findings(first, 0))?,
         Event::BatchFindings { validation, total: 0, .. } if validation == first
@@ -303,12 +296,6 @@ fn archive_caps_retained_reports_and_only_forgets_on_request() -> TestResult {
     assert!(matches!(
         inspect.ask(findings(first, 0))?,
         Event::Error { .. }
-    ));
-    let id = inspect.next_id;
-    inspect.send(vec![validate(&path)])?;
-    assert!(matches!(
-        outcome(&mut inspect, id)?,
-        BatchOutcome::Failed { .. }
     ));
     Ok(())
 }

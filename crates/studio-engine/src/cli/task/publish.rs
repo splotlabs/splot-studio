@@ -6,8 +6,6 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use studio_domain::task::MAX_TASK_REPORT_BYTES;
-
 use super::{OutputError, child_command};
 use crate::inspect::report;
 use crate::job::Stop;
@@ -18,7 +16,7 @@ const READY: u8 = b'R';
 const COMMIT: u8 = b'C';
 const DIRECTORY_SYNC_FAILED: u8 = b'D';
 
-/// Publishes bounded bytes at a new path and protects all input paths.
+/// Publishes `bytes` at a new path and protects all input paths.
 ///
 /// # Errors
 /// Returns an error on cancellation, an invalid destination, or a child failure.
@@ -31,10 +29,6 @@ pub fn publish(
     if cancelled() {
         return Err(OutputError::Cancelled);
     }
-    let len = u32::try_from(bytes.len())
-        .ok()
-        .filter(|len| *len > 0 && *len as usize <= MAX_TASK_REPORT_BYTES)
-        .ok_or_else(|| OutputError::Report(output::output("The report size is out of range.")))?;
     let mut child = child_command(PUBLISH_COMMAND)
         .and_then(|mut process| process.arg(path).args(sources).spawn())
         .map_err(OutputError::PublisherIo)?;
@@ -42,9 +36,14 @@ pub fn publish(
         let mut input = child.stdin.take().ok_or_else(missing_pipe)?;
         let mut reply = child.stdout.take().ok_or_else(missing_pipe)?;
         input
-            .write_all(&len.to_le_bytes())
+            .write_all(&(bytes.len() as u64).to_le_bytes())
             .map_err(OutputError::PublisherIo)?;
-        input.write_all(bytes).map_err(OutputError::PublisherIo)?;
+        for part in bytes.chunks(1 << 20) {
+            if cancelled() {
+                return Err(OutputError::Cancelled);
+            }
+            input.write_all(part).map_err(OutputError::PublisherIo)?;
+        }
         let mut ready = [0];
         reply
             .read_exact(&mut ready)
@@ -96,11 +95,11 @@ pub fn serve_publisher(
     input: &mut impl Read,
     reply: &mut impl Write,
 ) -> Result<(), Stop> {
-    let mut len = [0; 4];
+    let mut len = [0; 8];
     input.read_exact(&mut len).map_err(read_failed)?;
-    let len = u32::from_le_bytes(len);
-    if len == 0 || len as usize > MAX_TASK_REPORT_BYTES {
-        return Err(output::output("The report size is out of range."));
+    let len = u64::from_le_bytes(len);
+    if len == 0 {
+        return Err(output::output("The report is empty."));
     }
     let check_inputs = || {
         for source in sources {
@@ -112,8 +111,8 @@ pub fn serve_publisher(
     check_inputs()?;
     let mut temp = output::prepare_private(destination)?;
     let writer = temp.as_file_mut();
-    let copied = io::copy(&mut (&mut *input).take(u64::from(len)), writer).map_err(write_failed)?;
-    if copied != u64::from(len) {
+    let copied = io::copy(&mut (&mut *input).take(len), writer).map_err(write_failed)?;
+    if copied != len {
         return Err(Stop::Cancelled);
     }
     writer.flush().map_err(write_failed)?;
@@ -159,6 +158,12 @@ fn write_failed(error: io::Error) -> Stop {
 mod tests {
     use super::*;
 
+    fn request(body: &[u8]) -> Vec<u8> {
+        let mut request = (body.len() as u64).to_le_bytes().to_vec();
+        request.extend_from_slice(body);
+        request
+    }
+
     #[cfg(unix)]
     #[test]
     fn publisher_creates_private_staging_and_keeps_the_installed_report_private()
@@ -191,8 +196,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let report = directory.path().join("report.json");
         let body = b"{}\n";
-        let mut request = body.len().try_into().map(u32::to_le_bytes)?.to_vec();
-        request.extend_from_slice(body);
+        let mut request = request(body);
         request.push(COMMIT);
 
         serve_publisher(
@@ -213,8 +217,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let report = directory.path().join("report.json");
         let body = b"{}\n";
-        let mut request = body.len().try_into().map(u32::to_le_bytes)?.to_vec();
-        request.extend_from_slice(body);
+        let mut request = request(body);
 
         let mut reply = Vec::new();
         let result = serve_publisher(&report, &[], &mut request.as_slice(), &mut reply);
@@ -225,6 +228,22 @@ mod tests {
         request.push(COMMIT);
         serve_publisher(&report, &[], &mut request.as_slice(), &mut Vec::new())?;
         assert_eq!(std::fs::read(report)?, body);
+        Ok(())
+    }
+
+    #[test]
+    fn publisher_writes_a_report_that_is_larger_than_studio_reads()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let report = directory.path().join("report.json");
+        let len = studio_domain::task::MAX_TASK_REPORT_BYTES as u64 + 1;
+        let length = len.to_le_bytes();
+        let mut request = length
+            .as_slice()
+            .chain(io::repeat(b' ').take(len))
+            .chain([COMMIT].as_slice());
+        serve_publisher(&report, &[], &mut request, &mut Vec::new())?;
+        assert_eq!(std::fs::metadata(report)?.len(), len);
         Ok(())
     }
 }

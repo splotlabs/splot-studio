@@ -270,7 +270,7 @@ pub enum OutputError {
     /// Stdout stopped accepting the result.
     #[error("Cannot write the task result. {0}")]
     Stdout(#[source] io::Error),
-    /// The result exceeded the report size limit or could not be serialized.
+    /// The result could not be serialized.
     #[error("Cannot encode the task report. {0}")]
     Encode(#[from] serde_json::Error),
     /// The user requested cancellation before delivery.
@@ -301,39 +301,20 @@ impl OutputError {
     }
 }
 
-struct ReportBytes(Vec<u8>);
-
-// Allow room for the longest publication failure field and its status.
-const PUBLICATION_FAILURE_HEADROOM: usize = r#","publication_failure":"installation_unconfirmed""#
-    .len()
-    + r#""infrastructure_failure""#.len();
-
-impl ReportBytes {
-    fn encode(&mut self, report: &TaskReport<impl Serialize>) -> Result<(), OutputError> {
-        self.0.clear();
-        serde_json::to_writer(&mut *self, report)?;
-        self.write_all(b"\n").map_err(serde_json::Error::io)?;
-        Ok(())
-    }
-
-    fn check_room(&self, len: usize) -> io::Result<()> {
-        if len > MAX_TASK_REPORT_BYTES - self.0.len() {
-            return Err(io::Error::other("The task report exceeded the byte limit."));
-        }
-        Ok(())
-    }
+fn encode(report: &TaskReport<impl Serialize>) -> Result<Vec<u8>, OutputError> {
+    let mut bytes = serde_json::to_vec(report)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
-impl Write for ReportBytes {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.check_room(bytes.len())?;
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
+/// Whether Investigation reads the results of `command`, but not one of `bytes`.
+fn too_large_to_open(command: &str, bytes: usize) -> bool {
+    command != "statistics" && bytes > MAX_TASK_REPORT_BYTES
+}
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+/// Writes a message for the user on stderr.
+pub(super) fn note(message: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "{}: {message}", crate::ENGINE_NAME);
 }
 
 /// A separate file requested for publication with the task result.
@@ -390,17 +371,12 @@ pub fn finish<T: Serialize>(
         publication_failure,
         result,
     };
-    let mut bytes = ReportBytes(Vec::new());
+    let mut bytes = Vec::new();
     if options.json || report_path.is_some() {
-        bytes.encode(&report)?;
-        if options.json && save.is_some() {
-            bytes
-                .check_room(PUBLICATION_FAILURE_HEADROOM)
-                .map_err(serde_json::Error::io)?;
-        }
+        bytes = encode(&report)?;
     }
     let (published, publication_error) = if let Some(path) = save {
-        let contents = prepared.map_or(bytes.0.as_slice(), |(_, contents)| contents);
+        let contents = prepared.map_or(bytes.as_slice(), |(_, contents)| contents);
         match publish(path, sources, contents, cancelled) {
             Ok(()) => (true, None),
             Err(OutputError::Cancelled) => {
@@ -411,7 +387,7 @@ pub fn finish<T: Serialize>(
                 report.status = TaskStatus::InfrastructureFailure;
                 report.publication_failure = Some(error.publication_failure());
                 if options.json {
-                    bytes.encode(&report)?;
+                    bytes = encode(&report)?;
                 }
                 (false, Some(error))
             }
@@ -428,13 +404,22 @@ pub fn finish<T: Serialize>(
         render,
         &|| interrupted || cancelled(),
     );
+    // A failed publication or a cancellation makes the result longer.
+    if too_large_to_open(command, bytes.len()) {
+        note(format_args!(
+            "Studio cannot open this result. It has {} bytes, and Studio opens at most \
+             {MAX_TASK_REPORT_BYTES}. For a result that Studio can open, use a smaller range or \
+             fewer comparisons.",
+            bytes.len()
+        ));
+    }
     publication_error.map_or(delivered, Err)
 }
 
 fn deliver(
     stdout: &mut impl Write,
     report: &mut TaskReport<impl Serialize>,
-    json: Option<&mut ReportBytes>,
+    json: Option<&mut Vec<u8>>,
     published: bool,
     render: impl FnOnce(&mut dyn Write, TaskStatus) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
@@ -450,9 +435,9 @@ fn deliver(
     }
     if let Some(bytes) = json {
         if stopped {
-            bytes.encode(report)?;
+            *bytes = encode(report)?;
         }
-        stdout.write_all(&bytes.0)
+        stdout.write_all(bytes)
     } else if stopped {
         writeln!(stdout, "{}", OutputError::Cancelled)
     } else {
@@ -471,31 +456,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn oversized_json_prevents_publication_of_a_prepared_file()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("baseline.json");
-        let file = OutputFile::Prepared {
-            path: &path,
-            bytes: b"{}\n".to_vec(),
-        };
-        let options = TaskOutput {
-            json: true,
-            ..TaskOutput::default()
-        };
-        let evidence = "x".repeat(MAX_TASK_REPORT_BYTES);
-        let result = finish(
-            "measure",
-            (TaskStatus::Complete, Some(file)),
-            &evidence,
-            &options,
-            &[],
-            |_, _| Err(io::Error::other("Expected the JSON writer.")),
-            &|| false,
-        );
-        assert!(matches!(result, Err(OutputError::Encode(_))));
-        assert!(!path.exists());
-        Ok(())
+    fn only_a_result_that_investigation_reads_has_a_size_to_warn_about() {
+        for (command, bytes, warns) in [
+            ("measure", MAX_TASK_REPORT_BYTES, false),
+            ("measure", MAX_TASK_REPORT_BYTES + 1, true),
+            ("statistics", MAX_TASK_REPORT_BYTES + 1, false),
+        ] {
+            assert_eq!(
+                too_large_to_open(command, bytes),
+                warns,
+                "{command} {bytes}"
+            );
+        }
     }
 
     #[test]
@@ -520,8 +492,7 @@ mod tests {
                 publication_failure: None,
                 result: "complete scan evidence",
             };
-            let mut bytes = ReportBytes(Vec::new());
-            bytes.encode(&report)?;
+            let mut bytes = encode(&report)?;
             let mut stdout = Vec::new();
             let delivered = deliver(
                 &mut stdout,

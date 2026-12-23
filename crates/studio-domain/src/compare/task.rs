@@ -86,7 +86,7 @@ pub enum MetricDiagnostic {
     BaselineExpectation,
     /// The baseline file cannot be published.
     BaselineWrite,
-    /// The task result could not be encoded for delivery.
+    /// The result was over the size limit of an earlier engine. No engine writes this now.
     ResultEncoding,
     /// The worker stopped or sent invalid evidence.
     Worker,

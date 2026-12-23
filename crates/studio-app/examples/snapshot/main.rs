@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! cargo build --locked -p studio-engine && cargo run --locked -p studio-app --example snapshot -- --generate-candidates OUT_DIR
-//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
-//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs|jobs-pages] [updates] [validation-setup] [investigation] [investigation-result|report-preview] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs|jobs-pages] [updates] [validation-setup] [investigation] [investigation-result|report-preview] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -830,6 +830,7 @@ fn populate_investigation(window: &studio_app::AppWindow, cli_result: bool, long
             workspace: "Analyze".into(),
             usable: true,
         });
+        inv.set_bookmark_after(147);
     }
     inv.set_label(format!("Investigation · {}", bookmarks.len()).into());
     inv.set_bookmarks(std::rc::Rc::new(slint::VecModel::from(bookmarks)).into());
@@ -1125,10 +1126,12 @@ fn parse_scenario_flags(
             "about"
             | "advanced"
             | "jobs"
+            | "jobs-pages"
             | "updates"
             | "validation-setup"
             | "investigation"
             | "investigation-result"
+            | "report-preview"
             | "experiment"
             | "curves"
             | "decisions"
@@ -1161,6 +1164,10 @@ fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
         populate_updates(window, long);
     } else if rest.iter().any(|a| a == "validation-setup") {
         populate_validation_setup(window, long);
+    } else if rest.iter().any(|a| a == "jobs-pages") {
+        populate_jobs_pages(window);
+    } else if rest.iter().any(|a| a == "report-preview") {
+        populate_report_preview(window);
     } else if rest.iter().any(|a| a == "trace-jobs") {
         populate_trace_jobs(window);
     } else if rest.iter().any(|a| a == "trace-investigation") {
@@ -1500,7 +1507,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]]"
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs|jobs-pages] [updates] [validation-setup] [investigation] [investigation-result|report-preview] [experiment|curves] [decisions|trace-pair] [compact|narrow|hd|full-hd|large|tall] [long] [SCENARIO]]"
                 .into(),
         );
     };
@@ -1872,6 +1879,41 @@ fn write_ppm(path: &str, pixels: &SharedPixelBuffer<Rgba8Pixel>) -> std::io::Res
         file.write_all(&[p.r, p.g, p.b])?;
     }
     file.flush()
+}
+
+fn populate_jobs_pages(window: &studio_app::AppWindow) {
+    let rows: Vec<_> = (201..=300)
+        .map(|at| studio_app::JobRow {
+            key: format!("validate:{at}").into(),
+            name: format!("stream-{at}.obu").into(),
+            kind: "Validate".into(),
+            state: "Done".into(),
+            detail: "Read-only syntax validation. Default policy passed. 0 errors, 0 warnings."
+                .into(),
+            can_show: true,
+            can_export: true,
+            can_remove: true,
+            ..Default::default()
+        })
+        .collect();
+    window.set_jobs(slint::ModelRc::new(slint::VecModel::from(rows)));
+    window.set_jobs_first(200);
+    window.set_jobs_after(47);
+    window.set_can_clear_validations(true);
+    window.invoke_show_jobs();
+}
+
+fn populate_report_preview(window: &studio_app::AppWindow) {
+    let inv = window.global::<Investigation>();
+    let text: Vec<_> = (501..=1000)
+        .map(|line| format!("{line}. stream.obu · Output #{line} · Sample (12, 8)\n"))
+        .collect();
+    inv.set_preview_text(text.concat().into());
+    inv.set_preview_first(500);
+    inv.set_preview_shown(500);
+    inv.set_preview_after(212);
+    inv.set_html_fits(true);
+    window.invoke_show_investigation();
 }
 
 fn populate_trace_jobs(window: &studio_app::AppWindow) {

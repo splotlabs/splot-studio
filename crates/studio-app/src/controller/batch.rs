@@ -90,6 +90,15 @@ impl Controller {
                 });
             }
         });
+        window.on_clear_validations({
+            let ctl = Rc::downgrade(self);
+            move || {
+                with(&ctl, |ctl| {
+                    let outcome = ctl.session.borrow_mut().batch_clear_finished();
+                    ctl.handle(outcome);
+                });
+            }
+        });
         window.on_stop_validation_batch({
             let ctl = Rc::downgrade(self);
             move || {

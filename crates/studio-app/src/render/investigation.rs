@@ -6,13 +6,15 @@
 
 use slint::ComponentHandle;
 
-use super::{model, refill};
+use super::{model, page, refill};
+use crate::investigation::Source;
+use crate::investigation::offline::Report;
 use crate::investigation::{CanvasPair, Target, document_of, mismatch_location, trace_of};
 use crate::present::analysis::offset;
-use crate::session::Session;
+use crate::session::{Session, int};
 use crate::ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
 
-/// Pushes the notes, the bookmarks and the status of the last action.
+/// Pushes the notes, one page of the bookmarks and the status of the last action.
 ///
 /// A bookmark is usable only while an open document holds its file. That
 /// changes with the Analyze documents, so draw this after they change too.
@@ -36,8 +38,37 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     if global.get_notes() != record.notes.as_str() {
         global.set_notes(record.notes.as_str().into());
     }
-    let rows = record
-        .bookmarks
+    render_bookmarks(&global, session, None);
+    let refusal = session.bookmark_refusal();
+    global.set_can_bookmark(refusal.is_none());
+    global.set_bookmark_hint(refusal.unwrap_or_default().into());
+    let (status, problem) = investigation.status().unwrap_or_default();
+    global.set_status(status.into());
+    global.set_status_problem(problem);
+}
+
+/// Shows the page of the bookmark at `at`.
+pub(crate) fn show_bookmark(window: &AppWindow, session: &Session, at: usize) {
+    render_bookmarks(&window.global::<Investigation>(), session, Some(at));
+}
+
+/// Pushes the page of the bookmark at `at`, or else the page that the window shows.
+fn render_bookmarks(global: &Investigation<'_>, session: &Session, at: Option<usize>) {
+    let investigation = session.investigation();
+    let record = investigation.record();
+    let total = record.bookmarks.len();
+    let count = int(total);
+    let before = global.get_bookmark_count();
+    let opened = global.get_generation() != investigation.generation();
+    let at = match at {
+        Some(at) => at,
+        None if opened => 0,
+        // A new bookmark shows its page.
+        None if before > 0 && count > before => total - 1,
+        None => usize::try_from(global.get_bookmark_first()).unwrap_or(0),
+    };
+    let page = page(at, total);
+    let rows = record.bookmarks[page.clone()]
         .iter()
         .map(|mark| {
             let (title, usable, state) = match &mark.target {
@@ -106,18 +137,19 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
             }
         })
         .collect();
-    if global.get_generation() != investigation.generation() {
-        global.set_generation(investigation.generation());
-        global.set_bookmarks(model(rows));
-    } else if let Some(model) = refill(&global.get_bookmarks(), rows) {
-        global.set_bookmarks(model);
+    // A note field that the user edited does not follow its row, so other bookmarks need new rows.
+    let moved = opened || count != before || int(page.start) != global.get_bookmark_first();
+    global.set_generation(investigation.generation());
+    global.set_bookmark_first(int(page.start));
+    global.set_bookmark_after(int(total - page.end));
+    let rows = if moved {
+        Some(model(rows))
+    } else {
+        refill(&global.get_bookmarks(), rows)
+    };
+    if let Some(rows) = rows {
+        global.set_bookmarks(rows);
     }
-    let refusal = session.bookmark_refusal();
-    global.set_can_bookmark(refusal.is_none());
-    global.set_bookmark_hint(refusal.unwrap_or_default().into());
-    let (status, problem) = investigation.status().unwrap_or_default();
-    global.set_status(status.into());
-    global.set_status_problem(problem);
 }
 
 fn canvas_state(session: &Session, pair: &CanvasPair) -> &'static str {
@@ -142,6 +174,7 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
             "Studio could not match the build listed in the report. The report's origin is unverified."
         };
         global.set_result_verdict(result.verdict().into());
+        let opened = global.get_result_summary() != result.summary();
         global.set_result_summary(result.summary().into());
         global.set_result_policy(result.policy_details().into());
         global.set_result_build(result.build_identity().into());
@@ -156,19 +189,12 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         }
         global.set_result_previous(result.can_step(false));
         global.set_result_next(result.can_step(true));
-        let sources = result
-            .sources()
-            .iter()
-            .map(|source| ResultSourceRow {
-                label: source.label.as_str().into(),
-                identity: source.identity().into(),
-                state: source.state().into(),
-                can_relink: source.whole_digest().is_some(),
-            })
-            .collect();
-        if let Some(model) = refill(&global.get_result_sources(), sources) {
-            global.set_result_sources(model);
-        }
+        let first = if opened {
+            0
+        } else {
+            global.get_result_source_first()
+        };
+        render_result_sources(global, result.sources(), first);
     } else {
         global.set_result_verdict("".into());
         global.set_result_summary("".into());
@@ -177,9 +203,34 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         clear_record(global);
         global.set_result_trust("".into());
         global.set_result_notes("".into());
-        global.set_result_sources(model(Vec::new()));
+        render_result_sources(global, &[], 0);
         global.set_result_next(false);
         global.set_result_previous(false);
+    }
+}
+
+/// Shows the page of the result sources that has the source at `at`.
+pub(crate) fn show_result_source(window: &AppWindow, session: &Session, at: i32) {
+    if let Some(result) = session.investigation().result() {
+        render_result_sources(&window.global::<Investigation>(), result.sources(), at);
+    }
+}
+
+fn render_result_sources(global: &Investigation<'_>, sources: &[Source], at: i32) {
+    let page = page(usize::try_from(at).unwrap_or(0), sources.len());
+    global.set_result_source_first(int(page.start));
+    global.set_result_source_after(int(sources.len() - page.end));
+    let rows = sources[page]
+        .iter()
+        .map(|source| ResultSourceRow {
+            label: source.label.as_str().into(),
+            identity: source.identity().into(),
+            state: source.state().into(),
+            can_relink: source.whole_digest().is_some(),
+        })
+        .collect();
+    if let Some(model) = refill(&global.get_result_sources(), rows) {
+        global.set_result_sources(model);
     }
 }
 
@@ -189,13 +240,27 @@ fn clear_record(global: &Investigation<'_>) {
     global.set_result_position("".into());
 }
 
-fn render_offline(global: &Investigation<'_>, session: &Session) {
-    let investigation = session.investigation();
-    let preview = investigation.report_preview();
-    let text = preview.map_or("", crate::investigation::offline::Report::text);
+/// Shows the page of the report preview that has `line`.
+pub(crate) fn show_report_line(window: &AppWindow, session: &Session, line: i32) {
+    let preview = session.investigation().report_preview();
+    render_report_text(&window.global::<Investigation>(), preview, line);
+}
+
+fn render_report_text(global: &Investigation<'_>, preview: Option<&Report>, line: i32) {
+    let line = usize::try_from(line).unwrap_or(0);
+    let (text, shown) = preview.map_or(("", 0..0), |report| report.page(line));
+    global.set_preview_after(int(preview.map_or(0, Report::lines) - shown.end));
+    global.set_preview_first(int(shown.start));
+    global.set_preview_shown(int(shown.len()));
     if global.get_preview_text() != text {
         global.set_preview_text(text.into());
     }
+}
+
+fn render_offline(global: &Investigation<'_>, session: &Session) {
+    let investigation = session.investigation();
+    let preview = investigation.report_preview();
+    render_report_text(global, preview, global.get_preview_first());
     global.set_html_fits(preview.is_some_and(|r| r.html_fits));
     global.set_crop_fits(preview.is_some_and(|r| r.crop_fits));
     let crop = preview.and_then(|report| report.crop.as_ref());

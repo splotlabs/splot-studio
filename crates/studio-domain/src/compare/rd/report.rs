@@ -25,8 +25,6 @@ use crate::task::{MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport, TaskSta
 
 /// Command name in the shared task envelope.
 pub const COMMAND: &str = "bd-rate";
-/// Maximum number of source comparisons in one report.
-pub const MAX_SOURCES: usize = 32;
 const POLICY: &str = "All file bytes including framing, in bits per second. Native all-sample PSNR in dB over every frame. PCHIP of log rate over PSNR, with at least half of each range in common. Negative BD-rate means fewer bits for the test relative to the anchor. Each corpus uses the geometric mean of test-to-anchor rate ratios. Each distinct source has equal weight. Only scored pairs with matching encoder settings, decoder, grain, depth and chroma contribute.";
 
 /// A structural error. A well-formed but incomparable pair instead records its refusal.
@@ -35,8 +33,8 @@ pub enum Error {
     /// Unknown version or command.
     #[error("Use a supported BD-rate report schema and method.")]
     Method,
-    /// Input or output outside the task limits.
-    #[error("Use 1 to 32 sources, 1 to 4 trials per series and at most 16 MiB in total.")]
+    /// Input outside the limits. The size bounds an untrusted file that is read whole.
+    #[error("Use at least one source, 1 to 4 trials per series and at most 16 MiB in total.")]
     Limit,
     /// The same source would have more than one vote.
     #[error("Include each source file only once per encoder comparison.")]
@@ -493,7 +491,7 @@ impl Report {
     /// Assemble source comparisons in input order.
     ///
     /// # Errors
-    /// Rejects inconsistent results and excessive source counts.
+    /// Rejects inconsistent results and a report without a source.
     pub fn new(pairs: Vec<Pair>) -> Result<Self, Error> {
         Ok(Self {
             schema: 1,
@@ -680,7 +678,7 @@ impl Report {
     /// Spreadsheet rows with quoted, lossless JSON evidence for each point.
     ///
     /// # Errors
-    /// Returns an error when the encoded report exceeds the task byte limit.
+    /// Returns an error when the measurements are inconsistent.
     pub fn csv(&self) -> Result<Vec<u8>, Error> {
         self.check()?;
         let mut out = String::from(
@@ -737,9 +735,6 @@ impl Report {
             out.push(',');
             quoted(&mut out, &json(t)?);
             out.push_str("\r\n");
-            if out.len() > MAX_TASK_REPORT_BYTES {
-                return Err(Error::Limit);
-            }
         }
         Ok(out.into_bytes())
     }

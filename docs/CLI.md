@@ -57,18 +57,13 @@ splot-studio-engine bd-rate results.json --csv trials.csv
 ```
 
 The engine checks the saved measurements and recalculates the comparisons
-offline. Input order determines the source numbers. The limit is 32 comparisons
-and 16 MiB across all input files. Each output file also has a 16 MiB limit.
+offline. Input order determines the source numbers. One command reads at most
+16 MiB across all input files. The number of comparisons has no other limit.
 Each [compatible group](BD_RATE.md#compare-a-group-of-sources) with at least
 two distinct sources gets an equal-weight geometric mean of the rate ratios.
 Use each source only once per comparison.
 Use either `--report` or `--csv` with a new file name. Both allow `--json`
 on standard output and `--cancel-stdin`. No command opens media from a report.
-
-When you combine `--json` with a file output, the CLI reserves 73 bytes
-within the 16 MiB JSON limit for a possible delivery error. If the JSON
-and this reserve exceed the limit, the CLI stops before it writes either
-output. Request one output at a time or use fewer comparisons.
 
 Exit code 0 means that all comparisons have scores. Code 4 means partial
 coverage. Code 5 means that all comparisons are incompatible. These three
@@ -138,8 +133,7 @@ JSON object to combine conditions on the same leaf.
 
 The query counts all observed matches and retains the first 1,048,576
 locations to limit memory. To list later matches, start at a later frame or
-use a filter. A JSON report has at most 16 MiB. For a long stream, use
-`--first` and `--frames` to write one report for each part.
+use a filter. One JSON report has all the selected frames of a long stream.
 Use `--hit N` to select a retained match and its page of up to 16 locations.
 Hit indices and coded ordinals start at zero. The text output numbers matches
 from 1, so `--hit 0` selects "Hit 1". Check `coverage`, `hit_coverage`
@@ -191,3 +185,9 @@ Use `result.findings` for the retained findings. The summary records how many
 findings the engine omitted. It keeps at most 65,536 findings, and only as many
 as fit a report of 16 MiB. Correct these findings and check the file again to
 read the omitted ones.
+
+Studio opens a result of at most 16 MiB. The other commands always write the
+complete result. If a result is too large to open in Studio, the engine still
+writes it and prints a warning on stderr. `statistics` prints no warning, because
+Studio cannot open its results of any size. For a smaller result, use a smaller
+range or fewer comparisons.

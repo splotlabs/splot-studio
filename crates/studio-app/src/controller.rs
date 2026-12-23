@@ -674,6 +674,17 @@ impl Controller {
                 });
             }
         };
+        window.on_jobs_page({
+            let ctl = Rc::downgrade(self);
+            move |at| {
+                with(&ctl, |ctl| {
+                    if let Some(window) = ctl.window.upgrade() {
+                        window.set_jobs_first(at);
+                        render_jobs(&window, &ctl.session.borrow().jobs());
+                    }
+                });
+            }
+        });
         window.on_job_show(job(Session::show_job));
         window.on_job_cancel(job(Session::cancel_job));
         window.on_job_generate_pass({
@@ -1095,6 +1106,7 @@ impl Controller {
         }
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());
+        window.set_can_clear_validations(session.batch_can_clear());
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
         if scope_changed
             || outcome.analysis

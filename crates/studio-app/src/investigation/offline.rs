@@ -5,6 +5,7 @@
 //! The body is a human record, never input to a decoder or a web view.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::path::Path;
 
 use ring::digest;
@@ -217,8 +218,37 @@ pub struct Report {
     pub(crate) html_fits: bool,
     pub(crate) crop_fits: bool,
     text: String,
+    lines: Lines,
     notes: String,
     locator: Option<Locator>,
+}
+
+/// The lines of a report that the preview shows at once. A text field with all
+/// lines of a long report makes the window slow.
+const PAGE_LINES: usize = 500;
+
+/// Finds the lines of a text again without another read of all of it.
+#[derive(Debug, Default)]
+struct Lines {
+    total: usize,
+    /// Where each page after the first one starts.
+    pages: Vec<usize>,
+}
+
+impl Lines {
+    fn new(text: &str) -> Self {
+        let mut total = 0;
+        let mut pages = Vec::new();
+        let mut start = 0;
+        for line in text.split_inclusive('\n') {
+            if total > 0 && total % PAGE_LINES == 0 {
+                pages.push(start);
+            }
+            total += 1;
+            start += line.len();
+        }
+        Self { total, pages }
+    }
 }
 
 impl Report {
@@ -305,7 +335,7 @@ impl Report {
             locator.check()?;
         }
         if text.len() as u64 > MAX_FILE_BYTES {
-            return Err(FileError::Size);
+            return Err(FileError::SaveSize);
         }
         let crop = locator
             .as_ref()
@@ -313,6 +343,7 @@ impl Report {
             .and_then(|s| crop::Crop::capture(preview, s));
         let mut report = Self {
             crop,
+            lines: Lines::new(&text),
             text,
             notes,
             locator,
@@ -355,6 +386,22 @@ impl Report {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The page of the text that has `line`, or the last page, and its lines.
+    pub(crate) fn page(&self, line: usize) -> (&str, Range<usize>) {
+        let page = (line / PAGE_LINES).min(self.lines.pages.len());
+        let start = page.checked_sub(1).map_or(0, |at| self.lines.pages[at]);
+        let end = self.lines.pages.get(page).copied();
+        let first = page * PAGE_LINES;
+        (
+            &self.text[start..end.unwrap_or(self.text.len())],
+            first..self.lines.total.min(first + PAGE_LINES),
+        )
+    }
+
+    pub(crate) const fn lines(&self) -> usize {
+        self.lines.total
     }
 
     /// Write one self-contained HTML file. Never replace an existing file.
@@ -404,7 +451,7 @@ impl Report {
         html.push_str(&self.footer(checksum)?);
         html.push_str(END);
         if html.len() as u64 > MAX_FILE_BYTES {
-            return Err(FileError::Size);
+            return Err(FileError::SaveSize);
         }
         Ok(new_file(path, html.as_bytes(), staging)?)
     }
@@ -620,6 +667,7 @@ mod tests {
             html_fits: true,
             crop_fits: false,
             text: "<img src='https://invalid'> & </pre>".into(),
+            lines: Lines::default(),
             notes: "my </template> note".into(),
             locator: Some(Locator {
                 source: source.clone(),
@@ -672,9 +720,37 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_of_a_preview_have_all_its_text() -> TestResult {
+        for lines in [1, PAGE_LINES - 3, 3 * PAGE_LINES] {
+            let report = Report::capture(
+                "é\n".repeat(lines),
+                &Record::default(),
+                &Analysis::new(),
+                &Preview::new(),
+                None,
+                None,
+            )?;
+            let mut text = String::new();
+            let mut line = 0;
+            while line < report.lines() {
+                let (part, shown) = report.page(line);
+                assert_eq!((shown.start, shown.len()), (line, part.lines().count()));
+                assert_eq!(report.page(shown.end - 1).1, shown);
+                text.push_str(part);
+                line = shown.end;
+            }
+            assert_eq!(text, report.text());
+            assert_eq!(report.page(usize::MAX).1.end, line);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn preview_counts_escaping_the_footer_and_the_approved_figure() -> TestResult {
+        // Each character takes five bytes in the HTML file.
+        let fits = usize::try_from(MAX_FILE_BYTES)? / 5;
         let mut report = Report::capture(
-            "&".repeat(210_000),
+            "&".repeat(fits),
             &Record::default(),
             &Analysis::new(),
             &Preview::new(),
@@ -682,7 +758,7 @@ mod tests {
             None,
         )?;
         assert!(!report.html_fits);
-        report.text = "&".repeat(200_000);
+        report.text = "&".repeat(fits - 9_700);
         report.crop = Some(crop::Crop {
             rgb: vec![0; 32 * 32 * 3],
             width: 32,
@@ -695,7 +771,7 @@ mod tests {
         report.save(&dir.path("plain.html"), None)?;
         assert!(matches!(
             report.save_with_crop(&dir.path("crop.html"), None),
-            Err(FileError::Size)
+            Err(FileError::SaveSize)
         ));
         Ok(())
     }

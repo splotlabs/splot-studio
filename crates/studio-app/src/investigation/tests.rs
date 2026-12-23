@@ -820,11 +820,9 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     }
 
     let long = |n: usize| json!("x".repeat(n));
-    let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
-    let limit: [&dyn Fn(&mut Value); 10] = [
+    let limit: [&dyn Fn(&mut Value); 9] = [
         &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
-        &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["note"] = long(MAX_BOOKMARK_NOTE + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["name"] = long(MAX_LABEL + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["element"] = long(MAX_LABEL + 1),
@@ -853,9 +851,8 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             })),
         "an unmatched row"
     );
-    // The limits are inclusive.
+    // The limit is inclusive.
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
-    assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
 
     let large = vec![b' '; usize::try_from(MAX_FILE_BYTES)? + 1];
     assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));
@@ -915,6 +912,31 @@ fn text_that_compare_shows_before_a_read_is_short_and_plain() -> TestResult {
             "{key:?} {choice:?}: {result:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn many_bookmarks_open_again_and_a_save_over_the_limit_says_what_to_do() -> TestResult {
+    let dir = Scratch::new("investigation-many");
+    let mut many = snapshot(&dir.path("media"));
+    many.view.investigation.bookmarks = vec![bookmark("a.ivf", "Seam"); 5000];
+    let path = dir.path("many.json");
+    save(&path, many.clone(), None)?;
+    assert_eq!(
+        load(&path)?.view.investigation.bookmarks,
+        many.view.investigation.bookmarks
+    );
+
+    let note = "\u{1f39e}".repeat(MAX_BOOKMARK_NOTE);
+    let count = usize::try_from(MAX_FILE_BYTES)? / note.len() + 1;
+    many.view.investigation.bookmarks = vec![bookmark("a.ivf", &note); count];
+    let path = dir.path("over.json");
+    let refused = save(&path, many, None).map_err(|error| error.to_string());
+    assert!(
+        refused.is_err_and(|text| text.contains("Remove bookmarks or shorten notes")),
+        "the save must say how to continue"
+    );
+    assert!(!path.exists());
     Ok(())
 }
 
@@ -1105,26 +1127,19 @@ fn the_record_is_bounded_and_knows_what_no_file_holds() {
     assert!(investigation.status().is_some_and(|(_, problem)| problem));
     assert!(investigation.unsaved());
 
-    for _ in 0..MAX_BOOKMARKS {
+    for _ in 0..3 {
         investigation.add(bookmark("a.ivf", ""));
     }
-    investigation.add(bookmark("extra.ivf", ""));
-    assert_eq!(investigation.record().bookmarks.len(), MAX_BOOKMARKS);
-    assert!(
-        investigation
-            .status()
-            .is_some_and(|(text, problem)| problem && text.contains("Remove one"))
-    );
 
     investigation.set_note(0, &"x\n".repeat(MAX_BOOKMARK_NOTE));
     assert_eq!(
         investigation.record().bookmarks[0].note,
         "x".repeat(MAX_BOOKMARK_NOTE)
     );
-    investigation.set_note(MAX_BOOKMARKS, "no such bookmark");
-    investigation.remove(MAX_BOOKMARKS);
+    investigation.set_note(3, "no such bookmark");
+    investigation.remove(3);
     investigation.remove(1);
-    assert_eq!(investigation.record().bookmarks.len(), MAX_BOOKMARKS - 1);
+    assert_eq!(investigation.record().bookmarks.len(), 2);
 
     // A save holds the record it wrote. A later edit is not in the file.
     let written = investigation.record().clone();

@@ -244,7 +244,10 @@ export component AppWindow inherits Window {
     in property <bool> can-compare-result;
     in property <string> jobs-label: "Jobs";
     in property <string> jobs-description;
+    // One part of the list, with the number of jobs before and after it.
     in property <[JobRow]> jobs;
+    in property <int> jobs-first;
+    in property <int> jobs-after;
     in-out property <string> focused-job-key;
     in-out property <string> focused-job-action;
     in-out property <int> jobs-rescue-focus-seq: 0;
@@ -257,6 +260,7 @@ export component AppWindow inherits Window {
     in property <bool> job-related-failed;
     in property <string> report-dialog-error;
     in property <bool> validation-active;
+    in property <bool> can-clear-validations;
     in property <string> validation-job-notice;
 
     out property <bool> validation-open;
@@ -442,11 +446,14 @@ export component AppWindow inherits Window {
     callback analyze-result-requested();
     callback compare-result-requested();
     callback workspace-chosen(int);
+    // Shows the part of the list that has this job, or the active job for -1.
+    callback jobs-page(int);
     callback job-show(int);
     callback job-cancel(int);
     callback job-export(int, bool);
     callback job-remove(int);
     callback stop-validation-batch();
+    callback clear-validations();
     callback validate-files-requested();
     callback validation-cancel();
     callback validation-choose-files();
@@ -508,6 +515,7 @@ export component AppWindow inherits Window {
     property <bool> jobs-visible: jobs-popup.is-open;
     changed jobs-visible => {
         if !root.jobs-visible && BenchmarkResults.active { BenchmarkResults.back(); }
+        if root.jobs-visible { root.jobs-page(-1); }
     }
     public function close-jobs() {
         root.focused-job-key = "";
@@ -1564,6 +1572,9 @@ export component AppWindow inherits Window {
 
         JobsPanel {
             jobs: root.jobs;
+            jobs-first: root.jobs-first;
+            jobs-after: root.jobs-after;
+            jobs-page(at) => { root.jobs-page(at); }
             focused-job-key <=> root.focused-job-key;
             focused-job-action <=> root.focused-job-action;
             rescue-focus-seq: root.jobs-rescue-focus-seq;
@@ -1576,6 +1587,7 @@ export component AppWindow inherits Window {
             job-related-failed: root.job-related-failed;
             report-dialog-error: root.report-dialog-error;
             validation-active: root.validation-active;
+            can-clear-validations: root.can-clear-validations;
             validation-job-notice: root.validation-job-notice;
             export-job-notice: DecodeExport.job-notice;
             export-active: DecodeExport.active;
@@ -1597,6 +1609,7 @@ export component AppWindow inherits Window {
             related-approve => { root.job-related-approve(); }
             related-decline => { root.job-related-decline(); }
             stop-validation-batch => { root.stop-validation-batch(); }
+            clear-validations => { root.clear-validations(); }
             stop-export-batch => { DecodeExport.cancel-batch(); }
         }
     }
