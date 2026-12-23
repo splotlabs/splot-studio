@@ -1519,33 +1519,7 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
         .global::<studio_app::References>()
         .invoke_inspect();
     rig.idle("bridge references");
-    let references = rig.window.global::<studio_app::References>();
-    assert_eq!(references.get_frame(), "Coded frame at byte 85");
-    assert!(
-        references
-            .get_context()
-            .contains("Sequence header at byte 47")
-    );
-    let links = references.get_links();
-    assert_eq!(links.row_count(), 1);
-    let link = links.row_data(0).unwrap_or_default();
-    assert_eq!(references.get_title(), "Built from 1 picture");
-    assert_eq!((link.label.as_str(), link.index), ("Picture 1", 0));
-    assert!(link.available);
-    assert!(
-        references
-            .get_slots()
-            .iter()
-            .any(|row| row.before == "Picture 1")
-    );
-    let technical = references.get_technical();
-    assert!(
-        technical.contains("Bridge source")
-            && technical.contains("Coded frame at byte 71 · 64 × 64 luma samples"),
-        "{technical}"
-    );
-
-    assert!(references.get_output().contains("records no output"));
+    check_bridge_links(rig);
     check_unsupported_bridge(rig);
 
     activate_analyze_key(rig, &Input::FollowReference(0));
@@ -1577,6 +1551,36 @@ fn reference_table_follows_the_native_bridge(rig: &mut Rig, scratch: &Scratch) {
     });
 }
 
+fn check_bridge_links(rig: &Rig) {
+    let references = rig.window.global::<studio_app::References>();
+    assert_eq!(references.get_frame(), "Coded frame at byte 85");
+    assert!(
+        references
+            .get_context()
+            .contains("Sequence header at byte 47")
+    );
+    let links = references.get_links();
+    assert_eq!(links.row_count(), 1);
+    let link = links.row_data(0).unwrap_or_default();
+    assert_eq!(references.get_title(), "Built from 1 picture");
+    assert_eq!((link.label.as_str(), link.index), ("Picture 1", 0));
+    assert!(link.available);
+    assert!(
+        references
+            .get_slots()
+            .iter()
+            .any(|row| row.before == "Picture 1")
+    );
+    let technical = references.get_technical();
+    assert!(
+        technical.contains("Bridge source")
+            && technical.contains("Coded frame at byte 71 · 64 × 64 luma samples"),
+        "{technical}"
+    );
+
+    assert!(references.get_output().contains("records no output"));
+}
+
 fn filter_to_bridge_type(rig: &mut Rig) {
     use studio_domain::analysis::{Element, KindFilter};
 
@@ -1606,6 +1610,8 @@ fn filter_to_bridge_type(rig: &mut Rig) {
 }
 
 fn activate_analyze_key(rig: &mut Rig, expected: &Input) {
+    use slint::private_unstable_api::re_exports::WindowInner;
+
     for _ in 0..64 {
         rig.press(Key::Tab);
         rig.animate();
@@ -1614,8 +1620,13 @@ fn activate_analyze_key(rig: &mut Rig, expected: &Input) {
         if !rig.inputs.borrow().is_empty() {
             return;
         }
-        // Return can open a combo box while searching for the link.
-        rig.press(Key::Escape);
+        // Return can open a combo box while searching for the link. Without
+        // one, Escape would bring the focus back to the picture.
+        let inner = WindowInner::from_pub(rig.window.window());
+        let popup = !inner.active_popups().is_empty();
+        if popup {
+            rig.press(Key::Escape);
+        }
         rig.inputs.borrow_mut().clear();
     }
     unreachable!("no Tab stop activated {expected:?}");

@@ -229,7 +229,9 @@ impl Preview {
     /// Measures the area in view for the shown Scopes panel. A result, a
     /// failure and an area that the user cancelled stay as they are.
     pub(crate) fn load_scope(&mut self) -> Vec<Effect> {
-        if self.waiting() || self.is_playing() || self.moving_view() {
+        // Another area replaces the measurement that runs. Other reads go first.
+        let reading = self.waiting() && !self.scope_running();
+        if reading || self.is_playing() || self.moving_view() {
             return Vec::new();
         }
         let Some(query) = self.scope_query() else {

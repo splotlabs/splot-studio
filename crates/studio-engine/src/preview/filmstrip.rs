@@ -12,6 +12,7 @@ use crate::inspect::document::Thumbnails;
 use crate::stream::Enclosing;
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureHeader, PictureOptions, PictureSurface, PictureView,
+    SAVED_THUMBNAILS,
 };
 
 type Thumbnail = (PictureHeader, Vec<u8>);
@@ -146,7 +147,7 @@ impl Drop for Writer {
 }
 
 /// The identity scan cannot publish any pixels before verifying the full
-/// digest. Keep at most 32 MiB of reduced RGB, never a queue of native frames.
+/// digest. Keep at most 64 MiB of reduced RGB, never a queue of native frames.
 pub(crate) struct Scan {
     time_base: Option<(u32, u32)>,
     bytes: u64,
@@ -176,7 +177,7 @@ impl Scan {
                         && let Some(cell) = thumbnail(&picture, cached(grain))
                     {
                         cells.push(cell);
-                        if cells.len() == 512 {
+                        if cells.len() as u64 == SAVED_THUMBNAILS {
                             break;
                         }
                     }

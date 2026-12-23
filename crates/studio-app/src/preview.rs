@@ -18,7 +18,8 @@
 //!   latest position while it waits for a still picture.
 //! - Thumbnails go out only when no stage request waits and nothing plays.
 //! - Answered pictures are kept in a [`CACHE_BYTES`] cache, least recently
-//!   used first out, and dropped once their file leaves the list.
+//!   used first out, and dropped once their file leaves the list. Thumbnails
+//!   have their own room beside it.
 //! - Nothing is sent while the window is hidden; playback stops then.
 //! - A process that dies is restarted for the next request, at most
 //!   [`MAX_DEATHS`] times in a row without an answer in between.
@@ -251,7 +252,7 @@ impl Shown {
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
-                PictureFrame::Filmstrip { .. } => false,
+                PictureFrame::Filmstrip { .. } | PictureFrame::SavedThumbnail { .. } => false,
                 PictureFrame::Canvas { key } => {
                     self.picture.header.origin == PictureOrigin::Canvas(key)
                 }
@@ -411,7 +412,7 @@ impl Preview {
     /// The bytes the cache holds.
     #[must_use]
     pub const fn cached_bytes(&self) -> usize {
-        self.cache.bytes
+        self.cache.bytes()
     }
 
     /// What changed since the last call.

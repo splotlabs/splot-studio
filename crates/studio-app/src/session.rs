@@ -275,6 +275,8 @@ pub struct Session {
     preview: Preview,
     /// The open inspection read whose playback panel is visible.
     playback_document: Option<u64>,
+    /// The preview played at the last sync.
+    played: bool,
     /// The preview process, started on first need, with its spawn number.
     previewer: Option<(u64, Worker)>,
     previewers_started: u64,
@@ -397,9 +399,7 @@ impl Session {
         }
         let exports = state.take_restored_exports();
 
-        let reduce_motion = state
-            .take_restored_reduce_motion()
-            .unwrap_or(crate::motion::ReduceMotionPref::System);
+        let reduce_motion = state.take_restored_reduce_motion().unwrap_or_default();
         let mut analysis = Analysis::restored(view);
         if let Some(workbench) = state.take_restored_workbench() {
             analysis.set_workbench(workbench);
@@ -421,6 +421,7 @@ impl Session {
             records_made: 0,
             preview: Preview::new(),
             playback_document: None,
+            played: false,
             previewer: None,
             previewers_started: 0,
             analysis,
@@ -597,17 +598,8 @@ impl Session {
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
             self.sync_reference_preview();
         }
-        if navigating
-            && self
-                .analysis
-                .shown()
-                .is_some_and(|doc| doc.timeline().scan().is_some())
-            && let Some(ordinal) = self.preview.active_output_ordinal()
-        {
-            let effects = self
-                .analysis
-                .input(analysis::Input::SyncTimelineOutput(ordinal));
-            self.send_inspect(effects);
+        if navigating {
+            self.select_stage_picture();
         }
         self.preview_outcome()
     }
@@ -917,7 +909,29 @@ impl Session {
         }
     }
 
+    /// The panels and the graph select the picture that the stage goes to.
+    fn select_stage_picture(&mut self) {
+        let scanned = self
+            .analysis
+            .shown()
+            .is_some_and(|doc| doc.timeline().scan().is_some());
+        if let Some(ordinal) = self.preview.active_output_ordinal().filter(|_| scanned) {
+            let effects = self
+                .analysis
+                .input(analysis::Input::SyncTimelineOutput(ordinal));
+            self.send_inspect(effects);
+        }
+    }
+
     fn sync_block_overlay(&mut self) {
+        // Playback leaves the selection behind until it stops.
+        let playing = self.preview.is_playing();
+        if std::mem::replace(&mut self.played, playing)
+            && !playing
+            && self.state.workspace() == Workspace::Analyze
+        {
+            self.select_stage_picture();
+        }
         let analyze = self.state.workspace() == Workspace::Analyze;
         let outlines =
             analyze && self.analysis.overlay().mode != analysis::block_overlay::Mode::Off;
@@ -1028,17 +1042,8 @@ impl Session {
         }
         let effects = self.preview.filmstrip_input(input);
         self.send_preview(effects);
-        if navigating
-            && self
-                .analysis
-                .shown()
-                .is_some_and(|doc| doc.timeline().scan().is_some())
-            && let Some(ordinal) = self.preview.active_output_ordinal()
-        {
-            let effects = self
-                .analysis
-                .input(analysis::Input::SyncTimelineOutput(ordinal));
-            self.send_inspect(effects);
+        if navigating {
+            self.select_stage_picture();
         }
         self.sync_block_overlay();
         Outcome {

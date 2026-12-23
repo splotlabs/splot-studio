@@ -375,6 +375,48 @@ fn playback_sends_the_thumbnails_of_its_pictures() -> TestResult {
     preview.finish()
 }
 
+/// A saved thumbnail is the one that the filmstrip got. A missing one costs no
+/// decode.
+#[test]
+fn a_saved_thumbnail_never_decodes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut preview = Preview::spawn()?;
+    let target = IVF_8.write(dir.path(), 1)?;
+    let mut answers = Vec::new();
+    for (generation, frame) in (1..).zip([
+        PictureFrame::SavedThumbnail { index: 2 },
+        PictureFrame::Filmstrip { index: 2 },
+        PictureFrame::SavedThumbnail { index: 2 },
+        PictureFrame::SavedThumbnail { index: 1 },
+    ]) {
+        let asked = Command::Picture {
+            generation,
+            target: target.clone(),
+            frame,
+            view: PictureView::Fit,
+            options: PictureOptions::default(),
+            size: PictureBox::FILMSTRIP,
+        };
+        preview.send(generation, asked)?;
+        let (envelope, pixels) = preview.picture_answer(generation)?;
+        answers.push(match envelope.body {
+            Event::Picture { picture } => Some((picture.frame, pixels)),
+            Event::PictureUnavailable { code, .. } => {
+                assert_eq!(code, PictureFailure::OutOfRange);
+                None
+            }
+            other => return Err(format!("unexpected {other:?}").into()),
+        });
+    }
+    let [before, made, saved, other] = answers.as_slice() else {
+        return Err("four answers".into());
+    };
+    assert!(before.is_none() && other.is_none(), "nothing is saved yet");
+    assert!(made.as_ref().is_some_and(|(frame, _)| *frame == 2));
+    assert_eq!(saved, made);
+    preview.finish()
+}
+
 #[test]
 fn document_playback_shows_reference_outputs_through_eof() -> TestResult {
     let dir = tempfile::tempdir()?;

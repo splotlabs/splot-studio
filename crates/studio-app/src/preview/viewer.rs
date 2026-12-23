@@ -1059,7 +1059,9 @@ impl Preview {
                 None | Some(
                     Sent::Play { stopping: true, .. }
                         | Sent::Picture {
-                            purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
+                            purpose: super::Purpose::Reference
+                                | super::Purpose::Filmstrip
+                                | super::Purpose::Saved,
                             ..
                         }
                 )
@@ -1077,7 +1079,7 @@ impl Preview {
         let mut out = Vec::new();
         if let Some(Sent::Picture {
             generation: film_gen,
-            purpose: super::Purpose::Filmstrip,
+            purpose: super::Purpose::Filmstrip | super::Purpose::Saved,
             ..
         }) = self.inflight
         {

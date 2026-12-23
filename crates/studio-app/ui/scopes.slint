@@ -57,11 +57,14 @@ component Plot inherits VerticalLayout {
     in property <string> reading;
     // The entry that the user points at, or -1.
     in-out property <int> probe: -1;
-    out property <length> plot-width: area.width;
-    out property <length> plot-height: area.height;
+    out property <length> plot-width: drawing.width;
+    out property <length> plot-height: drawing.height;
     // The entry that the arrow keys start from.
     property <int> last-probe;
-    spacing: Tokens.space-1;
+    // The room of the focus ring is a part of the control, so that a scroll to
+    // the control shows all of the ring.
+    property <length> ring-room: 3px;
+    spacing: Tokens.space-1 - root.ring-room;
 
     function go(entry: int) {
         root.last-probe = clamp(entry, 0, max(0, root.count - 1));
@@ -69,7 +72,7 @@ component Plot inherits VerticalLayout {
     }
 
     area := PressFocus {
-        height: 88px;
+        height: 88px + 2 * root.ring-room;
         enabled: root.count > 0;
         accessible-role: slider;
         accessible-label: root.label;
@@ -105,19 +108,19 @@ component Plot inherits VerticalLayout {
 
         FocusRing {
             shown: area.ring;
-            x: -3px;
-            y: -3px;
-            width: area.width + 6px;
-            height: area.height + 6px;
+            x: -root.ring-room;
+            y: 0px;
+            width: area.width + 2 * root.ring-room;
+            height: area.height;
             radius: Tokens.radius-small;
         }
 
-        Rectangle {
+        drawing := Rectangle {
             // The place keeps the size of the drawing out of the panel's size.
             x: 0px;
-            y: 0px;
-            width: 100%;
-            height: 100%;
+            y: root.ring-room;
+            width: area.width;
+            height: 88px;
             border-radius: Tokens.radius-small;
             background: Tokens.control-bg;
             clip: true;
@@ -249,7 +252,7 @@ export component ScopePane inherits ScrollContainer {
             }
 
             VerticalLayout {
-                spacing: Tokens.space-1 + 2px;
+                spacing: Tokens.space-1 - 1px;
 
                 SectionTitle { text: "How common each value is"; }
 
@@ -264,7 +267,7 @@ export component ScopePane inherits ScrollContainer {
             }
 
             VerticalLayout {
-                spacing: Tokens.space-1 + 2px;
+                spacing: Tokens.space-1 - 1px;
 
                 SectionTitle {
                     text: Scopes.light-scale ? "Darkest to brightest, across the picture"

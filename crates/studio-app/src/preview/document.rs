@@ -138,7 +138,9 @@ impl Preview {
             Some(
                 Sent::Play { stopping: true, .. }
                     | Sent::Picture {
-                        purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
+                        purpose: super::Purpose::Reference
+                            | super::Purpose::Filmstrip
+                            | super::Purpose::Saved,
                         ..
                     }
             )
@@ -240,13 +242,16 @@ impl Preview {
             Some(Sent::Picture { purpose, .. }) => match purpose {
                 super::Purpose::Stage => Some("Decoding the picture"),
                 super::Purpose::Reference => Some("Decoding the reference picture"),
-                super::Purpose::Thumbnail | super::Purpose::Filmstrip => None,
+                super::Purpose::Thumbnail | super::Purpose::Filmstrip | super::Purpose::Saved => {
+                    None
+                }
             },
             _ => None,
         }
     }
 
-    /// Thumbnails are on their way. Nobody waits for them.
+    /// The decoder makes thumbnails. Nobody waits for them. To read a saved one
+    /// is no work to show, and an animation would only slow the reads down.
     pub(crate) const fn making_thumbnails(&self) -> bool {
         matches!(
             self.inflight,

@@ -235,7 +235,7 @@ export component FilmstripBar inherits VerticalLayout {
                             height: parent.height;
                             text: item.state == FilmstripCellState.decoding ? "Decoding…"
                                 : item.state == FilmstripCellState.unavailable ? "Unavailable"
-                                : "Queued";
+                                : "";
                             color: item.state == FilmstripCellState.unavailable ? Tokens.warning : Tokens.on-stage-secondary;
                             font-size: Tokens.type-micro * 1rem;
                             horizontal-alignment: center;

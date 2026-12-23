@@ -316,40 +316,42 @@ impl IdentityIndex {
         );
         let digest = hashed.finish();
         let mut state = self.state();
+        let mut matches_structure = state.matches_structure;
         if let Some(expected) = expected.filter(|expected| expected.bytes == digest.bytes) {
             if *expected != digest {
                 state.changed = true;
                 return Err(source_changed());
             }
-            state.matches_structure = digest.bytes == len;
+            matches_structure = digest.bytes == len;
         }
-        state.digest = Some(digest);
-        state.completion = if let Some(message) = state.write_error.take() {
+        let completion = if let Some(message) = state.write_error.take() {
             IdentityCompletion::Stopped { message }
         } else if cancelled() {
             IdentityCompletion::Cancelled
         } else {
             match result {
-                Ok(())
-                    if state
-                        .digest
-                        .as_ref()
-                        .is_some_and(|digest| digest.bytes == len) =>
-                {
-                    IdentityCompletion::Complete
-                }
+                Ok(()) if digest.bytes == len => IdentityCompletion::Complete,
                 Ok(()) => {
+                    state.matches_structure = matches_structure;
+                    state.digest = Some(digest);
                     state.changed = true;
                     return Err(source_changed());
                 }
                 Err(message) => IdentityCompletion::Stopped { message },
             }
         };
-        let verified = state.matches_structure && state.completion == IdentityCompletion::Complete;
         drop(state);
-        if verified && let Some(scan) = thumbnails {
+        // The app reads the thumbnails when this scan says that it is complete.
+        if matches_structure
+            && completion == IdentityCompletion::Complete
+            && let Some(scan) = thumbnails
+        {
             scan.publish(cancelled);
         }
+        let mut state = self.state();
+        state.matches_structure = matches_structure;
+        state.digest = Some(digest);
+        state.completion = completion;
         Ok(())
     }
 

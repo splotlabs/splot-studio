@@ -1077,6 +1077,13 @@ fn check_playback_holds_the_picture_facts(
         last.0.starts_with("Picture 4") && last.1 != first.1,
         "{last:?}"
     );
+    // The other panels go to the picture where the playback stopped.
+    settle_session(session, rx, deadline, |s| {
+        s.analysis()
+            .shown()
+            .and_then(|doc| doc.timeline().selection()?.output_ordinal)
+            == Some(3)
+    });
 }
 
 fn check_pq_fallback(

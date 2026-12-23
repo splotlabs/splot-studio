@@ -8,25 +8,24 @@
 //! by display DPI), strictly in ascending output order within the visible
 //! viewport so the engine's forward decoder session is reused without random
 //! backward seeks. Foreground stage, reference, playback, and sample work
-//! always take precedence.
+//! always take precedence. The other thumbnails of the file come from the
+//! ones that the engine saved when it indexed the file, without a decode.
 
 use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::ops::Range;
 
 use studio_domain::preview::{
-    PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFrame, PictureOptions, PictureOrigin,
-    PictureTarget, PictureView,
+    PictureBox, PictureFrame, PictureOptions, PictureOrigin, PictureSurface, PictureTarget,
+    PictureView, SAVED_THUMBNAILS,
 };
 
-use super::{CACHE_BYTES, Effect, Key, Preview, Purpose, Sent, Subject};
+use super::{Effect, Key, Preview, Purpose, Sent, Subject};
 use crate::engine::Picture;
 use crate::present::preview as text;
 
 const MIN_VISIBLE: u32 = 3;
 const MAX_FILMSTRIP_FAILURES: usize = 2048;
-/// The pixels of all visible thumbnails.
-#[allow(clippy::cast_possible_truncation)] // The cache has 32 MiB.
-const MAX_THUMBNAIL_PIXELS: u32 = CACHE_BYTES as u32 / 2 / PICTURE_BYTES_PER_PIXEL;
 
 /// User interaction with the Analyze thumbnail filmstrip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +171,10 @@ pub(super) struct FilmstripState {
     pub(super) visible_count: u32,
     pub(super) following: bool,
     pub(super) failures: FilmstripFailures,
+    /// The thumbnails that the engine has not saved.
+    pub(super) unsaved: FilmstripFailures,
+    /// The engine indexed the whole file, so it has saved more thumbnails.
+    pub(super) indexed: bool,
     pub(super) timeline_total: Option<u64>,
     pub(super) meta: BTreeMap<u64, FilmstripMeta>,
 }
@@ -185,6 +188,8 @@ impl Default for FilmstripState {
             visible_count: 8,
             following: true,
             failures: FilmstripFailures::default(),
+            unsaved: FilmstripFailures::default(),
+            indexed: false,
             timeline_total: None,
             meta: BTreeMap::new(),
         }
@@ -192,33 +197,13 @@ impl Default for FilmstripState {
 }
 
 impl Preview {
-    /// Use the shared thumbnail unless a higher-density display needs more
-    /// pixels. Many cells get fewer pixels each, because a thumbnail that
-    /// leaves the cache is decoded again. They take up to half of the cache,
-    /// so that the pictures of the stage keep their room.
-    pub(super) fn filmstrip_box(&self) -> PictureBox {
-        let width = u32::from(self.thumb_box.width)
-            .saturating_mul(3)
-            .saturating_div(2)
-            .clamp(u32::from(PictureBox::FILMSTRIP.width), 384);
-        let height = u32::from(self.thumb_box.height)
-            .saturating_mul(3)
-            .saturating_div(2)
-            .clamp(u32::from(PictureBox::FILMSTRIP.height), 216);
-        let cells = self.filmstrip.visible_count.max(1);
-        let pixels = MAX_THUMBNAIL_PIXELS / cells;
-        if width * height <= pixels {
-            return PictureBox::clamped(width, height);
-        }
-        let scaled = (pixels * width / height).isqrt().max(1);
-        PictureBox::clamped(scaled, pixels / scaled)
-    }
-
     pub(super) fn reset_filmstrip(&mut self, document: Option<u64>) {
         self.filmstrip.document = document;
         self.filmstrip.first_visible = 0;
         self.filmstrip.following = true;
         self.filmstrip.failures.clear();
+        self.filmstrip.unsaved.clear();
+        self.filmstrip.indexed = false;
         self.filmstrip.timeline_total = None;
         self.filmstrip.meta.clear();
         self.dirty.thumbs = true;
@@ -247,6 +232,11 @@ impl Preview {
         self.filmstrip.enabled = true;
         if self.filmstrip.timeline_total != total_outputs {
             self.filmstrip.timeline_total = total_outputs;
+            changed = true;
+        }
+        if self.filmstrip.indexed != complete {
+            self.filmstrip.indexed = complete;
+            self.filmstrip.unsaved.clear();
             changed = true;
         }
         if complete
@@ -428,9 +418,7 @@ impl Preview {
         from_frames.max(from_timeline).max(from_committed)
     }
 
-    /// Keeps the thumbnails of the pictures that playback decoded. A cell of
-    /// this page or the next one can need them. Others would only take the
-    /// room of the pictures of the stage.
+    /// Keeps the thumbnails of the pictures that playback decoded.
     pub(crate) fn played_thumbnails(&mut self, pictures: Vec<Picture>) -> Vec<Effect> {
         let Some(Sent::Play {
             generation,
@@ -442,8 +430,6 @@ impl Preview {
         else {
             return Vec::new();
         };
-        let first = self.filmstrip.first_visible;
-        let pages = first..first.saturating_add(2 * u64::from(self.filmstrip.visible_count));
         for picture in pictures {
             let header = &picture.header;
             if header.generation != *generation {
@@ -455,19 +441,17 @@ impl Preview {
             {
                 return self.refused("The engine sent an invalid thumbnail.");
             }
-            if pages.contains(&header.frame) {
-                let key = Key {
-                    target: target.clone(),
-                    frame: PictureFrame::Filmstrip {
-                        index: header.frame,
-                    },
-                    view: PictureView::Fit,
-                    options: *options,
-                    size: *size,
-                };
-                self.cache.put(key, picture);
-                self.dirty.thumbs = true;
-            }
+            self.dirty.thumbs |= self.filmstrip_shows(header.frame);
+            let key = Key {
+                target: target.clone(),
+                frame: PictureFrame::Filmstrip {
+                    index: header.frame,
+                },
+                view: PictureView::Fit,
+                options: *options,
+                size: *size,
+            };
+            self.cache.put(key, picture);
         }
         Vec::new()
     }
@@ -483,14 +467,30 @@ impl Preview {
             frame: PictureFrame::Filmstrip { index: ordinal },
             view: PictureView::Fit,
             options: self.viewer.options,
-            size: self.filmstrip_box(),
+            size: PictureBox::FILMSTRIP,
         })
     }
 
-    /// The lowest-ordinal visible filmstrip frame that still needs background
-    /// decoding, or `None` when foreground work is active or all visible cells
-    /// are already cached/failed.
-    pub(super) fn next_filmstrip(&self) -> Option<Key> {
+    /// The cells in view.
+    fn filmstrip_range(&self) -> Range<u64> {
+        let total = self.filmstrip_total();
+        let visible = u64::from(self.filmstrip.visible_count.max(1));
+        let first = self
+            .filmstrip
+            .first_visible
+            .min(total.saturating_sub(visible));
+        first..first.saturating_add(visible).min(total)
+    }
+
+    pub(super) fn filmstrip_shows(&self, ordinal: u64) -> bool {
+        self.filmstrip_range().contains(&ordinal)
+    }
+
+    /// The next thumbnail to ask for, or `None` when foreground work is active.
+    /// The cells in view go first, in ascending order. Then the saved
+    /// thumbnails of the file come, so that a scroll shows them also while
+    /// playback has the decoder.
+    pub(super) fn next_filmstrip(&self) -> Option<(Key, Purpose)> {
         if !self.filmstrip.enabled || self.playing || self.viewer.pending_sample().is_some() {
             return None;
         }
@@ -501,13 +501,27 @@ impl Preview {
         if total == 0 {
             return None;
         }
-        let start = self.filmstrip.first_visible.min(total);
-        let end = start
-            .saturating_add(u64::from(self.filmstrip.visible_count))
-            .min(total);
-        (start..end)
-            .filter_map(|ordinal| self.filmstrip_key(ordinal))
-            .find(|key| !self.cache.contains(key) && !self.filmstrip.failures.contains(key))
+        let view = self.filmstrip_range();
+        let mut key = self.filmstrip_key(view.start)?;
+        let mut missing = |ordinals: &mut dyn Iterator<Item = u64>, purpose| {
+            ordinals
+                .map(|index| PictureFrame::Filmstrip { index })
+                .find_map(|frame| {
+                    key.frame = frame;
+                    let settled = self.filmstrip.failures.contains(&key)
+                        || purpose == Purpose::Saved && self.filmstrip.unsaved.contains(&key)
+                        || self.cache.contains(&key);
+                    (!settled).then(|| (key.clone(), purpose))
+                })
+        };
+        let next = missing(&mut view.clone(), Purpose::Filmstrip);
+        // The engine saves the RGB thumbnails of the first outputs only.
+        let saved = total <= SAVED_THUMBNAILS && self.viewer.options.surface == PictureSurface::Rgb;
+        if next.is_some() || !saved {
+            return next;
+        }
+        let mut others = (view.end..total).chain((0..view.start).rev());
+        missing(&mut others, Purpose::Saved)
     }
 
     /// Current display state of the Analyze thumbnail filmstrip.
@@ -524,14 +538,10 @@ impl Preview {
             };
         };
         let total = self.filmstrip_total();
-        let visible_count = self.filmstrip.visible_count.max(1);
-        let first_visible = self
-            .filmstrip
-            .first_visible
-            .min(total.saturating_sub(u64::from(visible_count)));
-        let end = first_visible
-            .saturating_add(u64::from(visible_count))
-            .min(total);
+        let Range {
+            start: first_visible,
+            end,
+        } = self.filmstrip_range();
         let committed = self.committed_output_ordinal();
         let pending = self
             .active_output_ordinal()

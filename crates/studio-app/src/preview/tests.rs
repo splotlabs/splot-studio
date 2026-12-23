@@ -14,7 +14,7 @@ use studio_domain::job::{
 };
 use studio_domain::preview::{
     CanvasInputs, ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent,
-    PictureHeader, SampleColor, SamplePlane, SamplePoint, SampleRect,
+    PictureHeader, SAVED_THUMBNAILS, SampleColor, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
@@ -144,7 +144,9 @@ fn answer(effect: &Effect) -> Picture {
     let index = match frame {
         PictureFrame::Poster => 42,
         PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
-        PictureFrame::Index { index } | PictureFrame::Filmstrip { index } => *index,
+        PictureFrame::Index { index }
+        | PictureFrame::Filmstrip { index }
+        | PictureFrame::SavedThumbnail { index } => *index,
     };
     picture(PictureHeader {
         view: *view,
@@ -322,10 +324,11 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
     };
     for frame in 0..40 {
         cache.put(key(frame), big(frame + 1, frame));
-        assert!(cache.bytes <= CACHE_BYTES, "{} bytes", cache.bytes);
+        let bytes = cache.pictures.bytes;
+        assert!(bytes <= CACHE_BYTES, "{bytes} bytes");
     }
     let each = big(0, 0).bytes();
-    assert_eq!(cache.entries.len(), CACHE_BYTES / each);
+    assert_eq!(cache.pictures.entries.len(), CACHE_BYTES / each);
     assert!(!cache.contains(&key(0)), "the oldest went first");
     assert!(cache.contains(&key(39)));
     // Using an entry keeps it.
@@ -333,10 +336,32 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
     assert!(cache.get(&key(survivor as u64)).is_some());
     cache.put(key(99), big(100, 99));
     assert!(cache.contains(&key(survivor as u64)));
-    assert_eq!(
-        cache.bytes,
-        cache.entries.iter().map(|(_, p)| p.bytes()).sum::<usize>()
-    );
+    let sum =
+        |store: &cache::Store| -> usize { store.entries.iter().map(|(_, p)| p.bytes()).sum() };
+    assert_eq!(cache.pictures.bytes, sum(&cache.pictures));
+
+    // Pictures and thumbnails do not push each other out.
+    let size = PictureBox::FILMSTRIP;
+    let cell = |index| Key {
+        frame: PictureFrame::Filmstrip { index },
+        size,
+        ..key(0)
+    };
+    let small = |frame| {
+        let origin = PictureOrigin::Source;
+        picture(header(1, origin, frame, size.width, size.height))
+    };
+    for index in 0..SAVED_THUMBNAILS {
+        cache.put(cell(index), small(index));
+    }
+    assert!(cache.contains(&key(99)));
+    for frame in 0..40 {
+        cache.put(key(frame), big(frame + 1, frame));
+    }
+    assert!((0..SAVED_THUMBNAILS).all(|index| cache.contains(&cell(index))));
+    cache.put(cell(SAVED_THUMBNAILS), small(SAVED_THUMBNAILS));
+    assert!(!cache.contains(&cell(0)), "the oldest went first");
+    assert_eq!(cache.thumbnails.bytes, sum(&cache.thumbnails));
 }
 
 #[test]
@@ -1951,7 +1976,7 @@ fn a_scrolled_filmstrip_follows_again_when_its_picture_is_in_view() {
 }
 
 #[test]
-fn playback_fills_the_filmstrip_cells_of_this_page_and_the_next() {
+fn playback_fills_the_filmstrip_and_a_stop_loads_only_the_rest() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let first = preview.filmstrip_input(FilmstripInput::SetViewport {
@@ -1988,7 +2013,7 @@ fn playback_fills_the_filmstrip_cells_of_this_page_and_the_next() {
     preview.picture(output_picture(generation, 4, None));
     assert_eq!(filled(&preview), [5]);
 
-    // After the stop only the empty cells of the page are decoded.
+    // After the stop only the empty cells are loaded, the ones in view first.
     preview.input(Input::PlayPause);
     let mut next = preview.playback_ended(generation, Some(4));
     let mut asked = Vec::new();
@@ -1997,7 +2022,9 @@ fn playback_fills_the_filmstrip_cells_of_this_page_and_the_next() {
             unreachable!("{effect:?}")
         };
         let ordinal = match frame {
-            PictureFrame::Filmstrip { index } => {
+            PictureFrame::Filmstrip { index } | PictureFrame::SavedThumbnail { index } => {
+                let decodes = matches!(frame, PictureFrame::Filmstrip { .. });
+                assert_eq!(decodes, (4..8).contains(&index), "output {index}");
                 asked.push(index);
                 index
             }
@@ -2005,7 +2032,13 @@ fn playback_fills_the_filmstrip_cells_of_this_page_and_the_next() {
         };
         next = preview.picture(output_picture(effect.request_id, ordinal, None));
     }
-    assert_eq!(asked, [4, 6, 7]);
+    let rest = (9..40).chain([3, 2]);
+    assert_eq!(asked, [4, 6, 7].into_iter().chain(rest).collect::<Vec<_>>());
+
+    // Every thumbnail stays, also while playback has the decoder.
+    preview.input(Input::PlayPause);
+    preview.filmstrip_input(FilmstripInput::ScrollBy(20));
+    assert_eq!(filled(&preview).len(), 4);
 }
 
 #[test]
@@ -2154,90 +2187,42 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert_eq!(states(&preview)[0], FilmstripCellState::Unavailable);
 }
 
-/// A wide window has room for more thumbnails than the 24 of old.
+/// A thumbnail that the engine has not saved costs no decode out of view.
 #[test]
-fn a_wide_filmstrip_decodes_each_thumbnail_that_fits() {
+fn only_the_cells_in_view_decode_a_thumbnail_that_is_not_saved() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let start = preview.filmstrip_input(FilmstripInput::SetViewport {
         first: 0,
         visible: 40,
     });
-    none(preview.sync_filmstrip_timeline(7, Some(100), true, Vec::new()));
+    none(preview.sync_filmstrip_timeline(7, Some(60), true, Vec::new()));
     let mut request = only(&start).request_id;
     for ordinal in 0..40 {
+        assert!(preview.making_thumbnails());
         let next = preview.picture(output_picture(request, ordinal, None));
-        if ordinal == 39 {
+        request = only(&next).request_id;
+    }
+    for ordinal in 40..60 {
+        assert!(!preview.making_thumbnails());
+        let message = "not saved";
+        let next = preview.unavailable(request, PictureFailure::OutOfRange, message, None);
+        if ordinal == 59 {
             none(next);
         } else {
             request = only(&next).request_id;
         }
     }
+    let scrolled = preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert!(matches!(
+        only(&scrolled).command,
+        Command::Picture {
+            frame: PictureFrame::Filmstrip { index: 40 },
+            ..
+        }
+    ));
     let strip = preview.filmstrip();
-    assert_eq!(strip.items.len(), 40);
-    assert!(
-        strip
-            .items
-            .iter()
-            .all(|cell| cell.state == FilmstripCellState::Picture)
-    );
-}
-
-/// At their full size, these thumbnails need more than the cache has.
-#[test]
-fn visible_thumbnails_over_the_cache_size_all_settle() {
-    const VISIBLE: u32 = 300;
-    let (mut preview, opening) = shown(document_subject(7));
-    preview.picture(output_picture(only(&opening).request_id, 0, None));
-    preview.input(Input::Resized {
-        stage: STAGE,
-        thumb: PictureBox::clamped(256, 144),
-    });
-    let total = u64::from(VISIBLE);
-    preview.filmstrip_input(FilmstripInput::SetViewport {
-        first: 0,
-        visible: VISIBLE,
-    });
-    preview.sync_filmstrip_timeline(7, Some(total), true, Vec::new());
-    let full = PictureBox::clamped(384, 216);
-    assert!(
-        picture(header(
-            0,
-            PictureOrigin::Document,
-            0,
-            full.width,
-            full.height
-        ))
-        .bytes()
-            * 300
-            > CACHE_BYTES
-    );
-    let mut decoded = 0;
-    while let Some(Sent::Picture {
-        generation, key, ..
-    }) = &preview.inflight
-    {
-        let (generation, size) = (*generation, key.size);
-        let PictureFrame::Filmstrip { index } = key.frame else {
-            // The stage comes first, at its new size.
-            let ordinal = 0;
-            let _ = preview.picture(output_picture(generation, ordinal, None));
-            continue;
-        };
-        assert!(decoded < VISIBLE, "a thumbnail is decoded again");
-        decoded += 1;
-        let mut answer = output_picture(generation, index, None).header.clone();
-        (answer.width, answer.height) = (size.width, size.height);
-        let _ = preview.picture(picture(answer));
-    }
-    let strip = preview.filmstrip();
-    assert_eq!(strip.items.len(), VISIBLE as usize);
-    assert!(
-        strip
-            .items
-            .iter()
-            .all(|cell| cell.state == FilmstripCellState::Picture)
-    );
+    assert_eq!(strip.items[39].state, FilmstripCellState::Decoding);
 }
 
 #[test]

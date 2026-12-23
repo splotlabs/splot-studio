@@ -38,6 +38,9 @@ pub struct PictureBox {
     pub height: u16,
 }
 
+/// How many thumbnails of one document stay on disk and in memory.
+pub const SAVED_THUMBNAILS: u64 = 1024;
+
 impl PictureBox {
     /// Shared backing size for the 96 × 54 logical filmstrip cell at up to 2× DPI.
     pub const FILMSTRIP: Self = Self {
@@ -454,6 +457,12 @@ pub enum PictureFrame {
     },
     /// A background thumbnail that must not replace the displayed native frame.
     Filmstrip {
+        /// Zero-based index in display order.
+        index: u64,
+    },
+    /// The thumbnail of an earlier read of the file. The engine never decodes
+    /// for it, so the decoder stays at the picture of the user.
+    SavedThumbnail {
         /// Zero-based index in display order.
         index: u64,
     },

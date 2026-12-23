@@ -16,7 +16,7 @@ use studio_domain::preview::{
 };
 
 const DIRECTORY: &str = "analysis-thumbnails";
-const SLOTS: u64 = 2048;
+const SLOTS: u64 = 2 * studio_domain::preview::SAVED_THUMBNAILS;
 const SIZE: PictureBox = PictureBox::FILMSTRIP;
 const MAX_HEADER: usize = 4096;
 const MAX_RECORD: usize =

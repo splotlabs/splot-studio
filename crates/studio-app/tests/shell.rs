@@ -324,9 +324,10 @@ fn changed(
 /// end, and returns the last frame.
 fn animate(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let size = window.window().size();
     loop {
         slint::platform::update_timers_and_animations();
-        let frame = pixels(platform, window);
+        let frame = pixels_sized(platform, window, size.width, size.height);
         if !window.window().has_active_animations() {
             return frame;
         }

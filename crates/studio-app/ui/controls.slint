@@ -803,6 +803,69 @@ component TabMeasure inherits MicroText {
     accessible-role: none;
 }
 
+// The widths that a tab bar needs. Nothing here shows.
+component TabWidths inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    // All tabs. A semibold name, the selected one, takes up to 4px more.
+    out property <length> all: tabs.preferred-width + 4px;
+    // The longest name.
+    out property <length> longest: names.preferred-width;
+    // The tabs up to the selected one.
+    out property <length> to-selected: first-tabs.preferred-width - 2px;
+    width: 0px;
+    height: 0px;
+    visible: false;
+
+    tabs := HorizontalLayout {
+        spacing: 2px;
+        for option in root.options: TabMeasure {
+            min-width: self.preferred-width + Tokens.space-1;
+            text: option;
+        }
+    }
+
+    names := VerticalLayout {
+        for option in root.options: TabMeasure {
+            text: option;
+            font-weight: Tokens.weight-semibold;
+        }
+    }
+
+    first-tabs := HorizontalLayout {
+        for option[i] in root.options: TabMeasure {
+            min-width: self.preferred-width + (i <= root.selected ? Tokens.space-1 + 2px : 0px);
+            text: i <= root.selected ? option : "";
+            font-weight: Tokens.weight-semibold;
+        }
+    }
+}
+
+// The menu with every view of a tab bar.
+component TabMenu inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <bool> enabled;
+    callback chosen(int);
+
+    public function show(at: Point) {
+        area.show(at);
+    }
+
+    area := ContextMenuArea {
+        enabled: root.enabled;
+
+        Menu {
+            for option[i] in root.options: MenuItem {
+                title: option;
+                checkable: true;
+                checked: i == root.selected;
+                activated => { root.chosen(i); }
+            }
+        }
+    }
+}
+
 // Horizontal tab bar for sub-inspectors (e.g. the Analyze inspector tabs).
 // One Tab stop; Left/Right/Home/End switch tabs. In a panel too narrow for all
 // tabs, the last place opens a menu with every view. It has the name of the
@@ -814,15 +877,13 @@ export component InspectorTabs inherits KeyboardFocus {
     callback chosen(int);
 
     property <int> count: root.options.length;
-    // A semibold name, the selected one, takes up to 4px more.
-    property <length> natural: all.preferred-width + 4px;
-    property <bool> fits: root.width >= root.natural;
-    property <length> menu-width: longest.preferred-width + Tokens.space-6;
+    property <bool> fits: root.width >= widths.all;
+    property <length> menu-width: widths.longest + Tokens.space-6;
     // Where the tabs end when the menu takes the last place.
     property <length> tabs-end: root.width - root.menu-width - 2px;
-    property <bool> hides-selected: to-selected.preferred-width - 2px > root.tabs-end;
-    min-width: min(root.natural, 96px);
-    preferred-width: root.natural;
+    property <bool> hides-selected: widths.to-selected > root.tabs-end;
+    min-width: min(widths.all, 96px);
+    preferred-width: widths.all;
     height: 32px;
     focus-on-tab-navigation: root.enabled;
     accessible-role: tab-list;
@@ -855,34 +916,9 @@ export component InspectorTabs inherits KeyboardFocus {
         reject
     }
 
-    // The sizes that the properties above compare. Nothing here shows.
-    Rectangle {
-        width: 0px;
-        height: 0px;
-        visible: false;
-
-        all := HorizontalLayout {
-            spacing: 2px;
-            for option in root.options: TabMeasure {
-                min-width: self.preferred-width + Tokens.space-1;
-                text: option;
-            }
-        }
-
-        longest := VerticalLayout {
-            for option in root.options: TabMeasure {
-                text: option;
-                font-weight: Tokens.weight-semibold;
-            }
-        }
-
-        to-selected := HorizontalLayout {
-            for option[i] in root.options: TabMeasure {
-                min-width: self.preferred-width + (i <= root.selected ? Tokens.space-1 + 2px : 0px);
-                text: i <= root.selected ? option : "";
-                font-weight: Tokens.weight-semibold;
-            }
-        }
+    widths := TabWidths {
+        options: root.options;
+        selected: root.selected;
     }
 
     FocusRing {
@@ -894,17 +930,11 @@ export component InspectorTabs inherits KeyboardFocus {
         radius: Tokens.radius-small;
     }
 
-    views := ContextMenuArea {
+    views := TabMenu {
+        options: root.options;
+        selected: root.selected;
         enabled: root.enabled && !root.fits;
-
-        Menu {
-            for option[i] in root.options: MenuItem {
-                title: option;
-                checkable: true;
-                checked: i == root.selected;
-                activated => { root.chosen(i); }
-            }
-        }
+        chosen(index) => { root.chosen(index); }
     }
 
     HorizontalLayout {

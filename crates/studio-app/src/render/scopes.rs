@@ -285,7 +285,7 @@ fn facts(query: &ScopeQuery, data: &SignalScope) -> Vec<Fact> {
             .filter(|&(_, count)| count > 0)
             .map(|(code, _)| code)
     };
-    let (Some(low), Some(high)) = (used().next(), used().last()) else {
+    let (Some(low), Some(high)) = (used().next(), used().next_back()) else {
         return Vec::new();
     };
     let total: u64 = counts().map(|(_, count)| count).sum();
@@ -416,8 +416,8 @@ mod tests {
             let painted: Vec<_> = (0..4).filter(|&y| flat[y][0] > 0).collect();
             assert_eq!(painted, [row]);
         }
-        assert!(image((0.0, 4.0), 4, |_| Some([0.0, 1.0])).is_empty());
-        assert!(image((4.0, 4.0), 0, |_| Some([0.0, 1.0])).is_empty());
+        assert_eq!(image((0.0, 4.0), 4, |_| Some([0.0, 1.0])).len(), 0);
+        assert_eq!(image((4.0, 4.0), 0, |_| Some([0.0, 1.0])).len(), 0);
     }
 
     #[test]

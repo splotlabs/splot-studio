@@ -476,6 +476,9 @@ fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     ui.set_bins(Rc::new(slint::VecModel::from(bins)).into());
     ui.set_measured(true);
     assert!(shown("Measure Again").is_none());
+    // Without the dock, the plot is not under the edge of its panel.
+    analysis.set_dock_open(false);
+    shown("");
     // The keyboard reads the exact values of the plot.
     click(
         platform,
@@ -496,9 +499,11 @@ fn check_scopes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert_eq!(analysis.get_inspect_detail(), 0);
     ui.set_measured(false);
     ui.set_available(false);
+    analysis.set_dock_open(true);
 }
 
-/// Every view of the inspector stays in reach when its panel is narrow.
+/// Every view of the inspector stays in reach when its panel is narrow. A
+/// window of 280 px stands for a system font that is wider than this one.
 fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     const VIEWS: [(&str, i32); 7] = [
         ("Summary", 0),
@@ -513,21 +518,30 @@ fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let analysis = window.global::<studio_app::Analysis>();
     let before = analysis.get_inspector_width();
     let inner = WindowInner::from_pub(window.window());
-    let size = window.window().size();
-    let render = || pixels_sized(platform, window, size.width, size.height);
+    let full = window.window().size();
+    let render = || {
+        let size = window.window().size();
+        pixels_sized(platform, window, size.width, size.height)
+    };
     let tab = |label: &str| find_item_rect(window, label, false, Some(AccessibleRole::Tab));
 
-    analysis.set_inspector_width(420);
-    render();
-    render();
     let menu = || find_item_rect(window, "All views", false, Some(AccessibleRole::Button));
-    assert!(menu().is_none());
-    for (label, detail) in VIEWS {
-        click(platform, window, label, AccessibleRole::Tab);
-        assert_eq!(analysis.get_inspect_detail(), detail, "{label}");
+    for width in [420, 300] {
+        analysis.set_inspector_width(width);
+        render();
+        render();
+        assert!(menu().is_none());
+        for (label, detail) in VIEWS {
+            click(platform, window, label, AccessibleRole::Tab);
+            assert_eq!(analysis.get_inspect_detail(), detail, "{label}");
+        }
     }
 
-    analysis.set_inspector_width(300);
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(280.0, 700.0));
+    render();
+    click(platform, window, "Inspector", AccessibleRole::Tab);
     analysis.set_inspect_detail(0);
     render();
     render();
@@ -556,7 +570,9 @@ fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     }
     press(window, Key::Home);
     assert_eq!(analysis.get_inspect_detail(), 0);
+    click(platform, window, "Picture", AccessibleRole::Tab);
     analysis.set_inspector_width(before);
+    window.window().set_size(full);
     render();
 }
 

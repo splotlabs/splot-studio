@@ -419,7 +419,7 @@ fn the_shown_panel_measures_the_area_in_view_until_the_user_cancels() {
         "a cancelled measurement waits for the user"
     );
     assert_eq!(measured(&preview.input(Input::MeasureScope)), whole);
-    assert!(preview.input(Input::MeasureScope).is_empty());
+    none(preview.input(Input::MeasureScope));
 
     // A zoom measures the part in view, and the whole picture is one choice away.
     let zoomed = preview.input(Input::Zoom(4));

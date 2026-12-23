@@ -1093,21 +1093,7 @@ impl Controller {
         }
         self.note_media_activity();
         let session = self.session.borrow();
-        let state = session.state();
-        if state.active().is_some() {
-            if !self.clock.running() {
-                let weak = Rc::downgrade(self);
-                self.clock
-                    .start(TimerMode::Repeated, Duration::from_secs(1), move || {
-                        with(&weak, Controller::tick);
-                    });
-            }
-        } else {
-            self.clock.stop();
-            if !session.export_cancelling() {
-                self.cancel_deadline.stop();
-            }
-        }
+        self.run_clock(&session);
         let scope_changed =
             window.global::<studio_ui::Scopes>().get_running() != session.preview().scope_busy();
         self.redraw(&window, &session, &outcome);
@@ -1136,6 +1122,24 @@ impl Controller {
         self.end_export_check(&window);
         if outcome.advanced || outcome.changed == Changed::Phase {
             self.check_preset_preview();
+        }
+    }
+
+    /// Ticks once a second while a job runs.
+    fn run_clock(self: &Rc<Self>, session: &Session) {
+        if session.state().active().is_some() {
+            if !self.clock.running() {
+                let weak = Rc::downgrade(self);
+                self.clock
+                    .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                        with(&weak, Controller::tick);
+                    });
+            }
+        } else {
+            self.clock.stop();
+            if !session.export_cancelling() {
+                self.cancel_deadline.stop();
+            }
         }
     }
 

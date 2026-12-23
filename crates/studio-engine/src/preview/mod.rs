@@ -1541,7 +1541,9 @@ impl Previews {
             } => match frame {
                 PictureFrame::Index { index } => self.sample(context, &target, index, grain, point),
                 PictureFrame::Canvas { key } => self.canvas_sample(context, &target, key, point),
-                PictureFrame::Poster | PictureFrame::Filmstrip { .. } => Err(Stopped::unavailable(
+                PictureFrame::Poster
+                | PictureFrame::Filmstrip { .. }
+                | PictureFrame::SavedThumbnail { .. } => Err(Stopped::unavailable(
                     PictureFailure::InvalidRequest,
                     "Select a document picture.",
                 )),
@@ -1655,7 +1657,8 @@ impl Previews {
         display: Display,
     ) -> Outcome<()> {
         let grain = display.options.grain;
-        let foreground = !matches!(frame, PictureFrame::Filmstrip { .. });
+        let saved_only = matches!(frame, PictureFrame::SavedThumbnail { .. });
+        let foreground = !saved_only && !matches!(frame, PictureFrame::Filmstrip { .. });
         if foreground {
             self.recent.prepare(target, grain);
         }
@@ -1666,7 +1669,12 @@ impl Previews {
             (PictureFrame::Canvas { key }, _) => {
                 return canvas::show(&mut self.canvas, context, entry, key, display);
             }
-            (PictureFrame::Index { index } | PictureFrame::Filmstrip { index }, _)
+            (
+                PictureFrame::Index { index }
+                | PictureFrame::Filmstrip { index }
+                | PictureFrame::SavedThumbnail { index },
+                _,
+            )
             | (PictureFrame::Poster, Some(index)) => (index, None),
             (PictureFrame::Poster, None) => {
                 let (index, decoded) = entry.target.poster(context, grain)?;
@@ -1699,6 +1707,12 @@ impl Previews {
             self.release_references();
             context.picture(header, pixels);
             return Ok(());
+        }
+        if saved_only {
+            return Err(Stopped::unavailable(
+                PictureFailure::OutOfRange,
+                "The thumbnail is not saved.",
+            ));
         }
         let decoded = if let Some(decoded) = decoded {
             decoded
