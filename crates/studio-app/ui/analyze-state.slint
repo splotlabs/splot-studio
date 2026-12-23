@@ -156,6 +156,10 @@ export global Analysis {
     in property <[ByteLine]> byte-lines;
     in-out property <int> first-byte-line;
     in property <int> total-byte-lines;
+    // The lines of a very large file that `total-byte-lines` leaves out.
+    in property <float> byte-lines-before;
+    in property <float> byte-lines-after;
+    callback scroll-bytes(float);
     // The first line in view and the lines that fit in the byte view.
     callback view-bytes(int, int);
     in property <[Legend]> legend;
@@ -265,6 +269,8 @@ export component ByteView inherits RowList {
     min-width: root.offset-width + 16 * root.cell-width + ascii-text.preferred-width + 2 * Tokens.space-2;
     row-height: 18px;
     count: Analysis.total-byte-lines;
+    rows-before: Analysis.byte-lines-before;
+    rows-after: Analysis.byte-lines-after;
     selected: Analysis.cursor-row;
     first <=> Analysis.first-byte-line;
     keeps-first: true;
@@ -276,6 +282,7 @@ export component ByteView inherits RowList {
     accessible-value: Analysis.cursor-line;
     accessible-description: "Arrow keys move the cursor; Enter selects the element at the cursor.";
     view(first, lines) => { Analysis.view-bytes(first, lines); }
+    scrolled-to(share) => { Analysis.scroll-bytes(share); }
     move(step) => {
         Analysis.cursor(Steps.by(step));
         root.cursor-moved();

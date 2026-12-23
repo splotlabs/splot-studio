@@ -13,6 +13,11 @@ use super::{Analysis, Asked, Effect, LINE_BYTES, Purpose, Step, parse_offset};
 /// The bytes of one read.
 const READ_BYTES: u64 = MAX_BYTE_RANGE as u64;
 
+/// Slint rounds a row number above 2^24, so the view of a large file counts
+/// only three parts of this many lines: the one with the first line in view,
+/// and its neighbours.
+const PART_LINES: u64 = 1 << 22;
+
 impl Bytes {
     /// Puts the cursor on `cursor`. A view of `lines` that does not show it
     /// then starts at its line.
@@ -21,6 +26,14 @@ impl Bytes {
         if cursor < self.offset || cursor >= self.offset.saturating_add(lines * LINE_BYTES) {
             self.offset = cursor - cursor % LINE_BYTES;
         }
+    }
+
+    /// The lines of a file of `len` bytes that the view counts. They change
+    /// only when the first line in view enters another part.
+    pub(crate) fn counted_lines(&self, len: u64) -> std::ops::Range<u64> {
+        let part = self.offset.min(len) / LINE_BYTES / PART_LINES;
+        let start = part.saturating_sub(1) * PART_LINES;
+        start..len.div_ceil(LINE_BYTES).min(start + 3 * PART_LINES)
     }
 
     /// The byte at `offset`, once read.
@@ -42,16 +55,43 @@ impl Analysis {
         }
     }
 
-    /// The byte view scrolled or changed its height.
+    /// The byte view scrolled or changed its height. `first` counts from the
+    /// first of the lines that the view has.
     pub(super) fn view_bytes(&mut self, first: i32, lines: i32, out: &mut Vec<Effect>) {
         // One read holds the lines in view and a cut line at each edge.
         self.byte_lines = u64::try_from(lines)
             .unwrap_or(1)
             .clamp(1, READ_BYTES / LINE_BYTES - 2);
         if let Some(at) = self.open_index() {
-            self.documents[at].bytes.offset = u64::try_from(first).unwrap_or(0) * LINE_BYTES;
+            let doc = &mut self.documents[at];
+            let start = doc.bytes.counted_lines(doc.len().unwrap_or(0)).start;
+            doc.bytes.offset = (start + u64::try_from(first).unwrap_or(0)) * LINE_BYTES;
             self.fetch_bytes(at, out);
         }
+    }
+
+    /// The scrollbar of a view that has a part of the lines moved to `share`
+    /// of the whole file.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_sign_loss,
+        reason = "a scrollbar has far fewer positions than a file has lines"
+    )]
+    pub(super) fn scroll_bytes(&mut self, share: f32, out: &mut Vec<Effect>) {
+        let shown = self.byte_lines();
+        let Some(at) = self.open_index() else {
+            return;
+        };
+        let doc = &mut self.documents[at];
+        let last = doc
+            .len()
+            .unwrap_or(0)
+            .div_ceil(LINE_BYTES)
+            .saturating_sub(shown);
+        let line = (f64::from(share) * last as f64) as u64;
+        doc.bytes.offset = line.min(last) * LINE_BYTES;
+        self.fetch_bytes(at, out);
     }
 
     /// Moves the byte cursor; the window follows it a line at a time.
