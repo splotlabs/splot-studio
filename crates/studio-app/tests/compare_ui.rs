@@ -652,6 +652,19 @@ fn pick_compare_pair(
     a: PathBuf,
     b: PathBuf,
 ) {
+    open_compare_pair(session, rx, deadline, a, b);
+    settle_session(session, rx, deadline, |s| {
+        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
+    });
+}
+
+fn open_compare_pair(
+    session: &mut Session,
+    rx: &mpsc::Receiver<(Route, Delivery)>,
+    deadline: Instant,
+    a: PathBuf,
+    b: PathBuf,
+) {
     for (side, path) in [(Side::A, a), (Side::B, b)] {
         let _ = session.compare_input(CompareInput::Pick(side), Instant::now());
         let generation = session.compare_dialog_generation();
@@ -717,9 +730,6 @@ fn check_real_incompatible_pair(
     let _ = session.compare_input(CompareInput::Close, Instant::now());
     render_compare_session(platform, window, session);
     pick_compare_pair(session, rx, deadline, a_path, b10_path);
-    settle_session(session, rx, deadline, |s| {
-        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
-    });
     assert!(matches!(
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Refused { .. })
@@ -778,9 +788,6 @@ fn check_real_engine_compare_journey(platform: &MinimalSoftwareWindow, window: &
     let deadline = Instant::now() + Duration::from_secs(30);
 
     pick_compare_pair(&mut session, &rx, deadline, a_path.clone(), b_path);
-    settle_session(&mut session, &rx, deadline, |s| {
-        pictures::view(s.compare_pictures()).stage == PictureStage::Picture
-    });
     assert!(matches!(
         session.compare().status(),
         CompareStatus::Ready(cmp) if matches!(cmp.compatibility(), Compatibility::Exact { .. })
@@ -950,7 +957,7 @@ fn check_hdr_pair(
         session.compare_input(CompareInput::Close, Instant::now());
         let a = scratch.write_new(&format!("{name}-a.ivf"), a);
         let b = scratch.write_new(&format!("{name}-b.ivf"), b);
-        pick_compare_pair(session, rx, deadline, a, b);
+        open_compare_pair(session, rx, deadline, a, b);
         session.compare_pictures_input(Mode(1));
         session.compare_pictures_input(Surface(0));
         settle_session(session, rx, deadline, |s| {
