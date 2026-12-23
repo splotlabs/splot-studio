@@ -1624,23 +1624,36 @@ fn playback_follows_by_page_until_the_user_scrolls() {
 }
 
 #[test]
-fn filmstrip_shows_loading_when_zoom_retries_a_cancelled_first_picture() {
-    let (mut preview, _) = shown(document_subject(7));
-    preview.sync_filmstrip_timeline(7, Some(1), true, Vec::new());
-    preview.input(Input::CancelDecode);
-    let cell = &preview.filmstrip().items[0];
-    assert_eq!(cell.state, FilmstripCellState::Unavailable);
-    assert!(!cell.pending);
-    assert!(!cell.accessible.contains("loading"));
-    let _ = preview.take_dirty();
+fn filmstrip_shows_loading_only_when_the_first_picture_can_resume() {
+    for resume in [Input::Zoom(2), Input::Retry] {
+        let (mut preview, _) = shown(document_subject(7));
+        preview.sync_filmstrip_timeline(7, Some(1), true, Vec::new());
+        if resume == Input::Retry {
+            none(preview.spawn_failed("engine not found"));
+            none(preview.input(Input::Zoom(2)));
+            assert_eq!(
+                preview.filmstrip().items[0].state,
+                FilmstripCellState::Unavailable
+            );
+            none(preview.input(Input::Surface(PictureSurface::Y)));
+            assert!(preview.view().can_retry);
+        } else {
+            preview.input(Input::CancelDecode);
+        }
+        let cell = &preview.filmstrip().items[0];
+        assert_eq!(cell.state, FilmstripCellState::Unavailable);
+        assert!(!cell.pending);
+        assert!(!cell.accessible.contains("loading"));
+        let _ = preview.take_dirty();
 
-    let retry = preview.input(Input::Zoom(2));
-    assert!(matches!(only(&retry).command, Command::Picture { .. }));
-    assert!(preview.take_dirty().thumbs);
-    let cell = &preview.filmstrip().items[0];
-    assert_eq!(cell.state, FilmstripCellState::Queued);
-    assert!(cell.pending);
-    assert!(cell.accessible.contains("loading"));
+        let retry = preview.input(resume);
+        assert!(matches!(only(&retry).command, Command::Picture { .. }));
+        assert!(preview.take_dirty().thumbs);
+        let cell = &preview.filmstrip().items[0];
+        assert_eq!(cell.state, FilmstripCellState::Queued);
+        assert!(cell.pending);
+        assert!(cell.accessible.contains("loading"));
+    }
 }
 
 #[test]
