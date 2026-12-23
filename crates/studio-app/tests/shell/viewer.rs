@@ -526,15 +526,34 @@ fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let tab = |label: &str| find_item_rect(window, label, false, Some(AccessibleRole::Tab));
 
     let menu = || find_item_rect(window, "All views", false, Some(AccessibleRole::Button));
+    // A view without a tab is in the menu.
+    let choose = |label: &str| {
+        render();
+        if tab(label).is_some() {
+            click(platform, window, label, AccessibleRole::Tab);
+            return;
+        }
+        let (left, top, right, bottom) =
+            menu().unwrap_or_else(|| unreachable!("No tab and no menu for {label}"));
+        click_at(window, left.midpoint(right), top.midpoint(bottom));
+        assert_eq!(inner.active_popups().len(), 1);
+        render();
+        let (left, top, right, bottom) = find_item_rect(window, label, true, None)
+            .unwrap_or_else(|| unreachable!("The menu has no {label}"));
+        click_at(window, left.midpoint(right), top.midpoint(bottom));
+        assert!(inner.active_popups().is_empty());
+    };
+    // The font of the computer decides how many tabs fit.
     for width in [420, 300] {
         analysis.set_inspector_width(width);
         render();
-        render();
-        assert!(menu().is_none());
         for (label, detail) in VIEWS {
-            click(platform, window, label, AccessibleRole::Tab);
+            choose(label);
             assert_eq!(analysis.get_inspect_detail(), detail, "{label}");
         }
+        render();
+        let every_tab = VIEWS.iter().all(|(label, _)| tab(label).is_some());
+        assert_eq!(menu().is_none(), every_tab);
     }
 
     window
@@ -545,8 +564,7 @@ fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     analysis.set_inspect_detail(0);
     render();
     render();
-    let (menu_left, top, menu_right, bottom) =
-        menu().unwrap_or_else(|| unreachable!("Missing the menu of all views"));
+    let (menu_left, ..) = menu().unwrap_or_else(|| unreachable!("Missing the menu of all views"));
     let on_strip: Vec<_> = VIEWS.iter().filter_map(|(label, _)| tab(label)).collect();
     assert!((2..7).contains(&on_strip.len()), "{on_strip:?}");
     assert!(
@@ -554,13 +572,7 @@ fn check_inspector_tabs(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         "{on_strip:?} go under the menu at {menu_left}"
     );
     assert!(tab("Entropy").is_none());
-    click_at(window, menu_left.midpoint(menu_right), top.midpoint(bottom));
-    assert_eq!(inner.active_popups().len(), 1);
-    render();
-    let (left, top, right, bottom) = find_item_rect(window, "Entropy", true, None)
-        .unwrap_or_else(|| unreachable!("The menu has no Entropy"));
-    click_at(window, left.midpoint(right), top.midpoint(bottom));
-    assert!(inner.active_popups().is_empty());
+    choose("Entropy");
     assert_eq!(analysis.get_inspect_detail(), 7);
     // The keys go through all views, also the ones without a tab.
     click(platform, window, "Summary", AccessibleRole::Tab);
