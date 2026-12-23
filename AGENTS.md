@@ -105,6 +105,7 @@ with a hack, workaround, weakened check, skipped test or dismissed comment.
 ```text
 studio-domain   pure job/media/protocol values and policy; no GUI/native/codec/SQL
 studio-app      Slint UI and preview presentation -> studio-domain
+studio-ui       code generated from crates/studio-app/ui; no handwritten logic; used by studio-app
 studio-engine   worker/supervisor/codec orchestration -> studio-domain, splot-* APIs
 studio-media    audited FFmpeg input adapter -> studio-domain; added only when used
 xtask           standalone development automation
