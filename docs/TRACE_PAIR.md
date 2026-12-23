@@ -18,10 +18,10 @@ available for individual inspection.
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
-A search can select a mode without comparing several candidates. Presets 6 to
-10 record no mode trials. The trace contains only the trials that the encoder
-recorded. Check the event counts
-before you compare costs.
+A search can select a mode without comparing several candidates. For
+natural content, presets 6 to 10 record no mode trials. The trace contains
+only the trials that the encoder recorded. Check the event counts before you
+compare costs.
 
 ## Compare two jobs or trials
 
@@ -145,10 +145,10 @@ to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect
-process reads two IVF encodes. With Splot v0.16.0
-(`2f91fe336ddff56ea16734aae9c1445e0fd11baf`), use preset 9 and the
+process reads two IVF encodes. With Splot v0.17.0
+(`9fc0bb127c3c8840ee2779c77d1b93afef2e6b31`), use preset 9 and the
 [still frame settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-still.json).
-These settings retain the search for the observations from Splot v0.9.0.
+These settings make the search compare and record several candidates.
 Only CRF changes from 22 to 44. Capture every kind on frame 0, with a
 131,072-event limit and a 64 MiB event budget.
 
