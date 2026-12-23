@@ -68,7 +68,6 @@ struct Totals {
     costs: Costs,
     hits: Option<HitCounts>,
     records: u64,
-    pages: u64,
 }
 
 /// What a job has read so far. A resumed job goes on with it.
@@ -89,7 +88,6 @@ impl Reading {
             costs: r.costs,
             hits: r.hits,
             records: r.records,
-            pages: r.pages,
         };
     }
 
@@ -123,8 +121,7 @@ impl Reading {
         let settled = &self.settled;
         [r.shared, r.luma, r.chroma] = settled.trees;
         (r.costs, r.hits) = (settled.costs, settled.hits);
-        // The page limit of the policy counts only the pages of counted frames.
-        (r.records, r.pages) = (settled.records, settled.pages);
+        r.records = settled.records;
         let retained = r.hits.map_or(0, |hits| hits.retained);
         self.hits
             .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
@@ -135,7 +132,6 @@ pub(super) struct Task {
     query: Box<StatisticsQuery>,
     reading: Box<Reading>,
     input: File,
-    entropy: Option<File>,
     identities: IdentityIndex,
     structure: Structure,
     /// The selected frames that the reading does not have.
@@ -177,11 +173,6 @@ pub(super) fn prepare(
     let identities = doc.identity_index(key.scan)?.clone();
     let structure = doc.structure();
     let input = doc.open_evidence_source()?;
-    let entropy = key
-        .policy
-        .reads_costs()
-        .then(|| doc.open_evidence_source())
-        .transpose()?;
     let bytes = account(doc, key)?;
     let reading = if let Some(index) = earlier {
         let mut reading = index.reading;
@@ -199,8 +190,6 @@ pub(super) fn prepare(
                 luma: ToolCounts::default(),
                 chroma: ToolCounts::default(),
                 records: 0,
-                pages: 0,
-                replay_bytes: 0,
                 costs: Costs::default(),
                 end: StatisticsEnd::Cancelled,
                 hits: key.filter.map(|_| HitCounts::default()),
@@ -215,7 +204,6 @@ pub(super) fn prepare(
         query,
         reading,
         input,
-        entropy,
         identities,
         structure,
         frames: Vec::new(),
@@ -329,16 +317,13 @@ impl Task {
     ) -> Result<(), Refusal> {
         let report = &self.reading.report;
         let selected = report.key.policy.selected(report.coded);
-        let mut update = |report: &Statistics, (records, frame_records)| {
+        let mut update = |report: &Statistics| {
             progress(Event::StatisticsProgress {
                 frames: report.frames.len() as u64,
                 selected: selected.unwrap_or_default(),
-                pages: report.pages,
-                records,
-                frame_records,
             });
         };
-        update(report, (0, 0));
+        update(report);
         self.list(cancel)?;
         if cancel.is_set() {
             return Ok(());
@@ -348,12 +333,7 @@ impl Task {
             .iter()
             .map(|(_, frame, _)| frame.coded_offset)
             .collect();
-        let mut reducer = collect::Reducer::new(
-            self.entropy.as_mut(),
-            &mut self.reading,
-            cancel,
-            &mut update,
-        );
+        let mut reducer = collect::Reducer::new(&mut self.reading, cancel, &mut update);
         let mut frames = self.frames.iter().copied();
         let structure = &self.structure;
         blocks::walk(
@@ -361,7 +341,7 @@ impl Task {
             &self.query.key,
             offsets,
             cancel,
-            |frame, mut coverage, records| {
+            |frame, mut coverage, blocks| {
                 let Some((ordinal, expected, enabled)) = frames.next() else {
                     return Err(invalid("The decoder returned an extra frame."));
                 };
@@ -375,7 +355,7 @@ impl Task {
                 {
                     coverage = BlockCoverage::Complete;
                 }
-                reducer.frame(ordinal, frame, enabled, coverage, records)
+                reducer.frame(ordinal, frame, enabled, coverage, blocks)
             },
         )
     }

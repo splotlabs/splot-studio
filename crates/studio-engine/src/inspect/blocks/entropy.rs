@@ -5,14 +5,15 @@
 
 use splot_decode::block_evidence::{
     BlockEntropyEvidence, BlockEntropyScope, ENTROPY_SCHEMA_VERSION, ENTROPY_SPEC_VERSION,
-    EntropyCdf as NativeCdf, EntropyCoding as NativeCoding, EntropyState as NativeState,
-    EntropySymbol as NativeSymbol,
+    EntropyCdf as NativeCdf, EntropyCoding as NativeCoding, EntropyCost as NativeCost,
+    EntropyCosts as NativeCosts, EntropyState as NativeState, EntropySymbol as NativeSymbol,
 };
 use studio_domain::blocks::{
     BlockEvidenceKind, BlockTransformId, EntropyCdf, EntropyCoding, EntropyContext,
     EntropyEvidence, EntropyScope, EntropyState, EntropySymbol, MAX_ENTROPY_EVENT_BYTES,
     MICROBITS_PER_BIT,
 };
+use studio_domain::statistics::{Cost, Costs};
 
 use super::{Refusal, block_id, native_block, native_transform, transform_id, unsupported};
 
@@ -68,6 +69,27 @@ pub(super) fn wire_evidence(
             })
             .collect::<Result<_, _>>()?,
     })
+}
+
+pub(super) fn wire_costs(native: NativeCosts) -> Costs {
+    Costs {
+        y: wire_cost(native.y),
+        u: wire_cost(native.u),
+        v: wire_cost(native.v),
+        shared_uv: wire_cost(native.shared_uv),
+        block: wire_cost(native.block),
+    }
+}
+
+// The estimate is nonnegative. A block has at most 2^32 reads of a few bits.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn wire_cost(native: NativeCost) -> Cost {
+    Cost {
+        observed: native.reads.into(),
+        priced: native.reads.saturating_sub(native.unpriced_reads).into(),
+        microbits: (native.bits * f64::from(MICROBITS_PER_BIT)).round() as u64,
+        bypass_bits: native.bypass_bits.into(),
+    }
 }
 
 // The estimated bit count is nonnegative and bounded by the 16-bit range or bypass width.

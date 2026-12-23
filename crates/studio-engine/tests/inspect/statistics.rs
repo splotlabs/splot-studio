@@ -58,7 +58,7 @@ fn open(engine: &mut Inspect, path: &Path) -> Result<StatisticsQuery, Box<dyn Er
             grain,
             filter: None,
             policy: CapturePolicy {
-                cost_pages: None,
+                costs: true,
                 ..CapturePolicy::default()
             },
         },
@@ -79,16 +79,10 @@ fn read(engine: &mut Inspect, query: &StatisticsQuery) -> Result<Statistics, Box
         let reply = engine.next()?;
         assert_eq!(reply.request_id, id);
         match reply.body {
-            Event::StatisticsProgress {
-                frames,
-                selected,
-                pages,
-                records,
-                frame_records,
-            } => {
-                assert!(frames <= selected && records <= frame_records);
-                assert!(previous.is_none_or(|(f, p)| f <= frames && p <= pages));
-                previous = Some((frames, pages));
+            Event::StatisticsProgress { frames, selected } => {
+                assert!(frames <= selected);
+                assert!(previous.is_none_or(|previous| previous <= frames));
+                previous = Some(frames);
             }
             Event::StatisticsReady { report } => {
                 assert!(previous.is_some());
@@ -132,7 +126,7 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
             [70, 207],
             [6, 2],
             [820, 627],
-            [898_946_006, 656_608_337],
+            [898_945_997, 656_608_344],
         ),
     ] {
         let mut engine = Inspect::spawn()?;
@@ -202,23 +196,21 @@ fn shared_headers_and_costs_have_separate_denominators() -> TestResult {
 }
 
 #[test]
-fn range_and_cost_limits_leave_uncaptured_evidence_explicit() -> TestResult {
+fn ranges_and_missing_costs_leave_uncaptured_evidence_explicit() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture(TEN))?;
     q.key.policy.frames = NonZeroU64::new(1);
-    q.key.policy.cost_pages = Some(1);
     let first = read(&mut engine, &q)?;
     assert_eq!(first.end, StatisticsEnd::EndOfRange);
-    assert_eq!(first.pages, 1);
     assert_eq!(first.coverage(), StatisticsCoverage::Complete);
-    assert_eq!(first.cost_coverage(), StatisticsCoverage::Partial);
-    assert!(first.frames[0].cost.observed > 0);
-    assert!(first.frames[0].complete_costs < 6);
+    assert_eq!(first.cost_coverage(), StatisticsCoverage::Complete);
+    assert_eq!(first.frames[0].complete_costs, 6);
     q.key.policy.first = 1;
-    q.key.policy.cost_pages = Some(0);
+    q.key.policy.costs = false;
     let second = read(&mut engine, &q)?;
     assert_eq!(second.frames[0].frame.coded_offset, 207);
     assert_eq!(second.frames[0].complete_costs, 0);
+    assert_eq!(second.cost_coverage(), StatisticsCoverage::NotRequested);
     assert_eq!(first.bytes, second.bytes);
     q.key.policy.first = 0;
     q.key.policy.stride = 2;
@@ -331,7 +323,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &path)?;
     cancel_range(&mut engine, &q)?;
-    q.key.policy.cost_pages = Some(0);
+    q.key.policy.costs = false;
     // One job reads the whole range, also past the 32 frames of a former page.
     for (first, frames, end) in [
         (0, None, StatisticsEnd::EndOfStream),
@@ -377,7 +369,7 @@ fn cancellation_and_sequence_resets_preserve_only_observed_counts() -> TestResul
 fn separate_layers_and_a_bridge_without_blocks_keep_their_own_scope() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
-    q.key.policy.cost_pages = Some(0);
+    q.key.policy.costs = false;
     let stats = read(&mut engine, &q)?;
     let bytes = stats.bytes;
     assert_eq!(
@@ -408,33 +400,19 @@ fn separate_layers_and_a_bridge_without_blocks_keep_their_own_scope() -> TestRes
     Ok(())
 }
 
-/// The job reads more entropy pages than the 256 of a former run, and other
-/// evidence of the document does not wait for it.
+/// Other evidence of the document does not wait for a long job.
 #[test]
 fn other_evidence_is_read_during_a_long_cost_job() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("long.ivf");
-    repeat(&path, 40)?;
+    repeat(&path, 400)?;
     let mut engine = Inspect::spawn()?;
     let q = open(&mut engine, &path)?;
     let job = engine.send(vec![command(&q)])?[0];
-    let mut inside = false;
-    loop {
-        let Event::StatisticsProgress {
-            pages,
-            records,
-            frame_records,
-            ..
-        } = engine.next()?.body
-        else {
-            return Err("The job ended before the block map was requested.".into());
-        };
-        // The progress counts inside a frame.
-        inside |= 0 < records && records < frame_records;
-        if pages > 0 {
-            break;
-        }
-    }
+    assert!(matches!(
+        engine.next()?.body,
+        Event::StatisticsProgress { .. }
+    ));
     let blocks = engine.send(vec![Command::AnalysisBlocks {
         document: 1,
         query: studio_domain::blocks::BlockQuery {
@@ -451,11 +429,7 @@ fn other_evidence_is_read_during_a_long_cost_job() -> TestResult {
     let report = loop {
         let reply = engine.next()?;
         match reply.body {
-            Event::StatisticsProgress {
-                records,
-                frame_records,
-                ..
-            } => inside |= 0 < records && records < frame_records,
+            Event::StatisticsProgress { .. } => {}
             Event::AnalysisBlocksReady { evidence, .. } => {
                 assert_eq!(reply.request_id, blocks);
                 assert_eq!(evidence.coverage, BlockCoverage::Complete);
@@ -469,11 +443,10 @@ fn other_evidence_is_read_during_a_long_cost_job() -> TestResult {
         }
     };
     assert!(answered, "The block map waited for the statistics.");
-    assert!(inside);
     assert_eq!(report.end, StatisticsEnd::EndOfStream);
-    assert_eq!((report.frames.len(), report.pages), (80, 320));
+    assert_eq!(report.frames.len(), 800);
     assert_eq!(report.cost_coverage(), StatisticsCoverage::Complete);
-    let [first, second] = [&report.frames[..2], &report.frames[78..]]
+    let [first, second] = [&report.frames[..2], &report.frames[798..]]
         .map(|frames| frames.iter().map(|f| f.cost).collect::<Vec<_>>());
     assert_eq!(first, second);
     Ok(())

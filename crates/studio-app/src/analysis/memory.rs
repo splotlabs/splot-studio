@@ -16,7 +16,7 @@ use super::evidence::Request;
 use super::statistics::Resume;
 use super::{Analysis, Asked, Document, Effect};
 
-/// Room for two full lists of matches, in the app and the engine together.
+/// Room for four full lists of matches, in the app and the engine together.
 pub(super) const MAX_RESULT_BYTES: usize = 384 << 20;
 /// A finding with its texts. The app and the engine have one copy each.
 pub(super) const FINDING_BYTES: usize = 512;

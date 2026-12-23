@@ -30,7 +30,7 @@ use studio_domain::stages::{DecodeStage, StageScope, StageTile, TileError};
 mod entropy;
 mod prediction;
 mod range;
-pub(super) use range::walk;
+pub(super) use range::{CapturedBlock, walk};
 mod stages;
 
 use super::Cancellation;

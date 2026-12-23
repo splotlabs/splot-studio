@@ -5,9 +5,12 @@
 
 use std::num::{NonZeroU32, NonZeroU64};
 
-use studio_domain::blocks::BlockTree;
+use studio_domain::blocks::{
+    BlockEvidenceKind, BlockQuery, BlockTree, EntropyCoding, EntropyScope, MAX_ENTROPY_BYTES,
+    MICROBITS_PER_BIT,
+};
 use studio_domain::preview::SamplePlane;
-use studio_domain::statistics::{BlockFilter, HitPage, Tool};
+use studio_domain::statistics::{BlockFilter, BlockHit, HitPage, Tool};
 
 use super::*;
 
@@ -42,26 +45,49 @@ fn verify_locators(engine: &mut Inspect, result: &HitPage) -> TestResult {
         let mut other = *hit;
         other.frame.layers.extended ^= 1;
         assert!(other.resolve(&result.key, &evidence).is_none());
-        if let Some(id) = hit.transform {
-            let query = hit
-                .transform_query(&result.key)
-                .ok_or("Missing transform query")?;
-            let Event::AnalysisBlocksReady { evidence, .. } =
-                engine.ask(Command::AnalysisBlocks {
-                    document: result.key.document,
-                    query,
-                })?
-            else {
-                return Err("Missing transform evidence".into());
-            };
-            assert_eq!(
-                hit.resolve_transform(&result.key, &evidence).map(|t| t.id),
-                Some(id)
-            );
-            assert!(other.resolve_transform(&result.key, &evidence).is_none());
-        }
     }
     Ok(())
+}
+
+/// The sum over the symbols of a block, in pages of 53 operations. This uses
+/// the capture of the symbol inspector, not that of the statistics.
+fn symbol_cost(
+    engine: &mut Inspect,
+    page: &HitPage,
+    hit: &BlockHit,
+) -> Result<f64, Box<dyn Error>> {
+    let mut bits = 0.0;
+    let mut start = 0;
+    loop {
+        let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(Command::AnalysisBlocks {
+            document: page.key.document,
+            query: BlockQuery {
+                kind: BlockEvidenceKind::Entropy {
+                    scope: EntropyScope::Block(hit.id),
+                    start,
+                },
+                region: None,
+                max_events: 53,
+                max_bytes: MAX_ENTROPY_BYTES,
+                ..hit.coding_query(page.key.selection)
+            },
+        })?
+        else {
+            return Err("Missing symbols".into());
+        };
+        let symbols = evidence.entropy.ok_or("Missing entropy")?;
+        for symbol in &symbols.symbols {
+            bits += if symbol.coding == EntropyCoding::Cdf {
+                (f64::from(symbol.range) / f64::from(symbol.interval)).log2()
+            } else {
+                f64::from(symbol.bypass_bits.unwrap_or_default())
+            };
+            start = symbol.end_ordinal().ok_or("Invalid ordinal")?;
+        }
+        if evidence.coverage == BlockCoverage::Complete {
+            return Ok(bits * f64::from(MICROBITS_PER_BIT));
+        }
+    }
 }
 
 #[test]
@@ -71,14 +97,14 @@ fn real_costs_match_each_leaf_and_pages_are_stable() -> TestResult {
         (
             TEN,
             vec![
-                315_734_093,
+                315_734_088,
                 114_091_688,
-                98_433_568,
-                228_768_749,
-                67_856_376,
+                98_433_570,
+                228_768_744,
+                67_856_375,
                 74_061_532,
-                443_821_527,
-                212_786_810,
+                443_821_535,
+                212_786_809,
             ],
             [70, 207],
         ),
@@ -105,20 +131,12 @@ fn real_costs_match_each_leaf_and_pages_are_stable() -> TestResult {
         assert_eq!(rest.counts, counts);
         assert_eq!(rest.coverage, StatisticsCoverage::Complete);
         assert_eq!(hits.len(), costs.len());
-        assert_eq!(
-            hits[0].transform.ok_or("Missing luma transform")?.plane,
-            SamplePlane::Y
-        );
-        let chroma = hits
-            .iter()
-            .find(|h| h.id.tree == BlockTree::Chroma)
-            .ok_or("Missing chroma")?;
-        assert_eq!(
-            chroma.transform.ok_or("Missing chroma transform")?.plane,
-            SamplePlane::U
-        );
         for (hit, cost) in hits.iter().zip(costs) {
             assert_eq!(hit.block_microbits, Some(cost));
+            // Each of the five groups is rounded.
+            #[allow(clippy::cast_precision_loss)]
+            let difference = symbol_cost(&mut engine, &first, hit)? - cost as f64;
+            assert!(difference.abs() <= 2.5, "{difference} for {hit:?}");
             assert_eq!(hit.output, Some(hit.ordinal));
             assert_eq!(
                 hit.frame.coded_offset,
@@ -142,7 +160,7 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
             ..BlockFilter::default()
         };
         q.key.filter = Some(tool);
-        q.key.policy.cost_pages = Some(0);
+        q.key.policy.costs = false;
         let job = engine.next_id;
         let stats = read(&mut engine, &q)?;
         let found = page(&mut engine, job, 0, 4)?;
@@ -169,7 +187,7 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
             missing.hits.ok_or("Missing counts")?.unknown,
             if name == TEN { 5 } else { 3 }
         );
-        q.key.policy.cost_pages = None;
+        q.key.policy.costs = true;
         let job = engine.next_id;
         let stats = read(&mut engine, &q)?;
         assert_eq!(stats.hit_coverage(), StatisticsCoverage::Complete);
@@ -195,7 +213,7 @@ fn typed_tool_geometry_and_cost_queries_distinguish_unknown_from_no_hits() -> Te
 fn layer_boundary_all_hits_and_expired_result_ids() -> TestResult {
     let mut engine = Inspect::spawn()?;
     let mut q = open(&mut engine, &fixture("syn-xlayer3-7-global-lcr-10bit.obu"))?;
-    q.key.policy.cost_pages = Some(0);
+    q.key.policy.costs = false;
     q.key.filter = Some(BlockFilter::default());
     let job = engine.next_id;
     let report = read(&mut engine, &q)?;

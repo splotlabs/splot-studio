@@ -8,6 +8,7 @@ mod query;
 pub use query::*;
 
 use std::num::NonZeroU64;
+use std::ops::AddAssign;
 
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +20,7 @@ use crate::preview::GrainPolicy;
 use crate::timeline::TimelineFileBytes;
 
 /// Version of the accounting rules.
-pub const STATISTICS_SCHEMA: u16 = 3;
+pub const STATISTICS_SCHEMA: u16 = 4;
 
 /// The part of the stream to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,9 +32,8 @@ pub struct CapturePolicy {
     pub stride: u32,
     /// Selected frames. `None` reads to the end of the stream.
     pub frames: Option<NonZeroU64>,
-    /// Entropy pages to read, one or more for each block. Zero requests
-    /// structure only and `None` reads the cost of every block.
-    pub cost_pages: Option<u64>,
+    /// Estimate the coding costs of every block.
+    pub costs: bool,
 }
 
 impl CapturePolicy {
@@ -46,12 +46,6 @@ impl CapturePolicy {
             rest.div_ceil(u64::from(self.stride))
                 .min(self.frames.map_or(u64::MAX, NonZeroU64::get))
         })
-    }
-
-    /// True when the caller asked for estimated costs.
-    #[must_use]
-    pub fn reads_costs(self) -> bool {
-        self.cost_pages != Some(0)
     }
 }
 
@@ -171,6 +165,15 @@ pub struct Cost {
     pub bypass_bits: u64,
 }
 
+impl AddAssign for Cost {
+    fn add_assign(&mut self, other: Self) {
+        self.observed += other.observed;
+        self.priced += other.priced;
+        self.microbits += other.microbits;
+        self.bypass_bits += other.bypass_bits;
+    }
+}
+
 /// Disjoint operation groups. No estimate for termination or unobserved syntax.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Costs {
@@ -184,6 +187,28 @@ pub struct Costs {
     pub shared_uv: Cost,
     /// All other operations without a transform owner.
     pub block: Cost,
+}
+
+impl Costs {
+    /// All groups together.
+    #[must_use]
+    pub fn total(self) -> Cost {
+        let mut total = self.y;
+        for group in [self.u, self.v, self.shared_uv, self.block] {
+            total += group;
+        }
+        total
+    }
+}
+
+impl AddAssign for Costs {
+    fn add_assign(&mut self, other: Self) {
+        self.y += other.y;
+        self.u += other.u;
+        self.v += other.v;
+        self.shared_uv += other.shared_uv;
+        self.block += other.block;
+    }
 }
 
 /// Compact facts for one coded frame. Each frame appears at most once.
@@ -267,10 +292,6 @@ pub struct Statistics {
     pub chroma: ToolCounts,
     /// Structural records consumed, including motion.
     pub records: u64,
-    /// Entropy pages read.
-    pub pages: u64,
-    /// Cumulative entropy input consumed. This includes repeated reads.
-    pub replay_bytes: u64,
     /// Disjoint estimated cost groups. Compare complete costs to captured leaves.
     pub costs: Costs,
     /// Why the range ended.
@@ -377,7 +398,7 @@ impl Statistics {
     /// attribute termination, padding or other non-block overhead to blocks.
     #[must_use]
     pub fn cost_coverage(&self) -> StatisticsCoverage {
-        if !self.key.policy.reads_costs() {
+        if !self.key.policy.costs {
             StatisticsCoverage::NotRequested
         } else if self
             .frames
@@ -397,13 +418,13 @@ impl Default for CapturePolicy {
             first: 0,
             stride: 1,
             frames: None,
-            cost_pages: Some(0),
+            costs: false,
         }
     }
 }
 
 impl StatisticsKey {
-    /// Start with all coding leaves and no entropy replays.
+    /// Start with all coding leaves and no costs.
     #[must_use]
     pub fn from_scan(
         document: u64,
@@ -452,9 +473,6 @@ impl HitPage {
                     .binary_search_by_key(&hit.ordinal, |frame| frame.ordinal)
                     .is_ok_and(|at| report.frames[at].frame == hit.frame)
                     && hit.output.is_none_or(|output| output < report.outputs)
-                    && hit
-                        .transform
-                        .is_none_or(|transform| transform.block == hit.id)
             })
     }
 }

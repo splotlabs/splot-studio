@@ -3,15 +3,21 @@
 
 //! Drain one native capture as temporal units complete.
 
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
-use studio_domain::statistics::StatisticsKey;
+use studio_domain::statistics::{Costs, StatisticsKey};
 
 use super::{
-    BlockCoverage, BlockEvidenceRequest, BlockFrame, BlockRecord, Cancellation, DecodeLimits,
-    Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress, absolute, decode_failed, feed,
-    metadata, operating_point_selection, preview_decoder_settings, record,
+    BlockCoverage, BlockEvidenceData, BlockEvidenceRequest, BlockFrame, BlockRecord, Cancellation,
+    DecodeLimits, Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress, absolute,
+    decode_failed, entropy, feed, metadata, operating_point_selection, preview_decoder_settings,
+    record,
 };
+
+/// A record of the structure. A coding leaf also has its costs, if the policy
+/// asks for them.
+pub(in crate::inspect) type CapturedBlock = (BlockRecord, Option<Costs>);
 
 /// Reads the coded frames at `targets`, which are in file order.
 pub(in crate::inspect) fn walk(
@@ -22,7 +28,7 @@ pub(in crate::inspect) fn walk(
     mut visit: impl FnMut(
         BlockFrame,
         BlockCoverage,
-        &mut dyn ExactSizeIterator<Item = Result<BlockRecord, Refusal>>,
+        &mut dyn Iterator<Item = Result<CapturedBlock, Refusal>>,
     ) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let (Some(count), Some(&target)) = (NonZeroUsize::new(targets.len()), targets.last()) else {
@@ -55,6 +61,11 @@ pub(in crate::inspect) fn walk(
     .with_frame_limit(count)
     .with_kind(NativeKind::Blocks)
     .with_cancellation(move || stopped.is_set());
+    let request = if key.policy.costs {
+        request.with_entropy_costs()
+    } else {
+        request
+    };
     let (mut decoder, capture) =
         Decoder::new_with_block_evidence(settings, request).map_err(|e| decode_failed(&e))?;
     feed(&mut decoder, &capture, input, cancel, &mut progress, || {
@@ -64,7 +75,26 @@ pub(in crate::inspect) fn walk(
             }
             let (frame, coverage) = metadata(&report)?;
             if let Some(frame) = frame {
-                visit(frame, coverage, &mut report.records.iter().map(record))?;
+                // The order of a block and its costs can vary.
+                let costs: HashMap<_, _> = report
+                    .records
+                    .iter()
+                    .filter_map(|row| match row.data {
+                        BlockEvidenceData::EntropyCosts(costs) => Some((row.id, costs)),
+                        _ => None,
+                    })
+                    .collect();
+                let mut blocks = report
+                    .records
+                    .iter()
+                    .filter(|row| !matches!(row.data, BlockEvidenceData::EntropyCosts(_)))
+                    .map(|row| {
+                        let costs = matches!(row.data, BlockEvidenceData::Block(_))
+                            .then(|| costs.get(&row.id).copied())
+                            .flatten();
+                        Ok((record(row)?, costs.map(entropy::wire_costs)))
+                    });
+                visit(frame, coverage, &mut blocks)?;
             }
         }
         Ok(())
