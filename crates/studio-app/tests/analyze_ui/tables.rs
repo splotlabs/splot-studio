@@ -7,11 +7,15 @@
 use slint::private_unstable_api::re_exports::{
     AccessibilityAction, AccessibleRole, AccessibleStringProperty, ItemRc, WindowInner,
 };
-use slint::{ModelRc, Weak};
+use slint::{Model as _, ModelRc, Weak};
+use studio_app::analysis::{Analysis as Model, LINE_BYTES, Step};
 use studio_app::{
     BlockOverlay, CoefficientView, CompareState, Comparison, DecisionRows, EncoderDecisions,
     Layers, QualityMetrics,
 };
+use studio_domain::analysis::{DocumentSummary, Framing, ScanOutcome};
+use studio_domain::job::SourceFingerprint;
+use studio_domain::protocol::{Command, Event};
 
 use super::*;
 
@@ -487,6 +491,7 @@ pub(super) fn check(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     bytes(platform, window);
     window.global::<EncoderDecisions>().set_shown(false);
     window.global::<BlockOverlay>().set_mode(0);
+    large_file(platform, window);
 }
 
 /// At its end a list stays where it is, and small wheel steps move the panel
@@ -590,4 +595,126 @@ fn bytes(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     );
     assert_eq!(analysis.get_first_byte_line(), first);
     analysis.set_bytes_shown(false);
+}
+
+/// The bytes of a file with more lines than Slint can count.
+const LARGE: u64 = (1 << 40) + 5;
+
+/// What the engine says of a file of [`LARGE`] zeros.
+fn large_file_answer(command: Command) -> Option<Event> {
+    Some(match command {
+        Command::AnalysisOpenProgressive { document, .. } => Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(DocumentSummary {
+                digest: None,
+                fingerprint: SourceFingerprint {
+                    len: LARGE,
+                    modified: None,
+                },
+                framing: Framing::AnnexB,
+                ivf_header: None,
+                elements: 1,
+                packets: 0,
+                obus: 1,
+                unparsed: 0,
+                obu_types: Vec::new(),
+                layers: Vec::new(),
+                outcome: ScanOutcome::Complete,
+            }),
+        },
+        Command::AnalysisBytes {
+            document,
+            offset,
+            len,
+        } => Event::AnalysisBytes {
+            document,
+            offset,
+            bytes: vec![0; len as usize],
+        },
+        _ => return None,
+    })
+}
+
+/// The byte view reaches each line of a very large file.
+fn large_file(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    const LAST_LINE: u64 = LARGE - 5;
+    let model = Rc::new(RefCell::new(Model::new()));
+    let send = {
+        let (model, weak) = (model.clone(), window.as_weak());
+        move |input| {
+            let mut effects = model.borrow_mut().input(input);
+            while let Some(effect) = effects.pop() {
+                let Some(event) = large_file_answer(effect.command) else {
+                    continue;
+                };
+                effects.extend(model.borrow_mut().event(effect.request_id, event));
+            }
+            studio_app::render_analysis(&up(&weak), &model.borrow());
+        }
+    };
+    studio_app::bind_analysis(window, send.clone());
+    send(AnalysisInput::Open(vec![PathBuf::from("/media/large.obu")]));
+    send(AnalysisInput::SetInspectorOpen(true));
+    send(AnalysisInput::SetInspectBytesOpen(true));
+    send(AnalysisInput::ResizeInspector(1000));
+    let settle = || sized(platform, window, (1320, 700));
+    settle();
+    let analysis = window.global::<Analysis>();
+    let line = |at: u64| format!("{at:08X}");
+    // The first line in view, which the window and the model must agree on.
+    let top = || {
+        settle();
+        let offset = model.borrow().shown().map_or(0, |doc| doc.bytes().offset);
+        let lines = analysis.get_byte_lines();
+        let first = lines.row_data(0).map_or_default(|l| l.offset.to_string());
+        assert_eq!(first, line(offset));
+        offset
+    };
+    let bottom = || {
+        settle();
+        let lines = analysis.get_byte_lines();
+        let last = lines.row_data(lines.row_count() - 1);
+        last.map_or_default(|l| (l.offset.to_string(), l.cells.row_count()))
+    };
+    let view = find(window, &|item| {
+        item.accessible_role() == AccessibleRole::TextInput && named(item, "Bytes")
+    })
+    .unwrap_or_else(|| unreachable!("no byte view"));
+    let bar = |share: f32| {
+        let rect = view.geometry();
+        let origin = view.map_to_native_window(rect.origin);
+        click_at(
+            window,
+            LogicalPosition::new(
+                origin.x + rect.width() - 3.0,
+                origin.y + 1.0 + share * (rect.height() - 2.0),
+            ),
+        );
+    };
+
+    bar(1.0);
+    assert_eq!(bottom(), (line(LAST_LINE), 5), "the end of the scrollbar");
+    bar(0.5);
+    let half = top();
+    assert!(half.abs_diff(LARGE / 2) < LARGE / 50, "{half}");
+    bar(0.0);
+    assert_eq!(top(), 0, "the start of the scrollbar");
+
+    send(AnalysisInput::Cursor(Step::End));
+    assert_eq!(bottom(), (line(LAST_LINE), 5), "End");
+    assert!(analysis.get_cursor_row() > 0);
+    send(AnalysisInput::Cursor(Step::Home));
+    assert_eq!((top(), analysis.get_cursor_row()), (0, 0), "Home");
+
+    // Each place where the view gets another part of the lines.
+    for part in [1, 2, 3, 8192] {
+        let edge = part * (1 << 22) * LINE_BYTES;
+        send(AnalysisInput::GoTo(edge.to_string()));
+        assert_eq!(top(), edge);
+        for (lines, wanted) in [(-3_i8, edge - 3 * LINE_BYTES), (4, edge + LINE_BYTES)] {
+            wheel(window, &view, f32::from(lines) * 18.0);
+            assert_eq!(top(), wanted, "{lines} lines at {edge}");
+        }
+    }
 }

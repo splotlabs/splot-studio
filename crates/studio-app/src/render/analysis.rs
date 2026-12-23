@@ -259,6 +259,12 @@ fn clear(global: &Global<'_>) {
     global.set_hidden_note(SharedString::new());
 }
 
+/// A number of lines for the scrollbar, which needs no exact count.
+#[allow(clippy::cast_precision_loss)]
+const fn share(lines: u64) -> f32 {
+    lines as f32
+}
+
 fn int(value: u64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
@@ -373,9 +379,18 @@ fn render_bytes(
     let element = selected.map(|s| &s.row.element);
     global.set_bytes_shown(shown);
     global.set_cursor_column(int(bytes.cursor % LINE_BYTES));
-    global.set_cursor_row(int(bytes.cursor / LINE_BYTES));
-    global.set_total_byte_lines(int(len.div_ceil(LINE_BYTES)));
-    global.set_first_byte_line(int(bytes.offset / LINE_BYTES));
+    let total = len.div_ceil(LINE_BYTES);
+    let counted = bytes.counted_lines(len);
+    let cursor = bytes.cursor / LINE_BYTES;
+    global.set_cursor_row(if counted.contains(&cursor) {
+        int(cursor - counted.start)
+    } else {
+        -1
+    });
+    global.set_byte_lines_before(share(counted.start));
+    global.set_byte_lines_after(share(total - counted.end));
+    global.set_total_byte_lines(int(counted.end - counted.start));
+    global.set_first_byte_line(int(bytes.offset / LINE_BYTES - counted.start));
     if let Some(legend) = refill(&global.get_legend(), legend(element)) {
         global.set_legend(legend);
     }

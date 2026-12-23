@@ -234,6 +234,9 @@ pub enum Input {
         /// The whole lines that fit.
         lines: i32,
     },
+    /// The scrollbar of the byte view moved to this share of a file with more
+    /// lines than the view counts.
+    ByteScroll(f32),
     /// A byte of the byte window, by its slot.
     ByteClicked(i32),
     /// Move the byte cursor.
@@ -939,6 +942,7 @@ impl Analysis {
                 }
             }
             Input::Move(step) => self.step(at, step, out),
+            Input::ByteScroll(share) => self.scroll_bytes(at, share, out),
             Input::ByteClicked(slot) => {
                 let Ok(slot) = u64::try_from(slot) else {
                     return;
