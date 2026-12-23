@@ -17,11 +17,11 @@ use splot_encode::{ChromaSamplePosition, MAX_FRAME_DIMENSION};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, PictureFormat};
 use studio_domain::compare::{
-    Clock, ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat,
-    SampleDomain, SideFacts,
+    Clock, ExternalReference, RawReferenceLayout, ReferenceFormat, SampleDomain, SideFacts,
 };
 use studio_domain::job::{ChromaLayout, Rational, SourceFingerprint};
 use studio_domain::preview::{GrainPolicy, MediaTime, SamplePlane};
+use studio_domain::samples::{Operation, Samples, raw_storage};
 
 use crate::inspect::document::{Checked, HashReader};
 use crate::output::FileId;
@@ -83,7 +83,10 @@ impl Geometry {
         rows: Option<[u64; 3]>,
     ) -> Result<Self, Error> {
         let format = PictureFormat::of(domain);
-        if !matches!(format.bit_depth, 8 | 10) {
+        if Samples::planar(format.bit_depth, format.chroma)
+            .check(Operation::Compare)
+            .is_err()
+        {
             return Err(Error::Layout("Select 8-bit or 10-bit reference samples."));
         }
         let dimensions = 1..=MAX_FRAME_DIMENSION;
@@ -297,10 +300,7 @@ fn raw(
         chroma_position: layout.chroma_position,
         film_grain: grain == GrainPolicy::Apply,
     };
-    if !matches!(
-        (domain.bit_depth, layout.storage_bits, layout.endianness),
-        (8, 8, ReferenceEndianness::None) | (10, 16, ReferenceEndianness::Little)
-    ) {
+    if raw_storage(domain.bit_depth) != Some((layout.storage_bits, layout.endianness)) {
         return Err(Error::Layout(
             "Use 8-bit bytes or 10-bit samples in 16-bit little-endian words.",
         ));
@@ -1374,6 +1374,7 @@ mod tests {
     use std::cell::Cell;
     use std::io::Cursor;
 
+    use studio_domain::compare::ReferenceEndianness;
     use studio_domain::job::WirePath;
 
     use super::*;

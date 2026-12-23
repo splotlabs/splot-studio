@@ -45,6 +45,34 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 
 Non-video tracks (audio, subtitles, chapters) are inventoried upfront for explicit confirmation rather than dropped silently.
 
+### Check a sample format
+
+In **Encode**, open **Advanced** and read **Source**. The format result
+applies to the selected video track. Studio checks timing, dimensions and
+encoder settings separately. In **Analyze**, open **Summary → Technical
+details** for the displayed output. In **Compare**, read the sample
+compatibility details for the pair.
+
+| Operation | 8-bit and 10-bit monochrome, 4:2:0, 4:2:2 and 4:4:4 |
+| --- | --- |
+| Inspect and decode | Open AV2 in IVF or Annex B. Inspect syntax even if picture decoding fails. Read native samples on decoded outputs. Monochrome has only Y. |
+| Preview | Select a native plane for an 8-bit diagnostic view. RGB preview needs a supported matrix and limited range. For AV2 with no color description, the viewer labels its assumption. An external reference needs an explicit range for RGB. |
+| Export | Raw export preserves native planes and records the layout. Use raw for full range, declared color codes or chroma positions that the Y4M writer cannot retain. Y4M also requires compatible timing and picture metadata. |
+| Compare | Pair two AV2 streams, a result and its source, or a reference and an AV2 stream. Match the geometry, depth, chroma and grain policy. Conflicting color or range declarations prevent subtraction. Studio lists missing declarations. |
+| Measure | MSE and PSNR use aligned native samples. The peak is 255 or 1023, including for full range. Structural metrics require sufficient plane sizes. SDR VMAF models exclude PQ and HLG. |
+| Encode | Use progressive SDR with square pixels and a constant frame rate. The range can be limited or unspecified. Full range, HDR, RGB input and extra alpha channels are unavailable. |
+
+Raw files store 8-bit samples in bytes. Each 10-bit sample uses the low
+bits of a 16-bit little-endian word. Studio rejects a raw reference with
+a different packing or nonzero unused bits. The FFmpeg input reader can
+repack NV12 and P010LE to planar 4:2:0 at the original depth.
+
+[AV2 1.0, Table 6.3](https://av2.aomedia.org/v1.0.0/index.html) defines
+only 8-bit and 10-bit samples. Studio refuses 12-bit input without
+reducing the precision. An identity matrix declaration describes decoded
+components. It does not enable RGB file input. HDR output and tone
+mapping stay off. See the [native sample checks](tests/fixtures/c21-capabilities.md).
+
 ## Analyze. Down to the bit.
 
 Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finished encode or via **File > Open to Analyze** — and start inspecting while Studio indexes the rest of the file in the background.
@@ -464,7 +492,7 @@ limitations, [#30](https://github.com/splotlabs/splot-studio/issues/30) for rele
 and [#33](https://github.com/splotlabs/splot-studio/issues/33) for the workbench roadmap.
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
-- **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
+- **Encode inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
 - **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), VMAF, target file size, mid-encode pause, and background conversion after closing the window.
 
 The [stable release procedure](./docs/release/PUBLISHING.md) covers managed
