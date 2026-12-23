@@ -117,7 +117,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("partition", &[
         "breakout_area", "chroma_fast", "estimate_residual", "ext_four_way_margin", "ext_partitions",
         "ext_three_way_margin", "extended_sdp", "fast_partition", "hme_depth_floor", "intra_gate",
-        "leaf_reuse",
+        "leaf_refine", "leaf_reuse",
         "max_block_log2", "max_pb_aspect_ratio", "min_block_log2", "none_breakout",
         "partition_early_exit", "pd0_leaf_bits", "pd_window",
         "ref_intra_margin", "ref_intra_refresh", "sb256_min_height", "sdp", "sdp_chroma_search",
@@ -128,7 +128,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("transform", &[
         "cctx", "cctx_candidates", "chroma_dct_only", "chroma_lambda_pct", "full_trials",
         "inter_ddt", "inter_ist", "inter_ist_rd", "inter_tx_split", "intra_ist_rd", "ist_sets",
-        "parity_hiding", "rdoq", "rdoq_every_type", "reduced_tx_part_set", "reduced_tx_set", "tcq",
+        "lambda_pct", "parity_hiding", "rdoq", "rdoq_every_type", "reduced_tx_part_set", "reduced_tx_set", "tcq",
         "tcq_search_trellis", "tcq_type_trellis", "tx_eob_skip", "tx_partition_search",
         "tx_type_depth", "tx_type_model_keep",
     ]),
