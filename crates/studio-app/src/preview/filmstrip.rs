@@ -293,9 +293,9 @@ impl Preview {
             }
             FilmstripInput::ScrollBy(delta) => {
                 let next = self.filmstrip.first_visible.saturating_add_signed(delta);
-                self.filmstrip.following = false;
                 self.filmstrip.first_visible = next;
                 self.clamp_filmstrip_viewport();
+                self.filmstrip.following = self.active_cell_visible();
                 self.dirty.thumbs = true;
             }
             FilmstripInput::CenterCurrent => {
@@ -339,7 +339,25 @@ impl Preview {
         self.pump()
     }
 
+    /// The strip follows the picture from now on, for a user who moves to a
+    /// picture or starts playback.
+    pub(super) fn attach_filmstrip(&mut self) {
+        self.filmstrip.following = true;
+        self.follow_filmstrip();
+        self.dirty.thumbs |= self.document_id().is_some();
+    }
+
+    fn active_cell_visible(&self) -> bool {
+        let first = self.filmstrip.first_visible;
+        let end = first.saturating_add(u64::from(self.filmstrip.visible_count.max(1)));
+        self.active_output_ordinal()
+            .is_some_and(|active| (first..end).contains(&active))
+    }
+
+    /// Keeps the picture in view, unless the user scrolled away from it. A
+    /// picture that comes back into view is followed again.
     pub(super) fn follow_filmstrip(&mut self) {
+        self.filmstrip.following |= self.active_cell_visible();
         if !self.filmstrip.following {
             return;
         }
@@ -405,6 +423,50 @@ impl Preview {
             .and_then(|o| o.checked_add(1))
             .unwrap_or(0);
         from_frames.max(from_timeline).max(from_committed)
+    }
+
+    /// Keeps the thumbnails of the pictures that playback decoded. A cell of
+    /// this page or the next one can need them. Others would only take the
+    /// room of the pictures of the stage.
+    pub(crate) fn played_thumbnails(&mut self, pictures: Vec<Picture>) -> Vec<Effect> {
+        let Some(Sent::Play {
+            generation,
+            target: target @ PictureTarget::Document { fingerprint, .. },
+            options,
+            thumbnail: Some(size),
+            ..
+        }) = &self.inflight
+        else {
+            return Vec::new();
+        };
+        let first = self.filmstrip.first_visible;
+        let pages = first..first.saturating_add(2 * u64::from(self.filmstrip.visible_count));
+        for picture in pictures {
+            let header = &picture.header;
+            if header.generation != *generation {
+                continue;
+            }
+            if header.options != *options
+                || !super::document::names_output(header, fingerprint.len)
+                || !super::viewer::valid_geometry(header, PictureView::Fit, *size)
+            {
+                return self.refused("The engine sent an invalid thumbnail.");
+            }
+            if pages.contains(&header.frame) {
+                let key = Key {
+                    target: target.clone(),
+                    frame: PictureFrame::Filmstrip {
+                        index: header.frame,
+                    },
+                    view: PictureView::Fit,
+                    options: *options,
+                    size: *size,
+                };
+                self.cache.put(key, picture);
+                self.dirty.thumbs = true;
+            }
+        }
+        Vec::new()
     }
 
     fn filmstrip_key(&self, ordinal: u64) -> Option<Key> {

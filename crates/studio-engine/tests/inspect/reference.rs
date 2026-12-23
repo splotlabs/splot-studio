@@ -1249,6 +1249,7 @@ fn play_reference(preview: &mut Inspect, output: &PairedOutput) -> Result<u64, B
         view: PictureView::Fit,
         size: SIZE,
         options: PictureOptions::default(),
+        thumbnail: None,
     })?;
     assert!(matches!(first.body, Event::Picture { picture } if picture.frame == output.ordinal));
     assert!(pixels.is_some());

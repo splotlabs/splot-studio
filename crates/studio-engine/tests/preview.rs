@@ -1079,6 +1079,7 @@ fn play(generation: u64, target: &PictureTarget, from: u64) -> Command {
         view: PictureView::Fit,
         options: studio_domain::preview::PictureOptions::default(),
         size: BIG,
+        thumbnail: None,
     }
 }
 

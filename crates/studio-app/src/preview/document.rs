@@ -13,6 +13,27 @@ use studio_domain::protocol::Command;
 
 use super::{Effect, Preview, Sent, StageView, Subject, Want};
 
+/// The picture is an output of the document of `len` bytes, inside the file.
+pub(super) fn names_output(header: &PictureHeader, len: u64) -> bool {
+    header.origin == PictureOrigin::Document
+        && header.output.is_some_and(|event| {
+            event.ordinal == header.frame
+                && event.unit_len > 0
+                && event
+                    .unit_offset
+                    .checked_add(event.unit_len)
+                    .is_some_and(|end| end <= len)
+                && [
+                    event.coded_offset,
+                    event.showing_offset,
+                    event.sequence_offset,
+                ]
+                .into_iter()
+                .flatten()
+                .all(|offset| offset < len)
+        })
+}
+
 impl Preview {
     pub(super) const fn document_id(&self) -> Option<u64> {
         match self.scene.stage {
@@ -156,23 +177,6 @@ impl Preview {
                 return false;
             }
         }
-        let Some(event) = header.output else {
-            return false;
-        };
-        let len = fingerprint.len;
-        let spans_match = event.unit_len > 0
-            && event
-                .unit_offset
-                .checked_add(event.unit_len)
-                .is_some_and(|end| end <= len)
-            && [
-                event.coded_offset,
-                event.showing_offset,
-                event.sequence_offset,
-            ]
-            .into_iter()
-            .flatten()
-            .all(|offset| offset < len);
         let frame_matches = match &self.inflight {
             Some(Sent::Picture { key, .. }) => {
                 key.options == header.options
@@ -187,10 +191,7 @@ impl Preview {
             }) => *options == header.options && super::viewer::valid_geometry(header, *view, *size),
             None => false,
         };
-        header.origin == PictureOrigin::Document
-            && event.ordinal == header.frame
-            && spans_match
-            && frame_matches
+        frame_matches && names_output(header, fingerprint.len)
     }
 
     pub(super) fn start_document_request(&mut self) {

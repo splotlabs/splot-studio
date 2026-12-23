@@ -1624,6 +1624,115 @@ fn playback_follows_by_page_until_the_user_scrolls() {
 }
 
 #[test]
+fn a_scrolled_filmstrip_follows_again_when_its_picture_is_in_view() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(40), true, Vec::new());
+    let strip = |preview: &Preview| {
+        let strip = preview.filmstrip();
+        (strip.first_visible, strip.following)
+    };
+    preview.filmstrip_input(FilmstripInput::ScrollBy(8));
+    assert_eq!(strip(&preview), (8, false));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(-8));
+    assert_eq!(strip(&preview), (0, true));
+
+    // Play shows the playing picture again.
+    preview.filmstrip_input(FilmstripInput::ScrollBy(8));
+    let play = preview.input(Input::PlayPause);
+    let play = only(&play).request_id;
+    assert_eq!(strip(&preview), (0, true));
+
+    // A page that the user chose stays until playback reaches it.
+    preview.picture(output_picture(play, 2, None));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert_eq!(strip(&preview), (1, true));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(7));
+    for (frame, expected) in [(7, (8, false)), (8, (8, true)), (12, (12, true))] {
+        preview.picture(output_picture(play, frame, None));
+        assert_eq!(strip(&preview), expected, "output {frame}");
+    }
+}
+
+#[test]
+fn playback_fills_the_filmstrip_cells_of_this_page_and_the_next() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(40), true, Vec::new());
+    preview.picture(output_picture(only(&first).request_id, 0, None));
+    let play = preview.input(Input::PlayPause);
+    let play = only(&play);
+    let Command::Play {
+        generation,
+        thumbnail,
+        ..
+    } = play.command
+    else {
+        unreachable!("{play:?}")
+    };
+    assert_eq!(thumbnail, Some(PictureBox::FILMSTRIP));
+    let _ = preview.take_dirty();
+    none(preview.played_thumbnails(vec![
+        output_picture(generation, 1, None),
+        output_picture(generation - 1, 2, None),
+        output_picture(generation, 5, None),
+        output_picture(generation, 8, None),
+    ]));
+    assert!(preview.take_dirty().thumbs);
+    let filled = |preview: &Preview| -> Vec<u64> {
+        let strip = preview.filmstrip();
+        let filled = strip.items.iter().filter(|cell| cell.picture.is_some());
+        filled.map(|cell| cell.ordinal).collect()
+    };
+    assert_eq!(filled(&preview), [0, 1]);
+    preview.picture(output_picture(generation, 4, None));
+    assert_eq!(filled(&preview), [5]);
+
+    // After the stop only the empty cells of the page are decoded.
+    preview.input(Input::PlayPause);
+    let mut next = preview.playback_ended(generation, Some(4));
+    let mut asked = Vec::new();
+    while let [effect] = next.as_slice() {
+        let Command::Picture { frame, .. } = effect.command else {
+            unreachable!("{effect:?}")
+        };
+        let ordinal = match frame {
+            PictureFrame::Filmstrip { index } => {
+                asked.push(index);
+                index
+            }
+            _ => 4,
+        };
+        next = preview.picture(output_picture(effect.request_id, ordinal, None));
+    }
+    assert_eq!(asked, [4, 6, 7]);
+}
+
+#[test]
+fn a_thumbnail_that_names_no_output_of_the_file_is_refused() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    let play = preview.input(Input::PlayPause);
+    let mut wrong = output_picture(only(&play).request_id, 1, None);
+    wrong.header.output = None;
+    preview.played_thumbnails(vec![wrong]);
+    assert!(!preview.view().playing);
+    assert!(preview.view().message.contains("invalid thumbnail"));
+}
+
+#[test]
 fn filmstrip_shows_loading_only_when_the_first_picture_can_resume() {
     for resume in [Input::Zoom(2), Input::Retry] {
         let (mut preview, _) = shown(document_subject(7));

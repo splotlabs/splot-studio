@@ -133,6 +133,11 @@ fn deliver(route: Route, delivery: Delivery) {
             return;
         }
         ctl.check_visible();
+        if matches!(delivery, Delivery::Thumbnails(_)) {
+            // They are not on the stage, so they do not wait for its upload.
+            ctl.consume(route, delivery);
+            return;
+        }
         if matches!(route, Route::Preview(_)) {
             if ctl.queue_video(route, &delivery) {
                 return;
@@ -195,7 +200,9 @@ impl Controller {
     fn playback_frame(&self, route: Route, delivery: &Delivery) -> bool {
         let session = self.session.borrow();
         match (route, delivery) {
-            (Route::Preview(_), Delivery::Pictures(_)) => session.preview().is_playing(),
+            (Route::Preview(_), Delivery::Pictures(_) | Delivery::Thumbnails(_)) => {
+                session.preview().is_playing()
+            }
             (Route::ComparePictures(_), Delivery::Pairs(_)) => {
                 session.compare_pictures().is_playing()
             }

@@ -63,12 +63,12 @@ mod lists;
 pub(crate) use frame::read_payload;
 pub use frame::{
     EventFrame, decode, read_event, read_frame, read_message, write_compare_pictures,
-    write_inspect_event, write_message, write_picture,
+    write_inspect_event, write_message, write_picture, write_thumbnail,
 };
 pub use lists::{read_command_lists, write_command};
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 84;
+pub const PROTOCOL_VERSION: u32 = 85;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -360,6 +360,10 @@ pub enum Command {
         options: PictureOptions,
         /// The largest picture wanted.
         size: PictureBox,
+        /// The largest filmstrip thumbnail. When set, playback of a document
+        /// also sends [`Event::PlaybackThumbnail`]s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thumbnail: Option<PictureBox>,
     },
     /// Measure one native plane on the preview process.
     PictureScope {
@@ -1068,6 +1072,14 @@ pub enum Event {
         /// What the pixels are.
         picture: PictureHeader,
     },
+    /// The filmstrip thumbnail of one picture that [`Command::Play`] decoded.
+    /// Its pixels follow this frame, as for [`Self::Picture`]. The engine can
+    /// skip thumbnails. A separate event keeps a thumbnail from replacing the
+    /// newest played picture.
+    PlaybackThumbnail {
+        /// What the pixels are.
+        picture: PictureHeader,
+    },
     /// Consecutive columns of a complete native measurement.
     PictureScope {
         /// Request generation.
@@ -1742,15 +1754,22 @@ pub(crate) mod tests {
         let pixels: Vec<u8> = (0..24).collect();
         let mut bytes = Vec::new();
         assert!(write_picture(&mut bytes, 5, picture(4, 2), &pixels).is_ok());
+        assert!(write_thumbnail(&mut bytes, 5, picture(4, 2), &pixels).is_ok());
         assert!(write_message(&mut bytes, &Envelope::new(5, Event::Cancelled)).is_ok());
         let mut reader = OneByte(&bytes);
-        let first = read_event(&mut reader);
-        assert!(matches!(
-            first,
-            Ok(Some((ref envelope, Some(ref got))))
-                if *got == pixels
-                    && envelope.body == Event::Picture { picture: picture(4, 2) }
-        ));
+        for body in [
+            Event::Picture {
+                picture: picture(4, 2),
+            },
+            Event::PlaybackThumbnail {
+                picture: picture(4, 2),
+            },
+        ] {
+            assert!(matches!(
+                read_event(&mut reader),
+                Ok(Some((envelope, Some(got)))) if got == pixels && envelope.body == body
+            ));
+        }
         assert!(matches!(
             read_event(&mut reader),
             Ok(Some((ref envelope, None))) if envelope.body == Event::Cancelled

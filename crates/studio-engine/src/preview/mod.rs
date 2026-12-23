@@ -64,7 +64,7 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::{
     Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_command_lists, read_frame,
-    write_compare_pictures, write_message, write_picture,
+    write_compare_pictures, write_message, write_picture, write_thumbnail,
 };
 
 pub(crate) use self::document::picture_info;
@@ -91,6 +91,9 @@ pub const MIN_PLAYBACK_INTERVAL: Duration = Duration::from_millis(250);
 /// Command replies queued for a peer that does not read before the reader
 /// stops taking commands.
 const REPLY_BACKLOG: usize = 64;
+
+/// Most thumbnails of played pictures waiting for the writer.
+const THUMBNAIL_BACKLOG: usize = 8;
 
 /// The document playback interval when the stream provides no usable timing.
 const ASSUMED_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -199,10 +202,12 @@ fn picture_request(command: Command) -> Option<Request> {
             view,
             options,
             size,
+            thumbnail,
         } => Request::Play {
             generation,
             target,
             from,
+            thumbnail,
             display: Display {
                 planar,
                 view,
@@ -283,6 +288,8 @@ enum Request {
         target: PictureTarget,
         from: u64,
         display: Display,
+        /// The box of the filmstrip thumbnails to send.
+        thumbnail: Option<PictureBox>,
     },
     Scope {
         generation: u64,
@@ -464,6 +471,8 @@ enum Item {
     Event(Envelope<Event>),
     /// A picture with its `request_id`.
     Picture(u64, PictureHeader, Vec<u8>),
+    /// A thumbnail of a played picture with its `request_id`.
+    Thumbnail(u64, PictureHeader, Vec<u8>),
     /// The pictures of one comparison row with their `request_id`.
     Pair(u64, PairHeader, Vec<u8>),
 }
@@ -486,6 +495,8 @@ struct State {
     pair_sent: Option<(u64, Option<u64>)>,
     /// Generation and count of comparison pairs overwritten or discarded before writing.
     pair_overwritten: Option<(u64, u64)>,
+    /// Thumbnails of played pictures, not yet written, oldest first.
+    thumbnails: VecDeque<(u64, PictureHeader, Vec<u8>)>,
     /// The newest progress event. It never enters the control backlog.
     progress: Option<Envelope<Event>>,
     /// Release requests must run even when a newer picture replaces the request.
@@ -696,10 +707,17 @@ impl Shared {
                     Item::Picture(id, header, pixels) => {
                         write_picture(&mut output, id, header, &pixels)
                     }
+                    Item::Thumbnail(id, header, pixels) => {
+                        write_thumbnail(&mut output, id, header, &pixels)
+                    }
                     Item::Pair(id, header, pixels) => {
                         write_compare_pictures(&mut output, id, header, &pixels)
                     }
                 }
+            } else if let Some((id, header, pixels)) = state.thumbnails.pop_front() {
+                // Before the picture, so that the app shows both together.
+                self.notify(state);
+                write_thumbnail(&mut output, id, header, &pixels)
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
                 write_picture(&mut output, id, header, &pixels)
@@ -725,6 +743,7 @@ impl Shared {
                 state.picture = None;
                 state.first_pair = None;
                 state.pair = None;
+                state.thumbnails.clear();
                 state.progress = None;
                 self.notify(state);
                 // Nobody can see pictures any more; stop working on them.
@@ -763,6 +782,7 @@ impl State {
 
     fn discard_document_update(&mut self) {
         self.progress = None;
+        self.thumbnails.clear();
         if self.picture.as_ref().is_some_and(|(_, header, _)| {
             matches!(
                 header.origin,
@@ -779,8 +799,11 @@ impl State {
         }
     }
 
-    /// Queues a waiting picture or comparison row, so that what follows stays behind it.
+    /// Queues waiting pictures, so that what follows stays behind them.
     fn flush_pending(&mut self) {
+        for (id, header, pixels) in self.thumbnails.drain(..) {
+            self.queue.push_back(Item::Thumbnail(id, header, pixels));
+        }
         if let Some((id, header, pixels)) = self.picture.take() {
             self.queue.push_back(Item::Picture(id, header, pixels));
         }
@@ -916,6 +939,17 @@ impl Context<'_> {
         self.shared.notify(state);
     }
 
+    /// Offers a thumbnail of a played picture. A slow writer can skip some.
+    fn thumbnail(&self, header: PictureHeader, pixels: Vec<u8>) {
+        let mut state = self.shared.lock();
+        if !state.broken && !self.superseded() && state.thumbnails.len() < THUMBNAIL_BACKLOG {
+            state
+                .thumbnails
+                .push_back((self.request_id, header, pixels));
+        }
+        self.shared.notify(state);
+    }
+
     /// A slow writer can skip intermediate rows after the initial seek.
     fn pair(&self, header: PairHeader, pixels: Vec<u8>, first: bool) {
         let mut state = self.shared.lock();
@@ -961,7 +995,8 @@ impl Context<'_> {
             let needed = 1
                 + usize::from(state.picture.is_some())
                 + usize::from(state.first_pair.is_some())
-                + usize::from(state.pair.is_some());
+                + usize::from(state.pair.is_some())
+                + state.thumbnails.len();
             if state.queue.len() + needed <= REPLY_BACKLOG
                 || state.closed
                 || state.broken
@@ -1482,8 +1517,10 @@ impl Previews {
                 target,
                 from,
                 display,
+                thumbnail,
                 ..
             } => {
+                self.filmstrip.wanted = thumbnail.map(|size| (context.generation, size));
                 let last = played.insert(None);
                 self.play(context, &target, from, display, last)
             }
@@ -1903,6 +1940,9 @@ impl Previews {
             Target::Result(result) => result.thumbnails.clone(),
             _ => None,
         };
+        if let Some((_, size)) = self.filmstrip.wanted {
+            filmstrip::display(size, display.options).check(target)?;
+        }
         let mut started = None;
         let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end
@@ -1925,9 +1965,10 @@ impl Previews {
                 }
                 return Ok(());
             };
-            if let (Some(cache), Decoded::Document(picture)) = (&thumbnails, &decoded) {
+            if let Decoded::Document(picture) = &decoded {
                 open.check_document()?;
-                self.filmstrip.offer(cache, grain, picture);
+                self.filmstrip
+                    .offer(thumbnails.as_ref(), display.options, picture);
             }
             let (offset, next_offset) = clock.offsets(open, index, &decoded);
             let now = Instant::now();
@@ -1955,6 +1996,10 @@ impl Previews {
             }
             open.check_document()?;
             self.recent.keep(target, grain, &decoded);
+            // The wait gave the thumbnail of this picture time to finish.
+            for (header, pixels) in self.filmstrip.ready(context.generation) {
+                context.thumbnail(header, pixels);
+            }
             show(header, pixels);
             *last = Some(index);
             shown = Instant::now();

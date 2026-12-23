@@ -288,6 +288,7 @@ impl Activity {
             | Event::Probed { .. }
             | Event::Working { .. }
             | Event::Picture { .. }
+            | Event::PlaybackThumbnail { .. }
             | Event::PictureUnavailable { .. }
             | Event::PictureProgress { .. }
             | Event::PictureScope { .. }

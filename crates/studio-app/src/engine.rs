@@ -319,6 +319,11 @@ pub struct Slot<T>(Arc<Mutex<Option<T>>>);
 pub type PictureSlot = Slot<Picture>;
 /// The newest comparison row of a process.
 pub type PairSlot = Slot<PairPictures>;
+/// The untaken thumbnails of the pictures that a playback decoded.
+pub type ThumbnailSlot = Slot<Vec<Picture>>;
+
+/// Most thumbnails waiting for the consumer.
+const THUMBNAIL_BACKLOG: usize = 64;
 
 impl<T> Default for Slot<T> {
     fn default() -> Self {
@@ -350,6 +355,20 @@ impl<T> Slot<T> {
     }
 }
 
+impl ThumbnailSlot {
+    /// Adds a thumbnail unless too many wait; `true` when the slot was empty,
+    /// so the consumer needs telling.
+    fn add(&self, picture: Picture) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let empty = slot.is_none();
+        let waiting = slot.get_or_insert_default();
+        if waiting.len() < THUMBNAIL_BACKLOG {
+            waiting.push(picture);
+        }
+        empty
+    }
+}
+
 /// What a worker or the journal writer hands to the session callback.
 #[derive(Debug)]
 pub enum Delivery {
@@ -371,6 +390,9 @@ pub enum Delivery {
     /// A comparison row arrived: take the newest from this slot. The same
     /// rule as for [`Self::Pictures`] applies.
     Pairs(PairSlot),
+    /// Thumbnails of played pictures arrived: take them all from this slot.
+    /// The same rule as for [`Self::Pictures`] applies.
+    Thumbnails(ThumbnailSlot),
     /// The event stream is over and the process has been reaped. Always the
     /// last delivery.
     Ended(Ending),
@@ -409,6 +431,7 @@ impl Delivery {
         match self {
             Self::Pictures(slot) => drop(slot.take()),
             Self::Pairs(slot) => drop(slot.take()),
+            Self::Thumbnails(slot) => drop(slot.take()),
             _ => {}
         }
     }
@@ -665,12 +688,14 @@ fn read_worker(
 ) {
     let slot = PictureSlot::default();
     let pairs = PairSlot::default();
+    let thumbnails = ThumbnailSlot::default();
     let error = loop {
         match read_event(&mut stdout) {
             Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
             Ok(Some((envelope, Some(bytes)))) => {
-                let header = match envelope.body {
-                    Event::Picture { picture } => picture,
+                let (header, played_thumbnail) = match envelope.body {
+                    Event::Picture { picture } => (picture, false),
+                    Event::PlaybackThumbnail { picture } => (picture, true),
                     Event::ComparePictures { pictures } => {
                         // `read_event` checked the length; this cannot fail.
                         let Some(pair) = PairPictures::new(envelope.request_id, pictures, &bytes)
@@ -700,7 +725,11 @@ fn read_worker(
                         bytes: len,
                     });
                 };
-                if slot.put(picture) {
+                if played_thumbnail {
+                    if thumbnails.add(picture) {
+                        deliver(Delivery::Thumbnails(thumbnails.clone()));
+                    }
+                } else if slot.put(picture) {
                     deliver(Delivery::Pictures(slot.clone()));
                 }
             }
@@ -866,7 +895,7 @@ impl EngineStatus {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_) => Self::Failed("The engine did not answer Hello.".into()),
-            Delivery::Pictures(_) | Delivery::Pairs(_) => {
+            Delivery::Pictures(_) | Delivery::Pairs(_) | Delivery::Thumbnails(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }
             Delivery::Blocks { .. } => Self::Failed("answered Hello with block records".to_owned()),

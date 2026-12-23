@@ -633,6 +633,7 @@ impl Preview {
                         self.position = Some(0);
                     }
                     self.playing = true;
+                    self.attach_filmstrip();
                 }
                 self.dirty.view = true;
             }
@@ -765,13 +766,12 @@ impl Preview {
             }
         }
         self.position = Some(frame);
-        self.follow_filmstrip();
+        self.attach_filmstrip();
         if self.comparing {
             self.compare_frame = Some(frame);
         }
         self.replay = self.playing;
         self.dirty.view = true;
-        self.dirty.thumbs |= self.document_id().is_some();
     }
 
     pub(crate) const fn is_playing(&self) -> bool {

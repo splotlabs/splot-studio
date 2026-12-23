@@ -259,6 +259,34 @@ pub fn write_picture(
     picture: PictureHeader,
     pixels: &[u8],
 ) -> Result<(), ProtocolError> {
+    check_pixels(&picture, pixels)?;
+    write_pixels(
+        writer,
+        &Envelope::new(request_id, Event::Picture { picture }),
+        pixels,
+    )
+}
+
+/// Writes an [`Event::PlaybackThumbnail`] frame as [`write_picture`] writes a
+/// picture.
+///
+/// # Errors
+/// See [`write_picture`].
+pub fn write_thumbnail(
+    writer: &mut impl Write,
+    request_id: u64,
+    picture: PictureHeader,
+    pixels: &[u8],
+) -> Result<(), ProtocolError> {
+    check_pixels(&picture, pixels)?;
+    write_pixels(
+        writer,
+        &Envelope::new(request_id, Event::PlaybackThumbnail { picture }),
+        pixels,
+    )
+}
+
+fn check_pixels(picture: &PictureHeader, pixels: &[u8]) -> Result<(), ProtocolError> {
     if picture.payload_len().map(|len| len as usize) != Some(pixels.len()) {
         return Err(ProtocolError::InvalidPicture {
             width: picture.width,
@@ -266,8 +294,15 @@ pub fn write_picture(
             bytes: pixels.len(),
         });
     }
-    let envelope = Envelope::new(request_id, Event::Picture { picture });
-    let body = serde_json::to_vec(&envelope)?;
+    Ok(())
+}
+
+fn write_pixels(
+    writer: &mut impl Write,
+    envelope: &Envelope<Event>,
+    pixels: &[u8],
+) -> Result<(), ProtocolError> {
+    let body = serde_json::to_vec(envelope)?;
     let len = u32::try_from(body.len()).unwrap_or(u32::MAX);
     if len == 0 || len > MAX_MESSAGE_BYTES {
         return Err(ProtocolError::InvalidLength { len });
@@ -314,7 +349,8 @@ const fn invalid_pair(bytes: usize) -> ProtocolError {
     }
 }
 
-/// An event and its pixels: those of an [`Event::Picture`], or those of all
+/// An event and its pixels: those of an [`Event::Picture`] or an
+/// [`Event::PlaybackThumbnail`], or those of all
 /// pictures of an [`Event::ComparePictures`] in the order of its header.
 pub type EventFrame = (Envelope<Event>, Option<Vec<u8>>);
 
@@ -381,7 +417,7 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
         read_payload(reader, &mut pixels)?;
         return Ok(Some((envelope, Some(pixels))));
     }
-    let Event::Picture { picture } = &envelope.body else {
+    let (Event::Picture { picture } | Event::PlaybackThumbnail { picture }) = &envelope.body else {
         return Ok(Some((envelope, None)));
     };
     let len = picture

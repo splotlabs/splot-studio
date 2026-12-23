@@ -35,6 +35,8 @@ pub(super) enum Sent {
         view: PictureView,
         options: PictureOptions,
         size: PictureBox,
+        /// The box of the filmstrip thumbnails that the engine sends.
+        thumbnail: Option<PictureBox>,
         /// `StopPlayback` was sent; `PlaybackEnded` is due.
         stopping: bool,
     },
@@ -714,6 +716,9 @@ impl Preview {
         if matches!(target, PictureTarget::Document { .. }) {
             self.start_document_request();
         }
+        let thumbnail = (self.filmstrip.enabled
+            && matches!(target, PictureTarget::Document { .. }))
+        .then(|| self.filmstrip_box());
         out.push(Effect {
             request_id: generation,
             command: Command::Play {
@@ -724,6 +729,7 @@ impl Preview {
                 view,
                 options,
                 size: self.stage_box(),
+                thumbnail,
             },
         });
         self.inflight = Some(Sent::Play {
@@ -732,6 +738,7 @@ impl Preview {
             view,
             options,
             size: self.stage_box(),
+            thumbnail,
             stopping: false,
         });
     }

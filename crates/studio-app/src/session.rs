@@ -1394,7 +1394,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_) => {
                 return Outcome::nothing();
             }
             Delivery::Blocks {
@@ -1541,6 +1542,7 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_)
             | Delivery::Blocks { .. } => {
                 return nothing;
             }
@@ -1624,6 +1626,7 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_)
             | Delivery::Blocks { .. } => {
                 return nothing;
             }
@@ -1705,69 +1708,14 @@ impl Session {
                 Some(picture) if current => self.preview.picture(picture),
                 _ => Vec::new(),
             },
+            Delivery::Thumbnails(slot) => {
+                return slot
+                    .take()
+                    .filter(|_| current)
+                    .map_or_else(Outcome::nothing, |waiting| self.played_thumbnails(waiting));
+            }
             _ if !current => Vec::new(),
-            Delivery::Event(envelope) => match envelope.body {
-                Event::CanvasSample {
-                    generation,
-                    key,
-                    point,
-                    value,
-                    inputs,
-                } => {
-                    let mut effects = Vec::new();
-                    if let Some((document, view, next)) = self.preview.canvas_answer(
-                        generation,
-                        key,
-                        point,
-                        value,
-                        inputs,
-                        &mut effects,
-                    ) {
-                        self.visit_input(document, view, next);
-                    }
-                    effects
-                }
-                Event::PictureScope {
-                    generation,
-                    query,
-                    first,
-                    page,
-                } => self.preview.scope_answer(generation, &query, first, page),
-                Event::PictureSample {
-                    generation,
-                    ordinal,
-                    grain,
-                    point,
-                    value,
-                } => self
-                    .preview
-                    .sample_answer(generation, ordinal, grain, point, value),
-                Event::PictureProgress {
-                    generation,
-                    stage,
-                    completed,
-                    total,
-                } => {
-                    self.preview.progress(generation, stage, completed, total);
-                    Vec::new()
-                }
-                Event::PictureUnavailable {
-                    generation,
-                    code,
-                    message,
-                    file,
-                    ..
-                } => self.preview.unavailable(generation, code, &message, file),
-                Event::PlaybackEnded { generation, frame } => {
-                    self.preview.playback_ended(generation, frame)
-                }
-                Event::Error { message, .. } => {
-                    self.previewer = None;
-                    self.preview.refused(&message)
-                }
-                // Nothing else is sent to the preview process's requests.
-                _ => Vec::new(),
-            },
+            Delivery::Event(envelope) => self.preview_event(envelope.body),
             Delivery::Ended(ending) => {
                 let intentional = self
                     .previewer
@@ -1784,6 +1732,78 @@ impl Session {
                     .process_ended(&ending_text(&ending), incompatible)
             }
         };
+        self.preview_answer(effects)
+    }
+
+    /// One answer of the current preview process.
+    fn preview_event(&mut self, event: Event) -> Vec<preview::Effect> {
+        match event {
+            Event::CanvasSample {
+                generation,
+                key,
+                point,
+                value,
+                inputs,
+            } => {
+                let mut effects = Vec::new();
+                if let Some((document, view, next)) =
+                    self.preview
+                        .canvas_answer(generation, key, point, value, inputs, &mut effects)
+                {
+                    self.visit_input(document, view, next);
+                }
+                effects
+            }
+            Event::PictureScope {
+                generation,
+                query,
+                first,
+                page,
+            } => self.preview.scope_answer(generation, &query, first, page),
+            Event::PictureSample {
+                generation,
+                ordinal,
+                grain,
+                point,
+                value,
+            } => self
+                .preview
+                .sample_answer(generation, ordinal, grain, point, value),
+            Event::PictureProgress {
+                generation,
+                stage,
+                completed,
+                total,
+            } => {
+                self.preview.progress(generation, stage, completed, total);
+                Vec::new()
+            }
+            Event::PictureUnavailable {
+                generation,
+                code,
+                message,
+                file,
+                ..
+            } => self.preview.unavailable(generation, code, &message, file),
+            Event::PlaybackEnded { generation, frame } => {
+                self.preview.playback_ended(generation, frame)
+            }
+            Event::Error { message, .. } => {
+                self.previewer = None;
+                self.preview.refused(&message)
+            }
+            // Nothing else is sent to the preview process's requests.
+            _ => Vec::new(),
+        }
+    }
+
+    fn played_thumbnails(&mut self, pictures: Vec<engine::Picture>) -> Outcome {
+        let effects = self.preview.played_thumbnails(pictures);
+        if self.preview.is_playing() {
+            // The next picture or the end of the playback draws them.
+            self.send_preview(effects);
+            return Outcome::nothing();
+        }
         self.preview_answer(effects)
     }
 

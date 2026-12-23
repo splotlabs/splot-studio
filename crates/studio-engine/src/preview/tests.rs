@@ -311,6 +311,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
+        thumbnail: None,
     };
     let accepted = SourceFingerprint {
         len: 8,
@@ -335,7 +336,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
             .drain(..)
             .filter_map(|item| match item {
                 Item::Event(envelope) => Some(envelope.body),
-                Item::Picture(..) | Item::Pair(..) => None,
+                Item::Picture(..) | Item::Thumbnail(..) | Item::Pair(..) => None,
             })
             .collect();
         events
@@ -1809,7 +1810,7 @@ fn c05_paired_clock_delays_b_at_0_3_and_7_and_preserves_alignment()
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner)
                                 .push(header),
-                            Item::Picture(..) => {}
+                            Item::Picture(..) | Item::Thumbnail(..) => {}
                         }
                         state = shared.lock();
                     } else if let Some((_, header, _)) = state.take_pair() {
@@ -2435,7 +2436,7 @@ fn c05_paired_play_stop_racing_file_change_still_ends_playback()
             .drain(..)
             .filter_map(|item| match item {
                 Item::Event(env) => Some(env.body),
-                Item::Picture(..) | Item::Pair(..) => None,
+                Item::Picture(..) | Item::Thumbnail(..) | Item::Pair(..) => None,
             })
             .collect::<Vec<_>>()
     };
