@@ -349,6 +349,16 @@ impl Controller {
                 });
             },
         );
+        global.on_bookmark_page({
+            let ctl = Rc::downgrade(self);
+            move |at| {
+                with(&ctl, |ctl| {
+                    if let (Some(window), Ok(at)) = (ctl.window.upgrade(), usize::try_from(at)) {
+                        crate::render::show_bookmark(&window, &ctl.session.borrow(), at);
+                    }
+                });
+            }
+        });
         global.on_relink_result({
             let ctl = Rc::downgrade(self);
             move |index| {

@@ -5,6 +5,8 @@ use std::fs;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use studio_domain::validation::ValidationSettings;
+
 use super::*;
 use crate::journal::JournalView;
 use crate::testing::Scratch;
@@ -192,8 +194,8 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     Ok(())
 }
 
-#[test]
-fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestResult {
+/// A headless window with its controller, and no engine.
+fn window() -> Result<(AppWindow, Rc<Controller>), Box<dyn std::error::Error>> {
     use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
     use slint::platform::{Platform, PlatformError, WindowAdapter};
 
@@ -216,6 +218,86 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
         None,
     );
     let ctl = Controller::start(&window, session, Vec::new(), None);
+    Ok((window, ctl))
+}
+
+#[test]
+fn long_lists_show_one_page_and_name_each_row_by_its_place_in_the_list() -> TestResult {
+    use slint::Model as _;
+
+    let (window, ctl) = window()?;
+    let panel = window.global::<Investigation>();
+    let bookmark = |at: usize| crate::investigation::Bookmark {
+        note: format!("Note {at}"),
+        target: crate::investigation::Target::Stream {
+            name: "a.ivf".into(),
+            digest: SourceDigest {
+                sha256: "ab".repeat(32),
+                bytes: 82,
+            },
+            offset: 44,
+            element: "OBU 3".into(),
+            output: None,
+            block: None,
+            operation: None,
+        },
+    };
+    let mut many = snapshot();
+    many.view.investigation.bookmarks = (0..250).map(bookmark).collect();
+    let dir = Scratch::new("long-lists");
+    let path = dir.path("work.json");
+    investigation::save(&path, *many, None)?;
+    let loaded = investigation::load(&path)?;
+    let outcome = ctl
+        .session
+        .borrow_mut()
+        .investigation_opened(loaded, Instant::now());
+    ctl.handle(outcome);
+    let notes = || -> Vec<String> {
+        let rows = panel.get_bookmarks();
+        rows.iter().map(|row| row.note.into()).collect()
+    };
+    let place = || (panel.get_bookmark_first(), panel.get_bookmark_after());
+    assert_eq!((notes().len(), place()), (100, (0, 150)));
+    assert_eq!(panel.get_bookmark_count(), 250);
+    panel.invoke_bookmark_page(100);
+    assert_eq!((notes()[0].as_str(), place()), ("Note 100", (100, 50)));
+    let shown = panel.get_bookmarks();
+    panel.invoke_edit_note(120, "Seam".into());
+    assert_eq!((notes()[20].as_str(), place()), ("Seam", (100, 50)));
+    assert_eq!(panel.get_bookmarks(), shown, "an edit keeps its field");
+    // Row 101 takes the place of the removed row, with its own note field.
+    panel.invoke_remove(100);
+    assert_eq!((notes()[0].as_str(), place()), ("Note 101", (100, 49)));
+    assert_ne!(panel.get_bookmarks(), shown);
+    panel.invoke_bookmark_page(200);
+    assert_eq!((notes().len(), place()), (49, (200, 0)));
+
+    let files = (0..250).map(|at| PathBuf::from(format!("/media/{at}.obu")));
+    let outcome = ctl
+        .session
+        .borrow_mut()
+        .batch_start(files.collect(), ValidationSettings::default());
+    ctl.handle(outcome);
+    let names = || -> Vec<String> {
+        let rows = window.get_jobs();
+        rows.iter().map(|row| row.name.into()).collect()
+    };
+    let place = || (window.get_jobs_first(), window.get_jobs_after());
+    assert_eq!((names()[0].as_str(), place()), ("0.obu", (0, 150)));
+    window.invoke_jobs_page(200);
+    assert_eq!((names()[0].as_str(), place()), ("200.obu", (200, 0)));
+    window.invoke_job_remove(200);
+    assert_eq!((names()[0].as_str(), names().len()), ("201.obu", 49));
+    // No job runs, so the panel opens at the start of the list.
+    window.invoke_jobs_page(-1);
+    assert_eq!((names()[0].as_str(), place()), ("0.obu", (0, 149)));
+    Ok(())
+}
+
+#[test]
+fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestResult {
+    let (window, ctl) = window()?;
     let panel = window.global::<Investigation>();
 
     let dir = Scratch::new("edited-open");

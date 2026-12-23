@@ -9,8 +9,8 @@ use studio_domain::analysis::{MAX_PAGE_ELEMENTS, SourceDigest};
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::protocol::{Command, Event};
 use studio_domain::validation::{
-    BatchOutcome, Finding, MAX_BATCH_FILES, MAX_EXTERNAL_HLS_BYTES, MAX_VALIDATION_FINDINGS,
-    ReportFormat, VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
+    BatchOutcome, Finding, MAX_EXTERNAL_HLS_BYTES, MAX_VALIDATION_FINDINGS, ReportFormat,
+    VALIDATION_SCHEMA, ValidationSettings, ValidationSummary,
 };
 
 /// One file submitted through Validate Files.
@@ -121,14 +121,6 @@ impl Batch {
         }
         if self.active() {
             self.notice = Some("Wait for the current validation batch or stop it.".into());
-            return None;
-        }
-        let available = MAX_BATCH_FILES.saturating_sub(self.files.len());
-        if paths.len() > available {
-            self.notice = Some(format!(
-                "{} of {MAX_BATCH_FILES} validation jobs remain in Jobs. Only {available} more files fit. Remove completed results or select fewer files.",
-                self.files.len()
-            ));
             return None;
         }
         if settings
@@ -540,18 +532,8 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_report_of_a_batch_shows_every_retained_finding() {
-        let total = u64::from(MAX_VALIDATION_FINDINGS);
-        let mut batch = Batch::default();
-        let settings = ValidationSettings::default();
-        let Some(Effect::Send(check, _)) = batch.start(vec!["/media/a.obu".into()], settings)
-        else {
-            unreachable!("the settings are checked first")
-        };
-        let _ = batch.event(check, Event::BatchSettingsChecked);
-        let validation = batch.files[0].id;
-        let outcome = BatchOutcome::Validated {
+    fn validated(total: u64, omitted: u64) -> BatchOutcome {
+        BatchOutcome::Validated {
             fingerprint: SourceFingerprint {
                 len: 36,
                 modified: None,
@@ -574,18 +556,68 @@ mod tests {
                 last_checked_obu_end: Some(36),
                 malformed_units: 0,
                 finalized: true,
-                errors: total,
+                errors: total + omitted,
                 warnings: 0,
                 info: 0,
                 finding_limit: MAX_VALIDATION_FINDINGS,
-                omitted: 0,
+                omitted,
             }),
             total,
+        }
+    }
+
+    #[test]
+    fn a_job_says_which_details_the_report_leaves_out_and_how_to_get_them() {
+        let limit = u64::from(MAX_VALIDATION_FINDINGS);
+        for (total, omitted, text) in [
+            (
+                0,
+                5,
+                "Remove finished results from Jobs, then validate this file again.",
+            ),
+            (limit, 5, "Correct the findings in the list"),
+            (5, 0, ""),
+        ] {
+            let file = File {
+                id: 1,
+                path: "/media/a.obu".into(),
+                phase: Phase::Report(Box::new(validated(total, omitted))),
+                archived: true,
+            };
+            let detail = crate::present::jobs::line(&crate::jobs::validation(&file)).detail;
+            assert!(detail.contains(text), "{detail}");
+            assert_eq!(
+                detail.contains("omits 5 findings"),
+                omitted != 0,
+                "{detail}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_has_no_fixed_number_of_files() {
+        let mut batch = Batch::default();
+        let paths = vec!["/media/a.obu".into(); 3000];
+        let effect = batch.start(paths, ValidationSettings::default());
+        assert!(effect.is_some() && batch.notice.is_none());
+        assert_eq!(batch.files.len(), 3000);
+    }
+
+    #[test]
+    fn a_report_of_a_batch_shows_every_retained_finding() {
+        let total = u64::from(MAX_VALIDATION_FINDINGS);
+        let mut batch = Batch::default();
+        let settings = ValidationSettings::default();
+        let Some(Effect::Send(check, _)) = batch.start(vec!["/media/a.obu".into()], settings)
+        else {
+            unreachable!("the settings are checked first")
         };
+        let _ = batch.event(check, Event::BatchSettingsChecked);
+        let validation = batch.files[0].id;
         let _ = batch.event(
             validation,
             Event::BatchValidated {
-                outcome: Box::new(outcome),
+                outcome: Box::new(validated(total, 0)),
             },
         );
         let mut next = batch.show(validation);

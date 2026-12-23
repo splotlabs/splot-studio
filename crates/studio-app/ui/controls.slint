@@ -3302,6 +3302,38 @@ export component SegmentedStepper inherits Rectangle {
 
 // Anchored slide-over drawer/sheet surface for auxiliary workbench panels
 // (`Jobs`, `Investigation`) with clean header dismiss (`×`) and padded body.
+// Steps through a list that has more rows than the window shows at once. Rust
+// owns the rows and gives only one part of them. `show(at)` asks for the part
+// that has row `at`.
+export component ListPager inherits HorizontalLayout {
+    in property <string> items;
+    in property <int> first;
+    in property <int> shown;
+    in property <int> after;
+    callback show(int);
+
+    alignment: start;
+    spacing: Tokens.space-2;
+
+    SegmentedStepper {
+        label: "Pages of " + root.items;
+        prev-label: "Previous " + root.items;
+        next-label: "Next " + root.items;
+        prev-description: "Show the previous " + root.items + " in the list.";
+        next-description: "Show the next " + root.items + " in the list.";
+        prev-enabled: root.first > 0;
+        next-enabled: root.after > 0;
+        prev => { root.show(root.first - 1); }
+        next => { root.show(root.first + root.shown); }
+    }
+
+    NumericText {
+        text: (root.first + 1) + "–" + (root.first + root.shown) + " of " + (root.first + root.shown + root.after);
+        color: Tokens.text-secondary;
+        accessible-live-region: polite;
+    }
+}
+
 export component DrawerSheet inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;

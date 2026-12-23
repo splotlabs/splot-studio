@@ -8,12 +8,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 
 use studio_domain::analysis::AnalysisFailure;
-use studio_domain::buffer::{BufferCheck, BufferPage, Unavailable};
+use studio_domain::buffer::{BufferCheck, BufferPage, Observation, Unavailable};
 use studio_domain::job::{FailureCode, WirePath};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::validation::{
-    BatchOutcome, ContextIdentity, Finding, MAX_BATCH_FILES, ReportFormat, ValidationCompletion,
-    ValidationSettings,
+    BatchOutcome, ContextIdentity, Finding, ReportFormat, ValidationCompletion, ValidationSettings,
 };
 
 use super::document::{Document, Refusal, evidence::page};
@@ -109,10 +108,24 @@ pub(super) fn queue<W: Write>(
     }
 }
 
-#[derive(Default)]
+/// The memory for the findings and buffer events of all reports. A damaged file can fill about
+/// 16 MiB. A report that does not fit keeps its verdict and counts, and says what it leaves out.
+const MAX_ARCHIVE_BYTES: usize = 512 << 20;
+
 pub(super) struct Archive {
     entries: Vec<(u64, Entry)>,
     newest: Option<u64>,
+    budget: usize,
+}
+
+impl Default for Archive {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            newest: None,
+            budget: MAX_ARCHIVE_BYTES,
+        }
+    }
 }
 
 struct Entry {
@@ -176,12 +189,6 @@ impl Archive {
         if self.newest.is_some_and(|newest| id <= newest) {
             return duplicate();
         }
-        if self.entries.len() >= MAX_BATCH_FILES {
-            return refusal(
-                ErrorCode::Busy,
-                format!("Keep at most {MAX_BATCH_FILES} batch reports."),
-            );
-        }
         let source_path = match source.to_path_buf() {
             Ok(path) => path,
             Err(error) => return refusal(ErrorCode::Malformed, error.to_string()),
@@ -209,6 +216,8 @@ impl Archive {
                 shared.send(id, Event::BatchValidating { validation: id });
             });
         }
+        let used: usize = self.entries.iter().map(|(_, entry)| entry.bytes()).sum();
+        entry.fit(self.budget.saturating_sub(used));
         let outcome = Box::new(entry.outcome.clone());
         self.entries.push((id, entry));
         self.newest = Some(id);
@@ -323,6 +332,46 @@ impl Archive {
 }
 
 impl Entry {
+    fn bytes(&self) -> usize {
+        self.findings.iter().map(finding_bytes).sum::<usize>() + self.page_bytes()
+    }
+
+    fn page_bytes(&self) -> usize {
+        self.pages
+            .iter()
+            .map(|page| size_of::<BufferPage>() + page.events.len() * size_of::<Observation>())
+            .sum()
+    }
+
+    /// Keeps the evidence that fits in `room` bytes, and records what is left out. The buffer
+    /// events depend on each other, so the report keeps all of them or none.
+    fn fit(&mut self, mut room: usize) {
+        let BatchOutcome::Validated { summary, total, .. } = &mut self.outcome else {
+            return;
+        };
+        let kept = self
+            .findings
+            .iter()
+            .take_while(|finding| {
+                let rest = room.checked_sub(finding_bytes(finding));
+                room = rest.unwrap_or(room);
+                rest.is_some()
+            })
+            .count();
+        summary.omitted += (self.findings.len() - kept) as u64;
+        *total = kept as u64;
+        self.findings.truncate(kept);
+        self.findings.shrink_to_fit();
+        if self.page_bytes() > room {
+            self.pages = Vec::new();
+            if let BatchOutcome::Validated { summary, .. } = &mut self.outcome
+                && let Some(check) = &mut summary.buffer
+            {
+                check.omitted = true;
+            }
+        }
+    }
+
     fn collect(
         &mut self,
         id: u64,
@@ -382,6 +431,13 @@ impl Entry {
     }
 }
 
+fn finding_bytes(finding: &Finding) -> usize {
+    size_of::<Finding>()
+        + finding.rule_id.len()
+        + finding.message.len()
+        + finding.spec_section.as_ref().map_or(0, String::len)
+}
+
 fn duplicate() -> Event {
     refusal(
         ErrorCode::WrongState,
@@ -397,4 +453,115 @@ fn missing() -> Event {
 
 fn busy() -> Event {
     refusal(ErrorCode::Busy, "The inspect request queue is full.")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use studio_domain::protocol::read_event;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn validate(archive: &mut Archive, id: u64, source: &Path) -> Result<Event, String> {
+        let request = Request::Validate {
+            source: WirePath::from_path(source),
+            settings: ValidationSettings {
+                buffer: true,
+                ..ValidationSettings::default()
+            },
+        };
+        answer(archive, id, request)
+    }
+
+    fn answer(archive: &mut Archive, id: u64, request: Request) -> Result<Event, String> {
+        let shared = Shared::new(Vec::new());
+        archive.work(&shared, id, request);
+        let output = shared.out();
+        let mut bytes = output.writer.as_slice();
+        let mut last = None;
+        while let Some((event, _)) = read_event(&mut bytes).map_err(|error| error.to_string())? {
+            last = Some(event.body);
+        }
+        last.ok_or_else(|| "Missing reply".into())
+    }
+
+    /// The retained findings, the omitted findings, the errors and whether events are omitted.
+    fn evidence(event: Event) -> Result<(u64, u64, u64, bool), String> {
+        let Event::BatchValidated { outcome } = event else {
+            return Err(format!("Expected a report. Received {event:?}"));
+        };
+        let BatchOutcome::Validated { summary, total, .. } = *outcome else {
+            return Err("Expected validation evidence.".into());
+        };
+        let events = summary.buffer.as_ref().is_some_and(|check| check.omitted);
+        Ok((total, summary.omitted, summary.errors, events))
+    }
+
+    #[test]
+    fn a_full_archive_omits_findings_until_a_removal_gives_the_room_back() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("truncated.obu");
+        std::fs::write(&source, [0x01, 0x08, 0x02, 0x64])?;
+        let mut archive = Archive::default();
+        let full = evidence(validate(&mut archive, 1, &source)?)?;
+        assert!(full.0 > 0 && full.1 == 0);
+
+        archive.budget = archive.entries[0].1.bytes();
+        let (retained, omitted, errors, _) = evidence(validate(&mut archive, 2, &source)?)?;
+        assert_eq!((retained, omitted, errors), (0, full.0, full.2));
+
+        answer(&mut archive, 3, Request::Forget(1))?;
+        assert_eq!(evidence(validate(&mut archive, 4, &source)?)?, full);
+        Ok(())
+    }
+
+    #[test]
+    fn a_schedule_without_room_keeps_its_verdict_and_can_be_exported() -> TestResult {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/inspect/fixtures/c12-reset.obu");
+        let dir = tempfile::tempdir()?;
+        let mut archive = Archive::default();
+        let first = validate(&mut archive, 1, &source)?;
+        assert!(!evidence(first.clone())?.3 && !archive.entries[0].1.pages.is_empty());
+        archive.budget = archive.entries[0].1.bytes();
+        let second = validate(&mut archive, 2, &source)?;
+        assert!(evidence(second.clone())?.3 && archive.entries[1].1.pages.is_empty());
+
+        let (Event::BatchValidated { outcome: a }, Event::BatchValidated { outcome: b }) =
+            (first, second)
+        else {
+            return Err("Missing reports".into());
+        };
+        let (
+            BatchOutcome::Validated { summary: a, .. },
+            BatchOutcome::Validated { summary: b, .. },
+        ) = (*a, *b)
+        else {
+            return Err("Missing evidence".into());
+        };
+        let (Some(a), Some(b)) = (a.buffer, b.buffer) else {
+            return Err("Missing checks".into());
+        };
+        assert_eq!((a.events, a.epochs), (b.events, b.epochs));
+        assert!(b.description().contains("leaves out its events"));
+
+        let entry = &archive.entries[1].1;
+        let report = report::Report {
+            source: &entry.source,
+            source_id: entry.source_id.as_ref(),
+            strict: entry.strict,
+            buffer_requested: entry.buffer_requested,
+            context: None,
+            outcome: &entry.outcome,
+            findings: &entry.findings,
+            pages: &entry.pages,
+        };
+        let path = dir.path().join("report.txt");
+        report::export(&path, &report, ReportFormat::Text, &|_| Ok(()), &|| false)?;
+        assert!(std::fs::read_to_string(path)?.contains("leaves out its events"));
+        Ok(())
+    }
 }

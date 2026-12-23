@@ -244,7 +244,10 @@ export component AppWindow inherits Window {
     in property <bool> can-compare-result;
     in property <string> jobs-label: "Jobs";
     in property <string> jobs-description;
+    // One part of the list, with the number of jobs before and after it.
     in property <[JobRow]> jobs;
+    in property <int> jobs-first;
+    in property <int> jobs-after;
     in-out property <string> focused-job-key;
     in-out property <string> focused-job-action;
     in-out property <int> jobs-rescue-focus-seq: 0;
@@ -442,6 +445,8 @@ export component AppWindow inherits Window {
     callback analyze-result-requested();
     callback compare-result-requested();
     callback workspace-chosen(int);
+    // Shows the part of the list that has this job, or the running job for -1.
+    callback jobs-page(int);
     callback job-show(int);
     callback job-cancel(int);
     callback job-export(int, bool);
@@ -508,6 +513,7 @@ export component AppWindow inherits Window {
     property <bool> jobs-visible: jobs-popup.is-open;
     changed jobs-visible => {
         if !root.jobs-visible && BenchmarkResults.active { BenchmarkResults.back(); }
+        if root.jobs-visible { root.jobs-page(-1); }
     }
     public function close-jobs() {
         root.focused-job-key = "";
@@ -1564,6 +1570,9 @@ export component AppWindow inherits Window {
 
         JobsPanel {
             jobs: root.jobs;
+            jobs-first: root.jobs-first;
+            jobs-after: root.jobs-after;
+            jobs-page(at) => { root.jobs-page(at); }
             focused-job-key <=> root.focused-job-key;
             focused-job-action <=> root.focused-job-action;
             rescue-focus-seq: root.jobs-rescue-focus-seq;

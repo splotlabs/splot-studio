@@ -64,6 +64,9 @@ pub struct BufferCheck {
     pub underflow: Option<u32>,
     /// First event with a pre-event level above capacity.
     pub overflow: Option<u32>,
+    /// The batch reports had no memory left for the events. The other fields still cover them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omitted: bool,
 }
 
 impl BufferCheck {
@@ -102,6 +105,7 @@ impl BufferCheck {
             epochs: 0,
             underflow: None,
             overflow: None,
+            omitted: false,
         };
         let mut end = 0;
         let mut previous: Option<&BufferPage> = None;
@@ -165,6 +169,7 @@ impl BufferCheck {
             && self.epochs <= self.events
             && (self.epochs == 0) == (self.events == 0)
             && (self.events == 0) == self.unavailable.is_some()
+            && !(self.omitted && self.events == 0)
             && self.underflow.is_none_or(|position| position < self.events)
             && self.overflow.is_none_or(|position| position < self.events)
     }
@@ -198,6 +203,12 @@ impl BufferCheck {
         }
         if let Some(at) = self.overflow {
             let _ = write!(text, " Overflow at event {at}.");
+        }
+        if self.omitted {
+            text.push_str(
+                " The report leaves out its events to limit memory. Remove finished results from \
+                 Jobs, then validate this file again.",
+            );
         }
         text
     }

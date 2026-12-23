@@ -6,13 +6,13 @@
 
 use slint::ComponentHandle;
 
-use super::{model, refill};
+use super::{model, page, refill};
 use crate::investigation::{CanvasPair, Target, document_of, mismatch_location, trace_of};
 use crate::present::analysis::offset;
-use crate::session::Session;
+use crate::session::{Session, int};
 use crate::ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
 
-/// Pushes the notes, the bookmarks and the status of the last action.
+/// Pushes the notes, one page of the bookmarks and the status of the last action.
 ///
 /// A bookmark is usable only while an open document holds its file. That
 /// changes with the Analyze documents, so draw this after they change too.
@@ -36,8 +36,37 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     if global.get_notes() != record.notes.as_str() {
         global.set_notes(record.notes.as_str().into());
     }
-    let rows = record
-        .bookmarks
+    render_bookmarks(&global, session, None);
+    let refusal = session.bookmark_refusal();
+    global.set_can_bookmark(refusal.is_none());
+    global.set_bookmark_hint(refusal.unwrap_or_default().into());
+    let (status, problem) = investigation.status().unwrap_or_default();
+    global.set_status(status.into());
+    global.set_status_problem(problem);
+}
+
+/// Shows the page of the bookmark at `at`.
+pub(crate) fn show_bookmark(window: &AppWindow, session: &Session, at: usize) {
+    render_bookmarks(&window.global::<Investigation>(), session, Some(at));
+}
+
+/// Pushes the page of the bookmark at `at`, or else the page that the window shows.
+fn render_bookmarks(global: &Investigation<'_>, session: &Session, at: Option<usize>) {
+    let investigation = session.investigation();
+    let record = investigation.record();
+    let total = record.bookmarks.len();
+    let count = int(total);
+    let before = global.get_bookmark_count();
+    let opened = global.get_generation() != investigation.generation();
+    let at = match at {
+        Some(at) => at,
+        None if opened => 0,
+        // A new bookmark shows its page.
+        None if before > 0 && count > before => total - 1,
+        None => usize::try_from(global.get_bookmark_first()).unwrap_or(0),
+    };
+    let page = page(at, total);
+    let rows = record.bookmarks[page.clone()]
         .iter()
         .map(|mark| {
             let (title, usable, state) = match &mark.target {
@@ -106,18 +135,19 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
             }
         })
         .collect();
-    if global.get_generation() != investigation.generation() {
-        global.set_generation(investigation.generation());
-        global.set_bookmarks(model(rows));
-    } else if let Some(model) = refill(&global.get_bookmarks(), rows) {
-        global.set_bookmarks(model);
+    // A note field that the user edited does not follow its row, so other bookmarks need new rows.
+    let moved = opened || count != before || int(page.start) != global.get_bookmark_first();
+    global.set_generation(investigation.generation());
+    global.set_bookmark_first(int(page.start));
+    global.set_bookmark_after(int(total - page.end));
+    let rows = if moved {
+        Some(model(rows))
+    } else {
+        refill(&global.get_bookmarks(), rows)
+    };
+    if let Some(rows) = rows {
+        global.set_bookmarks(rows);
     }
-    let refusal = session.bookmark_refusal();
-    global.set_can_bookmark(refusal.is_none());
-    global.set_bookmark_hint(refusal.unwrap_or_default().into());
-    let (status, problem) = investigation.status().unwrap_or_default();
-    global.set_status(status.into());
-    global.set_status_problem(problem);
 }
 
 fn canvas_state(session: &Session, pair: &CanvasPair) -> &'static str {

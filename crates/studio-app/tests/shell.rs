@@ -1238,6 +1238,28 @@ fn bookmark_notes_at_the_scroll_boundary(window: &AppWindow) {
         }
         press(window, Key::Escape);
     }
+    // On a later page the controls name the place in the whole list.
+    inv.set_bookmark_first(100);
+    inv.set_bookmark_after(47);
+    let page = Rc::new(Cell::new(None));
+    inv.on_bookmark_page({
+        let page = page.clone();
+        move |at| page.set(Some(at))
+    });
+    window.invoke_show_investigation();
+    press(window, Key::Tab); // Add Bookmark
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(page.take(), Some(99), "previous page");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(page.take(), Some(103), "next page");
+    press(window, Key::Tab);
+    press(window, "x");
+    assert_eq!(edited.take(), Some(100));
+    press(window, Key::Escape);
+    inv.set_bookmark_first(0);
+    inv.set_bookmark_after(0);
     inv.set_bookmarks(original);
     inv.set_can_bookmark(can_add);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));

@@ -2254,7 +2254,7 @@ fn document_subject(doc: &analysis::Document) -> Option<preview::Subject> {
     })
 }
 
-fn int(index: usize) -> i32 {
+pub(crate) fn int(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
 }
 

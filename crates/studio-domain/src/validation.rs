@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{AnalysisFailure, SourceDigest};
 use crate::job::SourceFingerprint;
 
-/// Maximum validation files retained or queued in one session.
-pub const MAX_BATCH_FILES: usize = 32;
 /// The most findings that a validation keeps. A damaged file can give one for
 /// every few bytes, so this limits the memory. The counts have all of them.
 pub const MAX_VALIDATION_FINDINGS: u32 = 1 << 16;
@@ -177,7 +175,8 @@ pub struct ValidationSummary {
     pub info: u64,
     /// Maximum findings the worker retains.
     pub finding_limit: u32,
-    /// Number of findings omitted by the retention limit or the size of a report.
+    /// Number of findings omitted by the retention limit, the memory for all batch reports or
+    /// the size of a report.
     pub omitted: u64,
     /// Optional separately versioned Annex E check. The enclosing source
     /// digest, codec and validation policy also apply to this evidence.
@@ -191,6 +190,9 @@ impl ValidationSummary {
     pub fn matches_buffer(&self, pages: &[crate::buffer::BufferPage], bytes: u64) -> bool {
         match self.buffer.as_deref() {
             None => pages.is_empty(),
+            Some(check) if check.omitted => {
+                pages.is_empty() && check.valid_summary() && self.syntax_complete()
+            }
             Some(check) => {
                 crate::buffer::BufferCheck::collect(pages, check.unavailable, bytes).as_ref()
                     == Some(check)

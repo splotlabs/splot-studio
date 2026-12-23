@@ -45,6 +45,7 @@ use crate::present::queue::{self as text, RowKind};
 use crate::present::{self, Tone as ToneText};
 use crate::preview::{Dirty, Preview, StageState as Stage};
 use crate::queue::{Ending, Item, ItemState};
+use crate::session::int;
 use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::ui::{
@@ -64,6 +65,7 @@ pub use decisions::render_decisions;
 pub use experiment::render_experiment;
 pub(crate) use experiment::{quality_name, quality_text};
 pub use investigation::render_investigation;
+pub(crate) use investigation::show_bookmark;
 pub use metrics::render_metrics;
 pub use picture::render_picture;
 pub use trace::render_trace;
@@ -774,7 +776,18 @@ fn focused_job_action_live(row: &JobRow, action: &str, actions_enabled: bool) ->
     }
 }
 
-/// Pushes the Jobs entry and list. Rows are reconciled by stable job identity
+/// The most rows of a long list that the window has at once. Each row has its own controls, so
+/// thousands of them would make every frame slow. A pager gives the other rows.
+const PAGE_ROWS: usize = 100;
+
+/// The rows of the page that has row `at`, or of the last page of a shorter list.
+fn page(at: usize, total: usize) -> std::ops::Range<usize> {
+    let first = at.min(total.saturating_sub(1)) / PAGE_ROWS * PAGE_ROWS;
+    first..total.min(first + PAGE_ROWS)
+}
+
+/// Pushes the Jobs entry and one page of the list, the one that has the row `jobs-first`.
+/// Rows are reconciled by stable job identity
 /// so insertions, removals, and updates never rebind a focused row to a
 /// different job, and focus moves to Close only when the focused job or its
 /// focused action control disappears.
@@ -784,7 +797,15 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
     let (label, description) = present::jobs::entry(jobs);
     window.set_jobs_label(label.into());
     window.set_jobs_description(description.into());
-    let rows: Vec<JobRow> = jobs
+    let at = usize::try_from(window.get_jobs_first()).unwrap_or_else(|_| {
+        jobs.iter()
+            .position(|job| job.state == crate::jobs::State::Running)
+            .unwrap_or(0)
+    });
+    let page = page(at, jobs.len());
+    window.set_jobs_first(int(page.start));
+    window.set_jobs_after(int(jobs.len() - page.end));
+    let rows: Vec<JobRow> = jobs[page]
         .iter()
         .map(|job| {
             let line = present::jobs::line(job);

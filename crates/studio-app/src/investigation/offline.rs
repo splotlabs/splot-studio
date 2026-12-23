@@ -305,7 +305,7 @@ impl Report {
             locator.check()?;
         }
         if text.len() as u64 > MAX_FILE_BYTES {
-            return Err(FileError::Size);
+            return Err(FileError::SaveSize);
         }
         let crop = locator
             .as_ref()
@@ -404,7 +404,7 @@ impl Report {
         html.push_str(&self.footer(checksum)?);
         html.push_str(END);
         if html.len() as u64 > MAX_FILE_BYTES {
-            return Err(FileError::Size);
+            return Err(FileError::SaveSize);
         }
         Ok(new_file(path, html.as_bytes(), staging)?)
     }
@@ -673,8 +673,10 @@ mod tests {
 
     #[test]
     fn preview_counts_escaping_the_footer_and_the_approved_figure() -> TestResult {
+        // Each character takes five bytes in the HTML file.
+        let fits = usize::try_from(MAX_FILE_BYTES)? / 5;
         let mut report = Report::capture(
-            "&".repeat(210_000),
+            "&".repeat(fits),
             &Record::default(),
             &Analysis::new(),
             &Preview::new(),
@@ -682,7 +684,7 @@ mod tests {
             None,
         )?;
         assert!(!report.html_fits);
-        report.text = "&".repeat(200_000);
+        report.text = "&".repeat(fits - 9_700);
         report.crop = Some(crop::Crop {
             rgb: vec![0; 32 * 32 * 3],
             width: 32,
@@ -695,7 +697,7 @@ mod tests {
         report.save(&dir.path("plain.html"), None)?;
         assert!(matches!(
             report.save_with_crop(&dir.path("crop.html"), None),
-            Err(FileError::Size)
+            Err(FileError::SaveSize)
         ));
         Ok(())
     }

@@ -55,9 +55,6 @@ pub use task_result::{Imported, OpenFile, RelinkError, read_open, verify_source}
 /// The most characters the notes keep.
 pub const MAX_NOTES: usize = 32_768;
 
-/// The most bookmarks an investigation keeps.
-pub const MAX_BOOKMARKS: usize = 256;
-
 /// The most characters the note of one bookmark keeps.
 pub const MAX_BOOKMARK_NOTE: usize = 512;
 
@@ -462,13 +459,6 @@ impl Investigation {
     }
 
     pub(crate) fn add(&mut self, bookmark: Bookmark) {
-        if self.record.bookmarks.len() >= MAX_BOOKMARKS {
-            self.say(
-                format!("An investigation keeps {MAX_BOOKMARKS} bookmarks. Remove one first."),
-                true,
-            );
-            return;
-        }
         self.record.bookmarks.push(bookmark);
         self.edited();
     }
