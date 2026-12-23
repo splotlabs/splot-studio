@@ -205,12 +205,12 @@ fn picture_request(command: Command) -> Option<Request> {
             view,
             options,
             size,
-            thumbnail,
+            thumbnails,
         } => Request::Play {
             generation,
             target,
             from,
-            thumbnail,
+            thumbnails,
             display: Display {
                 planar,
                 view,
@@ -291,8 +291,8 @@ enum Request {
         target: PictureTarget,
         from: u64,
         display: Display,
-        /// The box of the filmstrip thumbnails to send.
-        thumbnail: Option<PictureBox>,
+        /// Send the filmstrip cells too.
+        thumbnails: bool,
     },
     Scope {
         generation: u64,
@@ -1524,10 +1524,10 @@ impl Previews {
                 target,
                 from,
                 display,
-                thumbnail,
+                thumbnails,
                 ..
             } => {
-                self.filmstrip.wanted = thumbnail.map(|size| (context.generation, size));
+                self.filmstrip.wanted = thumbnails.then_some(context.generation);
                 let last = played.insert(None);
                 self.play(context, &target, from, display, last)
             }
@@ -1961,9 +1961,6 @@ impl Previews {
             Target::Result(result) => result.thumbnails.clone(),
             _ => None,
         };
-        if let Some((_, size)) = self.filmstrip.wanted {
-            filmstrip::display(size, display.options).check(target)?;
-        }
         let mut started = None;
         let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end

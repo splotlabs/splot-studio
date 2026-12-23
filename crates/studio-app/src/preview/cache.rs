@@ -3,7 +3,10 @@
 
 //! Answered pictures, bounded in bytes.
 
-use studio_domain::preview::{PICTURE_BYTES_PER_PIXEL, PictureBox, SAVED_THUMBNAILS};
+use std::collections::HashSet;
+use std::ops::Range;
+
+use studio_domain::preview::{PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFrame, SAVED_THUMBNAILS};
 
 use super::{CACHE_BYTES, Key};
 use crate::engine::Picture;
@@ -38,7 +41,8 @@ impl Store {
             .position(|(k, _)| k.frame == key.frame && k == key)
     }
 
-    fn put(&mut self, key: Key, picture: Picture) {
+    /// The filmstrip cells `in_view` stay, however old they are.
+    fn put(&mut self, key: Key, picture: Picture, in_view: &Range<u64>) {
         if let Some(index) = self.position(&key) {
             self.bytes -= self.entries.remove(index).1.bytes();
         }
@@ -48,12 +52,13 @@ impl Store {
         }
         self.entries.push((key, picture));
         self.bytes += size;
-        let mut over = 0;
         while self.bytes > self.limit {
-            self.bytes -= self.entries[over].1.bytes();
-            over += 1;
+            let oldest = self.entries.iter().position(|(k, _)| match k.frame {
+                PictureFrame::Filmstrip { index } => !in_view.contains(&index),
+                _ => true,
+            });
+            self.bytes -= self.entries.remove(oldest.unwrap_or(0)).1.bytes();
         }
-        self.entries.drain(..over);
     }
 
     fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
@@ -133,8 +138,23 @@ impl Cache {
         self.store(key).position(key).is_some()
     }
 
-    pub(super) fn put(&mut self, key: Key, picture: Picture) {
-        self.store_mut(&key).put(key, picture);
+    /// The outputs whose filmstrip cells differ from `key` only in the frame.
+    pub(super) fn cells(&self, key: &Key) -> HashSet<u64> {
+        let mut key = key.clone();
+        let cells = self.thumbnails.entries.iter();
+        cells
+            .filter_map(|(k, _)| {
+                key.frame = k.frame;
+                match k.frame {
+                    PictureFrame::Filmstrip { index } if *k == key => Some(index),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn put(&mut self, key: Key, picture: Picture, in_view: &Range<u64>) {
+        self.store_mut(&key).put(key, picture, in_view);
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&Key) -> bool) {

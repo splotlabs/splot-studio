@@ -360,10 +360,10 @@ pub enum Command {
         options: PictureOptions,
         /// The largest picture wanted.
         size: PictureBox,
-        /// The largest filmstrip thumbnail. When set, playback of a document
-        /// also sends [`Event::PlaybackThumbnail`]s.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        thumbnail: Option<PictureBox>,
+        /// Playback of a document also sends its filmstrip cells as
+        /// [`Event::PlaybackThumbnail`]s of up to [`PictureBox::FILMSTRIP`].
+        #[serde(default)]
+        thumbnails: bool,
     },
     /// Measure one native plane on the preview process.
     PictureScope {

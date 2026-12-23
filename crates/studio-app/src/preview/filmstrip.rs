@@ -4,12 +4,12 @@
 //! Lowest-priority decoded thumbnail filmstrip for Analyze documents.
 //!
 //! Thumbnails are decoded through the existing preview process using
-//! [`PictureTarget::Document`] at filmstrip dimensions (`96×54` logical scaled
-//! by display DPI), strictly in ascending output order within the visible
-//! viewport so the engine's forward decoder session is reused without random
-//! backward seeks. Foreground stage, reference, playback, and sample work
-//! always take precedence. The other thumbnails of the file come from the
-//! ones that the engine saved when it indexed the file, without a decode.
+//! [`PictureTarget::Document`] in [`PictureBox::FILMSTRIP`], strictly in
+//! ascending output order within the visible viewport, so the engine's forward
+//! decoder session is reused without random backward seeks. Foreground stage,
+//! reference, playback, and sample work always take precedence. The other
+//! thumbnails of the file come from the ones that the engine saved when it
+//! indexed the file, without a decode.
 
 use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -118,7 +118,7 @@ pub struct FilmstripView<'a> {
     pub items: Vec<FilmstripCellView<'a>>,
 }
 
-type FailureKey = (u64, PictureOptions, PictureBox);
+type FailureKey = (u64, PictureOptions);
 
 #[derive(Debug, Default)]
 pub(super) struct FilmstripFailures {
@@ -129,7 +129,7 @@ pub(super) struct FilmstripFailures {
 impl FilmstripFailures {
     fn from_key(key: &Key) -> Option<FailureKey> {
         match key.frame {
-            PictureFrame::Filmstrip { index } => Some((index, key.options, key.size)),
+            PictureFrame::Filmstrip { index } => Some((index, key.options)),
             _ => None,
         }
     }
@@ -156,10 +156,6 @@ impl FilmstripFailures {
     pub(super) fn clear(&mut self) {
         self.set.clear();
         self.order.clear();
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.set.is_empty()
     }
 }
 
@@ -210,9 +206,7 @@ impl Preview {
     }
 
     pub(super) fn clear_filmstrip_failures(&mut self) {
-        if !self.filmstrip.failures.is_empty() {
-            self.filmstrip.failures.clear();
-        }
+        self.filmstrip.failures.clear();
         self.dirty.thumbs = true;
     }
 
@@ -424,12 +418,13 @@ impl Preview {
             generation,
             target: target @ PictureTarget::Document { fingerprint, .. },
             options,
-            thumbnail: Some(size),
             ..
         }) = &self.inflight
         else {
             return Vec::new();
         };
+        let in_view = self.filmstrip_range();
+        let size = PictureBox::FILMSTRIP;
         for picture in pictures {
             let header = &picture.header;
             if header.generation != *generation {
@@ -437,11 +432,11 @@ impl Preview {
             }
             if header.options != *options
                 || !super::document::names_output(header, fingerprint.len)
-                || !super::viewer::valid_geometry(header, PictureView::Fit, *size)
+                || !super::viewer::valid_geometry(header, PictureView::Fit, size)
             {
                 return self.refused("The engine sent an invalid thumbnail.");
             }
-            self.dirty.thumbs |= self.filmstrip_shows(header.frame);
+            self.dirty.thumbs |= in_view.contains(&header.frame);
             let key = Key {
                 target: target.clone(),
                 frame: PictureFrame::Filmstrip {
@@ -449,14 +444,14 @@ impl Preview {
                 },
                 view: PictureView::Fit,
                 options: *options,
-                size: *size,
+                size,
             };
-            self.cache.put(key, picture);
+            self.cache.put(key, picture, &in_view);
         }
         Vec::new()
     }
 
-    fn filmstrip_key(&self, ordinal: u64) -> Option<Key> {
+    pub(super) fn filmstrip_key(&self, ordinal: u64) -> Option<Key> {
         let subject = self.scene.stage.as_ref()?;
         if !matches!(subject, Subject::Document { .. }) {
             return None;
@@ -472,7 +467,7 @@ impl Preview {
     }
 
     /// The cells in view.
-    fn filmstrip_range(&self) -> Range<u64> {
+    pub(super) fn filmstrip_range(&self) -> Range<u64> {
         let total = self.filmstrip_total();
         let visible = u64::from(self.filmstrip.visible_count.max(1));
         let first = self
@@ -480,10 +475,6 @@ impl Preview {
             .first_visible
             .min(total.saturating_sub(visible));
         first..first.saturating_add(visible).min(total)
-    }
-
-    pub(super) fn filmstrip_shows(&self, ordinal: u64) -> bool {
-        self.filmstrip_range().contains(&ordinal)
     }
 
     /// The next thumbnail to ask for, or `None` when foreground work is active.
@@ -503,14 +494,15 @@ impl Preview {
         }
         let view = self.filmstrip_range();
         let mut key = self.filmstrip_key(view.start)?;
+        let cached = self.cache.cells(&key);
         let mut missing = |ordinals: &mut dyn Iterator<Item = u64>, purpose| {
             ordinals
+                .filter(|ordinal| !cached.contains(ordinal))
                 .map(|index| PictureFrame::Filmstrip { index })
                 .find_map(|frame| {
                     key.frame = frame;
                     let settled = self.filmstrip.failures.contains(&key)
-                        || purpose == Purpose::Saved && self.filmstrip.unsaved.contains(&key)
-                        || self.cache.contains(&key);
+                        || purpose == Purpose::Saved && self.filmstrip.unsaved.contains(&key);
                     (!settled).then(|| (key.clone(), purpose))
                 })
         };

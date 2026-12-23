@@ -303,17 +303,14 @@ fn planar_playback_matches_decoder_bytes_and_falls_back_when_scaled() -> TestRes
 }
 
 /// Playback sends the thumbnail that a request for the same filmstrip cell
-/// gives, for each display surface and box.
+/// gives, for each display surface.
 #[test]
 fn playback_sends_the_thumbnails_of_its_pictures() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;
     let target = ANNEX_B_10.write(dir.path(), 1)?;
     let mut generation = 0;
-    for (surface, size) in [
-        (PictureSurface::Rgb, PictureBox::FILMSTRIP),
-        (PictureSurface::Y, PictureBox::clamped(32, 32)),
-    ] {
+    for surface in [PictureSurface::Rgb, PictureSurface::Y] {
         let wanted = PictureOptions {
             surface,
             ..PictureOptions::default()
@@ -323,11 +320,13 @@ fn playback_sends_the_thumbnails_of_its_pictures() -> TestResult {
             generation += 1;
             let mut command = play(generation, &target, 0);
             if let Command::Play {
-                options, thumbnail, ..
+                options,
+                thumbnails,
+                ..
             } = &mut command
             {
                 *options = wanted;
-                *thumbnail = Some(size);
+                *thumbnails = true;
             }
             preview.send(generation, command)?;
             let mut thumbnail = None;
@@ -355,7 +354,7 @@ fn playback_sends_the_thumbnails_of_its_pictures() -> TestResult {
             },
             view: PictureView::Fit,
             options: wanted,
-            size,
+            size: PictureBox::FILMSTRIP,
         };
         preview.send(generation, asked)?;
         let (envelope, expected) = preview.picture_answer(generation)?;

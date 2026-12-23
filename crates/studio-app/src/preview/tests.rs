@@ -323,7 +323,7 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
         size: STAGE,
     };
     for frame in 0..40 {
-        cache.put(key(frame), big(frame + 1, frame));
+        cache.put(key(frame), big(frame + 1, frame), &(0..0));
         let bytes = cache.pictures.bytes;
         assert!(bytes <= CACHE_BYTES, "{bytes} bytes");
     }
@@ -334,7 +334,7 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
     // Using an entry keeps it.
     let survivor = 40 - CACHE_BYTES / each;
     assert!(cache.get(&key(survivor as u64)).is_some());
-    cache.put(key(99), big(100, 99));
+    cache.put(key(99), big(100, 99), &(0..0));
     assert!(cache.contains(&key(survivor as u64)));
     let sum =
         |store: &cache::Store| -> usize { store.entries.iter().map(|(_, p)| p.bytes()).sum() };
@@ -352,15 +352,20 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
         picture(header(1, origin, frame, size.width, size.height))
     };
     for index in 0..SAVED_THUMBNAILS {
-        cache.put(cell(index), small(index));
+        cache.put(cell(index), small(index), &(0..0));
     }
     assert!(cache.contains(&key(99)));
     for frame in 0..40 {
-        cache.put(key(frame), big(frame + 1, frame));
+        cache.put(key(frame), big(frame + 1, frame), &(0..0));
     }
     assert!((0..SAVED_THUMBNAILS).all(|index| cache.contains(&cell(index))));
-    cache.put(cell(SAVED_THUMBNAILS), small(SAVED_THUMBNAILS));
-    assert!(!cache.contains(&cell(0)), "the oldest went first");
+    // The cells in view stay, however old they are.
+    let last = SAVED_THUMBNAILS;
+    cache.put(cell(last), small(last), &(0..2));
+    let cells = cache.cells(&cell(0));
+    assert_eq!(cells.len() as u64, SAVED_THUMBNAILS);
+    assert!(cells.contains(&0) && cells.contains(&1) && cells.contains(&last));
+    assert!(!cells.contains(&2), "the oldest out of view went first");
     assert_eq!(cache.thumbnails.bytes, sum(&cache.thumbnails));
 }
 
@@ -1989,13 +1994,13 @@ fn playback_fills_the_filmstrip_and_a_stop_loads_only_the_rest() {
     let play = only(&play);
     let Command::Play {
         generation,
-        thumbnail,
+        thumbnails,
         ..
     } = play.command
     else {
         unreachable!("{play:?}")
     };
-    assert_eq!(thumbnail, Some(PictureBox::FILMSTRIP));
+    assert!(thumbnails);
     let _ = preview.take_dirty();
     none(preview.played_thumbnails(vec![
         output_picture(generation, 1, None),
@@ -2508,6 +2513,44 @@ fn repeated_filmstrip_worker_crashes_do_not_break_foreground_preview() {
             .iter()
             .any(|item| item.state == FilmstripCellState::Unavailable)
     );
+}
+
+#[test]
+fn a_crash_while_reading_ahead_ends_only_the_reading_ahead() {
+    let (mut preview, opening) = shown(document_subject(16));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let mut next = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 3,
+    });
+    none(preview.sync_filmstrip_timeline(16, Some(40), true, Vec::new()));
+    while let Command::Picture {
+        frame: PictureFrame::Filmstrip { index },
+        ..
+    } = only(&next).command
+    {
+        next = preview.picture(output_picture(only(&next).request_id, index, None));
+    }
+    assert!(matches!(
+        only(&next).command,
+        Command::Picture {
+            frame: PictureFrame::SavedThumbnail { index: 3 },
+            ..
+        }
+    ));
+    none(preview.process_ended("worker crashed", false));
+    assert_eq!(preview.view().state, StageState::Picture);
+    assert_eq!(preview.deaths, 0);
+
+    // A cell that comes into view still loads.
+    let scrolled = preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert!(matches!(
+        only(&scrolled).command,
+        Command::Picture {
+            frame: PictureFrame::Filmstrip { index: 3 },
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -333,7 +333,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
-        thumbnail: None,
+        thumbnails: false,
     };
     let accepted = SourceFingerprint {
         len: 8,

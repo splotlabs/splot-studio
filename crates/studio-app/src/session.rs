@@ -275,8 +275,6 @@ pub struct Session {
     preview: Preview,
     /// The open inspection read whose playback panel is visible.
     playback_document: Option<u64>,
-    /// The preview played at the last sync.
-    played: bool,
     /// The preview process, started on first need, with its spawn number.
     previewer: Option<(u64, Worker)>,
     previewers_started: u64,
@@ -421,7 +419,6 @@ impl Session {
             records_made: 0,
             preview: Preview::new(),
             playback_document: None,
-            played: false,
             previewer: None,
             previewers_started: 0,
             analysis,
@@ -589,6 +586,7 @@ impl Session {
         if navigating {
             self.mismatch_navigated();
         }
+        let was_playing = self.preview.is_playing();
         let effects = self.preview.input(input);
         self.send_preview(effects);
         self.sync_live();
@@ -598,7 +596,7 @@ impl Session {
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
             self.sync_reference_preview();
         }
-        if navigating {
+        if navigating || was_playing && !self.preview.is_playing() {
             self.select_stage_picture();
         }
         self.preview_outcome()
@@ -909,8 +907,22 @@ impl Session {
         }
     }
 
+    /// Stops playback for an action on the picture of the stage.
+    fn pause_on_stage(&mut self) {
+        if self.preview.is_playing() {
+            let pause = self.preview.pause_document();
+            self.send_preview(pause);
+            self.select_stage_picture();
+        }
+    }
+
     /// The panels and the graph select the picture that the stage goes to.
+    /// Playback leaves the selection behind, so call this when it stops, but
+    /// not when it stops for a jump to another place.
     fn select_stage_picture(&mut self) {
+        if self.state.workspace() != Workspace::Analyze {
+            return;
+        }
         let scanned = self
             .analysis
             .shown()
@@ -924,14 +936,6 @@ impl Session {
     }
 
     fn sync_block_overlay(&mut self) {
-        // Playback leaves the selection behind until it stops.
-        let playing = self.preview.is_playing();
-        if std::mem::replace(&mut self.played, playing)
-            && !playing
-            && self.state.workspace() == Workspace::Analyze
-        {
-            self.select_stage_picture();
-        }
         let analyze = self.state.workspace() == Workspace::Analyze;
         let outlines =
             analyze && self.analysis.overlay().mode != analysis::block_overlay::Mode::Off;
@@ -981,8 +985,7 @@ impl Session {
             return Outcome::nothing();
         }
         if matches!(input, analysis::BlockOverlayInput::Pick { .. }) {
-            let pause = self.preview.pause_document();
-            self.send_preview(pause);
+            self.pause_on_stage();
         }
         let picture = self.preview.outlined_picture();
         if picture.is_none()
@@ -1017,8 +1020,7 @@ impl Session {
         if self.shut_down || self.state.workspace() != Workspace::Analyze {
             return Outcome::nothing();
         }
-        let pause = self.preview.pause_document();
-        self.send_preview(pause);
+        self.pause_on_stage();
         self.sync_block_overlay();
         if let Some(rect) = self.analysis.selected_block_rect() {
             return self.preview_input(preview::Input::ZoomToRect(rect));
@@ -1767,6 +1769,7 @@ impl Session {
     /// are ignored.
     fn deliver_preview(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
         let current = self.previewer.as_ref().is_some_and(|(n, _)| *n == spawn);
+        let was_playing = self.preview.is_playing();
         let effects = match delivery {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
@@ -1809,6 +1812,9 @@ impl Session {
                     .process_ended(&ending_text(&ending), incompatible)
             }
         };
+        if was_playing && !self.preview.is_playing() {
+            self.select_stage_picture();
+        }
         self.preview_answer(effects)
     }
 

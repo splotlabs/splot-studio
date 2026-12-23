@@ -1078,12 +1078,40 @@ fn check_playback_holds_the_picture_facts(
         "{last:?}"
     );
     // The other panels go to the picture where the playback stopped.
+    let selected = |s: &Session| {
+        let doc = s.analysis().shown()?;
+        doc.timeline().selection()?.output_ordinal
+    };
+    settle_session(session, rx, deadline, |s| selected(s) == Some(3));
+
+    // A switch of the workspace also stops the playback, but the user did not
+    // stop at a picture.
+    session.preview_input(PreviewInput::PlayPause);
+    assert!(session.preview().view().playing);
+    for workspace in [Workspace::Encode, Workspace::Analyze] {
+        session.dispatch(Intent::WorkspaceRequested(workspace), Instant::now());
+        assert!(!session.preview().view().playing);
+        settle_session(session, rx, deadline, |s| {
+            !s.analysis().waiting() && !s.preview().waiting()
+        });
+        assert_eq!(selected(session), Some(3), "{workspace:?}");
+    }
+
+    // A byte link stops the playback and goes to its bytes, not to the picture.
+    session.preview_input(PreviewInput::PlayPause);
+    assert!(session.preview().view().playing);
+    let link = session.preview().output_byte(3);
+    assert_ne!(link, session.preview().output_byte(1));
+    session.preview_show_bytes(3);
+    assert!(!session.preview().view().playing);
     settle_session(session, rx, deadline, |s| {
-        s.analysis()
-            .shown()
-            .and_then(|doc| doc.timeline().selection()?.output_ordinal)
-            == Some(3)
+        !s.analysis().waiting() && !s.preview().waiting()
     });
+    let cursor = session
+        .analysis()
+        .shown()
+        .map(|doc| (doc.id(), doc.bytes().cursor));
+    assert_eq!(cursor, link);
 }
 
 fn check_pq_fallback(

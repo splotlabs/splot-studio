@@ -17,21 +17,20 @@ use studio_domain::preview::{
 
 type Thumbnail = (PictureHeader, Vec<u8>);
 
-pub(super) const fn display(size: PictureBox, options: PictureOptions) -> Display {
+const fn display(options: PictureOptions) -> Display {
     Display {
         planar: false,
-        size,
+        size: PictureBox::FILMSTRIP,
         view: PictureView::Fit,
         options,
     }
 }
 
 const fn cached(grain: GrainPolicy) -> Display {
-    let options = PictureOptions {
+    display(PictureOptions {
         surface: PictureSurface::Rgb,
         grain,
-    };
-    display(PictureBox::FILMSTRIP, options)
+    })
 }
 
 fn thumbnail(picture: &DocumentPicture, display: Display) -> Option<Thumbnail> {
@@ -42,7 +41,7 @@ struct Cell {
     cache: Option<Arc<Thumbnails>>,
     options: PictureOptions,
     picture: Arc<DocumentPicture>,
-    wanted: Option<(u64, PictureBox)>,
+    wanted: Option<u64>,
 }
 
 impl Cell {
@@ -58,8 +57,8 @@ impl Cell {
                     Some((header, pixels))
                 })
         });
-        let (generation, size) = self.wanted?;
-        let wanted = display(size, self.options);
+        let generation = self.wanted?;
+        let wanted = display(self.options);
         let (mut header, pixels) = kept
             .filter(|_| wanted == shared)
             .or_else(|| thumbnail(&self.picture, wanted))?;
@@ -77,8 +76,8 @@ struct Worker {
 #[derive(Default)]
 pub(super) struct Writer {
     worker: Option<Worker>,
-    /// The generation and the box of the thumbnails that the app asked for.
-    pub(super) wanted: Option<(u64, PictureBox)>,
+    /// The playback that the app wants the thumbnails of.
+    pub(super) wanted: Option<u64>,
 }
 
 impl Writer {

@@ -37,8 +37,6 @@ pub(super) enum Sent {
         view: PictureView,
         options: PictureOptions,
         size: PictureBox,
-        /// The box of the filmstrip thumbnails that the engine sends.
-        thumbnail: Option<PictureBox>,
         /// `StopPlayback` was sent; `PlaybackEnded` is due.
         stopping: bool,
     },
@@ -101,10 +99,11 @@ impl Preview {
                     && referenced(&self.scene, &key.target)
                     && !matches!(key.frame, PictureFrame::Canvas { .. })
                 {
-                    self.cache.put(key.clone(), picture.clone());
+                    let in_view = self.filmstrip_range();
+                    self.cache.put(key.clone(), picture.clone(), &in_view);
                 }
                 if purpose == Purpose::Saved {
-                    self.dirty.thumbs |= self.filmstrip_shows(picture.header.frame);
+                    self.dirty.thumbs |= self.filmstrip_range().contains(&picture.header.frame);
                 } else if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
                     self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
@@ -376,13 +375,20 @@ impl Preview {
             self.filmstrip.failures.record(key);
             self.dirty.thumbs = true;
         }
-        if let Some(Sent::Picture {
-            key,
-            purpose: Purpose::Saved,
-            ..
-        }) = &inflight
-        {
-            self.filmstrip.unsaved.record(key);
+        let reading_ahead = matches!(
+            inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Saved,
+                ..
+            })
+        );
+        if reading_ahead {
+            // Hundreds of cells are left, and each could end a new process.
+            for ordinal in 0..self.filmstrip_total() {
+                if let Some(key) = self.filmstrip_key(ordinal) {
+                    self.filmstrip.unsaved.record(&key);
+                }
+            }
         }
         if let Some(key) = thumb_key {
             self.thumb_failures.push(key);
@@ -397,7 +403,7 @@ impl Preview {
         }
         // Background filmstrip crashes must not exhaust the shared death counter
         // or tear down foreground document viewing.
-        if filmstrip_key.is_some() {
+        if filmstrip_key.is_some() || reading_ahead {
             return self.pump();
         }
         self.deaths += 1;
@@ -746,20 +752,18 @@ impl Preview {
         if matches!(target, PictureTarget::Document { .. }) {
             self.start_document_request();
         }
-        let thumbnail = (self.filmstrip.enabled
-            && matches!(target, PictureTarget::Document { .. }))
-        .then_some(PictureBox::FILMSTRIP);
+        let document = matches!(target, PictureTarget::Document { .. });
         out.push(Effect {
             request_id: generation,
             command: Command::Play {
-                planar: self.planar && matches!(target, PictureTarget::Document { .. }),
+                planar: self.planar && document,
                 generation,
                 target: target.clone(),
                 from,
                 view,
                 options,
                 size: self.stage_box(),
-                thumbnail,
+                thumbnails: self.filmstrip.enabled && document,
             },
         });
         self.inflight = Some(Sent::Play {
@@ -768,7 +772,6 @@ impl Preview {
             view,
             options,
             size: self.stage_box(),
-            thumbnail,
             stopping: false,
         });
     }
