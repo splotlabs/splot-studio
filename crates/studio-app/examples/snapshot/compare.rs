@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use slint::{ComponentHandle as _, Model as _};
 use studio_app::compare::pictures::{self, Stage};
 use studio_app::compare::{self, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
@@ -62,7 +63,6 @@ fn create_unique_dir() -> Result<PathBuf, String> {
         .map_or((0, 0), |d| (d.as_secs(), u64::from(d.subsec_nanos())));
     for _ in 0..64 {
         let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        // Constant-length name avoids wrapping jitter in views that display the file path.
         let tag =
             secs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (nanos << 32) ^ (u64::from(pid) << 16) ^ seq;
         let dir = base.join(format!("studio-cmp-{tag:016x}"));
@@ -203,6 +203,21 @@ impl Scenario {
         Ok(())
     }
 
+    /// Shows the files in a fixed folder. The width of the real path decides
+    /// how many lines it takes, and the real folder has a random name.
+    fn fix_paths(&self, window: &studio_app::AppWindow) {
+        let folder = self.folder.display().to_string();
+        let comparison = window.global::<studio_app::Comparison<'_>>();
+        for side in [comparison.get_a(), comparison.get_b()] {
+            for (row, text) in side.exact.iter().enumerate() {
+                if text.contains(&folder) {
+                    let shown = text.replace(&folder, "/tmp/studio-compare");
+                    side.exact.set_row_data(row, shown.into());
+                }
+            }
+        }
+    }
+
     /// Renders all Compare workspace globals onto `window`.
     pub fn render(&self, window: &studio_app::AppWindow) {
         let view = self.view.clone();
@@ -213,6 +228,7 @@ impl Scenario {
         });
         studio_app::render(window, self.session.state(), Instant::now());
         studio_app::render_compare(window, self.session.compare());
+        self.fix_paths(window);
         studio_app::render_first_difference(window, &self.session);
         studio_app::render_metrics(window, self.session.compare(), self.session.metrics());
         studio_app::render_compare_pictures(window, self.session.compare_pictures());
