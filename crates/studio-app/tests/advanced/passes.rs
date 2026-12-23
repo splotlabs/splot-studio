@@ -258,6 +258,7 @@ fn long_jobs(rig: &Rig) -> Result<(), Box<dyn Error>> {
     let rows = (1..=ROWS)
         .map(|number| {
             let mut row = template.clone();
+            row.key = format!("keyboard:{number}").into();
             row.name = format!("Keyboard row {number:02}").into();
             row.can_cancel = false;
             row.can_clone_settings = false;
@@ -266,6 +267,17 @@ fn long_jobs(rig: &Rig) -> Result<(), Box<dyn Error>> {
             row
         })
         .collect::<Vec<_>>();
+    // Opening Jobs requests a fresh page. Supply the keyboard fixture on each open.
+    window.on_jobs_page({
+        let weak = window.as_weak();
+        let page = ModelRc::new(VecModel::from(rows));
+        move |at| {
+            assert_eq!(at, -1);
+            if let Some(window) = weak.upgrade() {
+                window.set_jobs(page.clone());
+            }
+        }
+    });
     let folder = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from);
     press(Key::Escape);
     for (scheme, scale, label) in [
@@ -279,7 +291,6 @@ fn long_jobs(rig: &Rig) -> Result<(), Box<dyn Error>> {
         });
         native.set_size(LogicalSize::new(640.0, 600.0));
         update_timers_and_animations();
-        window.set_jobs(ModelRc::new(VecModel::from(rows.clone())));
         let last = i32::try_from(ROWS - 1)?;
         // Native styles can give the scroll bar a Tab stop.
         for tabs in (ROWS - 2)..=(ROWS + 4) {
