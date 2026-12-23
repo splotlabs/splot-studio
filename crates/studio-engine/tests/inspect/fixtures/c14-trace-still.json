@@ -1,6 +1,11 @@
 {
   "preset.chroma_fast": false,
   "preset.estimate_residual": false,
+  "preset.fast_md": 0,
+  "preset.fast_partition": 0,
   "preset.intra_modes": 3,
-  "preset.light_leaf": 255
+  "preset.light_leaf": 255,
+  "preset.max_block_log2": 6,
+  "preset.tx_eob_skip": 0,
+  "preset.tx_type_depth": 0
 }

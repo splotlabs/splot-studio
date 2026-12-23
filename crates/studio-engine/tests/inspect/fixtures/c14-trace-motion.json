@@ -3,6 +3,7 @@
   "preset.compound_types": 1,
   "preset.estimate_residual": false,
   "preset.fast_filter_search": 0,
+  "preset.fast_md": 0,
   "preset.hme_depth_floor": 0,
   "preset.hme_ref_prune": 0,
   "preset.intra_gate": 255,

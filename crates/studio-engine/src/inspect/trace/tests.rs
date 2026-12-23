@@ -67,7 +67,7 @@ fn clip(path: &Path, depth: u8, frames: usize) -> TestResult {
 
 fn spec(source: &Path, destination: &Path, output: OutputKind) -> TestResult<JobSpec> {
     let facts = crate::source::probe(source, None)?;
-    // Keep the search from the trace guide explicit. The fast presets changed in v0.16.
+    // Keep the search from the trace guide explicit. The fast presets record no mode trials.
     let mut settings: OptionRequest = EncoderSettings {
         output,
         preset: SpeedPreset::new(8)?,
