@@ -406,56 +406,66 @@ fn each_grain_policy_uses_its_own_samples_and_display_pixels() -> TestResult {
     viewer.worker.finish()
 }
 
+fn hdr_fixtures() -> Fallible<[(&'static str, Vec<u8>, u8); 2]> {
+    let pq = include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf");
+    let mut hlg = [
+        &pq[..70],
+        &[0x64, 8, 0x20, 0x21, 1, 0, 0, 0, 0, 0x80],
+        &pq[71..],
+    ]
+    .concat();
+    let size = u32::try_from(hlg.len() - 44)?;
+    hlg[32..36].copy_from_slice(&size.to_le_bytes());
+    Ok([("pq.ivf", pq.to_vec(), 16), ("hlg.ivf", hlg, 18)])
+}
+
 #[test]
-fn pq_color_refuses_rgb_and_preserves_native_diagnostics() -> TestResult {
+fn pq_and_hlg_refuse_rgb_and_preserve_native_diagnostics() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let pq = fixture(
-        dir.path(),
-        1,
-        "pq.ivf",
-        include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf"),
-    )?;
     let mut viewer = Viewer::open()?;
-    let box_size = PictureBox {
-        width: 1,
-        height: 1,
-    };
-    let view = PictureView::Native { x: 3, y: 5 };
-    for (surface, plane, value, gray) in [
-        (PictureSurface::Y, SamplePlane::Y, 433, 108),
-        (PictureSurface::U, SamplePlane::U, 520, 130),
-        (PictureSurface::V, SamplePlane::V, 620, 155),
-        (PictureSurface::Y, SamplePlane::Y, 433, 108),
-    ] {
-        let (header, pixels) = viewer
-            .picture(&pq, 0, surface, GrainPolicy::Skip, view, box_size)?
-            .map_err(|code| format!("no diagnostic surface: {code:?}"))?;
-        let info = header.document_info.ok_or("missing color metadata")?;
-        assert_eq!(
-            info.color,
-            Some(PictureColor {
-                primaries: 9,
-                transfer: 16,
-                matrix: 9,
-                full_range: false
-            })
-        );
-        assert_eq!(pixels, [gray; 3]);
-        assert_eq!(
-            viewer.sample(&pq, 0, GrainPolicy::Skip, point(plane, 3, 5))?,
-            Ok(value)
-        );
-        assert_eq!(
-            viewer.picture(
-                &pq,
-                0,
-                PictureSurface::Rgb,
-                GrainPolicy::Skip,
-                view,
-                box_size
-            )?,
-            Err(PictureFailure::Unsupported)
-        );
+    for (name, bytes, transfer) in hdr_fixtures()? {
+        let target = fixture(dir.path(), u64::from(transfer), name, &bytes)?;
+        let box_size = PictureBox {
+            width: 1,
+            height: 1,
+        };
+        let view = PictureView::Native { x: 3, y: 5 };
+        for (surface, plane, value, gray) in [
+            (PictureSurface::Y, SamplePlane::Y, 433, 108),
+            (PictureSurface::U, SamplePlane::U, 520, 130),
+            (PictureSurface::V, SamplePlane::V, 620, 155),
+            (PictureSurface::Y, SamplePlane::Y, 433, 108),
+        ] {
+            let (header, pixels) = viewer
+                .picture(&target, 0, surface, GrainPolicy::Skip, view, box_size)?
+                .map_err(|code| format!("no diagnostic surface: {code:?}"))?;
+            let info = header.document_info.ok_or("missing color metadata")?;
+            assert_eq!(
+                info.color,
+                Some(PictureColor {
+                    primaries: 9,
+                    transfer,
+                    matrix: 9,
+                    full_range: false
+                })
+            );
+            assert_eq!(pixels, [gray; 3]);
+            assert_eq!(
+                viewer.sample(&target, 0, GrainPolicy::Skip, point(plane, 3, 5))?,
+                Ok(value)
+            );
+            assert_eq!(
+                viewer.picture(
+                    &target,
+                    0,
+                    PictureSurface::Rgb,
+                    GrainPolicy::Skip,
+                    view,
+                    box_size
+                )?,
+                Err(PictureFailure::Unsupported)
+            );
+        }
     }
     viewer.worker.finish()
 }
@@ -546,21 +556,9 @@ fn hdr_scopes_follow_the_displayed_layer_and_sequence() -> TestResult {
 #[test]
 fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let pq = include_bytes!("fixtures/syn-pq-420-10bit-64x64.ivf");
-    let mut hlg = [
-        &pq[..70],
-        &[0x64, 8, 0x20, 0x21, 1, 0, 0, 0, 0, 0x80],
-        &pq[71..],
-    ]
-    .concat();
-    let size = u32::try_from(hlg.len() - 44)?;
-    hlg[32..36].copy_from_slice(&size.to_le_bytes());
     let mut viewer = Viewer::open()?;
-    for (name, bytes, transfer) in [
-        ("pq.ivf", pq.as_slice(), 16),
-        ("hlg.ivf", hlg.as_slice(), 18),
-    ] {
-        let target = fixture(dir.path(), u64::from(transfer), name, bytes)?;
+    for (name, bytes, transfer) in hdr_fixtures()? {
+        let target = fixture(dir.path(), u64::from(transfer), name, &bytes)?;
         let (header, _) = viewer
             .picture(
                 &target,
@@ -614,7 +612,7 @@ fn native_scopes_verify_range_and_held_source_on_pq_and_hlg() -> TestResult {
                 }
             ));
         }
-        let mut changed = bytes.to_vec();
+        let mut changed = bytes;
         changed[70] ^= 1;
         let path = dir.path().join(name);
         if cfg!(windows) {

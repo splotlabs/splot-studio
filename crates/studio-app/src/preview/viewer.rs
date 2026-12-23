@@ -879,8 +879,9 @@ impl Preview {
         }
         self.viewer.pan_remainder = (0, 0);
         self.before_next = None;
-        self.failed = None;
-        self.stage_failure = None;
+        if self.broken.is_none() {
+            self.clear_stage_failure();
+        }
         self.dirty.view = true;
     }
 

@@ -101,6 +101,11 @@ pub fn live_failure(message: &str) -> String {
     format!("No live picture: {message}")
 }
 
+fn hdr_transfer(header: &PictureHeader) -> Option<&'static str> {
+    let color = header.document_info.as_ref()?.color?;
+    studio_domain::preview::hdr_transfer_name(color.transfer)
+}
+
 /// `Original`, `AV2 result · colours assumed`, `Live · frame 117 of 300`.
 /// `waiting` says a source picture stands while the first encoded picture
 /// is awaited.
@@ -113,6 +118,9 @@ pub fn badge(header: &PictureHeader, frames: Option<u64>, waiting: bool) -> Stri
         PictureOrigin::Document => "Decoded AV2".to_owned(),
         PictureOrigin::Live => format!("Live · frame {}", number_of(header.frame, frames)),
     };
+    if let Some(name) = hdr_transfer(header) {
+        let _ = write!(badge, " · {name} diagnostic");
+    }
     if waiting {
         badge.push_str(" · converting");
     }
@@ -245,6 +253,8 @@ pub(crate) fn viewer_policy(view: &mut crate::preview::ViewerView, header: Optio
             "Unmanaged SDR preview. Display matrix {}{assumption}.{grid}",
             matrix(header.basis.matrix)
         )
+    } else if hdr_transfer(header).is_some() {
+        "Diagnostic grayscale. HDR output and tone mapping are off. The readout gives the native code.".to_owned()
     } else {
         "Diagnostic grayscale. The readout gives the decoded sample value.".to_owned()
     };

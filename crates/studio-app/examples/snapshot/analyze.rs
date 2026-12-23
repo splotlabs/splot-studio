@@ -38,6 +38,8 @@
 //! `analyze-extraction` shows output 2 with its two earlier references.
 //! `analyze-extract-consent` shows the media confirmation for that range.
 //! `analyze-scopes` measures a native region beside the picture.
+//! `analyze-pq-rgb` shows why RGB is unavailable for PQ.
+//! `analyze-pq-y` shows the same output as diagnostic luma.
 //! `analyze-hdr-scopes` measures a region after a content light update.
 //! `analyze-hdr` shows inherited content light and mastering display declarations.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
@@ -752,6 +754,13 @@ impl Scenario {
             ))?
         } else if name == "analyze-residual" {
             self.file("transform.ivf",include_bytes!("../../../studio-engine/tests/preview/fixtures/syn-mrl-padded-444-67x67-10bit-q120.ivf"))?
+        } else if matches!(name, "analyze-pq-rgb" | "analyze-pq-y") {
+            self.file(
+                "PQ.ivf",
+                include_bytes!(
+                    "../../../studio-engine/tests/preview/fixtures/syn-pq-420-10bit-64x64.ivf"
+                ),
+            )?
         } else if name == "analyze-hdr-scopes" {
             self.file(
                 "HDR metadata.obu",
@@ -798,7 +807,7 @@ impl Scenario {
             let path = self.playback_file(name)?;
             self.input(Input::Open(vec![path]));
         }
-        if name == "analyze-hdr-scopes" {
+        if matches!(name, "analyze-hdr-scopes" | "analyze-pq-y") {
             // Select a native plane after open resets the RGB surface.
             self.settle()?;
             self.session
@@ -857,6 +866,13 @@ impl Scenario {
             self.wait_until(|session| !session.preview().waiting())?;
         }
         let view = self.session.preview().view();
+        if name == "analyze-pq-rgb" {
+            return if view.state == StageState::Unavailable && view.message.contains("PQ") {
+                Ok(())
+            } else {
+                Err("Expected the PQ refusal in RGB view.".into())
+            };
+        }
         if view.state != StageState::Picture {
             return Err(view.message);
         }
@@ -1034,6 +1050,8 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-playing"
         | "analyze-scopes"
         | "analyze-hdr-scopes"
+        | "analyze-pq-rgb"
+        | "analyze-pq-y"
         | "analyze-fit"
         | "analyze-zoom"
         | "analyze-zoom-pending"
@@ -1231,6 +1249,8 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-restored"
                 | "analyze-scopes"
                 | "analyze-hdr-scopes"
+                | "analyze-pq-rgb"
+                | "analyze-pq-y"
                 | "analyze-fit"
                 | "analyze-zoom"
                 | "analyze-zoom-pending"

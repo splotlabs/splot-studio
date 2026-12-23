@@ -101,7 +101,15 @@ pub(super) fn display_matrix(
     monochrome: bool,
 ) -> Outcome<Option<ColorMatrix>> {
     let unsupported = |message| Stopped::unavailable(PictureFailure::Unsupported, message);
-    if full_range || matches!(transfer, 16 | 18) {
+    if let Some(name) = studio_domain::preview::hdr_transfer_name(transfer) {
+        return Err(Stopped::unavailable(
+            PictureFailure::Unsupported,
+            format!(
+                "RGB preview is unavailable for {name}. Select Y luma to inspect native samples."
+            ),
+        ));
+    }
+    if full_range {
         return Err(unsupported(
             "RGB preview supports limited-range SDR only. Select a native plane to inspect samples.",
         ));
