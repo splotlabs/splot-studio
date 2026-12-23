@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 
 use slint::ComponentHandle;
 use studio_domain::preview::{
-    DocumentPictureInfo, GrainPolicy, PictureColor, PictureHeader, PictureOrigin, PictureSurface,
+    DocumentPictureInfo, GrainPolicy, OutputEvent, PictureColor, PictureHeader, PictureOrigin,
+    PictureSurface,
 };
 use studio_domain::timeline::{TimelineEntry, TimelineQuantizer};
 
@@ -15,13 +16,22 @@ use super::refill;
 use crate::analysis::{Analysis, Document};
 use crate::present;
 use crate::preview::Preview;
-use crate::ui::{AppWindow, Fact, PictureFacts};
+use crate::ui::{AppWindow, Fact, PictureFacts, Playback};
 
-/// Writes the headline and the facts of the shown Analyze picture.
+/// Writes the headline, the facts and the file location of the shown Analyze
+/// picture. They stay still during playback, because nobody can read values
+/// that change with each frame. The end of the playback writes them again.
 pub fn render_picture(window: &AppWindow, analysis: &Analysis, preview: &Preview) {
+    if preview.playing_document() {
+        return;
+    }
     let view = window.global::<PictureFacts>();
     let document = analysis.shown();
     let header = document.and_then(|doc| preview.document_header(doc.id()));
+    render_output(
+        &window.global::<Playback>(),
+        header.and_then(|header| header.output),
+    );
     let (title, detail, facts) = header.map_or_else(
         || {
             let detail = if document.is_some() {
@@ -45,6 +55,39 @@ pub fn render_picture(window: &AppWindow, analysis: &Analysis, preview: &Preview
     if let Some(facts) = refill(&view.get_facts(), facts) {
         view.set_facts(facts);
     }
+}
+
+/// Where the shown picture is in the file.
+fn render_output(playback: &Playback<'_>, output: Option<OutputEvent>) {
+    let offset = |offset: Option<u64>| {
+        offset
+            .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
+            .into()
+    };
+    playback.set_output_unit(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "byte 0x{:X} · {}",
+                    event.unit_offset,
+                    present::bytes(event.unit_len)
+                )
+            })
+            .into(),
+    );
+    playback.set_output_coded(offset(output.and_then(|event| event.coded_offset)));
+    playback.set_output_showing(offset(output.and_then(|event| event.showing_offset)));
+    playback.set_output_sequence(offset(output.and_then(|event| event.sequence_offset)));
+    playback.set_output_layers(
+        output
+            .map_or_else(String::new, |event| {
+                format!(
+                    "Layers · extended {} · embedded {} · temporal {}",
+                    event.extended_layer, event.embedded_layer, event.temporal_layer
+                )
+            })
+            .into(),
+    );
 }
 
 /// The indexed picture whose coded frame starts at `coded_offset`, when the

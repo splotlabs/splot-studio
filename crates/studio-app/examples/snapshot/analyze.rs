@@ -397,6 +397,8 @@ impl Scenario {
                     .render(window);
             }
             if name == "analyze-playing" {
+                // The panel keeps the values of the picture before playback.
+                self.paint_preview(window);
                 self.session.preview_input(preview::Input::PlayPause);
                 if !self.session.preview().view().playing {
                     return Err("The playback fixture could not start.".into());

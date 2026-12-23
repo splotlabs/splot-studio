@@ -1030,7 +1030,49 @@ fn check_real_engine_in_flight_responsiveness(
         deadline,
         &dense,
     );
+    check_playback_holds_the_picture_facts(window, &mut session, &rx, &scratch);
     check_pq_fallback(platform, window, &mut session, &rx, &scratch);
+}
+
+/// The headline and the file location change together, after playback.
+fn check_playback_holds_the_picture_facts(
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    scratch: &ScratchDir,
+) {
+    let path = scratch.0.join("play.ivf");
+    let clip = include_bytes!(
+        "../../studio-engine/tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"
+    );
+    fs::write(&path, clip).unwrap_or_else(|e| unreachable!("{e}"));
+    session.analysis_input(AnalysisInput::Open(vec![path]));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ordinal = |s: &Session| s.preview().view().output.map(|output| output.ordinal);
+    let panel = |s: &Session| {
+        studio_app::render_picture(window, s.analysis(), s.preview());
+        let title = window.global::<studio_app::PictureFacts>().get_title();
+        (title, window.global::<Playback>().get_output_unit())
+    };
+    settle_session(session, rx, deadline, |s| {
+        !s.analysis().waiting() && !s.preview().waiting() && ordinal(s) == Some(0)
+    });
+    let first = panel(session);
+    assert!(
+        first.0.starts_with("Picture 1") && !first.1.is_empty(),
+        "{first:?}"
+    );
+    session.preview_input(PreviewInput::PlayPause);
+    settle_session(session, rx, deadline, |s| {
+        s.preview().view().playing && ordinal(s).is_some_and(|at| at > 0)
+    });
+    assert_eq!(panel(session), first);
+    settle_session(session, rx, deadline, |s| !s.preview().view().playing);
+    let last = panel(session);
+    assert!(
+        last.0.starts_with("Picture 4") && last.1 != first.1,
+        "{last:?}"
+    );
 }
 
 fn check_pq_fallback(

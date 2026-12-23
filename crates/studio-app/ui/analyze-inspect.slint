@@ -708,8 +708,8 @@ export component InspectInspectorPane inherits VerticalLayout {
                             open <=> PictureFacts.file-open;
                         }
 
-                        // Byte offsets change every frame. Keep the buttons and
-                        // their focus stable while their locations update.
+                        // Byte offsets change with each picture. Keep the buttons
+                        // and their focus stable while their locations update.
                         if Playback.output-unit != "" && PictureFacts.file-open: VerticalLayout {
                             padding-left: Tokens.space-3;
                             spacing: 2px;
