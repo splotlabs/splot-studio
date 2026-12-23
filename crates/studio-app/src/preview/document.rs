@@ -213,8 +213,7 @@ impl Preview {
             .as_ref()
             .is_some_and(|s| Some(s.picture.header.frame) != position)
         {
-            self.shown = None;
-            self.dirty.picture = true;
+            self.hold_picture();
         }
         self.dirty.view = true;
     }
@@ -270,6 +269,7 @@ impl Preview {
         if self.shown.is_some() {
             self.document_notice = message;
         } else {
+            self.held = None;
             self.dirty.thumbs = true;
             self.stage_failure = Some(message);
             self.dirty.picture = true;
@@ -286,6 +286,7 @@ impl Preview {
         self.replay = false;
         self.before_next = None;
         self.shown = None;
+        self.held = None;
         self.document_progress.clear();
         self.dirty.thumbs = true;
         self.stage_failure = Some(message);
@@ -313,10 +314,12 @@ impl Preview {
             || completed.to_string(),
             |total| format!("{completed} / {total}"),
         );
+        // The filmstrip marks a late picture.
+        self.dirty.thumbs |= self.document_progress.is_empty();
         self.document_progress = match stage {
             PictureStage::Scan => format!("Reading file bytes ({count})"),
             PictureStage::Replay => {
-                format!("Restoring decoder state ({count} output pictures decoded)")
+                format!("Decoding pictures ({count})")
             }
         };
         self.dirty.view = true;
@@ -357,13 +360,21 @@ impl Preview {
         } else {
             view.position = self.current_frame().unwrap_or(0);
             view.frames = self.frames.unwrap_or(0);
-            view.frame_text = format!(
-                "Output {}",
-                super::text::frame_of(view.position, self.frames)
-            );
-            format!("Decoding to output {}…", number(view.position))
+            let started = format!("Decoding to output {}…", number(view.position));
+            let mut named = view.position;
+            if self.held.is_some() {
+                if view.decode_work.is_empty() {
+                    named = self.committed_output_ordinal().unwrap_or(named);
+                } else {
+                    // The wanted picture is late, so the old one says it.
+                    view.badge.clone_from(&started);
+                    view.time_text.clear();
+                }
+            }
+            view.frame_text = format!("Output {}", super::text::frame_of(named, self.frames));
+            started
         };
-        if decoding && self.shown.is_none() {
+        if decoding && self.on_screen().is_none() {
             view.message = if view.decode_work.is_empty() {
                 started
             } else {
@@ -385,7 +396,7 @@ impl Preview {
     /// The stream gives neither a time nor an interval for the shown output.
     pub(super) fn assumes_rate(&self) -> bool {
         self.viewer.canvas.is_none()
-            && self.shown.as_ref().is_some_and(|shown| {
+            && self.on_screen().is_some_and(|shown| {
                 let header = &shown.picture.header;
                 header.time.is_none_or(|time| time.den == 0)
                     && header

@@ -142,6 +142,77 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
     assert!(preview.scope_result().is_none());
 }
 
+/// A step must not blank the plots for the time of the next measurement.
+#[test]
+fn a_step_keeps_the_plots_until_the_next_measurement() {
+    use studio_domain::preview::PictureStage;
+    use studio_domain::preview::scopes::SignalScope;
+    let measured = |code: usize, preview: &mut Preview, effects: &[Effect]| {
+        let Command::PictureScope {
+            generation, query, ..
+        } = &only(effects).command
+        else {
+            unreachable!("{effects:?}")
+        };
+        let mut histogram = vec![0; 1024];
+        histogram[code] = query.region.width * query.region.height;
+        let code = u16::try_from(code).unwrap_or_default();
+        let columns = vec![[code, code]; query.region.width as usize];
+        let page = SignalScope {
+            hdr: None,
+            histogram,
+            columns,
+        };
+        preview.scope_answer(*generation, query, 0, page);
+    };
+    let drawn = |preview: &Preview| {
+        let (_, query, data) = preview.scope_drawn()?;
+        let data = data.ok()?;
+        Some((query.output.ordinal, data.columns.first()?[0]))
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = preview.load_scope();
+    assert!(preview.scope_busy(), "nothing to draw yet");
+    measured(64, &mut preview, &first);
+    assert_eq!(drawn(&preview), Some((0, 64)));
+
+    let step = preview.input(Input::Step(1));
+    none(preview.load_scope());
+    assert_eq!(drawn(&preview), Some((0, 64)));
+    assert!(
+        preview.scope_result().is_none(),
+        "a report has no old plots"
+    );
+    preview.picture(output_picture(only(&step).request_id, 1, None));
+    let next = preview.load_scope();
+    assert!(preview.scope_running() && !preview.scope_busy());
+    assert_eq!(drawn(&preview), Some((0, 64)));
+    // Only a late measurement says that it runs.
+    preview.progress(only(&next).request_id, PictureStage::Replay, 1, None);
+    assert!(preview.scope_busy());
+    measured(70, &mut preview, &next);
+    assert_eq!(drawn(&preview), Some((1, 70)));
+
+    // Another plane keeps them too. A cancelled measurement does not.
+    let plane = preview.input(Input::Surface(PictureSurface::U));
+    assert_eq!(drawn(&preview), Some((1, 70)));
+    let mut chroma = output_picture(only(&plane).request_id, 1, None);
+    chroma.header.options.surface = PictureSurface::U;
+    let Some(info) = chroma.header.document_info.as_ref() else {
+        unreachable!()
+    };
+    let Some(rect) = info.u else { unreachable!() };
+    (chroma.header.frame_width, chroma.header.frame_height) = (rect.width, rect.height);
+    preview.picture(chroma);
+    preview.load_scope();
+    assert!(preview.scope_running());
+    assert_eq!(drawn(&preview), Some((1, 70)));
+    preview.input(Input::CancelScope);
+    assert_eq!(drawn(&preview), None);
+    none(preview.load_scope());
+}
+
 #[test]
 fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() {
     use studio_domain::preview::scopes::SignalScope;

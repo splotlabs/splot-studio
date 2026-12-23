@@ -26,6 +26,18 @@ impl Cache {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, p)| p)
     }
 
+    /// The newest picture that differs from `key` only in the plane or the grain.
+    pub(super) fn other_view(&self, key: &Key) -> Option<&Picture> {
+        let same = |k: &Key| {
+            (&k.target, k.frame, k.view, k.size) == (&key.target, key.frame, key.view, key.size)
+        };
+        self.entries
+            .iter()
+            .rev()
+            .find(|(k, _)| same(k))
+            .map(|(_, picture)| picture)
+    }
+
     pub(super) fn contains(&self, key: &Key) -> bool {
         self.peek(key).is_some()
     }

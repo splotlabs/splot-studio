@@ -17,7 +17,17 @@ pub(super) struct Scope {
     error: Option<String>,
 }
 
+/// The request, what it measured, and the values or why there are none.
+type ScopeResult<'a> = (u64, &'a ScopeQuery, Result<&'a SignalScope, &'a str>);
+
 impl Scope {
+    fn result(&self) -> Option<ScopeResult<'_>> {
+        self.pending().is_none().then(|| {
+            let data = self.error.as_deref().map_or(Ok(&self.data), Err);
+            (self.generation, &self.query, data)
+        })
+    }
+
     pub(super) fn pending(&self) -> Option<u64> {
         (self.error.is_none() && self.data.columns.len() < self.query.region.width as usize)
             .then_some(self.generation)
@@ -88,6 +98,23 @@ impl Scope {
     }
 }
 
+impl super::Viewer {
+    /// The picture changed, so the measurement is only a drawing now.
+    pub(super) fn retire_scope(&mut self) {
+        if let Some(scope) = self.scope.take()
+            && scope.pending().is_none()
+        {
+            self.scope_before = Some(scope).filter(|scope| scope.error.is_none());
+        }
+    }
+
+    /// The user stopped the measurement of `plane`. It waits for Measure.
+    pub(crate) fn cancel_scope(&mut self, plane: Option<ScopeQuery>) {
+        self.scope_cancelled = plane;
+        self.scope_before = None;
+    }
+}
+
 impl Preview {
     pub(crate) fn scope_job(&self) -> Option<u64> {
         self.viewer.scope.as_ref().and_then(Scope::pending)
@@ -97,8 +124,15 @@ impl Preview {
         self.scope_job().is_some()
     }
 
+    /// The panel says that a measurement runs. The next one after a step says
+    /// it only when it is late.
+    pub(crate) fn scope_busy(&self) -> bool {
+        self.scope_running()
+            && (self.viewer.scope_before.is_none() || !self.document_progress.is_empty())
+    }
+
     pub(crate) fn scope_partial(&self) -> bool {
-        matches!(self.shown.as_ref().and_then(|s|s.target.as_ref()),
+        matches!(self.on_screen().and_then(|s|s.target.as_ref()),
             Some(PictureTarget::Document { fingerprint, digest, .. }) if digest.bytes < fingerprint.len)
     }
 
@@ -117,16 +151,17 @@ impl Preview {
         })
     }
 
-    pub(crate) fn scope_result(&self) -> Option<(u64, &ScopeQuery, Result<&SignalScope, &str>)> {
-        let scope = self.viewer.scope.as_ref()?;
-        if scope.pending().is_some() {
-            return None;
-        }
-        Some((
-            scope.generation,
-            &scope.query,
-            scope.error.as_deref().map_or(Ok(&scope.data), Err),
-        ))
+    pub(crate) fn scope_result(&self) -> Option<ScopeResult<'_>> {
+        self.viewer.scope.as_ref()?.result()
+    }
+
+    /// The measurement to draw: the complete one, or the one of the previous
+    /// picture until then. Reports use only [`Self::scope_result`].
+    pub(crate) fn scope_drawn(&self) -> Option<ScopeResult<'_>> {
+        self.paused_header()
+            .filter(|_| self.viewer.canvas.is_none())?;
+        self.scope_result()
+            .or_else(|| self.viewer.scope_before.as_ref()?.result())
     }
 
     pub(crate) fn report_scope(
@@ -212,6 +247,10 @@ impl Preview {
         let selection = *selection;
         let digest = digest.clone();
         let target = target.clone();
+        if self.viewer.scope.is_some() {
+            // The user measures this picture again.
+            self.viewer.scope_before = None;
+        }
         self.viewer.scope_cancelled = None;
         self.viewer.scope_region = Some((query, region));
         query.region = region;

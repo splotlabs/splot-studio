@@ -297,6 +297,10 @@ pub struct Preview {
     document_digest: Option<Box<SourceDigest>>,
     /// The last output while Next checks for the end of a stream with an unknown count.
     before_next: Option<Shown>,
+    /// The previous document picture. It stays on screen until the wanted one
+    /// arrives. Only the drawing uses it: samples, links and exports come from
+    /// `shown`.
+    held: Option<Shown>,
     viewer: Viewer,
     /// The stage request that failed, not asked again.
     failed: Option<Key>,
@@ -367,6 +371,7 @@ impl Preview {
             layer_decode_feedback: None,
             document_digest: None,
             before_next: None,
+            held: None,
             viewer: Viewer::default(),
             failed: None,
             live: None,
@@ -477,6 +482,7 @@ impl Preview {
             self.revive();
             self.live = None;
             self.live_note = None;
+            self.held = None;
             if !keep {
                 self.shown = None;
             }
@@ -551,7 +557,7 @@ impl Preview {
             Input::CancelScope if !self.scope_running() => return Vec::new(),
             Input::CancelDecode | Input::CancelScope => {
                 if self.scope_running() {
-                    self.viewer.scope_cancelled = self.scope_query();
+                    self.viewer.cancel_scope(self.scope_query());
                 }
                 return self.cancel_document_work();
             }
@@ -746,13 +752,12 @@ impl Preview {
             self.promote_document_digest();
             if self.viewer.canvas.take().is_some() {
                 self.viewer.clear_inspection();
-                self.shown = None;
-                self.dirty.picture = true;
+                self.hold_picture();
             }
             self.before_next = None;
-            if self.current_frame() != Some(frame) {
-                self.viewer.clear_inspection();
-            }
+            let options = self.viewer.options;
+            self.viewer
+                .retain_sample_for(frame, options.surface, options.grain);
             self.clear_stage_failure();
             self.document_notice.clear();
             // Keep only a picture that still represents the requested output.
@@ -761,8 +766,7 @@ impl Preview {
                 .as_ref()
                 .is_some_and(|s| s.picture.header.frame != frame)
             {
-                self.shown = None;
-                self.dirty.picture = true;
+                self.hold_picture();
             }
         }
         self.position = Some(frame);
@@ -801,12 +805,26 @@ impl Preview {
                     || old.picture.header.options != shown.picture.header.options
             });
         self.shown = Some(shown);
+        self.held = None;
         self.follow_filmstrip();
         self.clear_stage_failure();
         self.process_failed = false;
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
+    }
+
+    /// Asks for another document picture. The old one stays on screen.
+    fn hold_picture(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            self.held = Some(shown);
+            self.dirty.picture = true;
+        }
+    }
+
+    /// The wanted picture, or the previous one until it arrives.
+    fn on_screen(&self) -> Option<&Shown> {
+        self.shown.as_ref().or(self.held.as_ref())
     }
 
     /// The frame the user is at: the one asked for, or the one shown.

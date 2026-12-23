@@ -947,7 +947,7 @@ mod tests {
             serial: 0,
             request_id: 1,
             generation: 1,
-            last_progress: std::cell::Cell::default(),
+            next_progress: std::cell::Cell::default(),
         };
         let mut buffer = vec![0; READ_CHUNK_BYTES * 2];
         assert!(matches!(
@@ -980,7 +980,7 @@ mod tests {
                 request_id: 1,
                 generation: 1,
                 serial: 0,
-                last_progress: std::cell::Cell::default(),
+                next_progress: std::cell::Cell::default(),
             };
             let mut wrong_digest = digest.clone();
             wrong_digest.sha256 = "0".repeat(64);
@@ -1047,7 +1047,7 @@ mod tests {
             request_id: 1,
             generation: 1,
             serial: 0,
-            last_progress: std::cell::Cell::default(),
+            next_progress: std::cell::Cell::default(),
         };
         let mut pictures =
             ResultPictures::open(&path, None, Some((fingerprint, &digest)), &context)

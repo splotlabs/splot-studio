@@ -453,30 +453,34 @@ pub(super) struct Viewer {
     pan_remainder: (i64, i64),
     info: Option<DocumentPictureInfo>,
     scope: Option<scopes::Scope>,
+    /// The measurement of the previous picture. The panel draws it until the
+    /// next one is complete.
+    scope_before: Option<scopes::Scope>,
     /// The plane whose measurement the user cancelled. It waits for Measure.
-    pub(super) scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
+    scope_cancelled: Option<studio_domain::preview::scopes::ScopeQuery>,
     /// The plane and the region of the last measurement. A resize ends a
     /// measurement, and the next one takes the same region.
     scope_region: Option<(studio_domain::preview::scopes::ScopeQuery, SampleRect)>,
     sample: Option<Sample>,
-    /// The output and the position to read after the picture request in flight.
-    next_sample: Option<(u64, SamplePoint)>,
     sample_error: String,
 }
 
 /// A position and what the picture holds there.
 type Reading = (SamplePoint, SampleColor);
 
+/// An answer: the output it is from, the values, and the inputs of a canvas sample.
+type Answer = (u64, Reading, Option<CanvasPick>);
+
 #[derive(Debug)]
 struct Sample {
-    generation: u64,
+    /// The read of this sample. `None` while it waits for its picture.
+    request: Option<u64>,
     ordinal: u64,
     grain: GrainPolicy,
     point: SamplePoint,
     color: Option<SampleColor>,
-    /// The previous reading and its canvas inputs. They stay in view until
-    /// the answer arrives.
-    before: Option<(Reading, Option<CanvasPick>)>,
+    /// The previous answer. It stays in view until the next one arrives.
+    before: Option<Answer>,
 }
 
 /// The precise viewer controls and status.
@@ -592,17 +596,14 @@ impl Viewer {
                     || sample.color.is_none()
             }) {
                 self.sample = Some(Sample {
-                    generation: header.generation,
+                    request: None,
                     ordinal,
                     grain,
                     point,
-                    color: Some(pick.color),
-                    before: None,
-                });
-                if self.canvas.is_none() {
                     // The canvas gave one code. The picture has the rest.
-                    self.next_sample.get_or_insert((ordinal, point));
-                }
+                    color: self.canvas.map(|_| pick.color),
+                    before: Some((ordinal, (point, pick.color), Some(pick))),
+                });
             }
         }
         self.info = header.document_info.as_deref().copied();
@@ -611,7 +612,7 @@ impl Viewer {
                 || Some(s.query.info) != self.info
                 || !matches!(&shown.target, Some(PictureTarget::Document { digest, .. }) if digest == &s.digest)
         }) {
-            self.scope = None;
+            self.retire_scope();
         }
         self.origin = match header.view {
             PictureView::Fit => None,
@@ -619,6 +620,8 @@ impl Viewer {
         };
     }
 
+    /// Prepares the sample for a picture. Another picture with the same plane
+    /// keeps the position, and the value is read again.
     pub(super) fn retain_sample_for(
         &mut self,
         ordinal: u64,
@@ -629,7 +632,7 @@ impl Viewer {
             let query = &scope.query;
             query.output.ordinal != ordinal || query.plane != plane(surface) || query.grain != grain
         }) {
-            self.scope = None;
+            self.retire_scope();
         }
         let keep = if let Some(pick) = self.pick {
             // History can restore a pick before the first matching picture arrives.
@@ -641,22 +644,36 @@ impl Viewer {
                     pick.single().is_some_and(|source| source.output == ordinal)
                 }
         } else {
-            self.sample.as_ref().is_some_and(|sample| {
-                sample.ordinal == ordinal
-                    && sample.point.plane == plane(surface)
-                    && sample.grain == grain
-            })
+            let before = self.reading();
+            let canvas = self.canvas.is_some();
+            self.sample
+                .as_mut()
+                .filter(|sample| sample.point.plane == plane(surface))
+                .is_some_and(|sample| {
+                    let same = (sample.ordinal, sample.grain) == (ordinal, grain);
+                    if !same && !canvas {
+                        *sample = Sample {
+                            request: None,
+                            ordinal,
+                            grain,
+                            point: sample.point,
+                            color: None,
+                            before,
+                        };
+                    }
+                    same || !canvas
+                })
         };
         if !keep {
             self.clear_sample();
         }
     }
 
-    /// The latest answer, with the inputs of a canvas sample.
-    fn reading(&self) -> Option<(Reading, Option<CanvasPick>)> {
+    /// The latest answer.
+    fn reading(&self) -> Option<Answer> {
         let sample = self.sample.as_ref()?;
         match sample.color {
-            Some(color) => Some(((sample.point, color), self.pick)),
+            Some(color) => Some((sample.ordinal, (sample.point, color), self.pick)),
             None => sample.before,
         }
     }
@@ -670,18 +687,18 @@ impl Viewer {
     /// Ends the sample and the measurement of the picture.
     pub(super) fn clear_inspection(&mut self) {
         self.scope = None;
-        self.next_sample = None;
+        self.scope_before = None;
         self.clear_sample();
     }
 
-    /// Drops the read in flight. A completed sample or measurement stays.
+    /// Drops the read in flight. A completed sample or measurement stays, and
+    /// an unread sample waits for the next picture.
     pub(super) fn drop_pending(&mut self) {
         if self.scope.as_ref().is_some_and(|s| s.pending().is_some()) {
             self.scope = None;
         }
-        // A followed canvas input stays linked to its canvas without a sample.
-        if self.sample.as_ref().is_some_and(|s| s.color.is_none()) {
-            self.sample = None;
+        if let Some(sample) = self.sample.as_mut().filter(|s| s.color.is_none()) {
+            sample.request = None;
         }
     }
 
@@ -693,7 +710,7 @@ impl Viewer {
             .and_then(scopes::Scope::pending)
             .or_else(|| {
                 let sample = self.sample.as_ref()?;
-                sample.color.is_none().then_some(sample.generation)
+                sample.request.filter(|_| sample.color.is_none())
             })
     }
 }
@@ -780,7 +797,7 @@ impl Preview {
 
     /// The zoom that one step in the direction of `delta` gives.
     fn next_zoom(&self, delta: i32) -> u8 {
-        let frame = self.shown.as_ref().map(|shown| {
+        let frame = self.on_screen().map(|shown| {
             let header = &shown.picture.header;
             (header.frame_width, header.frame_height)
         });
@@ -808,7 +825,7 @@ impl Preview {
             return;
         }
         self.playing = false;
-        let Some(shown) = &self.shown else {
+        let Some(shown) = self.on_screen() else {
             self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
             return;
         };
@@ -823,7 +840,9 @@ impl Preview {
     }
 
     pub(super) fn zoom_region(&mut self, region: [i32; 4]) {
-        let Some(shown) = &self.shown else { return };
+        let Some(shown) = self.on_screen() else {
+            return;
+        };
         let header = &shown.picture.header;
         if self.document_id().is_some()
             && let Some((factor, center)) = region_zoom(
@@ -878,7 +897,7 @@ impl Preview {
                 .as_ref()
                 .map(|sample| (sample.point.x, sample.point.y));
         }
-        if let Some(shown) = &self.shown {
+        if let Some(shown) = self.on_screen() {
             let header = &shown.picture.header;
             return Some(viewport_center_sample(
                 header.view,
@@ -920,7 +939,7 @@ impl Preview {
     }
 
     fn replace_document_picture(&mut self) {
-        self.shown = None;
+        self.hold_picture();
         self.dirty.picture = true;
         self.refresh_document_view();
     }
@@ -1015,21 +1034,27 @@ impl Preview {
             )
     }
 
-    /// The paused picture on screen has native samples. This stays true
-    /// while the engine draws another view of the same picture.
+    /// The header of the document picture on screen while nothing plays.
+    fn paused_header(&self) -> Option<&PictureHeader> {
+        let paused =
+            self.document_id().is_some() && self.visible && self.broken.is_none() && !self.playing;
+        let shown = self.on_screen().filter(|_| paused)?;
+        Some(&shown.picture.header)
+    }
+
+    /// The paused picture on screen has native samples. This stays true while
+    /// the engine draws another picture with the same coordinates.
     fn has_samples(&self) -> bool {
-        self.document_id().is_some()
-            && self.visible
-            && self.broken.is_none()
-            && !self.playing
-            && self
-                .shown
-                .as_ref()
-                .is_some_and(|shown| shown.picture.header.document_info.is_some())
+        self.paused_header().is_some_and(|header| {
+            header.document_info.is_some()
+                && plane(header.options.surface) == plane(self.viewer.options.surface)
+                && matches!(header.origin, PictureOrigin::Canvas(_)) == self.viewer.canvas.is_some()
+        })
     }
 
     fn can_inspect_stage(&self) -> bool {
-        self.has_samples()
+        self.shown.is_some()
+            && self.has_samples()
             && matches!(
                 self.inflight,
                 None | Some(
@@ -1044,8 +1069,7 @@ impl Preview {
 
     pub(super) fn pick_sample(&mut self, x: i32, y: i32, width: i32, height: i32) -> Vec<Effect> {
         let coordinate = self
-            .shown
-            .as_ref()
+            .on_screen()
             .and_then(|shown| position_from_paint(&shown.picture.header, x, y, width, height));
         coordinate.map_or_else(Vec::new, |(x, y)| self.read_sample(Some(x), Some(y)))
     }
@@ -1080,7 +1104,6 @@ impl Preview {
             y.filter(|y| *y < rect.height),
         ) else {
             let effects = self.cancel_sample();
-            self.viewer.next_sample = None;
             self.viewer.clear_sample();
             self.viewer.sample_error = format!(
                 "Enter X from 0 to {} and Y from 0 to {}.",
@@ -1090,42 +1113,46 @@ impl Preview {
             self.dirty.view = true;
             return effects;
         };
-        let Some(shown) = &self.shown else {
-            return Vec::new();
+        let (ordinal, options) = match &self.shown {
+            Some(shown) => (shown.picture.header.frame, shown.picture.header.options),
+            None => (self.current_frame().unwrap_or(0), self.viewer.options),
         };
-        let Some(target) = shown.target.clone() else {
-            return Vec::new();
-        };
-        let ordinal = shown.picture.header.frame;
-        let grain = shown.picture.header.options.grain;
         let point = SamplePoint {
-            plane: plane(shown.picture.header.options.surface),
+            plane: plane(options.surface),
             x,
             y,
         };
-        if !self.can_sample() {
-            self.viewer.next_sample = Some((ordinal, point));
-            return Vec::new();
-        }
+        let target = self
+            .shown
+            .as_ref()
+            .filter(|_| self.can_sample())
+            .and_then(|shown| shown.target.clone());
         let before = self.viewer.reading();
         // The read of a followed canvas input keeps the link to its canvas.
         let followed = self
             .viewer
             .pick
             .filter(|pick| self.viewer.canvas.is_none() && pick.point == point);
-        let mut out = self.begin_inspection();
-        let generation = self.take_generation();
         self.viewer.clear_sample();
         self.viewer.pick = followed;
         self.viewer.sample = Some(Sample {
-            generation,
+            request: None,
             ordinal,
-            grain,
+            grain: options.grain,
             point,
             color: None,
             before,
         });
         self.dirty.view = true;
+        // Without the picture the read waits for it.
+        let Some(target) = target else {
+            return Vec::new();
+        };
+        let mut out = self.begin_inspection();
+        let generation = self.take_generation();
+        if let Some(sample) = &mut self.viewer.sample {
+            sample.request = Some(generation);
+        }
         out.push(Effect {
             request_id: generation,
             command: if let Some(key) = self.viewer.canvas {
@@ -1140,7 +1167,7 @@ impl Preview {
                     generation,
                     target,
                     ordinal,
-                    grain,
+                    grain: options.grain,
                     point,
                 }
             },
@@ -1150,19 +1177,30 @@ impl Preview {
 
     /// The read that waited for the picture on screen.
     pub(super) fn read_next_sample(&mut self) -> Vec<Effect> {
-        let next = self.viewer.next_sample.take();
-        match (next, &self.shown) {
-            (Some((ordinal, point)), Some(shown))
-                if shown.picture.header.frame == ordinal
-                    && plane(shown.picture.header.options.surface) == point.plane =>
+        match &self.viewer.sample {
+            Some(sample)
+                if sample.color.is_none()
+                    && self.can_sample()
+                    && self.viewer.pending_sample().is_none() =>
             {
-                self.read_sample(Some(point.x), Some(point.y))
+                let SamplePoint { x, y, .. } = sample.point;
+                self.read_sample(Some(x), Some(y))
             }
             _ => Vec::new(),
         }
     }
 
+    /// Ends the read in flight for good.
     pub(super) fn cancel_sample(&mut self) -> Vec<Effect> {
+        let out = self.stop_sample();
+        if !out.is_empty() {
+            self.viewer.sample.take_if(|sample| sample.color.is_none());
+        }
+        out
+    }
+
+    /// Gives the slot of the read in flight to another request.
+    pub(super) fn stop_sample(&mut self) -> Vec<Effect> {
         let Some(request_id) = self.viewer.pending_sample() else {
             return Vec::new();
         };
@@ -1268,7 +1306,7 @@ impl Preview {
             return Vec::new();
         };
         if self.viewer.canvas.is_some()
-            || sample.generation != generation
+            || sample.request != Some(generation)
             || sample.ordinal != ordinal
             || sample.grain != grain
             || sample.point != point
@@ -1362,7 +1400,6 @@ impl Preview {
         result.sample_text.clone_from(&self.viewer.sample_error);
         if let Some(sample) = &self.viewer.sample {
             result.sample_point = Some(sample.point);
-            result.reading = self.viewer.reading().map(|(reading, _)| reading);
             result.sample_cell = view.picture.as_ref().and_then(|picture| {
                 let header = &picture.header;
                 let (left, top) = crop_origin(header.view);
@@ -1375,16 +1412,17 @@ impl Preview {
                 let y = sample.point.y.checked_sub(top)?;
                 (x < columns && y < rows).then_some((x, y))
             });
-            if let Some(reading) = &result.reading {
+            if let Some((ordinal, reading, _)) = &self.viewer.reading() {
+                result.reading = Some(*reading);
                 let picture = if result.canvas {
                     "Canvas".to_owned()
                 } else {
-                    format!("Picture {}", number(sample.ordinal))
+                    format!("Picture {}", number(*ordinal))
                 };
                 result.sample_copy = format!("{picture} · {}", reading_line(reading));
             }
         }
-        if let Some((_, Some(pick))) = self.viewer.reading()
+        if let Some((_, _, Some(pick))) = self.viewer.reading()
             && result.sample_text.is_empty()
         {
             result.sample_text = inputs_text(&pick.inputs, result.bit_depth);

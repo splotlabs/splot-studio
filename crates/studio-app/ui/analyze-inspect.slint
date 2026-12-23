@@ -601,13 +601,9 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                         PanelHeadline {
                             title: PictureFacts.title;
-                            detail: PictureFacts.detail;
-                        }
-
-                        if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
-                            text: Playback.decode-work;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
+                            // The status takes this line, so no row moves.
+                            detail: Playback.state != StageState.loading && Playback.decode-work != ""
+                                ? Playback.decode-work : PictureFacts.detail;
                         }
 
                         if Playback.seek-error != "": Caption {

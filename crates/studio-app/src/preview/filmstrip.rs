@@ -14,7 +14,8 @@ use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use studio_domain::preview::{
-    PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFrame, PictureOptions, PictureTarget, PictureView,
+    PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFrame, PictureOptions, PictureOrigin,
+    PictureTarget, PictureView,
 };
 
 use super::{CACHE_BYTES, Effect, Key, Preview, Purpose, Sent, Subject};
@@ -399,8 +400,10 @@ impl Preview {
         if self.viewer.canvas.is_some() {
             return None;
         }
-        let shown = self.shown.as_ref()?;
-        if !matches!(shown.target, Some(PictureTarget::Document { .. })) {
+        let shown = self.on_screen()?;
+        if !matches!(shown.target, Some(PictureTarget::Document { .. }))
+            || matches!(shown.picture.header.origin, PictureOrigin::Canvas(_))
+        {
             return None;
         }
         Some(
@@ -532,7 +535,9 @@ impl Preview {
         let committed = self.committed_output_ordinal();
         let pending = self
             .active_output_ordinal()
-            .filter(|pos| Some(*pos) != committed);
+            .filter(|pos| Some(*pos) != committed)
+            // The old picture stays selected until the new one is late.
+            .filter(|_| self.held.is_none() || !self.document_progress.is_empty());
         let decoding_ordinal = match &self.inflight {
             Some(Sent::Picture {
                 key,
@@ -547,11 +552,13 @@ impl Preview {
         let mut cached_in_view = 0_u64;
         let mut items = Vec::with_capacity(usize::try_from(end - first_visible).unwrap_or(0));
         for ordinal in first_visible..end {
-            let item = self.filmstrip_cell(ordinal, committed, pending, decoding_ordinal);
-            if item.state == FilmstripCellState::Picture {
+            if self
+                .filmstrip_key(ordinal)
+                .is_some_and(|key| self.cache.contains(&key))
+            {
                 cached_in_view += 1;
             }
-            items.push(item);
+            items.push(self.filmstrip_cell(ordinal, committed, pending, decoding_ordinal));
         }
         let status = filmstrip_status(
             total,
@@ -578,10 +585,15 @@ impl Preview {
         decoding_ordinal: Option<u64>,
     ) -> FilmstripCellView<'_> {
         let key = self.filmstrip_key(ordinal);
-        let cached = key.as_ref().and_then(|k| self.cache.peek(k));
         let failed = key
             .as_ref()
             .is_some_and(|k| self.filmstrip.failures.contains(k));
+        // After a change of the plane or the grain, the old thumbnail stays
+        // until the new one arrives.
+        let cached = key.as_ref().and_then(|k| {
+            let old = || self.cache.other_view(k).filter(|_| !failed);
+            self.cache.peek(k).or_else(old)
+        });
         let state = if cached.is_some() {
             FilmstripCellState::Picture
         } else if failed || (self.shown.is_none() && self.stage_failure.is_some()) {

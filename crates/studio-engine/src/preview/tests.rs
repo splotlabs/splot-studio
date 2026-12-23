@@ -3,6 +3,28 @@
 
 use super::*;
 
+/// A status that is gone after a few milliseconds is a flash.
+#[test]
+fn short_work_reports_no_progress() {
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        next_progress: Cell::default(),
+    };
+    let sent = || shared.lock().progress.take().is_some();
+    context.progress(PictureStage::Scan, 1, Some(9));
+    context.progress(PictureStage::Replay, 1, None);
+    assert!(!sent(), "the first call starts the clock");
+    context.next_progress.set(Some(Instant::now()));
+    context.progress(PictureStage::Replay, 2, None);
+    assert!(sent(), "the work is late");
+    context.progress(PictureStage::Replay, 3, None);
+    assert!(!sent());
+}
+
 #[test]
 fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::error::Error>> {
     use sha2::{Digest as _, Sha256};
@@ -23,7 +45,7 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut previews = Previews::default();
     let request = |document, frame| Request::Picture {
@@ -104,7 +126,7 @@ fn late_document_playback_keeps_feeding_a_ready_writer() -> Result<(), Box<dyn s
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut shown = Vec::new();
     let result = Previews::default().playback(
@@ -141,7 +163,7 @@ fn filmstrip_zoom_and_pan_reuse_the_displayed_document_frame()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut previews = Previews::default();
     let mut show = |frame, view| {
@@ -189,7 +211,7 @@ fn replay_reuses_native_outputs_then_continues_the_same_decoder()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut open = Target::open(&target, &context).map_err(|e| format!("{e:?}"))?;
     let mut read = |at, grain| {
@@ -250,7 +272,7 @@ fn superseded_samples_are_not_queued() {
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     shared.submit(2, Request::Stop);
     context.event(Event::PictureSample {
@@ -324,7 +346,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
             serial: 0,
             request_id: 1,
             generation: 7,
-            last_progress: Cell::default(),
+            next_progress: Cell::default(),
         };
         if superseded {
             shared.submit(2, Request::Stop);
@@ -435,7 +457,7 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -518,7 +540,7 @@ fn a_reference_picture_reports_its_imported_grain_variant() -> Result<(), Box<dy
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -549,7 +571,7 @@ fn a_superseded_reference_resume_keeps_the_verified_index() -> Result<(), Box<dy
         serial,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -653,7 +675,7 @@ fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -724,7 +746,7 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let row = |previews: &mut Previews| {
         let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
@@ -800,7 +822,7 @@ fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::E
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -918,7 +940,7 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -1020,7 +1042,7 @@ fn an_unchecked_output_or_document_ends_the_row() -> Result<(), Box<dyn std::err
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -1097,7 +1119,7 @@ fn a_resumed_result_that_another_file_replaced_ends_the_row()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -1159,7 +1181,7 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -1239,7 +1261,7 @@ fn a_reference_with_a_source_on_side_b_is_refused_before_any_open()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let display = Display {
         planar: false,
@@ -1297,7 +1319,7 @@ fn the_end_of_a_row_checks_only_opened_sides() -> Result<(), Box<dyn std::error:
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut previews = Previews::default();
     let sides = [Some(a.clone()), None];
@@ -1403,7 +1425,7 @@ fn a_reference_without_a_declared_range_keeps_side_b_in_rgb()
             serial,
             request_id: 1,
             generation: 1,
-            last_progress: Cell::default(),
+            next_progress: Cell::default(),
         };
         let mut previews = Previews::default();
         let outcome = previews.pair_pictures(&context(0), &sides, PairContent::Sides, display);
@@ -1448,7 +1470,7 @@ fn playback_releases_the_retained_reference_handle_at_end() -> Result<(), Box<dy
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut previews = Previews::default();
     let mut frames = Vec::new();
@@ -1501,7 +1523,7 @@ fn playback_reports_a_reference_read_error_after_the_first_picture()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut previews = Previews::default();
     let interrupted = reference::Error::Read(std::io::Error::other("The reference read failed."));
@@ -1531,7 +1553,7 @@ fn playback_reports_clockless_reference_timing_guidance() -> Result<(), Box<dyn 
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     for target in [y4m, raw] {
         let outcome = Previews::default().play_with(
@@ -1574,7 +1596,7 @@ fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     for (target, from) in [(&timed, u64::MAX), (&timed, 2), (&clockless, u64::MAX)] {
         let outcome = Previews::default().play_with(
@@ -1619,7 +1641,7 @@ fn playback_reports_a_reference_change_after_the_first_picture()
         serial: 0,
         request_id: 1,
         generation: 1,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let mut replaced = None;
     let result = Previews::default().play_with(
@@ -1888,7 +1910,7 @@ fn c05_paired_clock_delays_b_at_0_3_and_7_and_preserves_alignment()
                 serial: 0,
                 request_id: 1,
                 generation: 1,
-                last_progress: Cell::default(),
+                next_progress: Cell::default(),
             };
             let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
             let request = ComparePlayRequest {
@@ -2074,7 +2096,7 @@ fn c05_slow_writer_keeps_the_seek_target_and_the_last_pair()
             serial: 0,
             request_id: 11,
             generation: 10,
-            last_progress: Cell::default(),
+            next_progress: Cell::default(),
         };
         Previews::default().serve(
             &context,
@@ -2213,7 +2235,7 @@ fn c05_side_a_refusal_keeps_side_b_picture_during_paired_playback()
         serial: 0,
         request_id: 3,
         generation: 3,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
     let request = ComparePlayRequest {
@@ -2300,7 +2322,7 @@ fn c05_paired_play_runtime_truncation_never_pairs_stale_b() -> Result<(), Box<dy
         serial: 0,
         request_id: 2,
         generation: 2,
-        last_progress: Cell::default(),
+        next_progress: Cell::default(),
     };
     let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
     let request = ComparePlayRequest {
@@ -2424,7 +2446,7 @@ fn c05_paired_play_stop_racing_file_change_still_ends_playback()
             serial: 0,
             request_id: 9,
             generation: 9,
-            last_progress: Cell::default(),
+            next_progress: Cell::default(),
         };
         if superseded {
             shared.submit(10, Request::Stop);

@@ -1101,7 +1101,7 @@ impl Controller {
             }
         }
         let scope_changed =
-            window.global::<studio_ui::Scopes>().get_running() != session.preview().scope_running();
+            window.global::<studio_ui::Scopes>().get_running() != session.preview().scope_busy();
         self.redraw(&window, &session, &outcome);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(

@@ -16,15 +16,14 @@ const GROUPS: usize = 128;
 
 pub(super) fn render(window: &AppWindow, preview: &Preview) {
     let ui = window.global::<Scopes>();
-    let query = preview.scope_query();
-    let result = preview.scope_result();
+    let result = preview.scope_drawn();
+    let query = result
+        .and_then(|(_, query, data)| data.is_ok().then_some(*query))
+        .or_else(|| preview.scope_query());
     ui.set_available(query.is_some());
-    ui.set_running(preview.scope_running());
+    ui.set_running(preview.scope_busy());
     if let Some(q) = query {
-        let r = q.region;
-        let area = result
-            .and_then(|(_, query, data)| data.ok().map(|_| query.region))
-            .unwrap_or(r);
+        let area = q.region;
         ui.set_columns(i32::try_from(area.width).unwrap_or_default());
         ui.set_rows(i32::try_from(area.height).unwrap_or_default());
         ui.set_first(i32::try_from(area.x).unwrap_or_default());

@@ -88,6 +88,9 @@ pub const ACTIVE_SESSIONS: usize = 2;
 /// frame is late, so slow decoding still shows pictures.
 pub const MIN_PLAYBACK_INTERVAL: Duration = Duration::from_millis(250);
 
+/// A picture that takes longer than this gets a status.
+const STATUS_DELAY: Duration = Duration::from_secs(1);
+
 /// Command replies queued for a peer that does not read before the reader
 /// stops taking commands.
 const REPLY_BACKLOG: usize = 64;
@@ -820,7 +823,8 @@ struct Context<'a> {
     serial: u64,
     request_id: u64,
     generation: u64,
-    last_progress: Cell<Option<(PictureStage, Instant)>>,
+    /// When the next status can go out. The first call starts the clock.
+    next_progress: Cell<Option<Instant>>,
 }
 
 /// Why a request produced no picture.
@@ -905,12 +909,15 @@ impl Context<'_> {
         result
     }
 
-    /// Progress is advisory and at most one event is waiting to be sent.
+    /// Progress is advisory and at most one event is waiting to be sent. Work
+    /// that ends before [`STATUS_DELAY`] reports nothing: its status would flash.
     fn progress(&self, stage: PictureStage, completed: u64, total: Option<u64>) {
         let now = Instant::now();
-        if self.last_progress.get().is_some_and(|(previous, when)| {
-            previous == stage && now.duration_since(when) < MIN_PLAYBACK_INTERVAL
-        }) {
+        let Some(next) = self.next_progress.get() else {
+            self.next_progress.set(Some(now + STATUS_DELAY));
+            return;
+        };
+        if now < next {
             return;
         }
         let mut mailbox = self.shared.lock();
@@ -924,7 +931,7 @@ impl Context<'_> {
                     total,
                 },
             ));
-            self.last_progress.set(Some((stage, now)));
+            self.next_progress.set(Some(now + MIN_PLAYBACK_INTERVAL));
         }
         self.shared.notify(mailbox);
     }
@@ -1084,7 +1091,7 @@ fn work(shared: &Shared) {
             serial,
             request_id,
             generation,
-            last_progress: Cell::new(None),
+            next_progress: Cell::new(None),
         };
         previews.serve(&context, request);
     }

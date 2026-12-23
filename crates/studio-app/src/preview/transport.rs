@@ -295,6 +295,7 @@ impl Preview {
         self.failed = Some(key);
         self.dirty.thumbs = true;
         self.shown = None;
+        self.held = None;
         self.playing = false;
         self.dirty.picture = true;
         self.dirty.view = true;
@@ -610,14 +611,16 @@ impl Preview {
             self.stop_playback(&mut out);
         }
         if self.inflight.is_none() {
-            out.extend(self.read_next_sample());
             if let Some(key) = self.next_reference() {
-                out.extend(self.cancel_sample());
+                out.extend(self.stop_sample());
                 self.send_picture(key, Purpose::Reference, &mut out);
-            } else if let Some(key) = self.next_thumb() {
-                self.send_picture(key, Purpose::Thumbnail, &mut out);
-            } else if let Some(key) = self.next_filmstrip() {
-                self.send_picture(key, Purpose::Filmstrip, &mut out);
+            } else {
+                out.extend(self.read_next_sample());
+                if let Some(key) = self.next_thumb() {
+                    self.send_picture(key, Purpose::Thumbnail, &mut out);
+                } else if let Some(key) = self.next_filmstrip() {
+                    self.send_picture(key, Purpose::Filmstrip, &mut out);
+                }
             }
         } else if matches!(
             self.inflight,
@@ -627,7 +630,7 @@ impl Preview {
             })
         ) && let Some(key) = self.next_reference()
         {
-            out.extend(self.cancel_sample());
+            out.extend(self.stop_sample());
             self.send_picture(key, Purpose::Reference, &mut out);
         }
         out

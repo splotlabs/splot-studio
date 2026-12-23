@@ -95,7 +95,7 @@ impl Preview {
         };
         let live = matches!(subject, Subject::Live { .. });
         let document = matches!(subject, Subject::Document { .. });
-        match (&self.shown, subject) {
+        match (self.on_screen(), subject) {
             // The card under the area says the file is being read.
             (_, Subject::Loading { .. }) => view.state = StageState::Loading,
             // The card says why the file cannot be converted; there is no

@@ -1040,12 +1040,16 @@ fn jump_and_leave(rig: &mut Rig, inputs: &Cell<Option<Action>>, leave: fn(&mut R
 /// asked, and checks that no block is selected. Then goes back to Compare.
 fn no_block_back(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
     rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
-        session.preview().view().state == studio_app::preview::StageState::Picture
+        !session.preview().waiting()
+            && session.preview().view().state == studio_app::preview::StageState::Picture
             && session.preview().view().position == output
             && !session.analysis().waiting()
     });
     assert_eq!(rig.output(), Some(output));
     assert_eq!(rig.session.analysis().selected_block(), None);
+    // The next jump must read the records of this output again. With the map
+    // in memory it selects the block at once and there is no capture.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
 }
@@ -1058,7 +1062,8 @@ fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vec
         rig.session.filmstrip_input(FilmstripInput::Pick(1));
     });
     rig.settle("the other output", ANSWER_TIMEOUT, |session| {
-        session.preview().view().state == studio_app::preview::StageState::Picture
+        !session.preview().waiting()
+            && session.preview().view().state == studio_app::preview::StageState::Picture
             && !session.analysis().waiting()
     });
     assert_eq!(rig.output(), Some(1));
