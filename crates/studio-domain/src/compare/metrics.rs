@@ -816,7 +816,7 @@ pub const fn policy(format: &PictureFormat) -> MetricPolicy {
         peak: format.peak(),
         sample_range: "Code values are compared as decoded. Full range and limited range use the same peak, 2^bit_depth - 1.",
         plane_weighting: "Each plane has its own values. The value for all planes gives each sample of each plane the same weight.",
-        area: "The visible picture area. No crop, scale, depth change, colour conversion or tone mapping is applied.",
+        area: "Studio measures visible native codes. No crop, scale, depth change or colour conversion is applied. HDR output and tone mapping are off. Diagnostic pictures can round or clip values. Scores do not measure HDR viewing quality.",
         aggregation: "An aggregate divides the SSE of all measured pairs by their sample count and then converts to PSNR. It is not a mean of per-picture PSNR values.",
         units: "SSE and MSE are in squared code values. PSNR is in dB. PSNR is infinite when the samples are identical.",
     }
