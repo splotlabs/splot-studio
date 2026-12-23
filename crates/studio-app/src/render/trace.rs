@@ -9,7 +9,7 @@ use slint::ComponentHandle;
 use super::model;
 use crate::state::AppState;
 use crate::trace::{self, FIELDS, Trace};
-use crate::ui::{AppWindow, DecisionTraces, TraceFact, TraceField};
+use studio_ui::{AppWindow, DecisionTraces, TraceFact, TraceField};
 
 /// Pushes the capture controls, and the trace of the selected converted file.
 ///

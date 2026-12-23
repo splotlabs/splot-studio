@@ -12,7 +12,7 @@ use crate::investigation::offline::Report;
 use crate::investigation::{CanvasPair, Target, document_of, mismatch_location, trace_of};
 use crate::present::analysis::offset;
 use crate::session::{Session, int};
-use crate::ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
+use studio_ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
 
 /// Pushes the notes, one page of the bookmarks and the status of the last action.
 ///

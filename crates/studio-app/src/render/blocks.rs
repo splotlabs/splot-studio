@@ -16,7 +16,7 @@ use studio_domain::blocks::{
 use super::{model, references::output_text};
 use crate::analysis::{Document, Input, block_map::FrameMap, blocks::TAB};
 use crate::present;
-use crate::ui::{AppWindow, BlockTableRow, Blocks, Share};
+use studio_ui::{AppWindow, BlockTableRow, Blocks, Share};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     super::stages::bind(window, send.clone());

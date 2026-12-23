@@ -23,7 +23,7 @@ use crate::present::{
 use crate::queue::ItemState;
 use crate::session::Session;
 use crate::state::AppState;
-use crate::ui::{AppWindow, Experiment as Panel, TrialRow};
+use studio_ui::{AppWindow, Experiment as Panel, TrialRow};
 
 mod curves;
 mod plot;

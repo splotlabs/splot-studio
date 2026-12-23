@@ -47,12 +47,12 @@ use crate::queue::{Ending, Item, ItemState};
 use crate::session::int;
 use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
-use crate::ui::{
+use crate::workspace::Workspace;
+use studio_ui::{
     AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
     JobRow, JobView, Notice, Playback, QueueRow, RowState, Share, SourceView, StageState, Tone,
     ViewMode, WorkspaceView,
 };
-use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
 pub(crate) use block_overlay::bind_drawing as bind_block_drawing;

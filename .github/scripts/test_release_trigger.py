@@ -118,7 +118,8 @@ class ReleaseTriggerTests(unittest.TestCase):
     def test_product_output_must_include_exactly_one_app_and_one_shared_tag(self):
         app = {"package_name": "studio-app", "version": TAG[1:], "tag": TAG}
         engine = {**app, "package_name": "studio-engine"}
-        trigger.check_output(json.dumps({"releases": [engine, app]}), TAG)
+        ui = {**app, "package_name": "studio-ui"}
+        trigger.check_output(json.dumps({"releases": [engine, ui, app]}), TAG)
         for result in (
             "", "null", "{", '{"releases": "bad"}', '{"releases": [null]}',
             json.dumps({"releases": [engine]}), json.dumps({"releases": [app, app]}),

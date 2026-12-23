@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Compiles the `.slint` interface into Rust, embeds the Windows application
-//! icon resource, and limits where Windows looks for imported DLLs.
+//! Embeds the Windows application icon resource, and limits where Windows
+//! looks for imported DLLs.
 
 use std::error::Error;
 use std::path::PathBuf;
 use std::{env, fs, io};
 
-const WINDOW_ICON_PNG: &str = "../../packaging/icons/splot-studio.png";
 const WINDOWS_ICON_ICO: &str = "../../packaging/windows/splot-studio.ico";
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -36,7 +35,6 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
     }
-    println!("cargo:rerun-if-changed={WINDOW_ICON_PNG}");
     println!("cargo:rerun-if-changed={WINDOWS_ICON_ICO}");
 
     let ico = fs::read(WINDOWS_ICON_ICO)
@@ -63,13 +61,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         // MSVC link.exe converts .res files to COFF resources via cvtres.
         println!("cargo:rustc-link-arg-bins={}", res_path.display());
     }
-    // "native" resolves per target without Qt: cupertino on macOS, fluent on
-    // Windows and Linux. `SLINT_STYLE` and `SLINT_EMBED_RESOURCES` are
-    // overridden so builds stay reproducible and always embed the window icon.
-    let config = slint_build::CompilerConfiguration::new()
-        .with_style("native".into())
-        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
-    slint_build::compile_with_config("ui/app-window.slint", config)?;
     Ok(())
 }
 

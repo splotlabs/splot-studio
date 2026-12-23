@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 
 use super::{Controller, current, with};
 use crate::analysis::EntropyReply;
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 /// Keep publication notices until delivery, even if Quit stops the event loop.
 #[derive(Default)]

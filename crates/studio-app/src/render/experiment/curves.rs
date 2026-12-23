@@ -12,7 +12,7 @@ use super::{Experiment, Trial, coverage, plot, present, refill, status};
 use crate::experiment::Lab;
 use crate::session::Session;
 use crate::state::AppState;
-use crate::ui::{AppWindow, CurvePlot, CurveRow, Curves};
+use studio_ui::{AppWindow, CurvePlot, CurveRow, Curves};
 
 fn role(anchor: bool) -> &'static str {
     if anchor { "Anchor" } else { "Test" }

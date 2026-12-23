@@ -18,7 +18,7 @@ use studio_domain::preview::GrainPolicy;
 
 use crate::export_jobs::{ExportFrameSource, ExportSource};
 use crate::present::number;
-use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, ExportSourceRow};
+use studio_ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, ExportSourceRow};
 
 /// The sources and the displayed picture, as they were when the form opened.
 pub struct Draft {

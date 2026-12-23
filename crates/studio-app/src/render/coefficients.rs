@@ -12,7 +12,7 @@ use studio_domain::preview::SamplePlane;
 use super::{Same, lazy};
 use crate::analysis::block_overlay::Overlay;
 use crate::analysis::coefficients::CoefficientCapture;
-use crate::ui::{AppWindow, CoefficientRow, CoefficientView};
+use studio_ui::{AppWindow, CoefficientRow, CoefficientView};
 
 pub(super) fn render(window: &AppWindow, overlay: &Overlay) {
     let view = window.global::<CoefficientView>();

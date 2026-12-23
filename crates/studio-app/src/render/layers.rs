@@ -7,7 +7,7 @@ use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus};
 use super::{Same, lazy, model};
 use crate::analysis::layers::{LayerInspector, selection_name};
 use crate::analysis::{Document, Input, LayerInput};
-use crate::ui::{AppWindow, LayerDetail, Layers};
+use studio_ui::{AppWindow, LayerDetail, Layers};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let global = window.global::<Layers>();

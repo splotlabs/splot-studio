@@ -22,7 +22,7 @@ use super::{
 };
 use crate::analysis::block_map::geometry;
 use crate::analysis::block_overlay::{Listing, Mode, Overlay, sample_rect};
-use crate::ui::{AppWindow, BlockOutline, BlockOverlay, Fact, OverlayRow};
+use studio_ui::{AppWindow, BlockOutline, BlockOverlay, Fact, OverlayRow};
 
 mod paint;
 

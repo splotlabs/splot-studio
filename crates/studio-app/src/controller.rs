@@ -47,9 +47,9 @@ use crate::render::{
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
-use crate::ui::{AppWindow, Appearance, JobAction, WorkspaceView};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
+use studio_ui::{AppWindow, Appearance, JobAction, WorkspaceView};
 
 /// The window's controller.
 pub struct Controller {
@@ -665,7 +665,7 @@ impl Controller {
         };
         window.on_analyze_open_requested(session(Session::analyze_open_requested));
         window
-            .global::<crate::ui::Analysis>()
+            .global::<studio_ui::Analysis>()
             .on_open(session(Session::analyze_open_requested));
         window.on_analyze_result_requested(session(Session::analyze_result));
         let job = |act: fn(&mut Session, usize, Instant) -> Outcome| {
@@ -856,7 +856,7 @@ impl Controller {
         };
         playback.on_end(on(Input::End));
         playback.on_cancel_decode(on(Input::CancelDecode));
-        let scopes = window.global::<crate::ui::Scopes>();
+        let scopes = window.global::<studio_ui::Scopes>();
         scopes.on_cancel(on(Input::CancelScope));
         let ctl = Rc::downgrade(self);
         scopes.on_measure(move |x, y, w, h| {
@@ -1101,7 +1101,7 @@ impl Controller {
             }
         }
         let scope_changed =
-            window.global::<crate::ui::Scopes>().get_running() != session.preview().scope_running();
+            window.global::<studio_ui::Scopes>().get_running() != session.preview().scope_running();
         self.redraw(&window, &session, &outcome);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(

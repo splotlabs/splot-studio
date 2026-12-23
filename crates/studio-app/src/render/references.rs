@@ -12,7 +12,7 @@ use studio_domain::references::{
 use super::model;
 use crate::analysis::{Document, references::follow_offset};
 use crate::present::number;
-use crate::ui::{ReferenceLinkRow, ReferenceSlotRow, References};
+use studio_ui::{ReferenceLinkRow, ReferenceSlotRow, References};
 
 pub(super) fn render_document(view: &References<'_>, document: Option<&Document>) {
     let Some(document) =

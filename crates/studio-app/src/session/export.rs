@@ -56,7 +56,7 @@ impl Session {
     /// Returns an error when no source is available for this operation.
     pub fn export_draft(
         &self,
-        purpose: crate::ui::ExportPurpose,
+        purpose: studio_ui::ExportPurpose,
     ) -> Result<crate::export_setup::Draft, String> {
         let profile =
             self.engine_version

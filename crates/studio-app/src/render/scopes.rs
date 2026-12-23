@@ -10,7 +10,7 @@ use studio_domain::preview::scopes::{ScopeQuery, SignalScope};
 use super::{AppWindow, Preview, model};
 use crate::present;
 use crate::present::number;
-use crate::ui::{ScopeBar, ScopeColumn, Scopes};
+use studio_ui::{ScopeBar, ScopeColumn, Scopes};
 
 const GROUPS: usize = 128;
 

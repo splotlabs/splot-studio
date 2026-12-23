@@ -16,7 +16,7 @@ use super::refill;
 use crate::analysis::{Analysis, Document};
 use crate::present;
 use crate::preview::Preview;
-use crate::ui::{AppWindow, Fact, PictureFacts, Playback};
+use studio_ui::{AppWindow, Fact, PictureFacts, Playback};
 
 /// Writes the headline, the facts and the file location of the shown Analyze
 /// picture. They stay still during playback, because nobody can read values

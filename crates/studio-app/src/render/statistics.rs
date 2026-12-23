@@ -12,7 +12,7 @@ use studio_domain::statistics::{BlockHit, Cost, Statistics, StatisticsEnd, Tool,
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, FrameRange, Input, InspectDetail, StatisticsInput};
 use crate::present::{count, number};
-use crate::ui::{AppWindow, HitRow, StatisticsUi};
+use studio_ui::{AppWindow, HitRow, StatisticsUi};
 
 const TOOLS: [(&str, Option<Tool>); 8] = [
     ("All blocks", None),

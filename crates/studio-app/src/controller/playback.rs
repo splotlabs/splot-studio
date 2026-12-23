@@ -13,7 +13,7 @@ use studio_domain::preview::{MAX_PICTURE_BYTES, MAX_PICTURE_EDGE};
 use super::Controller;
 use crate::engine::{Delivery, Picture, PictureSlot, Planes};
 use crate::session::Route;
-use crate::ui::{AppWindow, Playback};
+use studio_ui::{AppWindow, Playback};
 
 pub(super) struct FrameImage {
     frame: Weak<Planes>,

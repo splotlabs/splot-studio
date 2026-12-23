@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 [workspace]
-members = ["crates/studio-domain", "crates/studio-engine", "crates/studio-app", "xtask"]
+members = ["crates/studio-domain", "crates/studio-engine", "crates/studio-app", "crates/studio-app/ui", "xtask"]
 resolver = "3"
 
 [workspace.package]
@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 studio-domain = { path = "crates/studio-domain" }
+studio-ui = { path = "crates/studio-app/ui" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
@@ -30,7 +31,7 @@ splot-recon = { git = "https://github.com/splotlabs/splot", tag = "v0.17.0" }
 tempfile = "3.27"
 winapi-util = "0.1.11"
 splot-validate = { git = "https://github.com/splotlabs/splot", tag = "v0.17.0" }
-# GUI only (studio-app). Feature choices are explained in crates/studio-app/Cargo.toml.
+# GUI only (studio-app, studio-ui). Feature choices are explained in crates/studio-app/Cargo.toml.
 slint = { version = "=1.19.1", default-features = false }
 slint-build = "=1.19.1"
 # Dev automation only (xtask UI styling and accessibility-semantics guard).

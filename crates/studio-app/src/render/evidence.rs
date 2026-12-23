@@ -11,7 +11,7 @@ use studio_domain::validation::{Finding, Severity, ValidationCompletion};
 use super::model;
 use crate::analysis::evidence::Evidence;
 use crate::present::analysis::plural;
-use crate::ui::{Analysis, EvidenceRow};
+use studio_ui::{Analysis, EvidenceRow};
 
 pub(super) fn render(
     global: &Analysis<'_>,

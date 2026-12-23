@@ -12,7 +12,7 @@ use studio_domain::compare::Side;
 use super::{Controller, RESIZE_SETTLE, with};
 use crate::compare::pictures::Input;
 use crate::session::{Outcome, Session};
-use crate::ui::{AppWindow, FirstDifference};
+use studio_ui::{AppWindow, FirstDifference};
 
 impl Controller {
     fn compare(self: &Rc<Self>, act: impl FnOnce(&mut Session) -> Outcome) {

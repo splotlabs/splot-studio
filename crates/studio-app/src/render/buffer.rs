@@ -10,7 +10,7 @@ use studio_domain::buffer::{
 
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, BufferInput, BufferLink, Input};
-use crate::ui::{AppWindow, BufferRow, BufferUi, TimelineBar};
+use studio_ui::{AppWindow, BufferRow, BufferUi, TimelineBar};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let ui = window.global::<BufferUi>();

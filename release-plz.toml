@@ -19,7 +19,7 @@ name = "studio-app"
 git_tag_enable = true
 changelog_update = true
 changelog_path = "CHANGELOG.md"
-changelog_include = ["studio-engine", "studio-domain"]
+changelog_include = ["studio-engine", "studio-domain", "studio-ui"]
 
 [[package]]
 name = "xtask"

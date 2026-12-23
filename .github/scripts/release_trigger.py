@@ -103,7 +103,7 @@ def check_output(result, tag):
     product = [item for item in releases if item.get("package_name") == "studio-app"]
     require(len(product) == 1, "Require one studio-app record in the release-plz output.")
     require(
-        all(item.get("package_name") in ("studio-app", "studio-engine", "studio-domain")
+        all(item.get("package_name") in ("studio-app", "studio-engine", "studio-domain", "studio-ui")
             and item.get("version") == tag[1:] and item.get("tag") == tag for item in releases),
         "Check the release-plz product packages, version and tag.",
     )

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use super::{Controller, with};
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 impl Controller {
     pub(super) fn wire_experiment(self: &Rc<Self>, window: &AppWindow) {
