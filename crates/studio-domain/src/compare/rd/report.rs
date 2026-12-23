@@ -491,7 +491,7 @@ impl Report {
     /// Assemble source comparisons in input order.
     ///
     /// # Errors
-    /// Rejects inconsistent results and excessive source counts.
+    /// Rejects inconsistent results and a report without a source.
     pub fn new(pairs: Vec<Pair>) -> Result<Self, Error> {
         Ok(Self {
             schema: 1,

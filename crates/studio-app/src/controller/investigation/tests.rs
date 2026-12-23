@@ -378,6 +378,25 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
     complete_after_edit(html, "Keep this local edit.")?;
     assert_eq!(panel.get_offline_notes(), "Keep this CLI edit.");
     assert_eq!(panel.get_result_verdict(), "");
+    panel.invoke_edit_notes("line\n".repeat(1200).into());
+    panel.invoke_preview_report(true);
+    let first = panel.get_preview_text();
+    panel.invoke_preview_page(500);
+    assert_eq!(
+        (panel.get_preview_first(), panel.get_preview_shown()),
+        (500, 500)
+    );
+    assert_ne!(panel.get_preview_text(), first);
+    panel.invoke_preview_page(1200);
+    assert_eq!(
+        (panel.get_preview_first(), panel.get_preview_after()),
+        (1000, 0)
+    );
+    panel.invoke_preview_report(false);
+    assert_eq!(
+        (panel.get_preview_text().as_str(), panel.get_preview_first()),
+        ("", 0)
+    );
     curve_edit_during_open(&ctl, &dir, native)?;
     assert!(panel.get_status_problem());
     assert!(panel.get_status().contains("BD-rate selection changed"));

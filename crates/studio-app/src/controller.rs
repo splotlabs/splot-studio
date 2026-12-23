@@ -1106,6 +1106,7 @@ impl Controller {
         }
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());
+        window.set_can_clear_validations(session.batch_can_clear());
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
         if scope_changed
             || outcome.analysis

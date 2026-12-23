@@ -205,10 +205,7 @@ impl BufferCheck {
             let _ = write!(text, " Overflow at event {at}.");
         }
         if self.omitted {
-            text.push_str(
-                " The report leaves out its events to limit memory. Remove finished results from \
-                 Jobs, then validate this file again.",
-            );
+            text.push_str(" The report leaves out its events to limit memory.");
         }
         text
     }

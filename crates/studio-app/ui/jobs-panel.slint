@@ -273,6 +273,7 @@ export component JobsPanel inherits Rectangle {
     in property <bool> job-related-failed;
     in property <string> report-dialog-error;
     in property <bool> validation-active;
+    in property <bool> can-clear-validations;
     in property <string> validation-job-notice;
     in property <string> export-job-notice;
     in property <bool> export-active;
@@ -288,6 +289,7 @@ export component JobsPanel inherits Rectangle {
     callback related-approve();
     callback related-decline();
     callback stop-validation-batch();
+    callback clear-validations();
     callback stop-export-batch();
 
     background: transparent;
@@ -350,15 +352,26 @@ export component JobsPanel inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            if root.validation-active: HorizontalLayout {
+            if root.validation-active || root.can-clear-validations: HorizontalLayout {
                 alignment: start;
-                ActionButton {
+                spacing: Tokens.space-2;
+                if root.validation-active: ActionButton {
                     compact: true;
                     text: "Stop Validation Batch";
                     description: "Cancel the remaining validation files and keep completed results";
                     focused => { root.focused-job-key = ""; root.focused-job-action = ""; root.focused-job-ring = self.ring; }
                     clicked => {
                         root.stop-validation-batch();
+                        root.focus-close-preserving-mode(self.ring);
+                    }
+                }
+                if root.can-clear-validations: ActionButton {
+                    compact: true;
+                    text: "Clear Finished Validations";
+                    description: "Remove the finished validations and their results from the list. The files themselves stay.";
+                    focused => { root.focused-job-key = ""; root.focused-job-action = ""; root.focused-job-ring = self.ring; }
+                    clicked => {
+                        root.clear-validations();
                         root.focus-close-preserving-mode(self.ring);
                     }
                 }

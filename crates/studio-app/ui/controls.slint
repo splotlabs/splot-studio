@@ -2693,14 +2693,15 @@ export component MultilineTextField inherits Rectangle {
                 }
             }
 
-            ScrollView {
+            scroll := ScrollView {
                 width: 100%;
                 height: 100%;
                 content-width: self.visible-width;
+                content-height: max(self.visible-height, text-box.preferred-height);
 
                 TouchArea {
                     width: 100%;
-                    height: max(parent.visible-height, text-box.preferred-height);
+                    height: scroll.content-height;
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
                     pointer-event(event) => {
@@ -2755,6 +2756,16 @@ export component MultilineTextField inherits Rectangle {
                             }
                             edited => {
                                 root.edited(self.text);
+                            }
+                            // Keep the line of the cursor in view.
+                            cursor-position-changed(at) => {
+                                let top = self.y + at.y;
+                                let bottom = top + 1.5 * self.font-size;
+                                if top < -scroll.content-y {
+                                    scroll.content-y = min(0px, Tokens.space-2 - top);
+                                } else if bottom > scroll.visible-height - scroll.content-y {
+                                    scroll.content-y = scroll.visible-height - bottom;
+                                }
                             }
                         }
                     }
@@ -3318,8 +3329,6 @@ export component SegmentedStepper inherits Rectangle {
     }
 }
 
-// Anchored slide-over drawer/sheet surface for auxiliary workbench panels
-// (`Jobs`, `Investigation`) with clean header dismiss (`×`) and padded body.
 // Steps through a list that has more rows than the window shows at once. Rust
 // owns the rows and gives only one part of them. `show(at)` asks for the part
 // that has row `at`.
@@ -3337,8 +3346,8 @@ export component ListPager inherits HorizontalLayout {
         label: "Pages of " + root.items;
         prev-label: "Previous " + root.items;
         next-label: "Next " + root.items;
-        prev-description: "Show the previous " + root.items + " in the list.";
-        next-description: "Show the next " + root.items + " in the list.";
+        prev-description: "Show the previous " + root.items + ".";
+        next-description: "Show the next " + root.items + ".";
         prev-enabled: root.first > 0;
         next-enabled: root.after > 0;
         prev => { root.show(root.first - 1); }
@@ -3352,6 +3361,8 @@ export component ListPager inherits HorizontalLayout {
     }
 }
 
+// Anchored slide-over drawer/sheet surface for auxiliary workbench panels
+// (`Jobs`, `Investigation`) with clean header dismiss (`×`) and padded body.
 export component DrawerSheet inherits Rectangle {
     in property <string> title;
     in property <string> subtitle;

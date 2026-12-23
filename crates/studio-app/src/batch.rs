@@ -23,6 +23,13 @@ pub struct File {
 }
 
 impl File {
+    const fn finished(&self) -> bool {
+        !matches!(
+            self.phase,
+            Phase::Queued | Phase::Opening | Phase::Validating | Phase::Cancelling
+        )
+    }
+
     pub(crate) fn can_open_report(&self) -> bool {
         self.archived
             && matches!(&self.phase, Phase::Report(outcome)
@@ -84,7 +91,10 @@ enum Action {
         /// Why the journal could not record the temporary file.
         unrecorded: Option<String>,
     },
-    Remove,
+    /// Removes this report, and then the reports of `rest`.
+    Remove {
+        rest: Vec<u64>,
+    },
 }
 
 struct ReportRequest {
@@ -216,21 +226,43 @@ impl Batch {
     pub fn remove(&mut self, validation: u64) -> Option<Effect> {
         let file = self.file(validation)?;
         if file.archived {
-            self.begin_report_request(
-                validation,
-                Action::Remove,
-                Command::BatchForget { validation },
-            )
-        } else if matches!(
-            file.phase,
-            Phase::Cancelled | Phase::Failed(_) | Phase::Interrupted | Phase::Report(_)
-        ) {
+            return self.remove_reports(vec![validation]);
+        }
+        if file.finished() {
             self.files.retain(|file| file.id != validation);
             self.notice = None;
-            None
-        } else {
-            None
         }
+        None
+    }
+
+    /// Whether Jobs offers to remove all finished files at once. One file has its own Remove
+    /// action. While a batch runs, the worker would answer only between two files.
+    pub fn can_clear(&self) -> bool {
+        !self.active()
+            && self
+                .files
+                .iter()
+                .filter(|file| file.finished())
+                .nth(1)
+                .is_some()
+    }
+
+    /// Removes the files that have finished.
+    pub fn clear_finished(&mut self) -> Option<Effect> {
+        self.notice = None;
+        self.files.retain(|file| file.archived || !file.finished());
+        let archived = self.files.iter().filter(|file| file.archived);
+        let reports = archived.map(|file| file.id).collect();
+        self.remove_reports(reports)
+    }
+
+    fn remove_reports(&mut self, mut rest: Vec<u64>) -> Option<Effect> {
+        let validation = rest.pop()?;
+        self.begin_report_request(
+            validation,
+            Action::Remove { rest },
+            Command::BatchForget { validation },
+        )
     }
 
     pub fn event(&mut self, request: u64, event: Event) -> Option<Effect> {
@@ -415,9 +447,9 @@ impl Batch {
                 });
                 None
             }
-            (Action::Remove, Event::BatchForgotten { validation }) if validation == id => {
+            (Action::Remove { rest }, Event::BatchForgotten { validation }) if validation == id => {
                 self.files.retain(|file| file.id != id);
-                None
+                self.remove_reports(rest)
             }
             (_, event) => {
                 self.notice = Some(refusal(event));
@@ -573,7 +605,7 @@ mod tests {
             (
                 0,
                 5,
-                "Remove finished results from Jobs, then validate this file again.",
+                "Clear finished validations in Jobs, then validate this file again.",
             ),
             (limit, 5, "Correct the findings in the list"),
             (5, 0, ""),
@@ -601,6 +633,40 @@ mod tests {
         let effect = batch.start(paths, ValidationSettings::default());
         assert!(effect.is_some() && batch.notice.is_none());
         assert_eq!(batch.files.len(), 3000);
+    }
+
+    #[test]
+    fn clearing_removes_only_the_files_that_have_finished() {
+        let mut batch = Batch::default();
+        let phases = [
+            (Phase::Report(Box::new(validated(1, 0))), true),
+            (Phase::Cancelled, false),
+            (Phase::Report(Box::new(validated(1, 0))), true),
+            (Phase::Validating, false),
+        ];
+        for (id, (phase, archived)) in (1..).zip(phases) {
+            batch.files.push(File {
+                id,
+                path: "/media/a.obu".into(),
+                phase,
+                archived,
+            });
+        }
+        batch.next_id = 10;
+        assert!(batch.can_clear());
+        let mut next = batch.clear_finished();
+        // The user can start another batch, and a file that finishes then stays.
+        batch.files[2].phase = Phase::Report(Box::new(validated(1, 0)));
+        batch.files[2].archived = true;
+        let mut removed = Vec::new();
+        while let Some(Effect::Send(request, Command::BatchForget { validation })) = next {
+            removed.push(validation);
+            next = batch.event(request, Event::BatchForgotten { validation });
+        }
+        assert_eq!(removed, [3, 1]);
+        let left: Vec<_> = batch.files.iter().map(|file| file.id).collect();
+        assert_eq!(left, [4]);
+        assert!(!batch.can_clear() && batch.notice.is_none());
     }
 
     #[test]

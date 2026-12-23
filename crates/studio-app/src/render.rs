@@ -65,7 +65,7 @@ pub use decisions::render_decisions;
 pub use experiment::render_experiment;
 pub(crate) use experiment::{quality_name, quality_text};
 pub use investigation::render_investigation;
-pub(crate) use investigation::show_bookmark;
+pub(crate) use investigation::{show_bookmark, show_report_line, show_result_source};
 pub use metrics::render_metrics;
 pub use picture::render_picture;
 pub use trace::render_trace;
@@ -790,7 +790,7 @@ fn page(at: usize, total: usize) -> std::ops::Range<usize> {
 /// Rows are reconciled by stable job identity
 /// so insertions, removals, and updates never rebind a focused row to a
 /// different job, and focus moves to Close only when the focused job or its
-/// focused action control disappears.
+/// focused action control leaves the page.
 ///
 /// Public so renderer snapshots and UI tests can show a state.
 pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
@@ -800,6 +800,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
     let at = usize::try_from(window.get_jobs_first()).unwrap_or_else(|_| {
         jobs.iter()
             .position(|job| job.state == crate::jobs::State::Running)
+            .or_else(|| jobs.iter().position(|job| job.state.is_active()))
             .unwrap_or(0)
     });
     let page = page(at, jobs.len());

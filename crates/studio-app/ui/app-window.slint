@@ -260,6 +260,7 @@ export component AppWindow inherits Window {
     in property <bool> job-related-failed;
     in property <string> report-dialog-error;
     in property <bool> validation-active;
+    in property <bool> can-clear-validations;
     in property <string> validation-job-notice;
 
     out property <bool> validation-open;
@@ -445,13 +446,14 @@ export component AppWindow inherits Window {
     callback analyze-result-requested();
     callback compare-result-requested();
     callback workspace-chosen(int);
-    // Shows the part of the list that has this job, or the running job for -1.
+    // Shows the part of the list that has this job, or the active job for -1.
     callback jobs-page(int);
     callback job-show(int);
     callback job-cancel(int);
     callback job-export(int, bool);
     callback job-remove(int);
     callback stop-validation-batch();
+    callback clear-validations();
     callback validate-files-requested();
     callback validation-cancel();
     callback validation-choose-files();
@@ -1585,6 +1587,7 @@ export component AppWindow inherits Window {
             job-related-failed: root.job-related-failed;
             report-dialog-error: root.report-dialog-error;
             validation-active: root.validation-active;
+            can-clear-validations: root.can-clear-validations;
             validation-job-notice: root.validation-job-notice;
             export-job-notice: DecodeExport.job-notice;
             export-active: DecodeExport.active;
@@ -1606,6 +1609,7 @@ export component AppWindow inherits Window {
             related-approve => { root.job-related-approve(); }
             related-decline => { root.job-related-decline(); }
             stop-validation-batch => { root.stop-validation-batch(); }
+            clear-validations => { root.clear-validations(); }
             stop-export-batch => { DecodeExport.cancel-batch(); }
         }
     }

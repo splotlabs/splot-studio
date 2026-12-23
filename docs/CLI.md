@@ -188,5 +188,6 @@ read the omitted ones.
 
 Studio opens a result of at most 16 MiB. The other commands always write the
 complete result. If a result is too large to open in Studio, the engine still
-writes it and prints a warning on stderr. For a smaller result, use a smaller
+writes it and prints a warning on stderr. `statistics` prints no warning, because
+Studio cannot open its results of any size. For a smaller result, use a smaller
 range or fewer comparisons.

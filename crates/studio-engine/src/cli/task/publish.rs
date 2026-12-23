@@ -38,7 +38,12 @@ pub fn publish(
         input
             .write_all(&(bytes.len() as u64).to_le_bytes())
             .map_err(OutputError::PublisherIo)?;
-        input.write_all(bytes).map_err(OutputError::PublisherIo)?;
+        for part in bytes.chunks(1 << 20) {
+            if cancelled() {
+                return Err(OutputError::Cancelled);
+            }
+            input.write_all(part).map_err(OutputError::PublisherIo)?;
+        }
         let mut ready = [0];
         reply
             .read_exact(&mut ready)

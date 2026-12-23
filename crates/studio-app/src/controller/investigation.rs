@@ -318,6 +318,40 @@ impl Controller {
         });
     }
 
+    /// The steps through the long lists and the report text.
+    fn wire_pages(self: &Rc<Self>, global: &Investigation<'_>) {
+        global.on_result_source_page({
+            let ctl = Rc::downgrade(self);
+            move |at| {
+                with(&ctl, |ctl| {
+                    if let Some(window) = ctl.window.upgrade() {
+                        crate::render::show_result_source(&window, &ctl.session.borrow(), at);
+                    }
+                });
+            }
+        });
+        global.on_preview_page({
+            let ctl = Rc::downgrade(self);
+            move |line| {
+                with(&ctl, |ctl| {
+                    if let Some(window) = ctl.window.upgrade() {
+                        crate::render::show_report_line(&window, &ctl.session.borrow(), line);
+                    }
+                });
+            }
+        });
+        global.on_bookmark_page({
+            let ctl = Rc::downgrade(self);
+            move |at| {
+                with(&ctl, |ctl| {
+                    if let (Some(window), Ok(at)) = (ctl.window.upgrade(), usize::try_from(at)) {
+                        crate::render::show_bookmark(&window, &ctl.session.borrow(), at);
+                    }
+                });
+            }
+        });
+    }
+
     pub(super) fn wire_investigation(self: &Rc<Self>, window: &AppWindow) {
         let weak = Rc::downgrade(self);
         crate::bind_investigation(window, move |input| {
@@ -349,16 +383,7 @@ impl Controller {
                 });
             },
         );
-        global.on_bookmark_page({
-            let ctl = Rc::downgrade(self);
-            move |at| {
-                with(&ctl, |ctl| {
-                    if let (Some(window), Ok(at)) = (ctl.window.upgrade(), usize::try_from(at)) {
-                        crate::render::show_bookmark(&window, &ctl.session.borrow(), at);
-                    }
-                });
-            }
-        });
+        self.wire_pages(&global);
         global.on_relink_result({
             let ctl = Rc::downgrade(self);
             move |index| {

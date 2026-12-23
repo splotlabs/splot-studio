@@ -116,6 +116,8 @@ pub(super) struct Archive {
     entries: Vec<(u64, Entry)>,
     newest: Option<u64>,
     budget: usize,
+    /// The bytes of the budget that the entries use.
+    used: usize,
 }
 
 impl Default for Archive {
@@ -124,6 +126,7 @@ impl Default for Archive {
             entries: Vec::new(),
             newest: None,
             budget: MAX_ARCHIVE_BYTES,
+            used: 0,
         }
     }
 }
@@ -168,7 +171,8 @@ impl Archive {
             } => self.export(shared, id, validation, &destination, format),
             Request::Forget(validation) => {
                 if let Some(at) = self.entries.iter().position(|(id, _)| *id == validation) {
-                    self.entries.remove(at);
+                    let (_, entry) = self.entries.remove(at);
+                    self.used -= entry.bytes();
                     Event::BatchForgotten { validation }
                 } else {
                     missing()
@@ -216,8 +220,8 @@ impl Archive {
                 shared.send(id, Event::BatchValidating { validation: id });
             });
         }
-        let used: usize = self.entries.iter().map(|(_, entry)| entry.bytes()).sum();
-        entry.fit(self.budget.saturating_sub(used));
+        entry.fit(self.budget.saturating_sub(self.used));
+        self.used += entry.bytes();
         let outcome = Box::new(entry.outcome.clone());
         self.entries.push((id, entry));
         self.newest = Some(id);
@@ -337,10 +341,9 @@ impl Entry {
     }
 
     fn page_bytes(&self) -> usize {
-        self.pages
-            .iter()
-            .map(|page| size_of::<BufferPage>() + page.events.len() * size_of::<Observation>())
-            .sum()
+        let events = self.pages.iter().map(|page| page.events.capacity());
+        self.pages.capacity() * size_of::<BufferPage>()
+            + events.sum::<usize>() * size_of::<Observation>()
     }
 
     /// Keeps the evidence that fits in `room` bytes, and records what is left out. The buffer
@@ -433,9 +436,9 @@ impl Entry {
 
 fn finding_bytes(finding: &Finding) -> usize {
     size_of::<Finding>()
-        + finding.rule_id.len()
-        + finding.message.len()
-        + finding.spec_section.as_ref().map_or(0, String::len)
+        + finding.rule_id.capacity()
+        + finding.message.capacity()
+        + finding.spec_section.as_ref().map_or(0, String::capacity)
 }
 
 fn duplicate() -> Event {

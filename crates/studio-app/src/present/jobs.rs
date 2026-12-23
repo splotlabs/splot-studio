@@ -475,8 +475,14 @@ fn validation_result(report: &BatchOutcome) -> String {
                 .buffer
                 .as_ref()
                 .map_or_else(String::new, |check| format!("{} ", check.description()));
+            let events = summary.buffer.as_ref().is_some_and(|check| check.omitted);
+            let action = if events && summary.omitted == 0 {
+                CLEAR
+            } else {
+                ""
+            };
             format!(
-                "{model}{scope} {policy} {}, {}.{}",
+                "{model}{scope} {policy} {}, {}.{}{action}",
                 plural(summary.errors, "error", "errors"),
                 plural(summary.warnings, "warning", "warnings"),
                 omitted_findings(summary),
@@ -484,6 +490,9 @@ fn validation_result(report: &BatchOutcome) -> String {
         }
     }
 }
+
+/// How to get the details that a report leaves out because Jobs has many reports.
+const CLEAR: &str = " Clear finished validations in Jobs, then validate this file again.";
 
 /// Says which findings a report leaves out and how to get them. Empty when it has all.
 pub(crate) fn omitted_findings(summary: &ValidationSummary) -> String {
@@ -494,10 +503,10 @@ pub(crate) fn omitted_findings(summary: &ValidationSummary) -> String {
     let retained = (summary.errors + summary.warnings + summary.info).checked_sub(summary.omitted);
     // A report below its own limit is short because the reports in Jobs share one memory budget.
     let action = if retained.is_some_and(|kept| kept < u64::from(summary.finding_limit)) {
-        "Remove finished results from Jobs, then validate this file again."
+        CLEAR
     } else {
-        "Correct the findings in the list and check the stream again, or check a clip that starts \
+        " Correct the findings in the list and check the stream again, or check a clip that starts \
          later."
     };
-    format!(" The list omits {omitted} to limit memory. {action}")
+    format!(" The list omits {omitted} to limit memory.{action}")
 }

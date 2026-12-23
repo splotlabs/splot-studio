@@ -56,7 +56,10 @@ export global Investigation {
     in property <string> result-detail;
     in property <string> result-position;
     in property <string> result-notes;
+    // One part of the sources, with the number of sources before and after it.
     in property <[ResultSourceRow]> result-sources;
+    in property <int> result-source-first;
+    in property <int> result-source-after;
     in property <bool> result-previous;
     in property <bool> result-next;
     in property <bool> result-relinking;
@@ -74,7 +77,11 @@ export global Investigation {
     callback save();
     callback open();
     callback confirm-open-answer(bool);
+    // One part of the report text, with the number of lines before, in and after it.
     in property <string> preview-text;
+    in property <int> preview-first;
+    in property <int> preview-shown;
+    in property <int> preview-after;
     in property <string> crop-caption;
     in property <image> crop-picture;
     in property <bool> html-fits;
@@ -88,6 +95,8 @@ export global Investigation {
     in property <bool> has-report-sample;
     in property <bool> has-report-scope;
     callback preview-report(bool);
+    // Shows the part of the report text that has this line.
+    callback preview-page(int);
     callback export-offline(bool);
     callback relink-report();
     callback report-element();
@@ -96,6 +105,8 @@ export global Investigation {
     callback report-scope();
     callback export-report();
     callback relink-result(int);
+    // Shows the part of the sources that has this source.
+    callback result-source-page(int);
     callback cancel-result-relink();
     callback step-result(bool);
 }
@@ -110,9 +121,18 @@ component ReportPreview inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    MultilineTextField {
+    if Investigation.preview-first > 0 || Investigation.preview-after > 0: ListPager {
+        items: "lines";
+        first: Investigation.preview-first;
+        shown: Investigation.preview-shown;
+        after: Investigation.preview-after;
+        show(at) => { Investigation.preview-page(at); }
+    }
+
+    // Each part has a new field, so it starts at its first line.
+    for part in [Investigation.preview-text]: MultilineTextField {
         label: "Report text";
-        text: Investigation.preview-text;
+        text: part;
         read-only: true;
         monospace: true;
         min-height: 48px;
@@ -553,6 +573,14 @@ export component InvestigationPanel inherits Rectangle {
 
                             SectionTitle { text: "Sources"; }
 
+                            if Investigation.result-source-first > 0 || Investigation.result-source-after > 0: ListPager {
+                                items: "sources";
+                                first: Investigation.result-source-first;
+                                shown: Investigation.result-sources.length;
+                                after: Investigation.result-source-after;
+                                show(at) => { Investigation.result-source-page(at); }
+                            }
+
                             for source[i] in Investigation.result-sources: VerticalLayout {
                                 spacing: Tokens.space-1;
 
@@ -572,7 +600,7 @@ export component InvestigationPanel inherits Rectangle {
                                         accessible-label: "Relink " + source.label;
                                         description: "Choose a local file. Studio checks its SHA-256.";
                                         enabled: !Investigation.busy;
-                                        clicked => { Investigation.relink-result(i); }
+                                        clicked => { Investigation.relink-result(Investigation.result-source-first + i); }
                                     }
                                 }
 

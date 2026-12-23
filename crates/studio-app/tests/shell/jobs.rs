@@ -90,9 +90,20 @@ fn a_long_list_has_pages(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         let removed = removed.clone();
         move |at| removed.set(Some(at))
     });
+    window.set_can_clear_validations(true);
+    let cleared = Rc::new(Cell::new(false));
+    window.on_clear_validations({
+        let cleared = cleared.clone();
+        move || cleared.set(true)
+    });
     window.invoke_show_jobs();
     animate(platform, window);
     assert_eq!(asked.take(), Some(-1), "the panel opens at the running job");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert!(cleared.take(), "clear the finished validations");
+    window.set_can_clear_validations(false);
+    animate(platform, window);
     press(window, Key::Tab);
     press(window, Key::Return);
     assert_eq!(asked.take(), Some(99), "previous page");

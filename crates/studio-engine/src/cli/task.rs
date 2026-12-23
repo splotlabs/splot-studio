@@ -374,14 +374,6 @@ pub fn finish<T: Serialize>(
     let mut bytes = Vec::new();
     if options.json || report_path.is_some() {
         bytes = encode(&report)?;
-        if too_large_to_open(command, bytes.len()) {
-            note(format_args!(
-                "Studio cannot open this result. It has {} bytes, and Studio opens at most \
-                 {MAX_TASK_REPORT_BYTES}. For a result that Studio can open, use a smaller range \
-                 or fewer comparisons.",
-                bytes.len()
-            ));
-        }
     }
     let (published, publication_error) = if let Some(path) = save {
         let contents = prepared.map_or(bytes.as_slice(), |(_, contents)| contents);
@@ -412,6 +404,15 @@ pub fn finish<T: Serialize>(
         render,
         &|| interrupted || cancelled(),
     );
+    // A failed publication or a cancellation makes the result longer.
+    if too_large_to_open(command, bytes.len()) {
+        note(format_args!(
+            "Studio cannot open this result. It has {} bytes, and Studio opens at most \
+             {MAX_TASK_REPORT_BYTES}. For a result that Studio can open, use a smaller range or \
+             fewer comparisons.",
+            bytes.len()
+        ));
+    }
     publication_error.map_or(delivered, Err)
 }
 
