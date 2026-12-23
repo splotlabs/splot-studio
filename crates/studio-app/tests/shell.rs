@@ -115,6 +115,11 @@ impl Platform for Headless {
         self.3.now()
     }
 
+    /// The cursor does not blink, so two pictures of one state are equal.
+    fn cursor_flash_cycle(&self) -> Duration {
+        Duration::ZERO
+    }
+
     fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
         Some(Box::new(ExitRequests(Arc::clone(&self.1))))
     }
@@ -293,6 +298,26 @@ fn spot(
 ) -> (usize, usize, usize, usize) {
     let frame = pixels(platform, window);
     spot_in(&frame, SIZE.0 as usize, color)
+}
+
+/// The number of pixels that differ and their box (left, top, right, bottom),
+/// or `None` when the pictures are equal.
+fn changed(
+    a: &[Rgb8Pixel],
+    b: &[Rgb8Pixel],
+    width: u32,
+) -> Option<(usize, (usize, usize, usize, usize))> {
+    let width = width as usize;
+    let at: Vec<_> = (0..a.len().max(b.len()))
+        .filter(|&i| a.get(i) != b.get(i))
+        .map(|i| (i % width, i / width))
+        .collect();
+    let columns = at.iter().map(|p| p.0);
+    let left = columns.clone().min()?;
+    Some((
+        at.len(),
+        (left, at.first()?.1, columns.max()?, at.last()?.1),
+    ))
 }
 
 /// Runs the animations of the window, a smooth scroll among them, to their
@@ -1299,13 +1324,9 @@ fn assert_investigation_starts_at_top_and_edits_notes(
             delta_y: 600.0,
         });
     let after_up = animate(platform, window);
-    let up_diff = after_up
-        .iter()
-        .zip(&initial)
-        .filter(|(a, b)| a != b)
-        .count();
     assert_eq!(
-        up_diff, 0,
+        changed(&after_up, &initial, SIZE.0),
+        None,
         "DS01-006: InvestigationPanel with Saved CLI result must open at top (content-y = 0)"
     );
 
@@ -1330,13 +1351,9 @@ fn assert_investigation_starts_at_top_and_edits_notes(
         position: over_popover,
     });
     let reopened = animate(platform, window);
-    let reopen_diff = reopened
-        .iter()
-        .zip(&initial)
-        .filter(|(a, b)| a != b)
-        .count();
     assert_eq!(
-        reopen_diff, 0,
+        changed(&reopened, &initial, SIZE.0),
+        None,
         "DS01-006: reopening InvestigationPanel after scrolling must reset to top (content-y = 0)"
     );
 
@@ -1868,7 +1885,11 @@ fn report_parts_start_at_their_top(platform: &MinimalSoftwareWindow, window: &Ap
         first != pixels_sized(platform, window, 460, 540),
         "the text scrolls"
     );
-    assert!(second == show("second"), "a new part starts at its top");
+    assert_eq!(
+        changed(&second, &show("second"), 460),
+        None,
+        "a new part starts at its top"
+    );
     for label in ["Previous lines", "Next lines"] {
         let (x0, x1, _) = find_control_bounds(window, label)
             .unwrap_or_else(|| unreachable!("{label} must be visible at 460x540"));
