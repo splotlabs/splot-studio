@@ -158,9 +158,6 @@ fn statistics_drop_progress_after_a_policy_change_but_keep_source_failures() {
     let progress = || Event::StatisticsProgress {
         frames: 1,
         selected: 9,
-        pages: 0,
-        records: 0,
-        frame_records: 0,
     };
     let _ = analysis.event(job, progress());
     assert!(doc(&analysis).timeline.statistics.running());
@@ -222,8 +219,6 @@ pub(super) fn statistics_reply(analysis: &Analysis, cancelled: bool) -> Event {
             luma: ToolCounts::default(),
             chroma: ToolCounts::default(),
             records: hits.examined,
-            pages: 0,
-            replay_bytes: 0,
             costs: Costs::default(),
             end: if cancelled {
                 StatisticsEnd::Cancelled

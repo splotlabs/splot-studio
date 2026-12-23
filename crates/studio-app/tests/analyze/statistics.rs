@@ -41,16 +41,6 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.window
         .global::<StatisticsUi>()
         .invoke_configure(0, 1, 0);
-    rig.idle("partial cost coverage");
-    assert!(
-        rig.window
-            .global::<StatisticsUi>()
-            .get_costs()
-            .contains("Partial")
-    );
-    rig.window
-        .global::<StatisticsUi>()
-        .invoke_configure(0, 2, 0);
     rig.idle("all eight-bit costs");
     let ui = rig.window.global::<StatisticsUi>();
     assert!(
@@ -126,7 +116,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     open(rig, scratch, "first query.ivf", TEN);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_configure(6, 2, 0);
+        .invoke_configure(6, 1, 0);
     rig.idle("the first query before any navigation");
     assert!(
         !rig.session
@@ -293,10 +283,10 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("the second coding query");
     rig.window
         .global::<StatisticsUi>()
-        .invoke_configure(6, 2, 0);
+        .invoke_configure(6, 1, 0);
     rig.idle("the second document's draft");
     let ui = rig.window.global::<StatisticsUi>();
-    assert_eq!((ui.get_tool(), ui.get_costs_choice()), (6, 2));
+    assert_eq!((ui.get_tool(), ui.get_costs_choice()), (6, 1));
     rig.session.analysis_input(Input::Show(0));
     rig.idle("the first document after the cancelled jump");
     assert_eq!(rig.selected(), before);
@@ -308,7 +298,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!((ui.get_tool(), ui.get_costs_choice()), (0, 0));
     ui.invoke_configure(1, 1, 0);
     rig.idle("the first document's draft");
-    for (index, settings) in [(1, (6, 2)), (0, (1, 1))] {
+    for (index, settings) in [(1, (6, 1)), (0, (1, 1))] {
         rig.session.analysis_input(Input::Show(index));
         rig.idle("the requested document's own settings");
         let ui = rig.window.global::<StatisticsUi>();
@@ -434,14 +424,14 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     open(rig, scratch, "coding ten.ivf", TEN);
     rig.window
         .global::<StatisticsUi>()
-        .invoke_configure(6, 2, 0);
+        .invoke_configure(6, 1, 0);
     rig.idle("the adaptive MVD match");
     let ui = rig.window.global::<StatisticsUi>();
     assert_eq!(ui.get_retained(), 1);
     assert!(ui.get_usage().contains("adaptive MVD 1"));
     assert!(ui.get_frame().contains("byte 207"));
     assert!(ui.get_frame().contains("64×16 at 0, 0"));
-    assert!(ui.get_costs().contains("1555554343 microbits"));
+    assert!(ui.get_costs().contains("1555554341 microbits"));
     replace_pending_inspect(rig);
     // Back arrives before the session receives the locate reply.
     rig.session
@@ -548,7 +538,7 @@ fn replace_pending_inspect(rig: &mut Rig) {
         rig.session
             .analysis_input(Input::Statistics(StatisticsInput::Read(
                 CapturePolicy {
-                    cost_pages: None,
+                    costs: true,
                     ..CapturePolicy::default()
                 },
                 BlockFilter {
@@ -572,11 +562,18 @@ fn replace_pending_inspect(rig: &mut Rig) {
     }
 }
 
-fn repeated(rig: &mut Rig, scratch: &Scratch) {
+/// [`TEN`] `count` times: two frames and eight blocks for each.
+fn repeat(count: u32) -> Vec<u8> {
     let mut bytes = TEN[..32].to_vec();
-    bytes[24..28].copy_from_slice(&160_u32.to_le_bytes());
-    bytes.extend_from_slice(&TEN[32..].repeat(80));
-    open(rig, scratch, "coding long.ivf", &bytes);
+    bytes[24..28].copy_from_slice(&(2 * count).to_le_bytes());
+    for _ in 0..count {
+        bytes.extend_from_slice(&TEN[32..]);
+    }
+    bytes
+}
+
+fn repeated(rig: &mut Rig, scratch: &Scratch) {
+    open(rig, scratch, "coding long.ivf", &repeat(80));
     rig.window
         .global::<StatisticsUi>()
         .invoke_configure(0, 0, 0);
@@ -607,15 +604,17 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
             .get_frame()
             .contains("Coded 160")
     );
-    stop_and_continue(rig);
     sampled_and_short(rig);
+    // Long enough to stop twice before the end.
+    open(rig, scratch, "coding stop.ivf", &repeat(4000));
+    stop_and_continue(rig);
     rig.session.analysis_input(Input::ChooseTask(0));
 }
 
 /// A stop keeps the frames read so far, and Continue adds to them.
 fn stop_and_continue(rig: &mut Rig) {
     let ui = rig.window.global::<StatisticsUi>();
-    ui.invoke_configure(0, 2, 0);
+    ui.invoke_configure(0, 1, 0);
     rig.settle("the first costs", |session| {
         session
             .analysis()

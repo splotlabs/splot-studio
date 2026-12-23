@@ -287,39 +287,37 @@ one-byte header. OBU sizes below include the header and exclude the prefix.
 Read coding leaves individually with Splot at
 `f0481eb702e8ad7ceb354927b671687b8f5d3c46`. For each leaf, request block
 entropy in pages of 53 operations. Advance by the bypass width or one for
-an adaptive read. Sum each operation once. This checks the aggregation with
-a different page size and the same decoder. The estimates exclude termination
+an adaptive read. Sum each operation once and round the sum of a leaf for
+each plane group. This checks the one-pass totals of the statistics with a
+different capture of the same decoder. The estimates exclude termination
 and non-block syntax. There is no separate byte count for those costs.
 
 | Coded offset | Coding leaves | Operations | Estimated millionths of a bit | Bypass bits |
 | ---: | --- | ---: | ---: | ---: |
 | 83 | One intra leaf in each of the luma and chroma trees | 14 | 31823100 | 16 |
 | 109 | One shared NEARMV leaf | 6 | 5728377 | 0 |
-| 70 | Three intra luma leaves at x = 0, 32, 48 and three intra chroma leaves at y = 0, 8, 16 | 820 | 898946006 | 178 |
-| 207 | Two shared leaves, NEW_NEWMV at y = 0 and Paeth at y = 16 | 627 | 656608337 | 157 |
+| 70 | Three intra luma leaves at x = 0, 32, 48 and three intra chroma leaves at y = 0, 8, 16 | 820 | 898945997 | 178 |
+| 207 | Two shared leaves, NEW_NEWMV at y = 0 and Paeth at y = 16 | 627 | 656608344 | 157 |
 
 Both sequences enable adaptive MVD. Only the inter leaf at byte 207 uses it.
 The 8-bit sequence enables BAWP and CfL. Neither tool occurs in the observed
 predictions. One unavailable prediction contributes no tool denominator.
-For the synthetic continuation, charge a two-bit bypass once, reject its
-duplicate, then count the unpriced joint U/V operation at ordinal 2.
 
 For the reset test, keep the 10-bit IVF header, set the packet count to 128
 and append 64 copies of bytes 32 through 297. The resulting SHA-256 is
 `b10d25036cfdeae7fdcae32f5468fa031943d8933051e72e4c4d494df405d2a3`.
-Each of four ranges covers 16 complete sequences. The raw extended-layer
+The cancellation test appends 1000 copies. The raw extended-layer
 fixture alternates sequences at offsets 14 and 2473. The bridge fixture
 has three coded identities but only two outputs. Its middle coded frame
-has no block evidence, so the aggregate has partial coverage.
+has only a header, so its zero blocks are complete coverage.
 
 For the combined synthetic test, use the two coded identities of the 8-bit
-file. Supply two adjacent 4 × 4 coding leaves in a truncated frame. Only
-the leaf at x = 0 has a prediction (intra block copy). Leave the second
-frame unavailable. Feed the bypass, duplicate and joint operation above
-to the first frame. Expect partial coverage, two leaves, one known
-prediction and two operations with only one estimate. For the input
-limit test, leave 84 bytes in the aggregate replay budget. The first
-coded header starts at 83. No complete entropy page fits.
+file. Supply three adjacent 4 × 4 coding leaves in a truncated frame. Only
+the leaf at x = 4 has a prediction (intra block copy). One of its three
+operations has no estimate. The leaf at x = 8 has no costs. Leave the second
+frame unavailable. Expect partial coverage, three leaves, one known
+prediction and six operations with five estimates. Only the leaf at x = 0
+has a cost.
 
 ## c08-query
 
@@ -333,14 +331,14 @@ The last column is the estimate in millionths of a bit for the entire leaf.
 | 83 | Luma | 0,0 | 64 × 64 | DC | 21 | 29210735 |
 | 83 | Chroma | 0,0 | 64 × 64 | DC | 21 | 2612365 |
 | 109 | Shared | 0,0 | 64 × 64 | NEARMV | 80 | 5728377 |
-| 70 | Luma | 0,0 | 32 × 32 | DC | 198 | 315734093 |
+| 70 | Luma | 0,0 | 32 × 32 | DC | 198 | 315734088 |
 | 70 | Luma | 32,0 | 16 × 32 | Paeth | 198 | 114091688 |
-| 70 | Luma | 48,0 | 16 × 32 | Paeth | 198 | 98433568 |
-| 70 | Chroma | 0,0 | 64 × 8 | DC | 198 | 228768749 |
-| 70 | Chroma | 0,8 | 64 × 8 | Paeth | 198 | 67856376 |
+| 70 | Luma | 48,0 | 16 × 32 | Paeth | 198 | 98433570 |
+| 70 | Chroma | 0,0 | 64 × 8 | DC | 198 | 228768744 |
+| 70 | Chroma | 0,8 | 64 × 8 | Paeth | 198 | 67856375 |
 | 70 | Chroma | 0,16 | 64 × 16 | Vertical | 198 | 74061532 |
-| 207 | Shared | 0,0 | 64 × 16 | NEW_NEWMV | 198 | 443821527 |
-| 207 | Shared | 0,16 | 64 × 16 | Paeth | 198 | 212786810 |
+| 207 | Shared | 0,0 | 64 × 16 | NEW_NEWMV | 198 | 443821535 |
+| 207 | Shared | 0,16 | 64 × 16 | Paeth | 198 | 212786809 |
 
 For width at least 64 and cost at least 220 bits, expect two 10-bit hits.
 The first chroma leaf at 70 and the inter leaf at 207 match. Only the
@@ -351,12 +349,10 @@ unknown prediction and cost independently at an inclusive threshold.
 
 For the raw 10-bit extended-layer fixture above, default selection gives
 157, 231, 61, 77, 80 and 104 leaves. Zero-based matches 156 and 157
-belong to layers 3 and 7 respectively. The index retains the first
-512 locators. The count still includes all 710 leaves.
+belong to layers 3 and 7 respectively. The index retains the
+locators of all 710 leaves.
 
-The first luma and chroma leaves in both streams have recorded transform
-owners on Y and U respectively. Replay each observed transform by its full
-ID. In the extended-layer test, hits 255 and 256 are separate chroma leaves
+In the extended-layer test, hits 255 and 256 are separate chroma leaves
 at (16, 24) and (24, 24) in the frame at byte 2505. Reading 37 entries at
 a time must preserve the order of the larger pages.
 

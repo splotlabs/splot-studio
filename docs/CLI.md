@@ -109,16 +109,15 @@ Start a symbol read there. Use **Back** to return to the selected hit.
 To run the same query from a POSIX shell, use the following command.
 
 ```sh
-splot-studio-engine analyze clip.ivf --statistics --first 0 --frames 100 --cost-pages 256 \
+splot-studio-engine analyze clip.ivf --statistics --first 0 --frames 100 --costs \
   --filter '{"tool":"adaptive_mvd"}' --json --report coding.json
 ```
 
 The CLI uses the default operating point. Each query requires a complete
 verified timeline. It reads each coded frame from `--first` to the end of the
-stream, or as many as `--frames` gives. `--cost-pages` gives the number of
-entropy pages to read, or `all`. The default is zero pages. Each page needs
-one replay from the start of the file, and a block can need more than one page.
-Use a page limit to reduce the work. An incomplete estimate cannot satisfy a cost threshold.
+stream, or as many as `--frames` gives. Add `--costs` to estimate the coding
+costs of every block in the same decode pass. An incomplete estimate cannot
+satisfy a cost threshold.
 
 The filter selects matching blocks. All captured leaves contribute to the
 totals. Omit the filter to match every captured coding leaf. Supply one
@@ -146,7 +145,7 @@ ranges.
 
 The CLI command field is `statistics`. Its `result` has the same fields as the
 desktop **Save JSON** file. Check `statistics.key` for the schema, source
-SHA-256, codec revision, operating point, filter and capture limits. The
+SHA-256, codec revision, operating point, filter and coded range. The
 document, scan and job IDs apply only to that worker. The report omits the
 file name. For a refused query, read `result.code` and `result.reason`.
 Use these reports in external tools. Investigation cannot import coding

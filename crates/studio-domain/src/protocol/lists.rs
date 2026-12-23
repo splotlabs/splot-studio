@@ -220,8 +220,6 @@ mod tests {
             luma: ToolCounts::default(),
             chroma: ToolCounts::default(),
             records: 0,
-            pages: 0,
-            replay_bytes: 0,
             costs: Costs::default(),
             end: StatisticsEnd::EndOfStream,
             hits: None,

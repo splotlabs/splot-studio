@@ -610,8 +610,7 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
     let report = dir.path().join("observations.json");
     let flags = [
         "--statistics",
-        "--cost-pages",
-        "all",
+        "--costs",
         "--filter",
         r#"{"tool":"adaptive_mvd"}"#,
         "--report",
@@ -625,19 +624,24 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
     let stats = &data["statistics"];
     assert_eq!(stats["bytes"]["timeline"]["file"], 298);
     assert_eq!(stats["bytes"]["payloads"], 232);
-    assert_eq!(stats["frames"][1]["cost"]["microbits"], 656_608_337);
+    assert_eq!(stats["frames"][1]["cost"]["microbits"], 656_608_344);
     assert_eq!(stats["hits"]["matched"], 1);
     assert_eq!(data["page"]["hits"][0]["frame"]["coded_offset"], 207);
     exit(&run("analyze", &path, &flags)?, 1);
     assert_eq!(fs::read(&report)?, saved);
 
     let partial = evidence(
-        &run("analyze", &path, &["--statistics", "--cost-pages", "1"])?,
+        &run(
+            "analyze",
+            &path,
+            &["--statistics", "--filter", r#"{"min_block_microbits":1}"#],
+        )?,
         "statistics",
         4,
         "partial",
     )?;
-    assert_eq!(partial["result"]["cost_coverage"], "partial");
+    assert_eq!(partial["result"]["cost_coverage"], "not_requested");
+    assert_eq!(partial["result"]["hit_coverage"], "partial");
     let plain = evidence(
         &run(
             "analyze",
@@ -660,7 +664,8 @@ fn statistics_reconcile_file_bytes_and_report_only_observed_costs() -> TestResul
         &["--first", "1"][..],
         &["--statistics", "--filter", "{}", "--filter", "{}"],
         &["--statistics", "--filter", r#"{"unknown":0}"#],
-        &["--statistics", "--cost-pages", "some"],
+        &["--statistics", "--costs", "--costs"],
+        &["--costs"][..],
         &["--statistics", "--frames", "0"],
     ] {
         exit(&run("analyze", &path, args)?, 2);
@@ -685,7 +690,7 @@ fn statistics_text_identifies_the_capture_without_the_path() -> TestResult {
         IVF_SHA256,
         env!("SPLOT_CODEC_REVISION"),
         "selection",
-        "cost_pages",
+        "costs",
         "intra",
     ] {
         assert!(text.contains(field), "{text}");

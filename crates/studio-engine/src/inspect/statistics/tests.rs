@@ -5,6 +5,9 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
+use studio_domain::blocks::{
+    BlockData, BlockId, BlockPrediction, BlockRecord, BlockRect, BlockTree,
+};
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
@@ -47,38 +50,61 @@ pub(super) fn fixture() -> Result<(OpeningDocument<'static>, Box<StatisticsQuery
         grain,
         filter: None,
         policy: CapturePolicy {
-            cost_pages: None,
+            costs: true,
             ..CapturePolicy::default()
         },
     };
     Ok((opened, Box::new(StatisticsQuery { path, key })))
 }
 
-/// Reads costs until `stop` pages are counted, and then cancels.
+/// A coding leaf of 4 by 4 samples.
+pub(super) fn leaf(x: u32, prediction: Option<BlockPrediction>) -> BlockRecord {
+    BlockRecord {
+        id: BlockId {
+            tile: 0,
+            tree: BlockTree::Shared,
+            coded: BlockRect {
+                x,
+                y: 0,
+                width: 4,
+                height: 4,
+            },
+        },
+        visible: None,
+        parent: None,
+        data: BlockData::Coding {
+            has_chroma: false,
+            prediction,
+            qindex: 0,
+            segment: 0,
+        },
+    }
+}
+
+/// Counts `stop` records, and then cancels.
 fn read_until(mut task: Box<Task>, stop: u64) -> Result<Outcome, Refusal> {
     let cancel = Cancellation::default();
     task.list(&cancel)?;
-    let requested = std::sync::Arc::clone(&cancel.requested);
-    let mut update = |report: &Statistics, _| {
-        if report.pages >= stop {
-            requested.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    };
-    let mut reducer = collect::Reducer::new(
-        task.entropy.as_mut(),
-        &mut task.reading,
-        &cancel,
-        &mut update,
-    );
+    let mut read = 0;
+    let mut update = |_: &Statistics| {};
+    let mut reducer = collect::Reducer::new(&mut task.reading, &cancel, &mut update);
     let mut frames = task.frames.iter().copied();
     let result = blocks::walk(
         &task.input,
         &task.query.key,
         task.frames.iter().map(|(_, f, _)| f.coded_offset).collect(),
         &cancel,
-        |frame, coverage, records| {
+        |frame, coverage, blocks| {
             let (ordinal, _, enabled) = frames.next().ok_or_else(|| invalid("Extra frame."))?;
-            reducer.frame(ordinal, frame, enabled, coverage, records)
+            let mut blocks = blocks.inspect(|_| {
+                if read == stop {
+                    cancel
+                        .requested
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                read += 1;
+            });
+            reducer.frame(ordinal, frame, enabled, coverage, &mut blocks)
         },
     );
     assert!(result.is_ok());
@@ -91,16 +117,7 @@ fn read_until(mut task: Box<Task>, stop: u64) -> Result<Outcome, Refusal> {
 
 #[test]
 fn a_resumed_job_counts_every_frame_once() -> Result<(), Refusal> {
-    // With one page, the stopped frame used up the page. It must be free again.
-    for cost_pages in [None, Some(1)] {
-        resume_inside_a_frame(cost_pages)?;
-    }
-    Ok(())
-}
-
-fn resume_inside_a_frame(cost_pages: Option<u64>) -> Result<(), Refusal> {
     let (mut doc, mut query) = fixture()?;
-    query.key.policy.cost_pages = cost_pages;
     query.key.filter = Some(BlockFilter::default());
     let doc = doc.document_mut();
     let whole = prepare(doc, query.clone(), None)?.run(&Cancellation::default(), |_| {});
@@ -124,7 +141,7 @@ fn resume_inside_a_frame(cost_pages: Option<u64>) -> Result<(), Refusal> {
     doc.keep_statistics(index);
 
     let mut other = query.clone();
-    other.key.policy.cost_pages = Some(2);
+    other.key.policy.costs = false;
     for (job, query) in [(9, query.clone()), (4, other)] {
         assert!(prepare(doc, query, Some(job)).is_err());
     }
@@ -134,7 +151,7 @@ fn resume_inside_a_frame(cost_pages: Option<u64>) -> Result<(), Refusal> {
     };
     assert_eq!(report.frames, whole.frames);
     assert_eq!(report.costs, whole.costs);
-    assert_eq!((report.pages, report.records), (whole.pages, whole.records));
+    assert_eq!(report.records, whole.records);
     assert_eq!(report.hits, whole.hits);
     assert_eq!((report.shared, report.luma), (whole.shared, whole.luma));
     assert_eq!(report.end, StatisticsEnd::EndOfStream);
@@ -226,20 +243,39 @@ fn a_failed_job_keeps_the_frames_before_the_failure() -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The entropy input fails inside the first frame, and the codec unwinds
-/// after it. Both keep what was read, so the job can still continue.
+/// The records fail inside the first frame, and the codec unwinds after it.
+/// Both keep what was read, so the job can still continue.
 #[test]
 fn a_failure_inside_a_job_never_loses_the_frames_before_it() -> Result<(), Refusal> {
     let (mut doc, mut query) = fixture()?;
-    query.key.policy.cost_pages = None;
     query.key.filter = Some(BlockFilter::default());
     let doc = doc.document_mut();
     let whole = prepare(doc, query.clone(), None)?.run(&Cancellation::default(), |_| {});
     let whole = whole.reading;
 
     let mut task = prepare(doc, query.clone(), None)?;
-    task.entropy = None;
-    let (_, index) = task.run(&Cancellation::default(), |_| {}).finish(doc, 3)?;
+    let cancel = Cancellation::default();
+    task.list(&cancel)?;
+    let (ordinal, frame, enabled) = task.frames[0];
+    let mut update = |_: &Statistics| {};
+    let read = collect::Reducer::new(&mut task.reading, &cancel, &mut update).frame(
+        ordinal,
+        frame,
+        enabled,
+        BlockCoverage::Complete,
+        &mut [Ok((leaf(0, None), None)), Err(invalid("Invalid record."))].into_iter(),
+    );
+    assert!(read.is_err());
+    let Task {
+        query: asked,
+        reading,
+        ..
+    } = *task;
+    let (_, index) = Outcome {
+        query: asked,
+        reading,
+    }
+    .finish(doc, 3)?;
     let report = &index.reading.report;
     assert_eq!((report.frames.len(), report.records), (0, 0));
     assert_eq!((report.shared.blocks, index.reading.hits.len()), (0, 0));

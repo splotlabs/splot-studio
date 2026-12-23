@@ -11,10 +11,10 @@ use super::{StatisticsCoverage, StatisticsKey};
 use crate::blocks::{BlockFrame, BlockId, BlockPrediction, BlockTree, IntraPredictor};
 use crate::preview::SamplePlane;
 
-/// Memory budget of the engine for the locators of one query, at most 192 MiB.
+/// Memory budget of the engine for the locators of one query, at most 96 MiB.
 /// Counting continues past it.
 pub const MAX_STATISTICS_HITS: u64 = 1 << 20;
-const _: () = assert!(size_of::<BlockHit>() <= 192);
+const _: () = assert!(size_of::<BlockHit>() <= 96);
 
 /// One observed prediction decision. The sequence flag alone cannot match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,8 +125,6 @@ pub struct BlockHit {
     pub has_chroma: bool,
     /// Effective quantizer index.
     pub qindex: u32,
-    /// First observed transform owner on the requested plane, if captured.
-    pub transform: Option<crate::blocks::BlockTransformId>,
     /// Estimated cost of all operations owned by this block, when fully priced.
     pub block_microbits: Option<u64>,
 }
@@ -187,45 +185,6 @@ impl BlockHit {
         }
     }
 
-    /// Request details for the exact observed transform. With no transform
-    /// evidence, the block remains selectable on its own.
-    #[must_use]
-    pub fn transform_query(&self, key: &StatisticsKey) -> Option<crate::blocks::BlockQuery> {
-        let id = self.transform?;
-        if id.block != self.id || key.filter?.plane.is_some_and(|plane| plane != id.plane) {
-            return None;
-        }
-        Some(crate::blocks::BlockQuery {
-            kind: crate::blocks::BlockEvidenceKind::Transforms,
-            region: None,
-            detail: Some(id),
-            max_events: 1,
-            ..self.coding_query(key.selection)
-        })
-    }
-
-    /// Check the exact frame, layer, owner, plane and native transform rectangle.
-    #[must_use]
-    pub fn resolve_transform<'a>(
-        &self,
-        key: &StatisticsKey,
-        evidence: &'a crate::blocks::BlockEvidence,
-    ) -> Option<&'a crate::blocks::BlockTransform> {
-        if evidence.coverage != crate::blocks::BlockCoverage::Complete
-            || evidence.frame != Some(self.frame)
-            || !evidence.matches(self.transform_query(key)?)
-        {
-            return None;
-        }
-        let [record] = evidence.records.as_slice() else {
-            return None;
-        };
-        let crate::blocks::BlockData::Transform { transform } = &record.data else {
-            return None;
-        };
-        (Some(transform.id) == self.transform).then_some(transform)
-    }
-
     /// Resolve exactly one matching leaf after the caller verifies the document and scan.
     #[must_use]
     pub fn resolve<'a>(
@@ -283,7 +242,6 @@ mod tests {
             },
             has_chroma: true,
             qindex: 80,
-            transform: None,
             block_microbits: None,
         };
         let mut filter = BlockFilter {

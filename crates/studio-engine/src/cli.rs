@@ -95,7 +95,7 @@ pub enum TaskCommand {
     Analyze,
     /// Collect coding statistics for one range.
     Statistics {
-        /// Selection and cost pages.
+        /// Selection and block costs.
         policy: studio_domain::statistics::CapturePolicy,
         /// Match captured coding leaves.
         filter: studio_domain::statistics::BlockFilter,
@@ -218,7 +218,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
     let mut statistics = false;
     let mut first = None;
     let mut frames = None;
-    let mut pages = None;
+    let mut costs = false;
     let mut filter = None;
     let mut hit = None;
     let mut strict = false;
@@ -232,7 +232,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
             Some("--statistics") if !validate => ("--statistics", statistics),
             Some("--first") if !validate => ("--first", first.is_some()),
             Some("--frames") if !validate => ("--frames", frames.is_some()),
-            Some("--cost-pages") if !validate => ("--cost-pages", pages.is_some()),
+            Some("--costs") if !validate => ("--costs", costs),
             Some("--filter") if !validate => ("--filter", filter.is_some()),
             Some("--hit") if !validate => ("--hit", hit.is_some()),
             Some("--buffer") if validate => ("--buffer", buffer),
@@ -251,14 +251,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
             "--statistics" => statistics = true,
             "--first" => first = Some(statistic_value(name, value()?)?),
             "--frames" => frames = Some(statistic_value(name, value()?)?),
-            "--cost-pages" => {
-                let value = value()?;
-                pages = Some(if value == "all" {
-                    None
-                } else {
-                    Some(statistic_value(name, value)?)
-                });
-            }
+            "--costs" => costs = true,
             "--filter" => filter = Some(statistic_value(name, value()?)?),
             "--hit" => hit = Some(statistic_value(name, value()?)?),
             "--strict" => strict = true,
@@ -276,7 +269,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
         let policy = studio_domain::statistics::CapturePolicy {
             first: first.unwrap_or_default(),
             frames,
-            cost_pages: pages.unwrap_or(Some(0)),
+            costs,
             ..Default::default()
         };
         TaskCommand::Statistics {
@@ -284,12 +277,7 @@ fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Resul
             filter: filter.unwrap_or_default(),
             hit: hit.unwrap_or_default(),
         }
-    } else if first.is_some()
-        || frames.is_some()
-        || pages.is_some()
-        || filter.is_some()
-        || hit.is_some()
-    {
+    } else if first.is_some() || frames.is_some() || costs || filter.is_some() || hit.is_some() {
         return Err(UsageError::MissingValue("--statistics"));
     } else {
         TaskCommand::Analyze
@@ -432,7 +420,7 @@ USAGE:
     {ENGINE_NAME} inspect      serve read-only OBU inspection on stdin/stdout
     {ENGINE_NAME} analyze <source> [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} analyze <source> --statistics [--first N] [--frames N] [--filter JSON]
-                       [--cost-pages N|all] [--hit N] [--json] [--report FILE] [--cancel-stdin]
+                       [--costs] [--hit N] [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} validate <source> [--buffer] [--strict] [--external-hls FILE]
                        [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} encode <source> <destination> [--output ivf|obu] [--preset 0-10] [--crf 1-63]

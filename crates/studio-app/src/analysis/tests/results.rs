@@ -171,23 +171,6 @@ fn a_shorter_list_selects_its_last_match() {
     assert_eq!(view(&analysis).selected, 0);
 }
 
-#[test]
-fn a_part_of_the_first_frame_is_progress() {
-    let (mut analysis, job) = pending_statistics();
-    let _ = analysis.event(
-        job,
-        Event::StatisticsProgress {
-            frames: 0,
-            selected: 4,
-            pages: 50,
-            records: 50,
-            frame_records: 100,
-        },
-    );
-    let part = view(&analysis).fraction();
-    assert!((part - 0.125).abs() < 0.001, "{part}");
-}
-
 /// Opens a second document, which hides the first one.
 fn hide(analysis: &mut Analysis) -> Vec<Effect> {
     let effects = analysis.input(Input::Open(vec![PathBuf::from("/media/other.obu")]));
@@ -467,21 +450,21 @@ fn a_selected_finding_stays_while_its_report_is_read_again() {
 }
 
 /// Each running capture can fill a list of matches. The budget has room for
-/// two lists, so the third document stops the one shown the longest ago.
+/// four lists, so the fifth document stops the one shown the longest ago.
 #[test]
 fn a_switch_applies_the_budget_of_all_documents() {
     let list = usize::try_from(studio_domain::statistics::MAX_STATISTICS_HITS)
         .unwrap_or(usize::MAX)
         * size_of::<studio_domain::statistics::BlockHit>();
-    assert!((2 * list..3 * list).contains(&MAX_RESULT_BYTES), "{list}");
+    assert!((4 * list..5 * list).contains(&MAX_RESULT_BYTES), "{list}");
 
     let (mut analysis, job) = pending_statistics();
-    let files = ["b", "c"].map(|name| PathBuf::from(format!("/media/{name}.obu")));
+    let files = ["b", "c", "d", "e"].map(|name| PathBuf::from(format!("/media/{name}.obu")));
     let effects = analysis.input(Input::Open(files.into()));
     Engine { rows: stream(4) }.settle(&mut analysis, effects);
     let running = view(&analysis).clone();
-    for at in [1, 2] {
-        analysis.documents[at].timeline.statistics = running.clone();
+    for doc in &mut analysis.documents[1..] {
+        doc.timeline.statistics = running.clone();
     }
     let effects = analysis.input(Input::Show(1));
     let stopped: Vec<_> = commands(&effects)

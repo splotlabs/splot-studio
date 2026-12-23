@@ -68,7 +68,7 @@ pub use frame::{
 pub use lists::{read_command_lists, write_command};
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 83;
+pub const PROTOCOL_VERSION: u32 = 84;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1477,12 +1477,6 @@ pub enum Event {
         frames: u64,
         /// Selected frames in this range.
         selected: u64,
-        /// Entropy pages read.
-        pages: u64,
-        /// Records read of the frame under way.
-        records: u64,
-        /// All records of that frame, or zero between frames.
-        frame_records: u64,
     },
     /// Locators and coverage of a filtered statistics request.
     StatisticsPage {

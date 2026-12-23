@@ -25,8 +25,6 @@ const TOOLS: [(&str, Option<Tool>); 8] = [
     ("Skip mode", Some(Tool::SkipMode)),
 ];
 
-/// Cost pages by the index of the choice. A page holds the symbols of a block.
-const COSTS: [Option<u64>; 3] = [Some(0), Some(1), None];
 const FRAMES: [FrameRange; 3] = [
     FrameRange::All,
     FrameRange::FromSelected,
@@ -60,13 +58,11 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         }
     });
     ui.on_configure(move |tool, costs, frames| {
-        if let (Some((_, tool)), Some(&costs), Some(&frames)) = (
-            choice(&TOOLS, tool),
-            choice(&COSTS, costs),
-            choice(&FRAMES, frames),
-        ) {
+        if let (Some((_, tool)), Some(&frames)) = (choice(&TOOLS, tool), choice(&FRAMES, frames)) {
             send(Input::Statistics(StatisticsInput::Configure(
-                *tool, costs, frames,
+                *tool,
+                costs == 1,
+                frames,
             )));
         }
     });
@@ -103,9 +99,9 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         return;
     };
     let tool = key.filter.and_then(|f| f.tool);
-    let (draft, costs) = view.draft.unwrap_or((tool, key.policy.cost_pages));
+    let (draft, costs) = view.draft.unwrap_or((tool, key.policy.costs));
     ui.set_tool(position(&TOOLS.map(|(_, tool)| tool), &draft));
-    ui.set_costs_choice(position(&COSTS, &costs));
+    ui.set_costs_choice(costs.into());
     ui.set_frames_choice(position(&FRAMES, &view.frames));
     ui.set_status(view.notice.as_str().into());
     let Some(report) = view.report.as_deref() else {
@@ -350,25 +346,22 @@ fn tree(name: &str, t: ToolCounts) -> String {
 }
 
 fn costs(report: &Statistics) -> String {
-    if !report.key.policy.reads_costs() {
-        return "Not requested. Choose Block costs to replay entropy operations.".into();
+    if !report.key.policy.costs {
+        return "Not requested. Select Block costs to estimate them.".into();
     }
-    let c = &report.costs;
-    let groups = [c.y, c.u, c.v, c.shared_uv, c.block];
-    let sum = |value: fn(&Cost) -> u64| groups.iter().map(value).sum::<u64>();
-    let (observed, priced, total) = (
-        sum(|cost| cost.observed),
-        sum(|cost| cost.priced),
-        sum(|cost| cost.microbits),
-    );
+    let Cost {
+        observed,
+        priced,
+        microbits,
+        ..
+    } = report.costs.total();
     let value = if priced > 0 {
-        format!("{total} microbits")
+        format!("{microbits} microbits")
     } else {
         "No priced operations".into()
     };
     format!(
-        "{:?} · {value} · {priced} of {observed} operations priced · {} cost pages. No block allocation for shared syntax, padding or termination.",
-        report.cost_coverage(),
-        report.pages
+        "{:?} · {value} · {priced} of {observed} operations priced. No block allocation for shared syntax, padding or termination.",
+        report.cost_coverage()
     )
 }

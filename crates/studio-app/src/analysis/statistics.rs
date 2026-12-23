@@ -42,8 +42,8 @@ pub enum FrameRange {
 pub enum StatisticsInput {
     /// Switch between coding tools and the file timeline.
     Toggle,
-    /// Change the tool, the cost pages and the frames, and read them.
-    Configure(Option<Tool>, Option<u64>, FrameRange),
+    /// Change the tool, the block costs and the frames, and read them.
+    Configure(Option<Tool>, bool, FrameRange),
     /// Capture one range of coding decisions.
     Read(CapturePolicy, BlockFilter),
     /// Read the frames that a stopped or failed capture left out.
@@ -108,7 +108,7 @@ pub(super) struct Jump {
 pub(crate) struct View {
     pub(crate) visible: bool,
     pub(super) jump: Option<Box<Jump>>,
-    pub(crate) draft: Option<(Option<Tool>, Option<u64>)>,
+    pub(crate) draft: Option<(Option<Tool>, bool)>,
     pub(crate) frames: FrameRange,
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
@@ -122,8 +122,6 @@ pub(crate) struct View {
     pub(crate) capture: Option<u64>,
     /// Counted and selected frames of the running capture.
     pub(crate) progress: (u64, u64),
-    /// Read and total records of the frame that the capture reads.
-    pub(crate) within: (u64, u64),
     /// The capture of the report.
     pub(crate) job: Option<u64>,
     pub(super) resume: Resume,
@@ -185,14 +183,11 @@ impl View {
         self.pending.is_some() && self.capture == self.pending
     }
 
-    /// The read part of the capture, from 0 to 1. The costs of one frame can
-    /// take minutes, so a part of a frame counts too.
+    /// The read part of the capture, from 0 to 1.
+    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn fraction(&self) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let part = |(read, all): (u64, u64)| read as f32 / all.max(1) as f32;
-        #[allow(clippy::cast_precision_loss)]
-        let frame = part(self.within) / self.progress.1.max(1) as f32;
-        part(self.progress) + frame
+        let (read, all) = self.progress;
+        read as f32 / all.max(1) as f32
     }
 
     pub(super) fn query(&self) -> Option<Query> {
@@ -272,10 +267,9 @@ impl Analysis {
         }) else {
             return;
         };
-        let (tool, cost_pages) = view.draft.unwrap_or((
-            key.filter.and_then(|filter| filter.tool),
-            key.policy.cost_pages,
-        ));
+        let (tool, costs) = view
+            .draft
+            .unwrap_or((key.filter.and_then(|filter| filter.tool), key.policy.costs));
         let selected = self.documents[at]
             .timeline
             .selection()
@@ -294,7 +288,7 @@ impl Analysis {
         let policy = CapturePolicy {
             first,
             frames,
-            cost_pages,
+            costs,
             ..key.policy
         };
         let filter = BlockFilter {
@@ -320,8 +314,8 @@ impl Analysis {
             }
             StatisticsInput::Cancel => self.stop_statistics(at, out),
             _ if view.pending.is_some() => {}
-            StatisticsInput::Configure(tool, pages, frames) => {
-                view.draft = Some((tool, pages));
+            StatisticsInput::Configure(tool, costs, frames) => {
+                view.draft = Some((tool, costs));
                 view.frames = frames;
                 view.report = None;
                 view.page = None;
@@ -400,7 +394,6 @@ impl Analysis {
         view.pending = Some(id);
         view.capture = Some(id);
         view.progress = progress;
-        view.within = (0, 0);
         view.resume = Resume::No;
         view.notice = "Reading the remaining frames…".into();
     }
@@ -440,21 +433,11 @@ impl Analysis {
             return;
         }
         match event {
-            Event::StatisticsProgress {
-                frames,
-                selected,
-                pages,
-                records,
-                frame_records,
-            } if view.running() => {
+            Event::StatisticsProgress { frames, selected } if view.running() => {
                 view.progress = (frames, selected);
-                view.within = (records, frame_records);
                 if !view.stopping {
                     view.notice =
                         format!("Read {} of {} coded frames", count(frames), count(selected));
-                    if pages > 0 {
-                        let _ = write!(view.notice, " · {} cost pages", count(pages));
-                    }
                 }
             }
             Event::StatisticsReady { report }
@@ -649,16 +632,13 @@ impl Analysis {
             key: Key::Coding(hit.id),
             point: (hit.id.coded.x, hit.id.coded.y),
             mode: Mode::Tools,
-            plane: Some(
-                hit.transform
-                    .map(|t| t.plane)
-                    .or_else(|| key.filter.and_then(|filter| filter.plane))
-                    .unwrap_or(if hit.id.tree == BlockTree::Chroma {
-                        SamplePlane::U
-                    } else {
-                        SamplePlane::Y
-                    }),
-            ),
+            plane: Some(key.filter.and_then(|filter| filter.plane).unwrap_or(
+                if hit.id.tree == BlockTree::Chroma {
+                    SamplePlane::U
+                } else {
+                    SamplePlane::Y
+                },
+            )),
             view: None,
         };
         doc.layers.shown = false;

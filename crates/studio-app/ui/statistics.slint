@@ -88,7 +88,7 @@ export component StatisticsPane inherits PanelCard {
             }
             SelectField {
                 compact: true;
-                model: ["No block costs", "First block cost", "All block costs"];
+                model: ["No block costs", "Block costs"];
                 current-index <=> StatisticsUi.costs-choice;
                 selected => { root.run(); }
                 label: "Block costs";
@@ -125,9 +125,6 @@ export component StatisticsPane inherits PanelCard {
                 description: "Stop reading. The frames read so far stay on screen.";
                 clicked => { StatisticsUi.cancel(); }
             }
-        }
-        if StatisticsUi.costs-choice == 2: Caption {
-            text: "All block costs decodes the stream again from its start for each block. This is slow on a long stream.";
         }
         if StatisticsUi.can-cancel: Bar {
             known: true;

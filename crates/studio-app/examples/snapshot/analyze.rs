@@ -240,9 +240,9 @@ impl Scenario {
             ui.set_shown(true);
             ui.set_busy(true);
             ui.set_can_cancel(true);
-            ui.set_costs_choice(2);
+            ui.set_costs_choice(1);
             ui.set_progress(0.25);
-            ui.set_status("Read 150 of 600 coded frames · 42,000 cost pages".into());
+            ui.set_status("Read 150 of 600 coded frames".into());
         }
         if name == "analyze-coding-tools" && long {
             let ui = window.global::<studio_app::StatisticsUi>();
@@ -1418,7 +1418,7 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()?;
     scenario.input(Input::Statistics(StatisticsInput::Read(
         CapturePolicy {
-            cost_pages: None,
+            costs: true,
             ..CapturePolicy::default()
         },
         BlockFilter {
