@@ -3037,6 +3037,11 @@ export component RowList inherits PressFocus {
     property <length> rest: max(0px, root.height - root.whole * root.row-height - 0.02px);
     // How much of the first row is above the view.
     property <length> shift;
+    // The place that the user or the owner chose. A new pane and a window that
+    // changes its size can give the list more height for a time, and then its
+    // end can come before this place.
+    property <int> kept;
+    property <length> kept-shift;
     property <int> placed;
     property <int> revealed: -1;
     // What the owner knows of the view.
@@ -3086,8 +3091,17 @@ export component RowList inherits PressFocus {
             root.told-rows = root.page;
             root.view(to, root.page);
             // The owner can give the same row a new number.
+            root.kept += root.first - to;
             root.placed = root.first;
             root.told-first = root.first;
+        }
+    }
+
+    // What is in view is now the place to come back to.
+    function keep() {
+        if root.enabled {
+            root.kept = root.first;
+            root.kept-shift = root.shift;
         }
     }
 
@@ -3100,6 +3114,7 @@ export component RowList inherits PressFocus {
             return false;
         }
         root.follow = false;
+        root.keep();
         true
     }
 
@@ -3113,6 +3128,7 @@ export component RowList inherits PressFocus {
         if root.rows-before + root.rows-after > 0 {
             root.shift = 0px;
             root.scrolled-to(share);
+            root.keep();
             return;
         }
         let to = clamp(share, 0, 1) * max(0, root.count - root.height / root.row-height);
@@ -3120,8 +3136,7 @@ export component RowList inherits PressFocus {
     }
 
     // Scrolls the least that shows the whole of `row`.
-    public function show(row: int) {
-        root.follow = true;
+    function uncover(row: int) {
         if row >= 0 && row <= root.first {
             root.place(row, 0px);
         } else if row >= 0 && (row - root.first + 1) * root.row-height - root.shift > root.height {
@@ -3129,6 +3144,13 @@ export component RowList inherits PressFocus {
         } else {
             root.place(root.first, root.shift);
         }
+    }
+
+    // Shows `row`, also after the list gets another height.
+    public function show(row: int) {
+        root.follow = true;
+        root.uncover(row);
+        root.keep();
     }
 
     // Shows a new selection, or the rows that the owner chose with it.
@@ -3139,25 +3161,34 @@ export component RowList inherits PressFocus {
         }
         root.revealed = root.selected;
         root.told-first = root.first;
-        root.place(root.first, root.first == root.placed && root.selected != root.first ? root.shift : 0px);
-        root.follow = root.in-view(root.selected);
+        root.kept = root.first;
+        root.kept-shift = root.first == root.placed && root.selected != root.first ? root.shift : 0px;
+        root.place(root.kept, root.kept-shift);
+        root.follow = root.first == root.kept && root.in-view(root.selected);
     }
 
     function settle() {
         if root.keeps-first && (root.first != root.placed || root.selected != root.revealed) {
             root.reveal();
-        } else if root.follow {
-            root.show(root.selected);
-        } else {
-            root.place(root.first, root.shift);
+            return;
+        }
+        root.place(root.kept, root.kept-shift);
+        if root.follow {
+            root.uncover(root.selected);
         }
     }
 
     init => { self.reveal(); }
     changed selected => { self.reveal(); }
-    changed count => { self.settle(); }
+    changed count => {
+        self.keep();
+        self.settle();
+    }
     changed height => { self.settle(); }
-    changed enabled => { self.settle(); }
+    changed enabled => {
+        self.keep();
+        self.settle();
+    }
     changed first => {
         if self.first != self.placed {
             self.reveal();

@@ -1831,7 +1831,7 @@ fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::ChooseTask(1));
     let first = i32::try_from(rig.session.analysis().documents().len()).unwrap_or(i32::MAX);
     let mut places = Vec::new();
-    for (name, count, lines) in [("long a.obu", 300, 10.0), ("long b.obu", 200, 7.0)] {
+    for (name, count, lines) in [("long a.obu", 300, 10.0), ("long b.obu", 200, 99.0)] {
         let path = scratch.0.join(name);
         fs::write(&path, [0x01, 0x08].repeat(count)).unwrap_or_else(|e| unreachable!("{e}"));
         rig.session.analysis_input(Input::Open(vec![path]));
@@ -1843,7 +1843,10 @@ fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
         wheel(rig, "Bytes", lines * 18.0);
         places.push(place(rig));
     }
-    assert_eq!(places, [(50, 10), (50, 7)]);
+    // The second place is the end of the bytes.
+    let end = places[1].1;
+    assert_eq!(places, [(50, 10), (50, end)]);
+    assert!(end > 10, "{end}");
     for at in [0, 1, 0] {
         rig.session.analysis_input(Input::Show(first + at));
         drawn(rig);

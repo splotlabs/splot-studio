@@ -552,6 +552,32 @@ fn places(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         sized(platform, window, size);
         assert_eq!(shown(), (first, first), "selection {selected}");
     }
+    // A taller window shows the last rows earlier. The place comes back with
+    // the old height, for a place of the document and for one of the user.
+    let list = || {
+        find(window, &|item| {
+            item.accessible_role() == AccessibleRole::List && named(item, table.label)
+        })
+        .unwrap_or_else(|| unreachable!("no elements"))
+    };
+    wheel(window, &list(), 1e5);
+    sized(platform, window, size);
+    let end = analysis.get_top_row();
+    let there_and_back = |what: &str| {
+        sized(platform, window, (1320, 1300));
+        assert!(
+            analysis.get_top_row() < end,
+            "{what}: the end stays in view"
+        );
+        sized(platform, window, size);
+        assert_eq!(analysis.get_top_row(), end, "{what}");
+    };
+    there_and_back("a scroll");
+    analysis.set_top_row(0);
+    sized(platform, window, size);
+    analysis.set_top_row(end);
+    sized(platform, window, size);
+    there_and_back("a document");
 }
 
 /// The byte view tells Rust the lines that fit.
