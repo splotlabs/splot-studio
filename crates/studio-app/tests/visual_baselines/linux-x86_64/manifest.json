@@ -119,8 +119,8 @@
         "light",
         "analyze-blocks-8bit"
       ],
-      "sha256": "c8530ad57605076249f7e230cd5a28ad46af8ea0a1e5b9b93d42d426429ed4ad",
-      "bytes": 101565
+      "sha256": "eeeaf6a8a112baa9a26e85bc2adcc411143a7b9fc82a3d7e7e2cf6f4f89f2571",
+      "bytes": 101625
     },
     {
       "id": "analyze-blocks-8bit-dark",
@@ -134,8 +134,8 @@
         "dark",
         "analyze-blocks-8bit"
       ],
-      "sha256": "7c8548bfe18db6cffcf0bfd935f449bf2b3ed7d76444032b07f482175787ea38",
-      "bytes": 101818
+      "sha256": "b13ac6c00f54a30cb6f7bb9807e43dc6b1f174d9f31d33839f774116da5901fa",
+      "bytes": 101871
     },
     {
       "id": "compare-ready-light",
