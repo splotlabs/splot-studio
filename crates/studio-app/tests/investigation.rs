@@ -994,7 +994,7 @@ fn pick_block(rig: &mut Rig, a: &Path) {
     rig.session
         .preview_input(PreviewInput::Grain(GrainPolicy::Skip));
     rig.settle("the picture without film grain", ANSWER_TIMEOUT, |s| {
-        s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
+        !s.preview().waiting()
     });
     rig.session.block_overlay_input(BlockOverlayInput::Mode(1));
     rig.settle("the partition map", ANSWER_TIMEOUT, |s| {

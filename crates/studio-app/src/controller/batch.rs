@@ -13,7 +13,7 @@ use std::sync::Arc;
 use slint::ComponentHandle;
 use studio_domain::validation::{MAX_EXTERNAL_HLS_BYTES, ReportFormat, ValidationSettings};
 
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 use super::{Controller, current, with};
 

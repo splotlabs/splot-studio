@@ -838,7 +838,7 @@ export component AnalyzeView inherits Rectangle {
     property <bool> show-inspector: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.inspector-open && !root.compact-inspect;
     property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && root.dock-available && !root.compact-dock-tab;
     property <int> nav-max: max(220, min(420, floor(root.width * 0.30 / 1px)));
-    property <int> inspector-max: max(260, min(520, floor(root.width * (root.width < 1040px ? 0.36 : 0.42) / 1px)));
+    property <int> inspector-max: max(300, min(520, floor(root.width * (root.width < 1040px ? 0.36 : 0.42) / 1px)));
     property <int> bitstream-nav-max: max(220, min(420, floor(root.width * 0.44 / 1px)));
     property <int> focus-back-seq: 0;
     property <bool> focus-back-ring: false;
@@ -1418,8 +1418,8 @@ export component AnalyzeView inherits Rectangle {
 
             if root.show-inspector: VerticalSplitter {
                 label: "Resize inspector pane";
-                value: clamp(Analysis.inspector-width, 260, root.inspector-max);
-                minimum: 260;
+                value: clamp(Analysis.inspector-width, 300, root.inspector-max);
+                minimum: 300;
                 maximum: root.inspector-max;
                 invert: true;
                 resize-delta(delta) => { Analysis.resize-inspector((self.value - Analysis.inspector-width) + round(delta / 1px)); }
@@ -1427,7 +1427,7 @@ export component AnalyzeView inherits Rectangle {
             }
 
             if root.show-inspector: InspectInspectorPane {
-                width: clamp(Analysis.inspector-width, 260, root.inspector-max) * 1px;
+                width: clamp(Analysis.inspector-width, 300, root.inspector-max) * 1px;
                 horizontal-stretch: 0;
                 vertical-stretch: 1;
                 restore-follow-pending: root.follow-restore-pending;

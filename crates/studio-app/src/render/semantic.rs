@@ -14,7 +14,7 @@ use studio_domain::compare::{AlignmentBasis, Side};
 use super::{blocks, evidence::value_text};
 use crate::compare::semantic::Selection;
 use crate::session::{Session, semantic::Evidence};
-use crate::ui::{AppWindow, Semantic, SemanticView};
+use studio_ui::{AppWindow, Semantic, SemanticView};
 
 fn field(fact: Option<&FieldFact>) -> String {
     match fact {

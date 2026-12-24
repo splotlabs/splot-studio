@@ -9,7 +9,7 @@ use std::time::Instant;
 use super::{Controller, with};
 use crate::render::{render, render_trace};
 use crate::session::Session;
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 /// Draws the Encode workspace with the decision trace of its selected file.
 pub(super) fn render_phase(window: &AppWindow, session: &Session, now: Instant) {

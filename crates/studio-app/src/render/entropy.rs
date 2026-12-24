@@ -19,7 +19,7 @@ use crate::analysis::entropy::{
 };
 use crate::analysis::{Analysis, Input};
 use crate::present;
-use crate::ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView, Share};
+use studio_ui::{AppWindow, EntropyStateRow, EntropyTableRow, EntropyView, Share};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<EntropyView>();

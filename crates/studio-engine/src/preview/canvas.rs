@@ -12,6 +12,12 @@ use studio_domain::protocol::Event;
 use super::{Context, Display, Entry, Outcome, Previews, Stopped, Target, open, render_surface};
 use crate::inspect::layers::canvas::{self, Image};
 
+/// A canvas states no colors of its own.
+const BASIS: ColorBasis = ColorBasis {
+    matrix: ColorMatrix::Bt709,
+    assumed: true,
+};
+
 pub(super) struct Retained {
     pub(super) opening: u64,
     key: CanvasKey,
@@ -62,12 +68,7 @@ pub(super) fn show(
     }
     let image = &cached.as_ref().ok_or_else(planes)?.image;
     let frame = image.frame().ok_or_else(planes)?;
-    let (rendered, (width, height), basis) = render_surface(&frame, display, None, || {
-        Ok(ColorBasis {
-            matrix: ColorMatrix::Bt709,
-            assumed: true,
-        })
-    })?;
+    let (rendered, (width, height), basis) = render_surface(&frame, display, None, || Ok(BASIS))?;
     context.check()?;
     open.check()?;
     context.picture(
@@ -116,9 +117,9 @@ impl Previews {
                 )
             })?
             .image;
-        let value = image
+        let color = image
             .frame()
-            .and_then(|frame| frame.plane(point.plane)?.sample(point.x, point.y))
+            .and_then(|frame| frame.color(point, Some(BASIS)))
             .ok_or_else(|| {
                 Stopped::unavailable(
                     PictureFailure::OutOfRange,
@@ -134,7 +135,7 @@ impl Previews {
             generation: context.generation,
             key,
             point,
-            value,
+            color,
             inputs,
         });
         Ok(())

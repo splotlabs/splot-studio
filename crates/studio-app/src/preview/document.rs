@@ -13,6 +13,27 @@ use studio_domain::protocol::Command;
 
 use super::{Effect, Preview, Sent, StageView, Subject, Want};
 
+/// The picture is an output of the document of `len` bytes, inside the file.
+pub(super) fn names_output(header: &PictureHeader, len: u64) -> bool {
+    header.origin == PictureOrigin::Document
+        && header.output.is_some_and(|event| {
+            event.ordinal == header.frame
+                && event.unit_len > 0
+                && event
+                    .unit_offset
+                    .checked_add(event.unit_len)
+                    .is_some_and(|end| end <= len)
+                && [
+                    event.coded_offset,
+                    event.showing_offset,
+                    event.sequence_offset,
+                ]
+                .into_iter()
+                .flatten()
+                .all(|offset| offset < len)
+        })
+}
+
 impl Preview {
     pub(super) const fn document_id(&self) -> Option<u64> {
         match self.scene.stage {
@@ -117,7 +138,9 @@ impl Preview {
             Some(
                 Sent::Play { stopping: true, .. }
                     | Sent::Picture {
-                        purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
+                        purpose: super::Purpose::Reference
+                            | super::Purpose::Filmstrip
+                            | super::Purpose::Saved,
                         ..
                     }
             )
@@ -156,23 +179,6 @@ impl Preview {
                 return false;
             }
         }
-        let Some(event) = header.output else {
-            return false;
-        };
-        let len = fingerprint.len;
-        let spans_match = event.unit_len > 0
-            && event
-                .unit_offset
-                .checked_add(event.unit_len)
-                .is_some_and(|end| end <= len)
-            && [
-                event.coded_offset,
-                event.showing_offset,
-                event.sequence_offset,
-            ]
-            .into_iter()
-            .flatten()
-            .all(|offset| offset < len);
         let frame_matches = match &self.inflight {
             Some(Sent::Picture { key, .. }) => {
                 key.options == header.options
@@ -187,23 +193,18 @@ impl Preview {
             }) => *options == header.options && super::viewer::valid_geometry(header, *view, *size),
             None => false,
         };
-        header.origin == PictureOrigin::Document
-            && event.ordinal == header.frame
-            && spans_match
-            && frame_matches
+        frame_matches && names_output(header, fingerprint.len)
     }
 
     pub(super) fn start_document_request(&mut self) {
-        if self.playing || self.viewer.pending_sample().is_some() {
-            self.viewer.clear_sample();
-        } else if let Some(ordinal) = self.current_frame() {
-            self.viewer.retain_sample_for(
+        self.viewer.drop_pending();
+        match self.current_frame() {
+            Some(ordinal) if !self.playing => self.viewer.retain_sample_for(
                 ordinal,
                 self.viewer.options.surface,
                 self.viewer.options.grain,
-            );
-        } else {
-            self.viewer.clear_sample();
+            ),
+            _ => self.viewer.clear_inspection(),
         }
         self.document_progress.clear();
         self.document_notice.clear();
@@ -214,8 +215,7 @@ impl Preview {
             .as_ref()
             .is_some_and(|s| Some(s.picture.header.frame) != position)
         {
-            self.shown = None;
-            self.dirty.picture = true;
+            self.hold_picture();
         }
         self.dirty.view = true;
     }
@@ -224,6 +224,42 @@ impl Preview {
     #[must_use]
     pub fn waiting(&self) -> bool {
         self.document_request_generation().is_some() || self.viewer.pending_sample().is_some()
+    }
+
+    /// What the user waits for on the stage.
+    pub(crate) fn work(&self) -> Option<&str> {
+        if self.playing {
+            return None;
+        }
+        if self.scope_running() {
+            return Some("Measuring samples");
+        }
+        if !self.document_progress.is_empty() {
+            return Some(&self.document_progress);
+        }
+        match self.inflight {
+            _ if self.viewer.pending_sample().is_some() => Some("Reading the pixel"),
+            Some(Sent::Picture { purpose, .. }) => match purpose {
+                super::Purpose::Stage => Some("Decoding the picture"),
+                super::Purpose::Reference => Some("Decoding the reference picture"),
+                super::Purpose::Thumbnail | super::Purpose::Filmstrip | super::Purpose::Saved => {
+                    None
+                }
+            },
+            _ => None,
+        }
+    }
+
+    /// The decoder makes thumbnails. Nobody waits for them. To read a saved one
+    /// is no work to show, and an animation would only slow the reads down.
+    pub(crate) const fn making_thumbnails(&self) -> bool {
+        matches!(
+            self.inflight,
+            Some(Sent::Picture {
+                purpose: super::Purpose::Thumbnail | super::Purpose::Filmstrip,
+                ..
+            })
+        )
     }
 
     pub(super) fn document_decoding(&self) -> bool {
@@ -271,6 +307,8 @@ impl Preview {
         if self.shown.is_some() {
             self.document_notice = message;
         } else {
+            self.held = None;
+            self.next = None;
             self.dirty.thumbs = true;
             self.stage_failure = Some(message);
             self.dirty.picture = true;
@@ -282,11 +320,13 @@ impl Preview {
     }
 
     pub(super) fn fail_document(&mut self, message: String) {
-        self.viewer.clear_sample();
+        self.viewer.clear_inspection();
         self.playing = false;
         self.replay = false;
         self.before_next = None;
         self.shown = None;
+        self.held = None;
+        self.next = None;
         self.document_progress.clear();
         self.dirty.thumbs = true;
         self.stage_failure = Some(message);
@@ -314,10 +354,12 @@ impl Preview {
             || completed.to_string(),
             |total| format!("{completed} / {total}"),
         );
+        // The filmstrip marks a late picture.
+        self.dirty.thumbs |= self.document_progress.is_empty();
         self.document_progress = match stage {
             PictureStage::Scan => format!("Reading file bytes ({count})"),
             PictureStage::Replay => {
-                format!("Restoring decoder state ({count} output pictures decoded)")
+                format!("Decoding pictures ({count})")
             }
         };
         self.dirty.view = true;
@@ -344,39 +386,41 @@ impl Preview {
 
     pub(super) fn document_view(&self, view: &mut StageView) {
         view.seek_error.clone_from(&self.document_notice);
-        if let Some(key) = self.viewer.canvas {
+        let decoding = self.document_decoding();
+        if decoding {
+            // Most requests end in milliseconds. A status for that time would
+            // only flash, so it waits for the progress of the engine.
+            view.decode_work.clone_from(&self.document_progress);
+        }
+        let started = if let Some(key) = self.viewer.canvas {
             view.frame_text = format!("Canvas · Atlas {}", key.id);
             view.time_text.clear();
             view.navigable = false;
-            if self.document_decoding() {
-                view.decode_work = "Reading canvas…".into();
-                if self.shown.is_none() {
-                    view.message.clone_from(&view.decode_work);
-                }
-            }
-            return;
-        }
-        view.position = self.current_frame().unwrap_or(0);
-        view.frames = self.frames.unwrap_or(0);
-        view.frame_text = format!(
-            "Output {}",
-            super::text::frame_of(view.position, self.frames)
-        );
-        if self.document_decoding() {
-            view.decode_work = if self.document_progress.is_empty() {
-                if self.scope_running() {
-                    "Measuring native samples…".into()
-                } else if self.viewer.pending_sample().is_some() {
-                    "Reading sample…".into()
+            "Reading canvas…".into()
+        } else {
+            view.position = self.current_frame().unwrap_or(0);
+            view.frames = self.frames.unwrap_or(0);
+            let started = format!("Decoding to output {}…", number(view.position));
+            let mut named = view.position;
+            if self.held.is_some() {
+                if view.decode_work.is_empty() {
+                    named = self.committed_output_ordinal().unwrap_or(named);
                 } else {
-                    format!("Decoding to output {}…", number(view.position))
+                    // The wanted picture is late, so the old one says it.
+                    view.badge.clone_from(&started);
+                    view.time_text.clear();
                 }
-            } else {
-                self.document_progress.clone()
-            };
-            if self.shown.is_none() {
-                view.message.clone_from(&view.decode_work);
             }
+            view.frame_text = format!("Output {}", super::text::frame_of(named, self.frames));
+            view.output_number = number(named).to_string();
+            started
+        };
+        if decoding && self.on_screen().is_none() {
+            view.message = if view.decode_work.is_empty() {
+                started
+            } else {
+                view.decode_work.clone()
+            };
         }
     }
 
@@ -393,7 +437,7 @@ impl Preview {
     /// The stream gives neither a time nor an interval for the shown output.
     pub(super) fn assumes_rate(&self) -> bool {
         self.viewer.canvas.is_none()
-            && self.shown.as_ref().is_some_and(|shown| {
+            && self.on_screen().is_some_and(|shown| {
                 let header = &shown.picture.header;
                 header.time.is_none_or(|time| time.den == 0)
                     && header

@@ -112,9 +112,13 @@ In **Analyze → Inspect** or a **Compare** view with a shared sample grid, choo
 Click to inspect a sample or block. Drag a rectangle to see its size in source samples,
 then release to zoom in. Press **Esc** while dragging to cancel.
 
+A ring marks the selected pixel. **Summary → Pixel** shows its position, its RGB
+values on screen and its decoded YUV codes. To select another pixel, enter X and Y
+and press **Enter**. The copy button copies the position and all values.
+
 Double-click the picture to switch between **Fit** and **1:1**. Hold **Ctrl** and
 scroll to zoom at the pointer. When zoomed in, hold **Ctrl** and drag to pan.
-The inspector also offers **Zoom to Sample** or **Zoom to Block** for a selection.
+The inspector also offers **Zoom to Pixel** or **Zoom to Block** for a selection.
 
 ### Inspect HDR metadata
 
@@ -138,18 +142,19 @@ render calibrated HDR or accept HDR input for Encode.
    label identifies the diagnostic view. The gray image has 8-bit precision.
    HDR output and tone mapping are off. The readout and Scopes retain the
    native depth. For streams with an RGB preview, Scopes measures Y in RGB view.
-2. Open **Summary → Scopes**. From **Layers**, use **Scopes for Output …**
-   when available. Check the output number. The displayed picture and the
-   selected OBU can belong to different temporal units.
-3. Studio measures the plane automatically. To change the area, select
-   **Edit Region**. Enter X, Y, width and height in visible plane samples.
-   The top left sample is (0, 0). Select **Measure**.
-4. Check the output and measured rectangle. Open **About these values**
-   to check the layer, transfer and grain setting. To stop a measurement,
-   select **Cancel** here or in **Jobs**.
-5. Enter a code below the histogram for its exact count. Enter a column below
-   the waveform for its minimum and maximum. The graphs group adjacent codes
-   or columns. Zoom and screen size have no effect on the counts.
+2. Open the **Scopes** tab of the inspector. Check the output number. The
+   displayed picture and the selected OBU can belong to different temporal
+   units.
+3. Studio measures the part of the picture in view. To measure a smaller area,
+   zoom in or drag a box on the picture. Select **Whole Picture** to measure
+   all of the plane at each zoom.
+4. Check the output and measured rectangle. The top left sample is (0, 0).
+   Open **About these values** to check the layer, transfer and grain setting.
+   To stop a measurement, select **Stop** in the top bar or **Cancel** in
+   **Jobs**. Select **Measure Again** to start it again.
+5. Point to the first plot for the exact count of a code. Point to the second
+   plot for the lowest and highest code of a picture column. The arrow keys
+   move through the plots too. The plots group adjacent codes or columns.
 
 Each measurement covers every sample in one region of one decoded output.
 It does not establish coverage of the stream. Studio uses one bin per native
@@ -158,9 +163,9 @@ For example, limited-range 10-bit Y uses 64–940. An unknown range has no
 range counts. Values outside the range alone do not prove clipping.
 Transfer codes identify declarations only. Scopes do not calculate luminance.
 
-Below the graphs, check the HDR declarations for the displayed layer at
-the end of its showing temporal unit. Use **Show Output … in Layers** to
-inspect the OBU that requested display. If Studio cannot verify the metadata,
+Below the plots, check the HDR declarations for the displayed layer at
+the end of its showing temporal unit. The **Layers** tab has the OBU that
+requested display. If Studio cannot verify the metadata,
 the declarations are unavailable. This includes a repeated picture whose
 temporal layer differs from the display OBU. You can still measure its
 native codes. An absent declaration means that Studio checked the unit
@@ -281,10 +286,10 @@ It does not establish a cause. The comparison excludes implementation
 registers and estimated costs. The tile cursor cannot identify the bytes of
 an individual operation.
 
-### Explain this sample
+### Explain this pixel
 
-1. Pause the picture in **Analyze**. Read a native sample. You can also open a first difference or a selected comparison region in Analyze.
-2. Select **Explain This Sample**. Studio starts at luma reconstruction or chroma CCSO for the coded frame. The reference stage precedes display grain.
+1. Pause the picture in **Analyze**. Select a pixel. You can also open a first difference or a selected comparison region in Analyze.
+2. Select **Explain This Pixel**. Studio starts at luma reconstruction or chroma CCSO for the coded frame. The reference stage precedes display grain.
 3. Choose a recorded read or another stage at the same coordinate. Select **Follow**. An input link checks the observed value against the parent operation. A reference read ends at the recorded list, slot and coordinates.
 4. Use **Back** and **Forward** to visit up to 16 previous steps. Select **Back to Samples** to change the two stages. Studio shows B − A only for compatible samples.
 
@@ -483,7 +488,7 @@ jobs have a 30-minute limit, and the archive smoke test has a 20-minute limit.
 After a merge to `main` and before publication, CI runs the full Studio gate,
 package checks, and installed-update tests on Linux, Windows, and macOS.
 
-Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
+Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-ui` (the compiled `.slint` files), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
 
 > **System and CPU requirements.** The engine needs an **x86-64-v3** processor with AVX2 on 64-bit Linux and Windows 10 or 11. The macOS package needs macOS 15 or later and Apple silicon. See [system requirements](./docs/release/RELEASE-NOTES-0.1.0.md#system-requirements) for details.
 

@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 use super::{Controller, current, with};
 use crate::render::{render_decisions, render_investigation};
 use crate::session::Session;
-use crate::ui::{AppWindow, EncoderDecisions};
+use studio_ui::{AppWindow, EncoderDecisions};
 
 /// Draws the inspector, and the bookmarks whose trace it attaches.
 pub(super) fn render(window: &AppWindow, session: &Session) {

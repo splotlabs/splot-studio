@@ -15,8 +15,8 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer};
 use super::{Controller, current, deliver, with};
 use crate::engine::{self, Delivery};
 use crate::session::Route;
-use crate::ui::AppWindow;
 use crate::update_service::{Failure, PreferenceRequest, Service, Stage, Status};
+use studio_ui::AppWindow;
 
 #[derive(Default)]
 pub(super) struct Updates {
@@ -523,7 +523,7 @@ mod tests {
         let size = || ctl.session.borrow().preview().stage_box();
         let initial_size = size();
         let initial_dock = dock();
-        let layout = window.global::<crate::ui::Analysis>();
+        let layout = window.global::<studio_ui::Analysis>();
 
         ctl.updates
             .transition

@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use studio_domain::compare::rd::{Comparison, Knot};
 
-use crate::ui::{CurvePlot, CurveRow};
+use studio_ui::{CurvePlot, CurveRow};
 
 struct Axes {
     left: f64,

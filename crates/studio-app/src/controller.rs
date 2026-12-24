@@ -47,9 +47,9 @@ use crate::render::{
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
-use crate::ui::{AppWindow, Appearance, JobAction, WorkspaceView};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
+use studio_ui::{AppWindow, Appearance, JobAction, WorkspaceView};
 
 /// The window's controller.
 pub struct Controller {
@@ -67,6 +67,10 @@ pub struct Controller {
     resize_settle: Timer,
     /// Fires [`RESIZE_SETTLE`] after the Compare picture area's size last changed.
     compare_resize_settle: Timer,
+    /// What the window says that Studio works on.
+    indicator: RefCell<crate::work::Indicator>,
+    /// Fires when `indicator` can change without news.
+    indicator_due: Timer,
     advanced: RefCell<advanced::Editor>,
     advanced_settle: Timer,
     preset_files: presets::PresetFiles,
@@ -133,6 +137,11 @@ fn deliver(route: Route, delivery: Delivery) {
             return;
         }
         ctl.check_visible();
+        if matches!(delivery, Delivery::Thumbnails(_)) {
+            // They are not on the stage, so they do not wait for its upload.
+            ctl.consume(route, delivery);
+            return;
+        }
         if matches!(route, Route::Preview(_)) {
             if ctl.queue_video(route, &delivery) {
                 return;
@@ -195,7 +204,9 @@ impl Controller {
     fn playback_frame(&self, route: Route, delivery: &Delivery) -> bool {
         let session = self.session.borrow();
         match (route, delivery) {
-            (Route::Preview(_), Delivery::Pictures(_)) => session.preview().is_playing(),
+            (Route::Preview(_), Delivery::Pictures(_) | Delivery::Thumbnails(_)) => {
+                session.preview().is_playing()
+            }
             (Route::ComparePictures(_), Delivery::Pairs(_)) => {
                 session.compare_pictures().is_playing()
             }
@@ -277,6 +288,8 @@ impl Controller {
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
             compare_resize_settle: Timer::default(),
+            indicator: RefCell::default(),
+            indicator_due: Timer::default(),
             advanced: RefCell::default(),
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
@@ -658,7 +671,7 @@ impl Controller {
         };
         window.on_analyze_open_requested(session(Session::analyze_open_requested));
         window
-            .global::<crate::ui::Analysis>()
+            .global::<studio_ui::Analysis>()
             .on_open(session(Session::analyze_open_requested));
         window.on_analyze_result_requested(session(Session::analyze_result));
         let job = |act: fn(&mut Session, usize, Instant) -> Outcome| {
@@ -848,19 +861,21 @@ impl Controller {
             move || with(&ctl, |ctl| ctl.preview_input(input))
         };
         playback.on_end(on(Input::End));
-        playback.on_cancel_decode(on(Input::CancelDecode));
-        let scopes = window.global::<crate::ui::Scopes>();
-        scopes.on_cancel(on(Input::CancelScope));
+        let scopes = window.global::<studio_ui::Scopes>();
+        scopes.on_measure(on(Input::MeasureScope));
         let ctl = Rc::downgrade(self);
-        scopes.on_measure(move |x, y, w, h| {
-            let number = |text: slint::SharedString| text.trim().parse::<u32>().unwrap_or(u32::MAX);
-            let area = studio_domain::preview::SampleRect {
-                x: number(x),
-                y: number(y),
-                width: number(w),
-                height: number(h),
-            };
-            with(&ctl, |ctl| ctl.preview_input(Input::MeasureScope(area)));
+        scopes.on_choose_whole(move |whole| {
+            with(&ctl, |ctl| ctl.preview_input(Input::ScopeWhole(whole)));
+        });
+        let ctl = Rc::downgrade(self);
+        window.global::<studio_ui::Activity>().on_stop(move || {
+            with(&ctl, |ctl| {
+                let shown = ctl.indicator.borrow().shown().map(|work| work.source);
+                if let Some(source) = shown {
+                    let outcome = ctl.session.borrow_mut().stop_work(source, Instant::now());
+                    ctl.handle(outcome);
+                }
+            });
         });
         playback.on_seek_output({
             let ctl = Rc::downgrade(self);
@@ -1078,23 +1093,9 @@ impl Controller {
         }
         self.note_media_activity();
         let session = self.session.borrow();
-        let state = session.state();
-        if state.active().is_some() {
-            if !self.clock.running() {
-                let weak = Rc::downgrade(self);
-                self.clock
-                    .start(TimerMode::Repeated, Duration::from_secs(1), move || {
-                        with(&weak, Controller::tick);
-                    });
-            }
-        } else {
-            self.clock.stop();
-            if !session.export_cancelling() {
-                self.cancel_deadline.stop();
-            }
-        }
+        self.run_clock(&session);
         let scope_changed =
-            window.global::<crate::ui::Scopes>().get_running() != session.preview().scope_running();
+            window.global::<studio_ui::Scopes>().get_running() != session.preview().scope_busy();
         self.redraw(&window, &session, &outcome);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
@@ -1116,10 +1117,29 @@ impl Controller {
             render_jobs(&window, &session.jobs());
             session.render_benchmark(&window);
         }
+        self.show_work(&window, &session);
         drop(session);
         self.end_export_check(&window);
         if outcome.advanced || outcome.changed == Changed::Phase {
             self.check_preset_preview();
+        }
+    }
+
+    /// Ticks once a second while a job runs.
+    fn run_clock(self: &Rc<Self>, session: &Session) {
+        if session.state().active().is_some() {
+            if !self.clock.running() {
+                let weak = Rc::downgrade(self);
+                self.clock
+                    .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                        with(&weak, Controller::tick);
+                    });
+            }
+        } else {
+            self.clock.stop();
+            if !session.export_cancelling() {
+                self.cancel_deadline.stop();
+            }
         }
     }
 
@@ -1158,6 +1178,29 @@ impl Controller {
         if outcome.decisions || outcome.analysis || outcome.changed == Changed::Phase {
             decisions::render(window, session);
         }
+    }
+
+    /// Says in the top bar what Studio works on.
+    fn show_work(self: &Rc<Self>, window: &AppWindow, session: &Session) {
+        let mut indicator = self.indicator.borrow_mut();
+        let due = indicator.update(session.work(), Instant::now());
+        let activity = window.global::<studio_ui::Activity>();
+        let shown = indicator.shown();
+        activity.set_text(shown.map_or("", |work| &work.text).into());
+        activity.set_can_stop(shown.is_some_and(|work| work.can_stop));
+        let Some(due) = due else {
+            self.indicator_due.stop();
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        self.indicator_due
+            .start(TimerMode::SingleShot, due, move || {
+                with(&weak, |ctl| {
+                    if let Some(window) = ctl.window.upgrade() {
+                        ctl.show_work(&window, &ctl.session.borrow());
+                    }
+                });
+            });
     }
 
     fn tick(self: &Rc<Self>) {
@@ -1332,6 +1375,7 @@ impl Controller {
         self.cancel_deadline.stop();
         self.resize_settle.stop();
         self.compare_resize_settle.stop();
+        self.indicator_due.stop();
         self.session.borrow_mut().stop_workers();
         self.report_writers.finish();
     }

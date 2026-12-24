@@ -12,7 +12,7 @@ use super::{model, refill};
 use crate::analysis::{Analysis, Bytes, Document, LINE_BYTES, Phase, Selected, extent};
 use crate::present::analysis::{self as text, Property as PropertyText};
 use crate::present::file_name;
-use crate::ui::{
+use studio_ui::{
     Analysis as Global, AnalysisState, AppWindow, ByteCell, ByteLine, ByteRegion, Legend, NavRow,
     Property,
 };
@@ -21,20 +21,21 @@ use crate::ui::{
 ///
 /// Public so renderer snapshots and UI tests can show a state.
 pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
-    super::block_overlay::render(
-        &window.global::<crate::ui::BlockOverlay>(),
-        analysis.overlay(),
-    );
-    super::coefficients::render(window, analysis.overlay());
+    let overlay = analysis.overlay();
+    // The outlines and their panel change together with the picture.
+    if !overlay.kept {
+        super::block_overlay::render(&window.global::<studio_ui::BlockOverlay>(), overlay);
+        super::coefficients::render(window, overlay);
+    }
     super::timeline::render(window, analysis);
     super::stages::render(window, analysis);
     super::block_motion::render(window, analysis);
     super::entropy::render(window, analysis);
-    super::blocks::render_document(&window.global::<crate::ui::Blocks>(), analysis.shown());
+    super::blocks::render_document(&window.global::<studio_ui::Blocks>(), analysis.shown());
     super::layers::render(window, analysis.shown());
     let global = window.global::<Global>();
     render_workbench(&global, analysis.workbench());
-    super::references::render_document(&window.global::<crate::ui::References>(), analysis.shown());
+    super::references::render_document(&window.global::<studio_ui::References>(), analysis.shown());
     let documents: Vec<SharedString> = analysis
         .documents()
         .iter()

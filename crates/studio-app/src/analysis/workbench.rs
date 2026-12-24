@@ -115,7 +115,7 @@ pub struct WorkbenchLayout {
     pub inspect_bytes_open: bool,
     /// Logical width of the left structural navigator pane (`220..=420`).
     pub navigator_width: u16,
-    /// Logical width of the right contextual inspector pane (`260..=520`).
+    /// Logical width of the right contextual inspector pane (`300..=520`).
     pub inspector_width: u16,
     /// Logical height of the bottom navigation dock (`120..=280`).
     pub dock_height: u16,
@@ -144,7 +144,7 @@ impl WorkbenchLayout {
     /// Minimum and maximum clamped bounds for the left structural navigator.
     pub const NAV_RANGE: (u16, u16) = (220, 420);
     /// Minimum and maximum clamped width for the contextual inspector.
-    pub const INSPECTOR_RANGE: (u16, u16) = (260, 520);
+    pub const INSPECTOR_RANGE: (u16, u16) = (300, 520);
     /// Minimum and maximum clamped height for the bottom navigation dock.
     pub const DOCK_RANGE: (u16, u16) = (120, 280);
 

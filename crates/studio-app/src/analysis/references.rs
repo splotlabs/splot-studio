@@ -508,12 +508,7 @@ impl Analysis {
     }
 }
 
-/// Follow a native mapping only when the input slot identifies its coded frame.
-pub(crate) fn follow_offset(evidence: &ReferenceEvidence, index: usize) -> Option<u64> {
-    retained_frame(evidence, evidence.dependencies.get(index)?.slot).map(|frame| frame.coded_offset)
-}
-
-pub(super) fn retained_frame(
+pub(crate) fn retained_frame(
     evidence: &ReferenceEvidence,
     input_slot: u8,
 ) -> Option<ReferenceFrame> {

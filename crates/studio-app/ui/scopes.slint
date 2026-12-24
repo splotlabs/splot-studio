@@ -1,109 +1,187 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Analysis } from "analyze-state.slint";
-import { Tokens } from "tokens.slint";
-import { ActionButton, Caption, Disclosure, MicroText, NumberStepper, NumericText, PanelHeadline, ScrollContainer, SectionTitle, TextField } from "controls.slint";
+// The Scopes panel: how light, dark and even the samples in view are. The
+// values follow the picture, so there is no area to type.
 
-export struct ScopeBar { low: float, high: float }
+import { Tokens } from "tokens.slint";
+import { ActionButton, Caption, Disclosure, Fact, FactGroup, MicroText, PanelHeadline, ScrollContainer, SectionTitle, Segmented } from "controls.slint";
+import { FocusRing, PressFocus } from "focus.slint";
+
 export struct ScopeColumn { low: int, high: int }
 
 export global Scopes {
     in property <bool> available;
     in property <bool> running;
-    in property <string> identity;
-    in property <string> display;
-    in property <string> declarations;
-    in property <string> showing-byte;
+    in property <bool> measured;
+    // The whole picture, not only the part in view.
+    in property <bool> whole;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> error;
+    in property <[Fact]> facts;
+    in property <[Fact]> hdr;
+    in property <string> hdr-note;
     in property <bool> repeated;
     in property <bool> partial;
-    in property <int> columns;
-    in property <int> rows;
     in property <string> result-id;
-    in property <string> error;
-    // The answer in plain words. The identity is below, in About these values.
-    in property <string> title;
-    in property <string> summary;
-    in property <string> range-note;
-    in property <string> histogram-note;
-    in property <string> waveform-note;
-    in property <int> first;
-    in property <int> start-row;
+    // The number of samples with each code.
     in property <[int]> bins;
-    in property <[ScopeColumn]> extrema;
-    in property <[ScopeBar]> histogram;
-    in property <[ScopeBar]> waveform;
-    callback measure(string, string, string, string);
-    callback cancel();
+    // The lowest and the highest code of each column, and the first column.
+    in property <[ScopeColumn]> columns;
+    in property <int> first;
+    // The codes go from dark to bright.
+    in property <bool> light-scale;
+    in property <bool> states-range;
+    in property <string> identity;
+    in property <string> declarations;
+    // The entry of `columns` that the user points at, or -1.
+    in-out property <int> probed-column: -1;
+    pure callback draw-counts([int], length, length, float, color) -> image;
+    pure callback draw-columns([ScopeColumn], int, length, length, float, color) -> image;
+    pure callback describe-count([int], int) -> string;
+    callback choose-whole(bool);
+    callback measure();
 }
 
-component SignalPlot inherits Rectangle {
-    in property <[ScopeBar]> bars;
-    height: 72px;
-    background: Tokens.control-bg;
-    clip: true;
-    accessible-role: none;
-
-    for bar[i] in root.bars: Rectangle {
-        property <length> pitch: root.width / max(1, root.bars.length);
-        x: i * self.pitch;
-        width: self.pitch;
-        y: min(root.height - self.height, (1 - bar.high) * root.height);
-        height: max(2px, (bar.high - bar.low) * root.height);
-        visible: bar.high >= bar.low;
-        background: Tokens.accent;
-    }
-}
-
-component Readout inherits HorizontalLayout {
-    in property <bool> histogram;
-    property <int> start: root.histogram ? 0 : Scopes.first;
-    property <int> count: root.histogram ? Scopes.bins.length : Scopes.extrema.length;
-    property <int> offset: clamp(step.value - root.start, 0, max(0, root.count - 1));
-    spacing: Tokens.space-1;
-    vertical-stretch: 0;
-    Caption { text: root.histogram ? "Code" : "Column"; vertical-alignment: center; }
-    step := NumberStepper {
-        compact: true;
-        label: root.histogram ? "Exact code" : "Visible column";
-        minimum: root.start;
-        maximum: root.start + max(0, root.count - 1);
-        value: root.start;
-        edited(v) => { self.value = v; }
-        property <string> measurement: Scopes.result-id;
-        changed measurement => { self.value = root.start; }
-    }
-    NumericText {
-        horizontal-stretch: 1;
-        wrap: word-wrap;
-        text: root.count == 0 ? "" : root.histogram ? "\{Scopes.bins[root.offset]} samples"
-            : "\{Scopes.extrema[root.offset].low}–\{Scopes.extrema[root.offset].high}";
-    }
-}
-
-component RegionField inherits VerticalLayout {
+// A plot with its scale below. Point at it, or move with the arrow keys, and
+// the line below gives the exact value in the place of the scale.
+component Plot inherits VerticalLayout {
     in property <string> label;
-    in property <int> initial;
-    out property <string> value: field.text;
-    spacing: Tokens.space-1;
-    MicroText { text: root.label; }
-    field := TextField {
-        compact: true;
-        label: "Region " + root.label;
-        text: "\{root.initial}";
-        enabled: !Scopes.running;
-        property <string> source: Scopes.identity;
-        changed source => { self.text = "\{root.initial}"; }
+    in property <image> picture;
+    in property <int> count;
+    // What the first entry is called.
+    in property <int> first;
+    in property <string> from;
+    in property <string> to;
+    in property <string> reading;
+    // The entry that the user points at, or -1.
+    in-out property <int> probe: -1;
+    out property <length> plot-width: drawing.width;
+    out property <length> plot-height: drawing.height;
+    // The entry that the arrow keys start from.
+    property <int> last-probe;
+    // The room of the focus ring is a part of the control, so that a scroll to
+    // the control shows all of the ring.
+    property <length> ring-room: 3px;
+    spacing: Tokens.space-1 - root.ring-room;
+
+    function go(entry: int) {
+        root.last-probe = clamp(entry, 0, max(0, root.count - 1));
+        root.probe = root.count > 0 ? root.last-probe : -1;
+    }
+
+    area := PressFocus {
+        height: 88px + 2 * root.ring-room;
+        enabled: root.count > 0;
+        accessible-role: slider;
+        accessible-label: root.label;
+        accessible-description: "Left and Right read the next value.";
+        accessible-value: root.probe >= 0 ? root.reading : "";
+        accessible-value-minimum: root.first;
+        accessible-value-maximum: root.first + max(0, root.count - 1);
+        accessible-value-step: 1;
+        accessible-enabled: root.count > 0;
+        accessible-action-increment => { root.go(root.last-probe + 1); }
+        accessible-action-decrement => { root.go(root.last-probe - 1); }
+        key-pressed(event) => {
+            let page = max(1, round(root.count / 10));
+            let step = event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1
+                : event.text == Key.PageUp ? page : event.text == Key.PageDown ? -page
+                : event.text == Key.Home ? -root.count : event.text == Key.End ? root.count : 0;
+            if event.text == Key.Escape && root.probe >= 0 {
+                root.probe = -1;
+                return accept;
+            }
+            if step == 0 {
+                return reject;
+            }
+            self.keyboard-used();
+            root.go(root.last-probe + (root.probe < 0 && abs(step) == 1 ? 0 : step));
+            accept
+        }
+        focus-ended => {
+            if !touch.has-hover {
+                root.probe = -1;
+            }
+        }
+
+        FocusRing {
+            shown: area.ring;
+            x: -root.ring-room;
+            y: 0px;
+            width: area.width + 2 * root.ring-room;
+            height: area.height;
+            radius: Tokens.radius-small;
+        }
+
+        drawing := Rectangle {
+            // The place keeps the size of the drawing out of the panel's size.
+            x: 0px;
+            y: root.ring-room;
+            width: area.width;
+            height: 88px;
+            border-radius: Tokens.radius-small;
+            background: Tokens.control-bg;
+            clip: true;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.picture;
+                accessible-role: none;
+            }
+
+            if root.probe >= 0: Rectangle {
+                x: clamp((root.probe + 0.5) / max(1, root.count) * parent.width - 0.5px, 0px, parent.width - 1px);
+                width: 1px;
+                background: Tokens.text;
+            }
+        }
+
+        touch := TouchArea {
+            mouse-cursor: crosshair;
+            changed mouse-x => {
+                if self.has-hover {
+                    root.go(floor(self.mouse-x / max(1px, self.width) * root.count));
+                }
+            }
+            changed has-hover => {
+                if self.has-hover {
+                    root.go(floor(self.mouse-x / max(1px, self.width) * root.count));
+                } else {
+                    root.probe = -1;
+                }
+            }
+            clicked => {
+                area.pointer-used();
+                area.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    // One line that never changes its height.
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        MicroText {
+            horizontal-stretch: 1;
+            text: root.probe >= 0 ? root.reading : root.from;
+            color: root.probe >= 0 ? Tokens.text : Tokens.text-secondary;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+
+        if root.probe < 0: MicroText {
+            text: root.to;
+            wrap: no-wrap;
+        }
     }
 }
 
 export component ScopePane inherits ScrollContainer {
-    callback back();
-    property <bool> editing;
-    property <string> result: Scopes.result-id;
-    changed result => { root.editing = false; }
     property <bool> details-open;
-    property <bool> show-result: !root.editing && Scopes.summary != "";
+    property <int> limit: max(1, Scopes.bins.length - 1);
     vertical-stretch: 1;
     min-height: 96px;
     preferred-height: 96px;
@@ -115,102 +193,122 @@ export component ScopePane inherits ScrollContainer {
 
     VerticalLayout {
         height: self.preferred-height;
-        spacing: Tokens.space-2;
+        spacing: Tokens.space-3;
         alignment: start;
+
         PanelHeadline {
-            title: !Scopes.available ? "Scopes need a decoded plane"
-                : Scopes.running ? "Measuring…"
-                : root.show-result ? Scopes.title
-                : root.editing ? "Choose an area"
-                : Scopes.error != "" ? "Not measured"
-                : "See how the samples are spread";
-            detail: !Scopes.available ? "Pause on a decoded output. Select Y, U or V for native diagnostics."
-                : root.show-result ? Scopes.display + " · " + Scopes.summary : Scopes.error;
+            title: Scopes.available ? Scopes.title : "Nothing to measure";
+            detail: Scopes.available ? Scopes.detail : "Show a decoded picture to see its values.";
         }
-        HorizontalLayout {
-            alignment: start;
-            spacing: Tokens.space-1;
-            ActionButton {
-                text: "Summary";
-                description: "Return to the sample and bitstream links.";
-                compact: true;
-                clicked => { root.back(); }
-            }
-            if root.show-result && Scopes.available: ActionButton {
-                text: "Edit Region";
-                compact: true;
-                clicked => { root.editing = true; }
-            }
-        }
+
         if Scopes.available: VerticalLayout {
+            spacing: Tokens.space-1;
+
+            Segmented {
+                compact: true;
+                label: "Area to measure";
+                options: ["Visible Area", "Whole Picture"];
+                selected: Scopes.whole ? 1 : 0;
+                chosen(index) => { Scopes.choose-whole(index == 1); }
+            }
+
+            MicroText {
+                text: Scopes.whole ? "The values stay the same when you zoom."
+                    : "Zoom in or drag a box to measure a part.";
+            }
+        }
+
+        if Scopes.available && !Scopes.measured: VerticalLayout {
             spacing: Tokens.space-2;
-            if Scopes.partial: Caption { text: "Partial source scan. The report omits this measurement."; }
-            if !root.show-result: VerticalLayout {
-                spacing: Tokens.space-2;
-                HorizontalLayout {
-                    spacing: Tokens.space-1;
-                    left := RegionField { label: "X"; initial: Scopes.first; }
-                    top := RegionField { label: "Y"; initial: Scopes.start-row; }
-                    span := RegionField { label: "Width"; initial: Scopes.columns; }
-                    lines := RegionField { label: "Height"; initial: Scopes.rows; }
-                }
+
+            Caption {
+                text: Scopes.error != "" ? Scopes.error
+                    : Scopes.running ? "Studio counts the samples…"
+                    : "You stopped the measurement.";
+                accessible-live-region: polite;
+            }
+
+            if !Scopes.running: HorizontalLayout {
+                alignment: start;
+
                 ActionButton {
                     compact: true;
-                    text: Scopes.running ? "Cancel" : "Measure";
-                    description: Scopes.running ? "Stop measuring this region." : "Count every native sample. X and Y start at zero.";
-                    clicked => {
-                        if Scopes.running { Scopes.cancel(); }
-                        else {
-                            Scopes.measure(left.value, top.value, span.value, lines.value);
-                            root.editing = false;
-                        }
-                    }
+                    text: "Measure Again";
+                    description: "Count every sample in this area.";
+                    clicked => { Scopes.measure(); }
                 }
             }
-            if root.show-result: VerticalLayout {
-                spacing: Tokens.space-2;
-                if Scopes.repeated: Caption { text: "The measurement matches the report. Check the HDR status below."; }
-                Caption { text: Scopes.range-note; }
-                SectionTitle { text: "How often each value occurs"; }
-                SignalPlot { bars: Scopes.histogram; }
-                MicroText { text: Scopes.histogram-note; }
-                Readout { histogram: true; }
-                SectionTitle { text: "Lowest to highest value in each column"; }
-                SignalPlot { bars: Scopes.waveform; }
-                MicroText { text: Scopes.waveform-note; }
-                Readout {}
-                SectionTitle { text: "HDR declarations"; }
-                Caption { text: Scopes.declarations; wrap: word-wrap; }
-                if Scopes.showing-byte != "": ActionButton {
-                    compact: true;
-                    text: "Show " + Scopes.display + " in Layers";
-                    changed ring => {
-                        if self.ring {
-                            // Tab reveals the button. Leave room for its outer focus ring.
-                            let top = self.absolute-position.y - root.absolute-position.y;
-                            let bottom = top + self.height + Tokens.space-2;
-                            if top < Tokens.space-2 {
-                                root.content-y += Tokens.space-2 - top;
-                            } else if bottom > root.visible-height {
-                                root.content-y -= bottom - root.visible-height;
-                            }
-                        }
-                    }
-                    description: "Inspect the display OBU at byte " + Scopes.showing-byte + ". " + Scopes.declarations;
-                    clicked => {
-                        Analysis.go-to(Scopes.showing-byte);
-                        Analysis.evidence-view(3);
-                    }
+        }
+
+        if Scopes.available && Scopes.measured: VerticalLayout {
+            spacing: Tokens.space-3;
+
+            if Scopes.repeated: Caption { text: "These values match the report."; }
+            if Scopes.partial: Caption { text: "Studio read only a part of the file. Reports leave these values out."; }
+
+            FactGroup {
+                label: "Measured values";
+                facts: Scopes.facts;
+            }
+
+            VerticalLayout {
+                spacing: Tokens.space-1 - 1px;
+
+                SectionTitle { text: "How common each value is"; }
+
+                counts := Plot {
+                    label: "How common each value is";
+                    count: Scopes.bins.length;
+                    from: Scopes.light-scale ? "0 · dark" : "0";
+                    to: Scopes.light-scale ? "bright · \{root.limit}" : "\{root.limit}";
+                    reading: Scopes.describe-count(Scopes.bins, self.probe);
+                    picture: Scopes.draw-counts(Scopes.bins, self.plot-width, self.plot-height, 1px / 1phx, Tokens.accent);
                 }
             }
-            Disclosure {
-                text: "About these values";
-                open <=> root.details-open;
+
+            VerticalLayout {
+                spacing: Tokens.space-1 - 1px;
+
+                SectionTitle {
+                    text: Scopes.light-scale ? "Darkest to brightest, across the picture"
+                        : "Lowest to highest, across the picture";
+                }
+
+                across := Plot {
+                    label: "Lowest and highest value of each picture column";
+                    count: Scopes.columns.length;
+                    first: Scopes.first;
+                    from: "Left edge";
+                    to: "Right edge";
+                    reading: self.probe < 0 || self.probe >= Scopes.columns.length ? ""
+                        : "Column \{Scopes.first + self.probe} · \{Scopes.columns[self.probe].low} to \{Scopes.columns[self.probe].high}";
+                    probe <=> Scopes.probed-column;
+                    picture: Scopes.draw-columns(Scopes.columns, root.limit, self.plot-width, self.plot-height, 1px / 1phx, Tokens.accent);
+                }
             }
-            if root.details-open: Caption {
-                text: Scopes.identity + "\nNative codes only. No HDR display, luminance conversion or tone mapping. Unknown transfer and color codes stay uninterpreted.";
-                wrap: word-wrap;
+
+            VerticalLayout {
+                spacing: Tokens.space-1 + 2px;
+
+                SectionTitle { text: "HDR metadata"; }
+                if Scopes.hdr-note != "": Caption { text: Scopes.hdr-note; }
+                if Scopes.hdr.length > 0: FactGroup {
+                    label: "HDR metadata";
+                    facts: Scopes.hdr;
+                }
             }
+        }
+
+        if Scopes.available: Disclosure {
+            text: "About these values";
+            open <=> root.details-open;
+        }
+
+        if Scopes.available && root.details-open: Caption {
+            text: "Studio counts the values that the decoder made, before a conversion for the display. The first plot uses square-root heights, so rare values stay visible."
+                + (Scopes.states-range ? "" : " The stream does not state its nominal range.")
+                + "\n\n" + Scopes.identity
+                + (Scopes.declarations != "" ? "\n\n" + Scopes.declarations : "");
         }
     }
 }

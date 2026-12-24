@@ -6,7 +6,7 @@
   "files": {
     ".github/scripts/build-vmaf.cmd": "16ffd80f3b6361f10a00ed4a9796a37ac2af6eee87693c70d730cbe1a2e9f7e8",
     "LICENSE.md": "32239086f11e4180f12eb068a033ce1ccd33be31c6a1a225cb4e6d14d48e223f",
-    "THIRD-PARTY-NOTICES.md": "b0160e068848927b3a693b86b54b34fb996a40430c4bbd26d63848fcac270aec",
+    "THIRD-PARTY-NOTICES.md": "b5301c504598427a397b3548e1e05ee6a09573e7d1fe2e02dce9dd77eb702b7f",
     "global.json": "fb21e5c3c690bb880374ed4ec8517639d8e73fd887022142ae60897fa73e1893",
     "native/ffmpeg/README.md": "b295f66fff3d8b86b43c71115a3ed4c6fbc758b5930a30753c44b7eb585ab470",
     "native/ffmpeg/build.sh": "f99ce8a237e73e1395c5cc45b5d9e14f79ee1361c546383d146d3f5ef12da195",
@@ -45,7 +45,7 @@
     "xtask/src/inspect.rs": "0f3e45add6833df04bad5d37a73126bdfbada7ed0aacce42ebdd41a5ae3b3998",
     "xtask/src/managed_package.rs": "594ab51cc49046ef8fcdaf2f7f0c8ae4106e8a7dd916cff9fd31354a6dbffc44",
     "xtask/src/notices.rs": "72cfad0ce0883dbae7e7ad58ee87926b91b5c210c8701cbcf63c731a2a0868bd",
-    "xtask/src/package.rs": "412046d6f86b508ea821ce17e328def1484e5e5bfb74ed112152d95c3bf71c0e"
+    "xtask/src/package.rs": "070aba7c38a84a2f18afe3bf50fbe84475bdd5258075f64ef73f15aa1e1be58c"
   },
   "splot_revision": "9fc0bb127c3c8840ee2779c77d1b93afef2e6b31"
 }

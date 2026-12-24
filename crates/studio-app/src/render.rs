@@ -35,7 +35,7 @@ use std::time::Instant;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, SharedString, VecModel};
 use studio_domain::job::FailureCode;
-use studio_domain::preview::OutputEvent;
+use studio_domain::preview::{SampleColor, SamplePlane};
 use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Phase};
@@ -48,12 +48,12 @@ use crate::queue::{Ending, Item, ItemState};
 use crate::session::int;
 use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
-use crate::ui::{
-    AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, Playback, QueueRow, RowState, Share, SourceView, StageState, Tone,
-    ViewMode, WorkspaceView,
-};
 use crate::workspace::Workspace;
+use studio_ui::{
+    AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
+    JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share, SourceView,
+    StageState, Tone, ViewMode, WorkspaceView,
+};
 
 pub use analysis::render_analysis;
 pub(crate) use block_overlay::bind_drawing as bind_block_drawing;
@@ -68,6 +68,7 @@ pub use investigation::render_investigation;
 pub(crate) use investigation::{show_bookmark, show_report_line, show_result_source};
 pub use metrics::render_metrics;
 pub use picture::render_picture;
+pub(crate) use scopes::bind_drawing as bind_scope_drawing;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
@@ -539,39 +540,6 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
     });
 }
 
-/// Where the shown picture is in the file.
-fn render_output(playback: &Playback<'_>, output: Option<OutputEvent>) {
-    let offset = |offset: Option<u64>| {
-        offset
-            .map_or_else(String::new, |offset| format!("byte 0x{offset:X}"))
-            .into()
-    };
-    playback.set_output_unit(
-        output
-            .map_or_else(String::new, |event| {
-                format!(
-                    "byte 0x{:X} · {}",
-                    event.unit_offset,
-                    present::bytes(event.unit_len)
-                )
-            })
-            .into(),
-    );
-    playback.set_output_coded(offset(output.and_then(|event| event.coded_offset)));
-    playback.set_output_showing(offset(output.and_then(|event| event.showing_offset)));
-    playback.set_output_sequence(offset(output.and_then(|event| event.sequence_offset)));
-    playback.set_output_layers(
-        output
-            .map_or_else(String::new, |event| {
-                format!(
-                    "Layers · extended {} · embedded {} · temporal {}",
-                    event.extended_layer, event.embedded_layer, event.temporal_layer
-                )
-            })
-            .into(),
-    );
-}
-
 pub(crate) fn render_stage(
     window: &AppWindow,
     state: &AppState,
@@ -614,6 +582,7 @@ pub(crate) fn render_stage(
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
         playback.set_frame_text(view.frame_text.into());
+        playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
         playback.set_can_retry(view.can_retry);
         playback.set_can_play(view.can_play);
@@ -625,9 +594,7 @@ pub(crate) fn render_stage(
         playback.set_comparing(view.comparing);
         playback.set_can_native(view.can_native);
         playback.set_native_on(view.native_on);
-        playback.set_decode_work(view.decode_work.into());
         render_viewer(&playback, view.viewer);
-        render_output(&playback, view.output);
     }
     if dirty.thumbs {
         if state.workspace() == Workspace::Encode {
@@ -671,24 +638,56 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_canvas(viewer.canvas);
     playback.set_viewer_geometry(viewer.geometry.into());
     playback.set_viewer_policy(viewer.policy.into());
-    playback.set_sample_plane(viewer.sample_plane.into());
+    playback.set_sample_title(viewer.sample_title.into());
     playback.set_can_sample(viewer.can_sample);
     playback.set_sample_text(viewer.sample_text.into());
     playback.set_can_choose_input(viewer.can_choose_input);
-    playback.set_sample_x(
-        viewer
-            .sample_point
-            .map_or_else(String::new, |p| p.x.to_string())
-            .into(),
-    );
-    playback.set_sample_y(
-        viewer
-            .sample_point
-            .map_or_else(String::new, |p| p.y.to_string())
-            .into(),
-    );
+    // The coordinates change together with the values that they belong to.
+    let point = viewer
+        .reading
+        .map(|(point, _)| point)
+        .or(viewer.sample_point);
+    playback.set_sample_x(point.map_or_else(String::new, |p| p.x.to_string()).into());
+    playback.set_sample_y(point.map_or_else(String::new, |p| p.y.to_string()).into());
+    playback.set_pixel(pixel_reading(
+        viewer.reading.map(|(_, color)| color),
+        viewer.bit_depth,
+    ));
+    let cell = |at: Option<u32>| at.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1);
+    playback.set_sample_column(cell(viewer.sample_cell.map(|at| at.0)));
+    playback.set_sample_row(cell(viewer.sample_cell.map(|at| at.1)));
     playback.set_sample_copy(viewer.sample_copy.into());
     playback.set_has_sample_selection(viewer.sample_point.is_some());
+}
+
+/// The values of one pixel. A dash stands for a missing value.
+fn pixel_reading(color: Option<SampleColor>, bit_depth: u8) -> PixelReading {
+    let Some(color) = color else {
+        return PixelReading::default();
+    };
+    let channel = |at: usize| {
+        color
+            .rgb
+            .map_or_else(|| "—".into(), |rgb| rgb[at].to_string().into())
+    };
+    let code = |plane| {
+        color
+            .code(plane)
+            .map_or_else(|| "—".into(), |code| code.to_string().into())
+    };
+    let [r, g, b] = color.rgb.unwrap_or_default();
+    PixelReading {
+        known: true,
+        r: channel(0),
+        g: channel(1),
+        b: channel(2),
+        y: code(SamplePlane::Y),
+        u: code(SamplePlane::U),
+        v: code(SamplePlane::V),
+        has_color: color.rgb.is_some(),
+        color: slint::Color::from_rgb_u8(r, g, b),
+        depth: format!("{bit_depth}-bit").into(),
+    }
 }
 
 /// Pushes the Analyze thumbnail filmstrip state into `FilmstripUi`.

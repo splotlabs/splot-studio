@@ -410,7 +410,9 @@ fn chroma_edges_of_an_odd_four_two_two_stream_agree_with_single_samples() -> Tes
                 point: at,
             })?;
             match event {
-                Event::PictureSample { value, .. } => Ok(value),
+                Event::PictureSample { color, .. } => {
+                    Ok(color.code(at.plane).ok_or("missing code")?)
+                }
                 other => Err(format!("unexpected answer {other:?}").into()),
             }
         };

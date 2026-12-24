@@ -40,6 +40,7 @@ use crate::preview::{self, Dirty, Preview};
 use crate::recovery::{Disk, RealDisk};
 use crate::source::ProbeFailure;
 use crate::state::{AppState, Effect, Intent, JournalProblem};
+use crate::work;
 use crate::workspace::Workspace;
 
 mod advanced;
@@ -396,9 +397,7 @@ impl Session {
         }
         let exports = state.take_restored_exports();
 
-        let reduce_motion = state
-            .take_restored_reduce_motion()
-            .unwrap_or(crate::motion::ReduceMotionPref::System);
+        let reduce_motion = state.take_restored_reduce_motion().unwrap_or_default();
         let mut analysis = Analysis::restored(view);
         if let Some(workbench) = state.take_restored_workbench() {
             analysis.set_workbench(workbench);
@@ -587,6 +586,7 @@ impl Session {
         if navigating {
             self.mismatch_navigated();
         }
+        let was_playing = self.preview.is_playing();
         let effects = self.preview.input(input);
         self.send_preview(effects);
         self.sync_live();
@@ -596,17 +596,8 @@ impl Session {
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
             self.sync_reference_preview();
         }
-        if navigating
-            && self
-                .analysis
-                .shown()
-                .is_some_and(|doc| doc.timeline().scan().is_some())
-            && let Some(ordinal) = self.preview.active_output_ordinal()
-        {
-            let effects = self
-                .analysis
-                .input(analysis::Input::SyncTimelineOutput(ordinal));
-            self.send_inspect(effects);
+        if navigating || was_playing && !self.preview.is_playing() {
+            self.select_stage_picture();
         }
         self.preview_outcome()
     }
@@ -916,8 +907,54 @@ impl Session {
         }
     }
 
+    /// Stops playback for an action on the picture of the stage.
+    fn pause_on_stage(&mut self) {
+        if self.preview.is_playing() {
+            let pause = self.preview.pause_document();
+            self.send_preview(pause);
+            self.select_stage_picture();
+        }
+    }
+
+    /// The panels and the graph select the picture that the stage goes to.
+    /// Playback leaves the selection behind, so call this when it stops, but
+    /// not when it stops for a jump to another place.
+    fn select_stage_picture(&mut self) {
+        if self.state.workspace() != Workspace::Analyze {
+            return;
+        }
+        let scanned = self
+            .analysis
+            .shown()
+            .is_some_and(|doc| doc.timeline().scan().is_some());
+        if let Some(ordinal) = self.preview.active_output_ordinal().filter(|_| scanned) {
+            let effects = self
+                .analysis
+                .input(analysis::Input::SyncTimelineOutput(ordinal));
+            self.send_inspect(effects);
+        }
+    }
+
     fn sync_block_overlay(&mut self) {
-        let block_picture = if self.state.workspace() == Workspace::Analyze {
+        let analyze = self.state.workspace() == Workspace::Analyze;
+        let outlines =
+            analyze && self.analysis.overlay().mode != analysis::block_overlay::Mode::Off;
+        self.preview.wait_for_blocks(outlines);
+        let mut effects = Vec::new();
+        if self.preview.is_playing() {
+            // A capture for the output that playback leaves must not compete
+            // with the decoder of the pictures.
+            self.analysis.cancel_overlay(&mut effects);
+        }
+        let picture = self.preview.outlined_picture().filter(|_| outlines);
+        effects.extend(self.analysis.sync_overlay(picture));
+        self.send_inspect(effects);
+        if !self.analysis.overlay().reads_frame() {
+            let shown = self.preview.show_next();
+            self.send_preview(shown);
+        }
+        self.analysis.keep_outlines(self.preview.changing_picture());
+        let block_picture = if analyze {
             self.sync_mismatch_analysis_sample();
             self.preview.block_picture()
         } else {
@@ -930,14 +967,6 @@ impl Session {
         } else {
             self.analysis.sync_shown_picture(block_picture)
         };
-        let picture = block_picture
-            .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
-        if self.preview.is_playing() {
-            // A capture for the output that playback leaves must not compete
-            // with the decoder of the pictures.
-            self.analysis.cancel_overlay(&mut effects);
-        }
-        effects.extend(self.analysis.sync_overlay(picture));
         self.analysis.load_shown_detail(&mut effects);
         if !effects.is_empty() {
             self.send_inspect(effects);
@@ -956,10 +985,17 @@ impl Session {
             return Outcome::nothing();
         }
         if matches!(input, analysis::BlockOverlayInput::Pick { .. }) {
-            let pause = self.preview.pause_document();
-            self.send_preview(pause);
+            self.pause_on_stage();
         }
-        let picture = self.preview.block_picture();
+        let picture = self.preview.outlined_picture();
+        if picture.is_none()
+            && matches!(input, analysis::BlockOverlayInput::Pick { .. })
+            && self.preview.changing_picture()
+        {
+            // The picture under the pointer is on its way out, and its records
+            // are gone.
+            return self.preview_outcome();
+        }
         let view = picture.and_then(|picture| self.preview.history_view(picture.document));
         let point = if let analysis::BlockOverlayInput::Pick {
             x,
@@ -984,8 +1020,7 @@ impl Session {
         if self.shut_down || self.state.workspace() != Workspace::Analyze {
             return Outcome::nothing();
         }
-        let pause = self.preview.pause_document();
-        self.send_preview(pause);
+        self.pause_on_stage();
         self.sync_block_overlay();
         if let Some(rect) = self.analysis.selected_block_rect() {
             return self.preview_input(preview::Input::ZoomToRect(rect));
@@ -1009,17 +1044,8 @@ impl Session {
         }
         let effects = self.preview.filmstrip_input(input);
         self.send_preview(effects);
-        if navigating
-            && self
-                .analysis
-                .shown()
-                .is_some_and(|doc| doc.timeline().scan().is_some())
-            && let Some(ordinal) = self.preview.active_output_ordinal()
-        {
-            let effects = self
-                .analysis
-                .input(analysis::Input::SyncTimelineOutput(ordinal));
-            self.send_inspect(effects);
+        if navigating {
+            self.select_stage_picture();
         }
         self.sync_block_overlay();
         Outcome {
@@ -1199,6 +1225,59 @@ impl Session {
         // A batch can have thousands of files, so the other jobs come first.
         jobs.extend(self.batch.files.iter().map(jobs::validation));
         jobs
+    }
+
+    /// What Studio works on, the work that the user waits for first.
+    #[must_use]
+    pub fn work(&self) -> Option<work::Work> {
+        let of = |source, text: &str, can_stop| work::Work {
+            source,
+            text: text.to_owned(),
+            can_stop,
+        };
+        if let Some(text) = self.preview.work() {
+            return Some(of(work::Source::Picture, text, self.preview.waiting()));
+        }
+        if self.analysis.overlay().busy() {
+            return Some(of(work::Source::Blocks, "Reading the blocks", true));
+        }
+        if let Some(text) = self.analysis.work() {
+            let references = self
+                .analysis
+                .shown()
+                .is_some_and(|doc| doc.references.busy());
+            return Some(of(work::Source::Panel, text, references));
+        }
+        let jobs = self.jobs();
+        let running = jobs
+            .iter()
+            .position(|job| matches!(job.state, jobs::State::Running | jobs::State::Cancelling));
+        if let Some(at) = running {
+            let text = crate::present::jobs::working(&jobs[at]);
+            return Some(of(work::Source::Job(at), &text, jobs[at].can_cancel()));
+        }
+        if self.compare_pictures.update_busy() && !self.compare_pictures.is_playing() {
+            return Some(of(work::Source::Panel, "Decoding the pictures", false));
+        }
+        self.preview
+            .making_thumbnails()
+            .then(|| of(work::Source::Background, "Making thumbnails", false))
+    }
+
+    /// Stops the work of `source`, the one that the window names. Other work
+    /// can run by now, and it goes on.
+    pub fn stop_work(&mut self, source: work::Source, now: Instant) -> Outcome {
+        let work = self.work();
+        match work.filter(|work| work.can_stop && work.source == source) {
+            Some(work) => match work.source {
+                work::Source::Picture => self.preview_input(preview::Input::CancelDecode),
+                work::Source::Blocks => self.block_overlay_input(analysis::BlockOverlayInput::Stop),
+                work::Source::Job(index) => self.cancel_job(index, now),
+                work::Source::Panel => self.analysis_input(analysis::Input::StopReferences),
+                work::Source::Background => Outcome::nothing(),
+            },
+            None => Outcome::nothing(),
+        }
     }
 
     /// Shows the job at `index` of [`Self::jobs`] where it belongs: its
@@ -1394,7 +1473,8 @@ impl Session {
             | Delivery::PartialCleaned { .. }
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
-            | Delivery::Pairs(_) => {
+            | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_) => {
                 return Outcome::nothing();
             }
             Delivery::Blocks {
@@ -1541,6 +1621,7 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_)
             | Delivery::Blocks { .. } => {
                 return nothing;
             }
@@ -1624,6 +1705,7 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_)
+            | Delivery::Thumbnails(_)
             | Delivery::Blocks { .. } => {
                 return nothing;
             }
@@ -1687,6 +1769,7 @@ impl Session {
     /// are ignored.
     fn deliver_preview(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
         let current = self.previewer.as_ref().is_some_and(|(n, _)| *n == spawn);
+        let was_playing = self.preview.is_playing();
         let effects = match delivery {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
@@ -1705,69 +1788,14 @@ impl Session {
                 Some(picture) if current => self.preview.picture(picture),
                 _ => Vec::new(),
             },
+            Delivery::Thumbnails(slot) => {
+                return slot
+                    .take()
+                    .filter(|_| current)
+                    .map_or_else(Outcome::nothing, |waiting| self.played_thumbnails(waiting));
+            }
             _ if !current => Vec::new(),
-            Delivery::Event(envelope) => match envelope.body {
-                Event::CanvasSample {
-                    generation,
-                    key,
-                    point,
-                    value,
-                    inputs,
-                } => {
-                    let mut effects = Vec::new();
-                    if let Some((document, view, next)) = self.preview.canvas_answer(
-                        generation,
-                        key,
-                        point,
-                        value,
-                        inputs,
-                        &mut effects,
-                    ) {
-                        self.visit_input(document, view, next);
-                    }
-                    effects
-                }
-                Event::PictureScope {
-                    generation,
-                    query,
-                    first,
-                    page,
-                } => self.preview.scope_answer(generation, &query, first, page),
-                Event::PictureSample {
-                    generation,
-                    ordinal,
-                    grain,
-                    point,
-                    value,
-                } => self
-                    .preview
-                    .sample_answer(generation, ordinal, grain, point, value),
-                Event::PictureProgress {
-                    generation,
-                    stage,
-                    completed,
-                    total,
-                } => {
-                    self.preview.progress(generation, stage, completed, total);
-                    Vec::new()
-                }
-                Event::PictureUnavailable {
-                    generation,
-                    code,
-                    message,
-                    file,
-                    ..
-                } => self.preview.unavailable(generation, code, &message, file),
-                Event::PlaybackEnded { generation, frame } => {
-                    self.preview.playback_ended(generation, frame)
-                }
-                Event::Error { message, .. } => {
-                    self.previewer = None;
-                    self.preview.refused(&message)
-                }
-                // Nothing else is sent to the preview process's requests.
-                _ => Vec::new(),
-            },
+            Delivery::Event(envelope) => self.preview_event(envelope.body),
             Delivery::Ended(ending) => {
                 let intentional = self
                     .previewer
@@ -1784,6 +1812,81 @@ impl Session {
                     .process_ended(&ending_text(&ending), incompatible)
             }
         };
+        if was_playing && !self.preview.is_playing() {
+            self.select_stage_picture();
+        }
+        self.preview_answer(effects)
+    }
+
+    /// One answer of the current preview process.
+    fn preview_event(&mut self, event: Event) -> Vec<preview::Effect> {
+        match event {
+            Event::CanvasSample {
+                generation,
+                key,
+                point,
+                color,
+                inputs,
+            } => {
+                let mut effects = Vec::new();
+                if let Some((document, view, next)) =
+                    self.preview
+                        .canvas_answer(generation, key, point, color, inputs, &mut effects)
+                {
+                    self.visit_input(document, view, next);
+                }
+                effects
+            }
+            Event::PictureScope {
+                generation,
+                query,
+                first,
+                page,
+            } => self.preview.scope_answer(generation, &query, first, page),
+            Event::PictureSample {
+                generation,
+                ordinal,
+                grain,
+                point,
+                color,
+            } => self
+                .preview
+                .sample_answer(generation, ordinal, grain, point, color),
+            Event::PictureProgress {
+                generation,
+                stage,
+                completed,
+                total,
+            } => {
+                self.preview.progress(generation, stage, completed, total);
+                Vec::new()
+            }
+            Event::PictureUnavailable {
+                generation,
+                code,
+                message,
+                file,
+                ..
+            } => self.preview.unavailable(generation, code, &message, file),
+            Event::PlaybackEnded { generation, frame } => {
+                self.preview.playback_ended(generation, frame)
+            }
+            Event::Error { message, .. } => {
+                self.previewer = None;
+                self.preview.refused(&message)
+            }
+            // Nothing else is sent to the preview process's requests.
+            _ => Vec::new(),
+        }
+    }
+
+    fn played_thumbnails(&mut self, pictures: Vec<engine::Picture>) -> Outcome {
+        let effects = self.preview.played_thumbnails(pictures);
+        if self.preview.is_playing() {
+            // The next picture or the end of the playback draws them.
+            self.send_preview(effects);
+            return Outcome::nothing();
+        }
         self.preview_answer(effects)
     }
 

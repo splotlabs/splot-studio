@@ -4,7 +4,7 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
-import { Scopes, ScopePane } from "scopes.slint";
+import { ScopePane } from "scopes.slint";
 import { Tokens } from "tokens.slint";
 import {
     ActionButton,
@@ -73,7 +73,7 @@ export component ViewerPane inherits PanelCard {
     callback stage-resized(length, length);
 
     property <bool> single-row-toolbar: root.width >= 820px;
-    property <bool> very-narrow-toolbar: root.width < 520px;
+    property <bool> very-narrow-toolbar: root.width < 600px;
 
     FocusScope {
         x: 0px;
@@ -401,8 +401,133 @@ export component ViewerPane inherits PanelCard {
     }
 }
 
-// Contextual right-hand inspector for Inspect: Summary (sample, byte links,
-// overlay details, parent partition, geometry) plus 1-click drill-downs for
+// One coordinate of the selected pixel. Enter reads the position. So does a
+// move to another control, but not on a canvas, where a read can leave the view.
+component PositionField inherits TextField {
+    in property <string> selected;
+    // The text of the latest read.
+    property <string> settled: "0";
+    callback commit();
+    compact: true;
+    horizontal-stretch: 1;
+    min-width: 48px;
+    enabled: Playback.can-sample;
+    init => { root.show-selected(); }
+    changed selected => { root.show-selected(); }
+    function show-selected() {
+        if root.selected != "" {
+            root.settled = root.selected;
+        }
+        root.text = root.settled;
+    }
+    function read() {
+        root.settled = root.text;
+        root.commit();
+    }
+    accepted => { root.read(); }
+    changed has-focus => {
+        if !self.has-focus && self.enabled && !Playback.canvas && self.text != root.settled {
+            root.read();
+        }
+    }
+}
+
+component PixelRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> first;
+    in property <string> second;
+    in property <string> third;
+    in property <string> depth;
+    min-height: 20px;
+    spacing: Tokens.space-1;
+
+    MicroText {
+        width: 30px;
+        text: root.label;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    for value in [root.first, root.second, root.third]: NumericText {
+        horizontal-stretch: 1;
+        min-width: 32px;
+        text: value;
+        horizontal-alignment: right;
+        accessible-role: none;
+    }
+    MicroText {
+        width: 44px;
+        text: root.depth;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// The selected pixel: its color on screen and its decoded codes, or why there
+// are none. The size stays the same, so a click moves nothing.
+component PixelValues inherits Rectangle {
+    min-height: max(56px, content.preferred-height, hint.visible ? hint.preferred-height + 2 * Tokens.space-1 : 0px);
+    vertical-stretch: 0;
+    border-radius: Tokens.radius-medium;
+    background: Tokens.raised;
+    border-width: 1px;
+    border-color: Tokens.border-subtle;
+    accessible-role: text;
+    accessible-label: Playback.pixel.known ? Playback.sample-copy : hint.text;
+    accessible-live-region: polite;
+
+    content := HorizontalLayout {
+        padding: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        Rectangle {
+            width: 40px;
+            border-radius: Tokens.radius-small;
+            border-width: 1px;
+            border-color: Tokens.border;
+            background: Playback.pixel.has-color ? Playback.pixel.color : Tokens.track;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            visible: Playback.pixel.known;
+
+            PixelRow {
+                label: "RGB";
+                first: Playback.pixel.r;
+                second: Playback.pixel.g;
+                third: Playback.pixel.b;
+                depth: Playback.pixel.has-color ? "8-bit" : "";
+            }
+            PixelRow {
+                label: "YUV";
+                first: Playback.pixel.y;
+                second: Playback.pixel.u;
+                third: Playback.pixel.v;
+                depth: Playback.pixel.depth;
+            }
+        }
+    }
+
+    hint := Caption {
+        x: 40px + 2 * Tokens.space-2;
+        width: root.width - self.x - Tokens.space-2;
+        height: 100%;
+        visible: !Playback.pixel.known;
+        color: Playback.sample-text != "" ? Tokens.text : Tokens.text-secondary;
+        text: Playback.sample-text != "" ? Playback.sample-text
+            : Playback.playing ? "Pause to read a pixel."
+            : Playback.state != StageState.picture && Playback.state != StageState.loading ? "No picture to read."
+            : Playback.canvas ? "Click the canvas or enter a position to find the source."
+            : "Click the picture or enter a position.";
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// Contextual right-hand inspector for Inspect: Summary (pixel, byte links,
+// overlay details, parent partition, geometry) plus one-click tabs for Scopes,
 // Layers, References, Blocks, Stages, and Entropy, and inline ByteView when opened.
 export component InspectInspectorPane inherits VerticalLayout {
     cache-rendering-hint: Playback.playing;
@@ -419,11 +544,10 @@ export component InspectInspectorPane inherits VerticalLayout {
         inspect-bytes.focus-bytes();
     }
 
-    property <int> tab-index: Analysis.inspect-detail == 3 ? 1
-        : Analysis.inspect-detail == 4 ? 2
-        : Analysis.inspect-detail == 5 ? 3
-        : Analysis.inspect-detail == 6 ? 4
-        : Analysis.inspect-detail == 7 ? 5
+    // The `InspectDetail` of each tab.
+    property <[int]> tab-details: [0, 8, 3, 4, 5, 6, 7];
+    property <int> tab-index: Analysis.inspect-detail == 8 ? 1
+        : Analysis.inspect-detail >= 3 ? Analysis.inspect-detail - 1
         : 0;
 
     spacing: Tokens.space-2;
@@ -441,16 +565,11 @@ export component InspectInspectorPane inherits VerticalLayout {
             spacing: Tokens.space-1 + 2px;
 
             InspectorTabs {
-                options: ["Summary", "Layers", "Refs", "Blocks", "Stages", "Entropy"];
+                options: ["Summary", "Scopes", "Layers", "Refs", "Blocks", "Stages", "Entropy"];
                 label: "Contextual inspector";
                 selected: root.tab-index;
                 chosen(index) => {
-                    Analysis.choose-inspect-detail(index == 1 ? 3
-                        : index == 2 ? 4
-                        : index == 3 ? 5
-                        : index == 4 ? 6
-                        : index == 5 ? 7
-                        : 0);
+                    Analysis.choose-inspect-detail(root.tab-details[index]);
                 }
             }
 
@@ -460,9 +579,7 @@ export component InspectInspectorPane inherits VerticalLayout {
             }
 
             // Contextual Summary: sample picker & byte links first for fast Tab reachability.
-            if Analysis.inspect-detail == 8: ScopePane {
-                back => { Analysis.choose-inspect-detail(0); }
-            }
+            if Analysis.inspect-detail == 8: ScopePane { }
             if Analysis.inspect-detail == 0: summary := ScrollContainer {
                 fill: true;
                 vertical-stretch: 1;
@@ -479,60 +596,17 @@ export component InspectInspectorPane inherits VerticalLayout {
                     padding: 0px;
                     spacing: Tokens.space-3;
 
+                    PanelHeadline {
+                        title: PictureFacts.title;
+                        detail: PictureFacts.detail;
+                    }
+
+                    // The rows keep their place while a read is in flight.
                     VerticalLayout {
                         spacing: Tokens.space-2;
 
-                        PanelHeadline {
-                            title: PictureFacts.title;
-                            detail: PictureFacts.detail;
-                        }
-
-                        if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
-                            text: Playback.decode-work;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-
-                        if Playback.seek-error != "": Caption {
-                            text: Playback.seek-error;
-                            color: Tokens.warning;
-                            wrap: word-wrap;
-                            accessible-live-region: polite;
-                        }
-
-                        HorizontalLayout {
-                            spacing: Tokens.space-1;
-
-                            TextField {
-                                compact: true;
-                                horizontal-stretch: 1;
-                                min-width: 88px;
-                                placeholder: "Go to picture number";
-                                label: "Go to output number";
-                                description: "Enter a positive output number.";
-                                enabled: Playback.navigable;
-                                accepted(text) => {
-                                    Playback.seek-output(text);
-                                }
-                            }
-
-                            if Playback.decode-work != "": ActionButton {
-                                compact: true;
-                                text: "Cancel";
-                                description: "Stop reading or decoding this picture.";
-                                clicked => {
-                                    Playback.cancel-decode();
-                                }
-                            }
-                        }
-                    }
-
-                    // A click on the picture reads a sample, so its value stays in view.
-                    VerticalLayout {
-                        spacing: Tokens.space-1 + 2px;
-
                         SectionTitle {
-                            text: Playback.sample-plane == "" ? "Exact pixel value" : "Exact pixel value · " + Playback.sample-plane;
+                            text: Playback.sample-title;
                         }
 
                         HorizontalLayout {
@@ -545,19 +619,11 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 accessible-role: none;
                             }
 
-                            sample-x := TextField {
-                                compact: true;
-                                horizontal-stretch: 1;
-                                min-width: 48px;
-                                property <string> selected-coordinate: Playback.sample-x;
-                                text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                changed selected-coordinate => {
-                                    self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                }
-                                enabled: Playback.can-sample;
-                                label: Playback.sample-plane + " column X";
-                                description: "Column in the visible plane. The first column is zero.";
-                                accepted(text) => { Playback.read-sample(text, sample-y.text); }
+                            sample-x := PositionField {
+                                selected: Playback.sample-x;
+                                label: Playback.sample-title + " column X";
+                                description: "Press Enter to read this position. The first column is zero.";
+                                commit => { Playback.read-sample(self.text, sample-y.text); }
                             }
 
                             MicroText {
@@ -566,61 +632,54 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 accessible-role: none;
                             }
 
-                            sample-y := TextField {
-                                compact: true;
-                                horizontal-stretch: 1;
-                                min-width: 48px;
-                                property <string> selected-coordinate: Playback.sample-y;
-                                text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                changed selected-coordinate => {
-                                    self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                                }
-                                enabled: Playback.can-sample;
-                                label: Playback.sample-plane + " row Y";
-                                description: "Row in the visible plane. The first row is zero.";
-                                accepted(text) => { Playback.read-sample(sample-x.text, text); }
+                            sample-y := PositionField {
+                                selected: Playback.sample-y;
+                                label: Playback.sample-title + " row Y";
+                                description: "Press Enter to read this position. The first row is zero.";
+                                commit => { Playback.read-sample(sample-x.text, self.text); }
                             }
 
-                            ActionButton {
+                            IconButton {
                                 compact: true;
-                                text: Playback.canvas ? "Source" : "Sample";
-                                description: Playback.canvas ? "Show the source of the canvas sample at these coordinates." : "Read the decoded sample at the entered coordinates.";
-                                enabled: Playback.can-sample;
-                                clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
+                                stroked: true;
+                                show-tooltip: true;
+                                icon: Icons.copy;
+                                label: "Copy Values";
+                                description: "Copy the position and all values as one line.";
+                                enabled: Playback.sample-copy != "";
+                                clicked => { root.copy(Playback.sample-copy); }
                             }
                         }
 
-                        if Playback.sample-text != "" || Playback.can-sample: Caption {
-                            text: Playback.sample-text != "" ? Playback.sample-text
-                                : "Click the picture, or enter a column and a row.";
-                            color: Playback.sample-text != "" ? Tokens.text : Tokens.text-secondary;
+                        PixelValues { }
+
+                        // The inputs of a canvas sample.
+                        if Playback.sample-text != "" && Playback.pixel.known: Caption {
+                            text: Playback.sample-text;
+                            color: Tokens.text;
                             wrap: word-wrap;
                             accessible-live-region: polite;
                         }
 
-                        if Scopes.available || Playback.has-sample-selection || Playback.sample-copy != "" || Playback.can-choose-input: FlexboxLayout {
+                        FlexboxLayout {
                             alignment: start;
                             cross-axis-alignment: center;
                             spacing-horizontal: Tokens.space-1;
                             spacing-vertical: Tokens.space-1;
 
-                            if !Playback.canvas && Playback.can-sample && Playback.sample-copy != "": ActionButton {
+                            ActionButton {
                                 compact: true;
-                                text: "Explain This Sample";
-                                description: "Inspect the coded frame at this native coordinate.";
-                                clicked => { StageInspector.explain-sample(); }
-                            }
-                            if Playback.has-sample-selection: ActionButton {
-                                compact: true;
-                                text: "Zoom to Sample";
-                                description: "Center the selected sample at 8× or higher.";
+                                text: "Zoom to Pixel";
+                                description: "Center the selected pixel at 8× or higher.";
+                                enabled: Playback.has-sample-selection;
                                 clicked => { Playback.zoom-sample(); }
                             }
-                            if Playback.sample-copy != "": ActionButton {
+                            if !Playback.canvas: ActionButton {
                                 compact: true;
-                                text: "Copy";
-                                description: "Copy the decoded sample value.";
-                                clicked => { root.copy(Playback.sample-copy); }
+                                text: "Explain This Pixel";
+                                description: "Follow the coded value of this pixel through the decoder stages.";
+                                enabled: Playback.can-sample && Playback.pixel.known;
+                                clicked => { StageInspector.explain-sample(); }
                             }
                             if Playback.can-choose-input: ActionButton {
                                 compact: true;
@@ -633,12 +692,6 @@ export component InspectInspectorPane inherits VerticalLayout {
                                 text: "Show Mask";
                                 description: "Go to the Y sample that controls the texture weight.";
                                 clicked => { Playback.follow-canvas-input(true); }
-                            }
-                            if Scopes.available: ActionButton {
-                                compact: true;
-                                text: "Scopes";
-                                description: "Measure native codes and column ranges in the selected plane.";
-                                clicked => { Analysis.choose-inspect-detail(8); }
                             }
                         }
                     }
@@ -708,8 +761,8 @@ export component InspectInspectorPane inherits VerticalLayout {
                             open <=> PictureFacts.file-open;
                         }
 
-                        // Byte offsets change every frame. Keep the buttons and
-                        // their focus stable while their locations update.
+                        // Byte offsets change with each picture. Keep the buttons
+                        // and their focus stable while their locations update.
                         if Playback.output-unit != "" && PictureFacts.file-open: VerticalLayout {
                             padding-left: Tokens.space-3;
                             spacing: 2px;

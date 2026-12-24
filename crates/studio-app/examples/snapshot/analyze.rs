@@ -22,6 +22,8 @@
 //! byte-offset notice and scrolls a longer filmstrip). `analyze-fit` fits a wide 512×256 frame to the viewer.
 //! `analyze-zoom` shows the same frame at eight physical pixels per sample.
 //! `analyze-zoom-pending` captures the moment before the new pixels arrive.
+//! `analyze-activity` shows long work in the top bar, and the last inspector view
+//! in a panel too narrow for all its tabs.
 //! `analyze-surface-menu` and `analyze-overlay-menu` hover the final viewer menu option.
 //! `analyze-native` shows the decoded frame at one sample per physical pixel.
 //! `analyze-region` shows the sample count while dragging a zoom rectangle.
@@ -230,6 +232,14 @@ impl Scenario {
         ) {
             show_inspector(window);
         }
+        if name == "analyze-activity" {
+            let activity = window.global::<studio_app::Activity>();
+            activity.set_text("Decoding to output 42".into());
+            activity.set_can_stop(true);
+            let analysis = window.global::<studio_app::Analysis>();
+            analysis.set_inspector_width(300);
+            analysis.set_inspect_detail(7);
+        }
         if name == "analyze-trace-return" {
             window
                 .global::<studio_app::EncoderDecisions>()
@@ -323,7 +333,7 @@ impl Scenario {
         let stages = stage_scenario(name);
         if mode.is_some() || stages || playback_scenario(name) {
             window.show()?;
-            self.playback(stage_size(window), name)?;
+            self.playback(window, name)?;
             if inspect_tab(name).is_some() {
                 self.session.preview_input(preview::Input::Step(1));
                 self.settle()?;
@@ -397,6 +407,8 @@ impl Scenario {
                     .render(window);
             }
             if name == "analyze-playing" {
+                // The panel keeps the values of the picture before playback.
+                self.paint_preview(window);
                 self.session.preview_input(preview::Input::PlayPause);
                 if !self.session.preview().view().playing {
                     return Err("The playback fixture could not start.".into());
@@ -405,7 +417,7 @@ impl Scenario {
             self.paint_preview(window);
             if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
                 let ui = window.global::<studio_app::Scopes>();
-                if ui.get_summary().is_empty() {
+                if !ui.get_measured() {
                     return Err(format!("Missing measurement. {}", ui.get_error()).into());
                 }
                 studio_app::render_analysis(window, self.session.analysis());
@@ -547,7 +559,7 @@ impl Scenario {
         self.settle()?;
         studio_app::render_analysis(window, self.session.analysis());
         let refs = window.global::<studio_app::References>();
-        if !refs.get_range().contains("Keep units 0–2") {
+        if !refs.get_range().contains("Keep unit indices 0–2") {
             return Err(format!("Missing output 2. {}", refs.get_status()));
         }
         Ok(())
@@ -651,7 +663,7 @@ impl Scenario {
         self.input(Input::GoTo("1877".into()));
         self.input(Input::EvidenceView(3));
         self.settle()?;
-        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.choose_canvas(window)?;
         self.wait_until(|s| !s.preview().waiting())?;
         self.session.set_canvas(true, Instant::now());
         self.wait_until(|s| !s.canvas_pending())?;
@@ -664,12 +676,27 @@ impl Scenario {
         Ok(())
     }
 
-    fn show_canvas(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+    /// Shows the canvas of the first layer row that has one.
+    fn choose_canvas(&mut self, window: &studio_app::AppWindow) -> Result<(), String> {
+        studio_app::render_analysis(window, self.session.analysis());
+        let row = window
+            .global::<studio_app::Layers>()
+            .get_rows()
+            .iter()
+            .position(|row| row.can_show_canvas)
+            .and_then(|row| i32::try_from(row).ok())
+            .ok_or("No layer row has a canvas.")?;
+        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(row)));
+        Ok(())
+    }
+
+    fn show_canvas(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
+        let stage = stage_size(window);
         self.session.preview_input(preview::Input::Resized {
             stage,
             thumb: PictureBox::clamped(64, 36),
         });
-        self.input(Input::Layer(studio_app::analysis::LayerInput::Canvas(0)));
+        self.choose_canvas(window)?;
         self.wait_until(|s| {
             s.preview().view().picture.is_some_and(|p| {
                 matches!(
@@ -801,12 +828,12 @@ impl Scenario {
         path.canonicalize().map_err(|e| e.to_string())
     }
 
-    fn playback(&mut self, stage: PictureBox, name: &str) -> Result<(), String> {
+    fn playback(&mut self, window: &studio_app::AppWindow, name: &str) -> Result<(), String> {
         if canvas_scenario(name) {
-            return self.show_canvas(stage, name);
+            return self.show_canvas(window, name);
         }
         self.session.preview_input(preview::Input::Resized {
-            stage,
+            stage: stage_size(window),
             thumb: PictureBox::clamped(64, 36),
         });
         self.session
@@ -848,33 +875,16 @@ impl Scenario {
             return Err("The inspection engine could not verify the file for playback.".into());
         }
         if matches!(name, "analyze-scopes" | "analyze-hdr-scopes") {
-            use studio_domain::preview::SampleRect;
             self.input(Input::ChooseInspectDetail(
                 studio_app::analysis::InspectDetail::Scopes.as_index(),
             ));
             self.session
                 .preview_input(preview::Input::Surface(PictureSurface::Y));
             self.wait_until(|session| !session.preview().waiting())?;
-            let region = if name == "analyze-hdr-scopes" {
+            if name == "analyze-hdr-scopes" {
                 self.session.preview_input(preview::Input::SeekOutput(4));
                 self.wait_until(|session| !session.preview().waiting())?;
-                SampleRect {
-                    x: 38,
-                    y: 4,
-                    width: 4,
-                    height: 5,
-                }
-            } else {
-                SampleRect {
-                    x: 0,
-                    y: 0,
-                    width: 134,
-                    height: 69,
-                }
-            };
-            self.session
-                .preview_input(preview::Input::MeasureScope(region));
-            self.wait_until(|session| !session.preview().waiting())?;
+            }
         }
         let view = self.session.preview().view();
         if name == "analyze-pq-rgb" {
@@ -916,10 +926,12 @@ impl Scenario {
         });
         self.wait_until(|session| {
             let view = session.preview().view();
-            !view.viewer.sample_text.is_empty() || view.state == StageState::Unavailable
+            view.viewer.reading.is_some()
+                || !view.viewer.sample_text.is_empty()
+                || view.state == StageState::Unavailable
         })?;
         let view = self.session.preview().view();
-        if view.viewer.sample_copy.is_empty() {
+        if view.viewer.reading.is_none() {
             return Err(if view.viewer.sample_text.is_empty() {
                 view.message
             } else {
@@ -1078,6 +1090,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         | "analyze-export-setup"
         | "analyze-benchmark"
         | "analyze-focus-viewer"
+        | "analyze-activity"
         | "analyze-statistics" => {}
         name if overlay_mode(name).is_some()
             || stage_scenario(name)
@@ -1281,6 +1294,7 @@ fn playback_scenario(name: &str) -> bool {
                 | "analyze-results-pair"
                 | "analyze-benchmark"
                 | "analyze-focus-viewer"
+                | "analyze-activity"
                 | "analyze-statistics"
         )
 }

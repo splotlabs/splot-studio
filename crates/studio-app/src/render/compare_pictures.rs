@@ -8,7 +8,7 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString};
 
 use super::refill;
 use crate::compare::pictures::{Arrangement, Pane, Pictures, Stage, view};
-use crate::ui::{AppWindow, CompareArrangement, ComparePictures, StageState};
+use studio_ui::{AppWindow, CompareArrangement, ComparePictures, StageState};
 
 // Keep an open selector attached to the same model across frame updates.
 fn labels<T: AsRef<str>>(

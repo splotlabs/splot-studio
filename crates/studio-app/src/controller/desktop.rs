@@ -9,7 +9,7 @@ use slint::winit_030::{
 };
 use slint::{ComponentHandle, LogicalSize, PhysicalSize};
 
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 // Winit reports the whole display. Reserve space for a panel on either
 // axis and for the title bar even before the window manager adds its frame.

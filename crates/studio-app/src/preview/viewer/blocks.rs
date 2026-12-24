@@ -10,6 +10,7 @@ use studio_domain::preview::{
 };
 
 use super::{Preview, plane, plane_rect, position_from_paint, subsampling};
+use crate::preview::Shown;
 
 /// The displayed output and the view into its coded frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub(crate) struct BlockPicture {
 impl Preview {
     /// The header of the picture on screen, when it is from this document.
     pub(crate) fn document_header(&self, id: u64) -> Option<&PictureHeader> {
-        let shown = self.shown.as_ref()?;
+        let shown = self.on_screen()?;
         matches!(
             shown.target.as_ref()?,
             PictureTarget::Document { document, .. } if *document == id
@@ -33,7 +34,23 @@ impl Preview {
 
     /// Returns the accepted picture only when it can be inspected.
     pub(crate) fn block_picture(&self) -> Option<BlockPicture> {
-        let (header, document, selection) = self.block_picture_header()?;
+        self.block_picture_of(self.shown.as_ref().filter(|_| self.can_inspect_stage())?)
+    }
+
+    /// The picture that the block outlines describe: the wanted one while it
+    /// waits for them, else the accepted one.
+    pub(crate) fn outlined_picture(&self) -> Option<BlockPicture> {
+        self.block_picture_of(self.outlined()?)
+    }
+
+    fn outlined(&self) -> Option<&Shown> {
+        self.next
+            .as_ref()
+            .or_else(|| self.shown.as_ref().filter(|_| self.can_inspect_stage()))
+    }
+
+    fn block_picture_of(&self, shown: &Shown) -> Option<BlockPicture> {
+        let (header, document, selection) = self.document_picture(shown)?;
         let output = header.output?;
         output.coded_offset?;
         output.sequence_offset?;
@@ -55,7 +72,9 @@ impl Preview {
     ) -> bool {
         self.can_sample()
             && self
-                .block_picture_header()
+                .shown
+                .as_ref()
+                .and_then(|shown| self.document_picture(shown))
                 .is_some_and(|(header, document, _)| {
                     document == id
                         && header.output.map_or(header.frame, |event| event.ordinal) == output
@@ -66,7 +85,7 @@ impl Preview {
                 })
     }
 
-    /// Convert a click into a point in the displayed frame's coded luma grid.
+    /// Convert a click into a point in the outlined frame's coded luma grid.
     pub(crate) fn block_point(
         &self,
         x: i32,
@@ -74,15 +93,17 @@ impl Preview {
         width: i32,
         height: i32,
     ) -> Option<(u32, u32)> {
-        let (header, _, _) = self.block_picture_header()?;
+        let (header, _, _) = self.document_picture(self.outlined()?)?;
         BlockViewport::from_header(header)?.point(header, x, y, width, height)
     }
 
-    fn block_picture_header(&self) -> Option<(&PictureHeader, u64, LayerDecodeSelection)> {
-        if self.viewer.canvas.is_some() || !self.can_inspect_stage() {
+    fn document_picture<'a>(
+        &self,
+        shown: &'a Shown,
+    ) -> Option<(&'a PictureHeader, u64, LayerDecodeSelection)> {
+        if self.viewer.canvas.is_some() {
             return None;
         }
-        let shown = self.shown.as_ref()?;
         let target = shown.target.as_ref()?;
         let PictureTarget::Document {
             document,

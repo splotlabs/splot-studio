@@ -30,9 +30,9 @@ use studio_app::session::Session;
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{
-    Analysis, AnalysisState, AppWindow, BlockOverlay, EntropyTableRow, EntropyView, EvidenceRow,
-    FilmstripCellState, FilmstripItem, FilmstripUi, NavStep, Palette, Playback, Property,
-    ReferenceLinkRow, References, StageState, TimelineUi, WorkspaceView,
+    Activity, Analysis, AnalysisState, AppWindow, BlockOverlay, EntropyTableRow, EntropyView,
+    EvidenceRow, FilmstripCellState, FilmstripItem, FilmstripUi, NavStep, Palette, Playback,
+    Property, ReferenceLinkRow, References, StageState, TimelineUi, WorkspaceView,
 };
 use studio_domain::preview::{PictureBox, PictureView};
 
@@ -562,8 +562,9 @@ fn wire_reference_follow_history(window: &AppWindow) -> Rc<RefCell<i32>> {
     refs.set_context("Active reference list".into());
     refs.set_links(
         Rc::new(VecModel::from(vec![ReferenceLinkRow {
-            label: "LAST_FRAME".into(),
-            detail: "Coded byte 64".into(),
+            index: 0,
+            label: "Picture 1".into(),
+            detail: "3 pictures earlier".into(),
             available: true,
         }]))
         .into(),
@@ -783,7 +784,6 @@ fn check_compact_dock_graph_tab_persists_across_pane_switches(
 
 fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let analysis = window.global::<Analysis>();
-    let playback = window.global::<Playback>();
     let cancelled_read = Rc::new(RefCell::new(0_usize));
     let cancelled_decode = Rc::new(RefCell::new(0_usize));
     analysis.on_cancel({
@@ -800,14 +800,14 @@ fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, wind
             }
         }
     });
-    playback.on_cancel_decode({
+    let activity = window.global::<Activity>();
+    activity.on_stop({
         let weak = window.as_weak();
         let hits = cancelled_decode.clone();
         move || {
             *hits.borrow_mut() += 1;
             if let Some(w) = weak.upgrade() {
-                w.global::<Playback>()
-                    .set_decode_work(SharedString::default());
+                w.global::<Activity>().set_text(SharedString::default());
             }
         }
     });
@@ -819,7 +819,8 @@ fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, wind
     analysis.set_can_cancel_read(true);
     analysis.set_outcome_line("Reading stream… 64 KB parsed".into());
     analysis.set_outcome_problem(false);
-    playback.set_decode_work("Decoding frame 42…".into());
+    activity.set_text("Decoding to output 42…".into());
+    activity.set_can_stop(true);
 
     // While slow work is in flight, compact 460x540 resize stays responsive and >= 180px stage.
     window.window().set_size(PhysicalSize::new(460, 540));
@@ -847,9 +848,12 @@ fn check_slow_analyze_work_responsiveness(platform: &MinimalSoftwareWindow, wind
     );
     assert!(!analysis.get_reading());
     assert!(analysis.get_outcome_problem());
-    playback.invoke_cancel_decode();
-    assert_eq!(*cancelled_decode.borrow(), 1);
-    assert!(playback.get_decode_work().is_empty());
+    assert_eq!(
+        *cancelled_decode.borrow(),
+        1,
+        "The keyboard must reach Stop beside the activity indicator"
+    );
+    assert!(activity.get_text().is_empty());
 }
 
 struct ScratchDir(PathBuf);
@@ -1030,7 +1034,84 @@ fn check_real_engine_in_flight_responsiveness(
         deadline,
         &dense,
     );
+    check_playback_holds_the_picture_facts(window, &mut session, &rx, &scratch);
     check_pq_fallback(platform, window, &mut session, &rx, &scratch);
+}
+
+/// The headline and the file location change together, after playback.
+fn check_playback_holds_the_picture_facts(
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    scratch: &ScratchDir,
+) {
+    let path = scratch.0.join("play.ivf");
+    let clip = include_bytes!(
+        "../../studio-engine/tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"
+    );
+    fs::write(&path, clip).unwrap_or_else(|e| unreachable!("{e}"));
+    session.analysis_input(AnalysisInput::Open(vec![path]));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ordinal = |s: &Session| s.preview().view().output.map(|output| output.ordinal);
+    let panel = |s: &Session| {
+        studio_app::render_picture(window, s.analysis(), s.preview());
+        let title = window.global::<studio_app::PictureFacts>().get_title();
+        (title, window.global::<Playback>().get_output_unit())
+    };
+    settle_session(session, rx, deadline, |s| {
+        !s.analysis().waiting() && !s.preview().waiting() && ordinal(s) == Some(0)
+    });
+    let first = panel(session);
+    assert!(
+        first.0.starts_with("Picture 1") && !first.1.is_empty(),
+        "{first:?}"
+    );
+    session.preview_input(PreviewInput::PlayPause);
+    settle_session(session, rx, deadline, |s| {
+        s.preview().view().playing && ordinal(s).is_some_and(|at| at > 0)
+    });
+    assert_eq!(panel(session), first);
+    settle_session(session, rx, deadline, |s| !s.preview().view().playing);
+    let last = panel(session);
+    assert!(
+        last.0.starts_with("Picture 4") && last.1 != first.1,
+        "{last:?}"
+    );
+    // The other panels go to the picture where the playback stopped.
+    let selected = |s: &Session| {
+        let doc = s.analysis().shown()?;
+        doc.timeline().selection()?.output_ordinal
+    };
+    settle_session(session, rx, deadline, |s| selected(s) == Some(3));
+
+    // A switch of the workspace also stops the playback, but the user did not
+    // stop at a picture.
+    session.preview_input(PreviewInput::PlayPause);
+    assert!(session.preview().view().playing);
+    for workspace in [Workspace::Encode, Workspace::Analyze] {
+        session.dispatch(Intent::WorkspaceRequested(workspace), Instant::now());
+        assert!(!session.preview().view().playing);
+        settle_session(session, rx, deadline, |s| {
+            !s.analysis().waiting() && !s.preview().waiting()
+        });
+        assert_eq!(selected(session), Some(3), "{workspace:?}");
+    }
+
+    // A byte link stops the playback and goes to its bytes, not to the picture.
+    session.preview_input(PreviewInput::PlayPause);
+    assert!(session.preview().view().playing);
+    let link = session.preview().output_byte(3);
+    assert_ne!(link, session.preview().output_byte(1));
+    session.preview_show_bytes(3);
+    assert!(!session.preview().view().playing);
+    settle_session(session, rx, deadline, |s| {
+        !s.analysis().waiting() && !s.preview().waiting()
+    });
+    let cursor = session
+        .analysis()
+        .shown()
+        .map(|doc| (doc.id(), doc.bytes().cursor));
+    assert_eq!(cursor, link);
 }
 
 fn check_pq_fallback(
@@ -1209,7 +1290,6 @@ fn check_large_viewport_zoom(
             },
         );
         assert_eq!(playback.get_state(), StageState::Picture);
-        assert!(playback.get_decode_work().is_empty());
         assert_eq!(playback.get_magnification(), 0);
         let size = playback.get_image().size();
         assert_eq!((size.width, size.height), (512, 256));

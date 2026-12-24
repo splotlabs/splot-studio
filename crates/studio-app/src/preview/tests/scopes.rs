@@ -5,19 +5,20 @@
 
 use super::*;
 
+const PIXEL: SampleRect = SampleRect {
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 1,
+};
+
 #[test]
 fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
     use studio_domain::preview::scopes::{PAGE_COLUMNS, SignalScope};
     use studio_domain::protocol::{Envelope, write_message};
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
-    let request = Input::MeasureScope(SampleRect {
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-    });
-    let commands = preview.input(request);
+    let commands = preview.start_scope(PIXEL, None);
     let Command::PictureScope {
         generation, query, ..
     } = &only(&commands).command
@@ -51,7 +52,7 @@ fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
     preview.scope_answer(*generation, &query, 0, valid.clone());
     assert!(preview.scope_result().is_none());
     for first in [1, 0] {
-        let commands = preview.input(request);
+        let commands = preview.start_scope(PIXEL, None);
         let id = only(&commands).request_id;
         let mut bad = valid.clone();
         if first == 0 {
@@ -60,10 +61,10 @@ fn native_scopes_require_consistent_complete_pages_and_a_live_generation() {
         preview.scope_answer(id, &query, first, bad);
         assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
     }
-    let commands = preview.input(request);
+    let commands = preview.start_scope(PIXEL, None);
     preview.scope_answer(only(&commands).request_id, &query, 0, valid);
     assert!(matches!(preview.scope_result(), Some((_, _, Ok(_)))));
-    preview.input(request);
+    preview.start_scope(PIXEL, None);
     preview.process_ended("worker stopped", false);
     assert!(!preview.scope_running());
     assert!(preview.scope_result().is_none());
@@ -103,7 +104,7 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
         width: 3840,
         height: 1,
     };
-    let effects = preview.input(Input::MeasureScope(region));
+    let effects = preview.start_scope(region, None);
     let Command::PictureScope {
         generation, query, ..
     } = &only(&effects).command
@@ -142,6 +143,77 @@ fn scope_pages_stay_hidden_until_the_last_column_and_survive_zoom() {
     assert!(preview.scope_result().is_none());
 }
 
+/// A step must not blank the plots for the time of the next measurement.
+#[test]
+fn a_step_keeps_the_plots_until_the_next_measurement() {
+    use studio_domain::preview::PictureStage;
+    use studio_domain::preview::scopes::SignalScope;
+    let measured = |code: usize, preview: &mut Preview, effects: &[Effect]| {
+        let Command::PictureScope {
+            generation, query, ..
+        } = &only(effects).command
+        else {
+            unreachable!("{effects:?}")
+        };
+        let mut histogram = vec![0; 1024];
+        histogram[code] = query.region.width * query.region.height;
+        let code = u16::try_from(code).unwrap_or_default();
+        let columns = vec![[code, code]; query.region.width as usize];
+        let page = SignalScope {
+            hdr: None,
+            histogram,
+            columns,
+        };
+        preview.scope_answer(*generation, query, 0, page);
+    };
+    let drawn = |preview: &Preview| {
+        let (_, query, data) = preview.scope_drawn()?;
+        let data = data.ok()?;
+        Some((query.output.ordinal, data.columns.first()?[0]))
+    };
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = preview.load_scope();
+    assert!(preview.scope_busy(), "nothing to draw yet");
+    measured(64, &mut preview, &first);
+    assert_eq!(drawn(&preview), Some((0, 64)));
+
+    let step = preview.input(Input::Step(1));
+    none(preview.load_scope());
+    assert_eq!(drawn(&preview), Some((0, 64)));
+    assert!(
+        preview.scope_result().is_none(),
+        "a report has no old plots"
+    );
+    preview.picture(output_picture(only(&step).request_id, 1, None));
+    let next = preview.load_scope();
+    assert!(preview.scope_running() && !preview.scope_busy());
+    assert_eq!(drawn(&preview), Some((0, 64)));
+    // Only a late measurement says that it runs.
+    preview.progress(only(&next).request_id, PictureStage::Replay, 1, None);
+    assert!(preview.scope_busy());
+    measured(70, &mut preview, &next);
+    assert_eq!(drawn(&preview), Some((1, 70)));
+
+    // Another plane keeps them too. A cancelled measurement does not.
+    let plane = preview.input(Input::Surface(PictureSurface::U));
+    assert_eq!(drawn(&preview), Some((1, 70)));
+    let mut chroma = output_picture(only(&plane).request_id, 1, None);
+    chroma.header.options.surface = PictureSurface::U;
+    let Some(info) = chroma.header.document_info.as_ref() else {
+        unreachable!()
+    };
+    let Some(rect) = info.u else { unreachable!() };
+    (chroma.header.frame_width, chroma.header.frame_height) = (rect.width, rect.height);
+    preview.picture(chroma);
+    preview.load_scope();
+    assert!(preview.scope_running());
+    assert_eq!(drawn(&preview), Some((1, 70)));
+    preview.input(Input::CancelScope);
+    assert_eq!(drawn(&preview), None);
+    none(preview.load_scope());
+}
+
 #[test]
 fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() {
     use studio_domain::preview::scopes::SignalScope;
@@ -153,13 +225,7 @@ fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() 
     digest.bytes = 100;
     let (mut preview, opening) = shown(prefix);
     preview.picture(output_picture(only(&opening).request_id, 0, None));
-    let measure = Input::MeasureScope(SampleRect {
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-    });
-    let pending = preview.input(measure);
+    let pending = preview.start_scope(PIXEL, None);
     assert_eq!(preview.scope_job(), Some(only(&pending).request_id));
     let resize = preview.input(Input::Resized {
         stage: PictureBox::clamped(320, 180),
@@ -172,7 +238,7 @@ fn replacing_a_picture_retires_scope_work_and_never_promotes_partial_evidence() 
     preview.picture(output_picture(replacement, 0, None));
     assert!(!preview.waiting());
 
-    let request = preview.input(measure);
+    let request = preview.start_scope(PIXEL, None);
     let Command::PictureScope {
         generation, query, ..
     } = &only(&request).command
@@ -220,25 +286,27 @@ fn thumbnails_resume_after_both_cancel_controls_and_invalid_input() {
         width: 16,
         height: 16,
     };
-    for cancel in [
-        Input::CancelDecode,
-        Input::CancelScope,
-        Input::MeasureScope(SampleRect {
-            height: 0,
-            ..region
-        }),
-    ] {
+    for cancel in [Some(Input::CancelDecode), Some(Input::CancelScope), None] {
         let subject = document_subject(7);
         let (mut preview, opening) = shown(subject.clone());
         preview.picture(output_picture(only(&opening).request_id, 0, None));
-        let effects = preview.input(Input::MeasureScope(region));
+        let effects = preview.start_scope(region, None);
         let id = only(&effects).request_id;
         none(preview.sync(Scene {
             stage: Some(subject),
             thumbs: vec![(1, source("next.y4m"))],
         }));
         assert_eq!(preview.scope_job(), Some(id));
-        let effects = preview.input(cancel);
+        let effects = match cancel {
+            Some(cancel) => preview.input(cancel),
+            None => preview.start_scope(
+                SampleRect {
+                    height: 0,
+                    ..region
+                },
+                None,
+            ),
+        };
         let [stop, poster] = effects.as_slice() else {
             unreachable!("Expected a stop before the queued thumbnail.")
         };
@@ -246,7 +314,7 @@ fn thumbnails_resume_after_both_cancel_controls_and_invalid_input() {
         assert!(matches!(stop.command, Command::StopPlayback));
         assert_eq!(requested(poster).3, THUMB);
         assert!(!preview.scope_running());
-        if matches!(cancel, Input::MeasureScope(_)) {
+        if cancel.is_none() {
             assert!(matches!(preview.scope_result(), Some((_, _, Err(_)))));
         } else {
             assert!(preview.scope_result().is_none());
@@ -310,53 +378,54 @@ fn report_replay_refuses_changed_graphs_declarations_and_identity() {
     assert!(!valid_scope(&query));
 }
 
+/// The panel has no fields for an area. It measures what the user sees.
 #[test]
-fn the_shown_panel_measures_until_the_user_cancels() {
+fn the_shown_panel_measures_the_area_in_view_until_the_user_cancels() {
+    #[track_caller]
+    fn measured(effects: &[Effect]) -> SampleRect {
+        let Command::PictureScope { query, .. } = &only(effects).command else {
+            unreachable!("{effects:?}")
+        };
+        query.region
+    }
+    let decode = |preview: &mut Preview, effects: &[Effect]| {
+        let picture = effects
+            .iter()
+            .find(|effect| matches!(effect.command, Command::Picture { .. }))
+            .unwrap_or_else(|| unreachable!("no picture request: {effects:?}"));
+        let (_, _, view, _) = requested(picture);
+        let mut image = output_picture(picture.request_id, 0, None);
+        image.header.view = view;
+        preview.picture(image);
+    };
+    let resize = |preview: &mut Preview, width| {
+        preview.input(Input::Resized {
+            stage: PictureBox::clamped(width, 200),
+            thumb: PictureBox::clamped(64, 36),
+        })
+    };
     let (mut preview, opening) = shown(document_subject(7));
-    preview.picture(output_picture(only(&opening).request_id, 0, None));
-    let loaded = preview.load_scope();
-    assert!(matches!(
-        only(&loaded).command,
-        Command::PictureScope { .. }
-    ));
+    decode(&mut preview, &opening);
+    let whole = measured(&preview.load_scope());
+    assert_eq!((whole.x, whole.y), (0, 0));
     assert!(preview.load_scope().is_empty(), "one measurement runs");
     // The new size asks for the picture again, which stops the measurement.
-    let resized = preview.input(Input::Resized {
-        stage: PictureBox::clamped(320, 200),
-        thumb: PictureBox::clamped(64, 36),
-    });
-    let picture = resized
-        .iter()
-        .find(|effect| matches!(effect.command, Command::Picture { .. }))
-        .unwrap_or_else(|| unreachable!("no picture request: {resized:?}"));
-    preview.picture(output_picture(picture.request_id, 0, None));
-    assert!(!preview.load_scope().is_empty(), "it starts again");
+    let resized = resize(&mut preview, 320);
+    decode(&mut preview, &resized);
+    assert_eq!(measured(&preview.load_scope()), whole, "it starts again");
     preview.input(Input::CancelScope);
     assert!(
         preview.load_scope().is_empty(),
         "a cancelled measurement waits for the user"
     );
+    assert_eq!(measured(&preview.input(Input::MeasureScope)), whole);
+    none(preview.input(Input::MeasureScope));
 
-    // Measure starts it again, and a resize keeps the region of the user.
-    let region = SampleRect {
-        x: 0,
-        y: 0,
-        width: 2,
-        height: 2,
-    };
-    let _ = preview.measure_scope(region);
-    let resized = preview.input(Input::Resized {
-        stage: PictureBox::clamped(300, 200),
-        thumb: PictureBox::clamped(64, 36),
-    });
-    let picture = resized
-        .iter()
-        .find(|effect| matches!(effect.command, Command::Picture { .. }))
-        .unwrap_or_else(|| unreachable!("no picture request: {resized:?}"));
-    preview.picture(output_picture(picture.request_id, 0, None));
-    let again = preview.load_scope();
-    assert!(matches!(
-        &only(&again).command,
-        Command::PictureScope { query, .. } if query.region == region
-    ));
+    // A zoom measures the part in view, and the whole picture is one choice away.
+    let zoomed = preview.input(Input::Zoom(4));
+    decode(&mut preview, &zoomed);
+    let part = measured(&preview.load_scope());
+    assert!(part.x > 0 && part.width < whole.width, "{part:?}");
+    assert_eq!(measured(&preview.input(Input::ScopeWhole(true))), whole);
+    assert_eq!(measured(&preview.input(Input::ScopeWhole(false))), part);
 }

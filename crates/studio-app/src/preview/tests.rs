@@ -14,7 +14,7 @@ use studio_domain::job::{
 };
 use studio_domain::preview::{
     CanvasInputs, ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent,
-    PictureHeader, SamplePlane, SamplePoint, SampleRect,
+    PictureHeader, SAVED_THUMBNAILS, SampleColor, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
@@ -144,7 +144,9 @@ fn answer(effect: &Effect) -> Picture {
     let index = match frame {
         PictureFrame::Poster => 42,
         PictureFrame::Canvas { .. } => unreachable!("Use a canvas answer."),
-        PictureFrame::Index { index } | PictureFrame::Filmstrip { index } => *index,
+        PictureFrame::Index { index }
+        | PictureFrame::Filmstrip { index }
+        | PictureFrame::SavedThumbnail { index } => *index,
     };
     picture(PictureHeader {
         view: *view,
@@ -159,9 +161,16 @@ fn none(effects: Vec<Effect>) {
     assert_eq!(effects, []);
 }
 
+#[track_caller]
 fn only(effects: &[Effect]) -> &Effect {
     assert_eq!(effects.len(), 1, "{effects:?}");
     &effects[0]
+}
+
+/// The code on screen in the plane of its coordinate.
+fn code(preview: &Preview) -> Option<u16> {
+    let (point, color) = preview.view().viewer.reading?;
+    color.code(point.plane)
 }
 
 fn requested(effect: &Effect) -> (PictureOrigin, PictureFrame, PictureView, PictureBox) {
@@ -314,22 +323,50 @@ fn the_cache_is_bounded_in_bytes_and_drops_the_oldest() {
         size: STAGE,
     };
     for frame in 0..40 {
-        cache.put(key(frame), big(frame + 1, frame));
-        assert!(cache.bytes <= CACHE_BYTES, "{} bytes", cache.bytes);
+        cache.put(key(frame), big(frame + 1, frame), &(0..0));
+        let bytes = cache.pictures.bytes;
+        assert!(bytes <= CACHE_BYTES, "{bytes} bytes");
     }
     let each = big(0, 0).bytes();
-    assert_eq!(cache.entries.len(), CACHE_BYTES / each);
+    assert_eq!(cache.pictures.entries.len(), CACHE_BYTES / each);
     assert!(!cache.contains(&key(0)), "the oldest went first");
     assert!(cache.contains(&key(39)));
     // Using an entry keeps it.
     let survivor = 40 - CACHE_BYTES / each;
     assert!(cache.get(&key(survivor as u64)).is_some());
-    cache.put(key(99), big(100, 99));
+    cache.put(key(99), big(100, 99), &(0..0));
     assert!(cache.contains(&key(survivor as u64)));
-    assert_eq!(
-        cache.bytes,
-        cache.entries.iter().map(|(_, p)| p.bytes()).sum::<usize>()
-    );
+    let sum =
+        |store: &cache::Store| -> usize { store.entries.iter().map(|(_, p)| p.bytes()).sum() };
+    assert_eq!(cache.pictures.bytes, sum(&cache.pictures));
+
+    // Pictures and thumbnails do not push each other out.
+    let size = PictureBox::FILMSTRIP;
+    let cell = |index| Key {
+        frame: PictureFrame::Filmstrip { index },
+        size,
+        ..key(0)
+    };
+    let small = |frame| {
+        let origin = PictureOrigin::Source;
+        picture(header(1, origin, frame, size.width, size.height))
+    };
+    for index in 0..SAVED_THUMBNAILS {
+        cache.put(cell(index), small(index), &(0..0));
+    }
+    assert!(cache.contains(&key(99)));
+    for frame in 0..40 {
+        cache.put(key(frame), big(frame + 1, frame), &(0..0));
+    }
+    assert!((0..SAVED_THUMBNAILS).all(|index| cache.contains(&cell(index))));
+    // The cells in view stay, however old they are.
+    let last = SAVED_THUMBNAILS;
+    cache.put(cell(last), small(last), &(0..2));
+    let cells = cache.cells(&cell(0));
+    assert_eq!(cells.len() as u64, SAVED_THUMBNAILS);
+    assert!(cells.contains(&0) && cells.contains(&1) && cells.contains(&last));
+    assert!(!cells.contains(&2), "the oldest out of view went first");
+    assert_eq!(cache.thumbnails.bytes, sum(&cache.thumbnails));
 }
 
 #[test]
@@ -1118,8 +1155,9 @@ fn reference_preview_verifies_the_coded_source_without_replacing_the_main_pictur
     assert!(matches!(cancel.command, Command::StopPlayback));
     assert_eq!(cancel.request_id, generation);
     assert!(!preview.document_decoding());
-    preview.sample_answer(generation, ordinal, grain, point, 10);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    let late = SampleColor::single(point.plane, 10);
+    preview.sample_answer(generation, ordinal, grain, point, late);
+    assert_eq!(code(&preview), None);
     assert!(matches!(
         request.command,
         Command::Picture {
@@ -1135,7 +1173,10 @@ fn reference_preview_verifies_the_coded_source_without_replacing_the_main_pictur
     assert_eq!(preview.document_request_generation(), None);
     assert!(preview.block_picture().is_some());
     // The output uses a later temporal layer to display the coded reference.
-    preview.picture(output_picture(request.request_id, 1, None));
+    // The pixel that waited for it is read next.
+    let read = preview.picture(output_picture(request.request_id, 1, None));
+    assert!(matches!(only(&read).command,
+        Command::PictureSample { point: sent, .. } if sent == point));
     assert_eq!(
         preview
             .reference_preview()
@@ -1153,7 +1194,10 @@ fn reference_preview_verifies_the_coded_source_without_replacing_the_main_pictur
         },
         1,
     );
-    preview.picture(output_picture(only(&request).request_id, 1, None));
+    let [_, request] = request.as_slice() else {
+        unreachable!("{request:?}");
+    };
+    preview.picture(output_picture(request.request_id, 1, None));
     assert!(matches!(preview.reference_preview(), Some(Err(_))));
     assert_eq!(preview.view().frame_text, "Output 1");
 }
@@ -1230,14 +1274,19 @@ fn rapid_document_seeks_and_cancel_discard_old_work() {
 
     let old = only(&preview.input(Input::SeekOutput(27))).request_id;
     preview.progress(old, PictureStage::Replay, 9, Some(26));
-    assert!(preview.view().decode_work.contains("9 / 26"));
-    assert!(preview.view().picture.is_none());
+    let view = preview.view();
+    assert!(view.decode_work.contains("9 / 26"));
+    // The old picture stays, and says that another one is on its way.
+    assert_eq!(view.picture.map(|p| p.header.frame), Some(0));
+    assert_eq!(view.badge, "Decoding to output 27…");
+    assert_eq!((view.frame_text.as_str(), view.position), ("Output 27", 26));
     assert_eq!(preview.output_byte(1), None);
     let latest = only(&preview.input(Input::SeekOutput(3))).request_id;
     preview.progress(old, PictureStage::Replay, 25, Some(26));
     none(preview.picture(output_picture(old, 26, None)));
-    assert_eq!(preview.view().decode_work, "Decoding to output 3…");
-    assert!(preview.view().picture.is_none());
+    let view = preview.view();
+    assert_eq!(view.decode_work, "", "no engine progress yet");
+    assert_eq!(view.picture.map(|p| p.header.frame), Some(0));
 
     let cancel = preview.input(Input::CancelDecode);
     assert_eq!(only(&cancel).command, Command::StopPlayback);
@@ -1347,9 +1396,7 @@ fn next_at_the_end_restores_the_last_output_and_confirms_the_count() {
     preview.picture(output_picture(first, 0, None));
 
     let next = only(&preview.input(Input::Step(1))).request_id;
-    let view = preview.view();
-    assert_eq!(view.frame_text, "Output 2");
-    assert!(view.picture.is_none());
+    assert_eq!(preview.view().position, 1);
 
     none(preview.unavailable(next, PictureFailure::OutOfRange, "end of file", None));
     let view = preview.view();
@@ -1364,7 +1411,9 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let plane_request = preview.input(Input::Surface(PictureSurface::U));
-    assert!(preview.view().picture.is_none());
+    let view = preview.view();
+    assert!(view.picture.is_some(), "the RGB picture stays until then");
+    assert!(!view.viewer.can_sample, "it has other coordinates");
     let plane_generation = only(&plane_request).request_id;
     let chroma_picture = |generation, grain| {
         let mut picture = output_picture(generation, 0, None);
@@ -1386,38 +1435,42 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
         x: Some(point.x),
         y: Some(point.y),
     };
+    let chroma = |u, v| SampleColor {
+        codes: [None, Some(u), Some(v)],
+        rgb: None,
+    };
     let sample = preview.input(ask());
     assert!(matches!(only(&sample).command,
         Command::PictureSample { ordinal: 0, grain: GrainPolicy::Apply, point: sent, .. } if sent == point));
     let old_sample = only(&sample).request_id;
     assert!(preview.update_busy());
-    preview.sample_answer(old_sample, 1, GrainPolicy::Apply, point, 900);
+    preview.sample_answer(old_sample, 1, GrainPolicy::Apply, point, chroma(900, 1));
     assert!(preview.update_busy());
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    assert_eq!(code(&preview), None);
 
     let grain_request = preview.input(Input::Grain(GrainPolicy::Skip));
-    assert!(preview.view().picture.is_none());
-    preview.sample_answer(old_sample, 0, GrainPolicy::Apply, point, 900);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    preview.sample_answer(old_sample, 0, GrainPolicy::Apply, point, chroma(900, 1));
+    assert_eq!(code(&preview), None);
     none(preview.picture(chroma_picture(plane_generation, GrainPolicy::Apply)));
-    assert!(preview.view().picture.is_none());
-    preview.picture(chroma_picture(
+    // The same position is read again without grain.
+    let sample = preview.picture(chroma_picture(
         only(&grain_request).request_id,
         GrainPolicy::Skip,
     ));
-
-    let sample = preview.input(ask());
+    assert!(matches!(only(&sample).command,
+        Command::PictureSample { ordinal: 0, grain: GrainPolicy::Skip, point: sent, .. } if sent == point));
     let exact = only(&sample).request_id;
-    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
+    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, chroma(1023, 512));
     assert!(!preview.update_busy());
-    assert_eq!(preview.view().viewer.sample_copy, "1023");
+    let view = preview.view().viewer;
+    assert_eq!(view.reading, Some((point, chroma(1023, 512))));
+    assert_eq!(view.sample_title, "Sample in the U plane");
     assert_eq!(
-        preview.view().viewer.sample_text,
-        "U chroma (959, 539) = 1023"
+        view.sample_copy,
+        "Picture 1 · U plane X 959, Y 539 · U 1023 · V 512"
     );
 
     let seek = preview.input(Input::Step(1));
-    assert_eq!(preview.view().viewer.sample_copy, "");
     assert!(matches!(
         only(&seek).command,
         Command::Picture {
@@ -1428,8 +1481,277 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
             ..
         }
     ));
-    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
-    assert_eq!(preview.view().viewer.sample_copy, "");
+    preview.sample_answer(exact, 0, GrainPolicy::Skip, point, chroma(1, 2));
+    assert_eq!(code(&preview), Some(1023), "a late answer changes nothing");
+}
+
+/// A step must not blank the stage and the inspector while the next picture
+/// decodes. The old picture is only a drawing: nothing else may use it.
+#[test]
+fn a_step_keeps_the_picture_and_the_pixel_until_the_next_ones_arrive() {
+    use studio_domain::preview::PictureStage;
+
+    let (mut preview, opening) = shown(document_subject(7));
+    let mut first = output_picture(only(&opening).request_id, 0, None);
+    first.header.time = Some(MediaTime { num: 1, den: 4 });
+    preview.picture(first);
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 2,
+        y: 3,
+    };
+    let color = |code| SampleColor {
+        codes: [Some(code), Some(513), Some(514)],
+        rgb: Some([1, 2, 3]),
+    };
+    let read = preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    });
+    let grain = GrainPolicy::Apply;
+    none(preview.sample_answer(only(&read).request_id, 0, grain, point, color(700)));
+    let before = preview.view();
+
+    let request = |effects: &[Effect]| {
+        effects
+            .iter()
+            .find(|effect| matches!(effect.command, Command::Picture { .. }))
+            .unwrap_or_else(|| unreachable!("{effects:?}"))
+            .request_id
+    };
+    let same = |preview: &Preview| {
+        let view = preview.view();
+        assert_eq!(view.state, StageState::Picture);
+        assert_eq!(view.picture.map(|p| p.header.frame), Some(0));
+        assert_eq!(view.badge, before.badge);
+        assert_eq!(view.frame_text, before.frame_text);
+        assert_eq!(view.time_text, before.time_text);
+        assert_eq!(view.assumes_rate, before.assumes_rate);
+        assert!(view.viewer.can_sample && view.viewer.can_zoom_in);
+        assert_eq!(view.viewer.sample_copy, before.viewer.sample_copy);
+        assert_eq!(view.viewer.sample_cell, before.viewer.sample_cell);
+        assert!(preview.document_header(7).is_some_and(|h| h.frame == 0));
+        // Links, blocks and measurements never come from the old picture.
+        assert!(preview.waiting());
+        assert_eq!(preview.output_byte(0), None);
+        assert!(preview.block_picture().is_none());
+        assert!(preview.scope_query().is_none());
+    };
+    preview.input(Input::Step(1));
+    same(&preview);
+    assert_eq!(preview.view().position, 1, "the slider follows the user");
+    // A second step before the first answer keeps the same picture.
+    let step = request(&preview.input(Input::Step(1)));
+    same(&preview);
+
+    let read = preview.picture(output_picture(step, 2, None));
+    let view = preview.view();
+    assert_eq!(view.frame_text, "Output 3");
+    assert_eq!(view.viewer.sample_copy, before.viewer.sample_copy);
+    let Command::PictureSample {
+        ordinal: 2,
+        point: sent,
+        ..
+    } = only(&read).command
+    else {
+        unreachable!("{read:?}");
+    };
+    assert_eq!(sent, point);
+    preview.sample_answer(only(&read).request_id, 2, grain, point, color(701));
+    assert_eq!(
+        preview.view().viewer.sample_copy,
+        "Picture 3 · X 2, Y 3 · RGB 1, 2, 3 · Y 701 · U 513 · V 514"
+    );
+
+    // A late picture says so on the stage and in the filmstrip.
+    preview.sync_filmstrip_timeline(7, Some(9), true, Vec::new());
+    let marks = |preview: &Preview| {
+        let strip = preview.filmstrip();
+        let find = |mark: fn(&FilmstripCellView<'_>) -> bool| {
+            strip.items.iter().find(|c| mark(c)).map(|c| c.ordinal)
+        };
+        (find(|c| c.committed), find(|c| c.pending))
+    };
+    let step = request(&preview.input(Input::Step(1)));
+    assert_eq!(marks(&preview), (Some(2), None));
+    let _ = preview.take_dirty();
+    preview.progress(step, PictureStage::Replay, 1, Some(3));
+    assert!(preview.take_dirty().thumbs);
+    assert_eq!(marks(&preview), (Some(2), Some(3)));
+    assert_eq!(preview.view().badge, "Decoding to output 4…");
+    // A failure takes the old picture away.
+    none(preview.unavailable(step, PictureFailure::Unreadable, "damaged", None));
+    let view = preview.view();
+    assert_eq!(view.state, StageState::Unavailable);
+    assert!(view.picture.is_none() && !view.viewer.can_sample);
+}
+
+/// New block outlines over the old picture, or the picture without them, read
+/// as a blink on every step.
+#[test]
+fn the_next_picture_waits_for_its_block_outlines() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.wait_for_blocks(true);
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let on_screen = |preview: &Preview| preview.view().picture.map(|p| p.header.frame);
+    let outlined = |preview: &Preview| preview.outlined_picture().map(|p| p.output.ordinal);
+    assert_eq!(on_screen(&preview), Some(0), "nothing else to look at");
+    assert_eq!(outlined(&preview), Some(0));
+    let step = |preview: &mut Preview| {
+        let effects = preview.input(Input::Step(1));
+        let Some(picture) = effects
+            .iter()
+            .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        else {
+            unreachable!("{effects:?}")
+        };
+        picture.request_id
+    };
+
+    let request = step(&mut preview);
+    assert_eq!(outlined(&preview), None);
+    preview.picture(output_picture(request, 1, None));
+    assert!(preview.changing_picture());
+    assert_eq!(
+        (on_screen(&preview), outlined(&preview)),
+        (Some(0), Some(1))
+    );
+    preview.show_next();
+    assert!(!preview.changing_picture());
+    assert_eq!(
+        (on_screen(&preview), outlined(&preview)),
+        (Some(1), Some(1))
+    );
+
+    // The user went on, so the picture that waited is of no use.
+    let request = step(&mut preview);
+    preview.picture(output_picture(request, 2, None));
+    let request = step(&mut preview);
+    none(preview.show_next());
+    assert_eq!((on_screen(&preview), outlined(&preview)), (Some(1), None));
+    preview.picture(output_picture(request, 3, None));
+    preview.show_next();
+    assert_eq!(on_screen(&preview), Some(3));
+
+    // Without outlines nothing waits.
+    preview.wait_for_blocks(false);
+    let request = step(&mut preview);
+    preview.picture(output_picture(request, 4, None));
+    assert_eq!(on_screen(&preview), Some(4));
+}
+
+/// A click must not blank the panel or move its rows for the time of a read.
+#[test]
+fn a_reading_stays_in_view_until_the_next_answer() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let at = |x, y| SamplePoint {
+        plane: SamplePlane::Y,
+        x,
+        y,
+    };
+    let read = |point: SamplePoint| Input::ReadSample {
+        x: Some(point.x),
+        y: Some(point.y),
+    };
+    let color = |code, red| SampleColor {
+        codes: [Some(code), Some(513), Some(514)],
+        rgb: Some([red, 2, 3]),
+    };
+    let answer = |preview: &mut Preview, id, point, color| {
+        none(preview.sample_answer(id, 0, GrainPolicy::Apply, point, color));
+    };
+    let first = only(&preview.input(read(at(2, 3)))).request_id;
+    let view = preview.view();
+    assert_eq!((view.decode_work.as_str(), view.viewer.reading), ("", None));
+    assert_eq!(view.viewer.sample_cell, Some((2, 3)), "marked at once");
+    answer(&mut preview, first, at(2, 3), color(700, 1));
+    let old = preview.view().viewer;
+    assert_eq!(
+        old.sample_copy,
+        "Picture 1 · X 2, Y 3 · RGB 1, 2, 3 · Y 700 · U 513 · V 514"
+    );
+
+    let second = only(&preview.input(read(at(4, 5)))).request_id;
+    let view = preview.view();
+    assert_eq!(view.decode_work, "");
+    assert_eq!(view.viewer.reading, old.reading);
+    assert_eq!(view.viewer.sample_copy, old.sample_copy);
+    assert_eq!(view.viewer.sample_cell, Some((4, 5)));
+    assert!(view.viewer.can_sample);
+    answer(&mut preview, second, at(4, 5), color(701, 9));
+    let new = Some((at(4, 5), color(701, 9)));
+    assert_eq!(preview.view().viewer.reading, new);
+
+    // A measurement leaves the pixel alone.
+    let scope = preview.load_scope();
+    assert!(matches!(only(&scope).command, Command::PictureScope { .. }));
+    assert_eq!(preview.view().viewer.reading, new);
+    preview.input(Input::CancelScope);
+    assert_eq!(preview.view().viewer.reading, new);
+
+    // Values never stand next to a position that they do not belong to.
+    none(preview.input(Input::ReadSample {
+        x: Some(u32::MAX),
+        y: Some(0),
+    }));
+    let view = preview.view().viewer;
+    assert!(view.sample_text.starts_with("Enter X from 0 to "));
+    assert_eq!((view.reading, view.sample_cell), (None, None));
+}
+
+#[test]
+fn a_click_during_a_zoom_is_read_from_the_new_picture() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let zoom = preview.input(Input::Zoom(4));
+    let Command::Picture { view: crop, .. } = only(&zoom).command else {
+        unreachable!("{zoom:?}");
+    };
+    assert!(preview.view().viewer.can_sample, "the fields stay enabled");
+    none(preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    }));
+    let mut picture = output_picture(only(&zoom).request_id, 0, None);
+    picture.header.view = crop;
+    let read = preview.picture(picture);
+    assert!(matches!(
+        only(&read).command,
+        Command::PictureSample {
+            point: SamplePoint { x: 2, y: 3, .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.view().viewer.sample_cell,
+        None,
+        "the crop in the middle does not show this pixel"
+    );
+    // A click that waits is read from the picture that the user goes to.
+    preview.input(Input::Zoom(8));
+    none(preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    }));
+    let step = preview.input(Input::Step(1));
+    let Some((id, view)) = step.iter().find_map(|effect| match effect.command {
+        Command::Picture { view, .. } => Some((effect.request_id, view)),
+        _ => None,
+    }) else {
+        unreachable!("{step:?}");
+    };
+    let mut picture = output_picture(id, 1, None);
+    picture.header.view = view;
+    let effects = preview.picture(picture);
+    assert!(matches!(
+        only(&effects).command,
+        Command::PictureSample {
+            ordinal: 1,
+            point: SamplePoint { x: 2, y: 3, .. },
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -1624,6 +1946,123 @@ fn playback_follows_by_page_until_the_user_scrolls() {
 }
 
 #[test]
+fn a_scrolled_filmstrip_follows_again_when_its_picture_is_in_view() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(40), true, Vec::new());
+    let strip = |preview: &Preview| {
+        let strip = preview.filmstrip();
+        (strip.first_visible, strip.following)
+    };
+    preview.filmstrip_input(FilmstripInput::ScrollBy(8));
+    assert_eq!(strip(&preview), (8, false));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(-8));
+    assert_eq!(strip(&preview), (0, true));
+
+    // Play shows the playing picture again.
+    preview.filmstrip_input(FilmstripInput::ScrollBy(8));
+    let play = preview.input(Input::PlayPause);
+    let play = only(&play).request_id;
+    assert_eq!(strip(&preview), (0, true));
+
+    // A page that the user chose stays until playback reaches it.
+    preview.picture(output_picture(play, 2, None));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert_eq!(strip(&preview), (1, true));
+    preview.filmstrip_input(FilmstripInput::ScrollBy(7));
+    for (frame, expected) in [(7, (8, false)), (8, (8, true)), (12, (12, true))] {
+        preview.picture(output_picture(play, frame, None));
+        assert_eq!(strip(&preview), expected, "output {frame}");
+    }
+}
+
+#[test]
+fn playback_fills_the_filmstrip_and_a_stop_loads_only_the_rest() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(40), true, Vec::new());
+    preview.picture(output_picture(only(&first).request_id, 0, None));
+    let play = preview.input(Input::PlayPause);
+    let play = only(&play);
+    let Command::Play {
+        generation,
+        thumbnails,
+        ..
+    } = play.command
+    else {
+        unreachable!("{play:?}")
+    };
+    assert!(thumbnails);
+    let _ = preview.take_dirty();
+    none(preview.played_thumbnails(vec![
+        output_picture(generation, 1, None),
+        output_picture(generation - 1, 2, None),
+        output_picture(generation, 5, None),
+        output_picture(generation, 8, None),
+    ]));
+    assert!(preview.take_dirty().thumbs);
+    let filled = |preview: &Preview| -> Vec<u64> {
+        let strip = preview.filmstrip();
+        let filled = strip.items.iter().filter(|cell| cell.picture.is_some());
+        filled.map(|cell| cell.ordinal).collect()
+    };
+    assert_eq!(filled(&preview), [0, 1]);
+    preview.picture(output_picture(generation, 4, None));
+    assert_eq!(filled(&preview), [5]);
+
+    // After the stop only the empty cells are loaded, the ones in view first.
+    preview.input(Input::PlayPause);
+    let mut next = preview.playback_ended(generation, Some(4));
+    let mut asked = Vec::new();
+    while let [effect] = next.as_slice() {
+        let Command::Picture { frame, .. } = effect.command else {
+            unreachable!("{effect:?}")
+        };
+        let ordinal = match frame {
+            PictureFrame::Filmstrip { index } | PictureFrame::SavedThumbnail { index } => {
+                let decodes = matches!(frame, PictureFrame::Filmstrip { .. });
+                assert_eq!(decodes, (4..8).contains(&index), "output {index}");
+                asked.push(index);
+                index
+            }
+            _ => 4,
+        };
+        next = preview.picture(output_picture(effect.request_id, ordinal, None));
+    }
+    let rest = (9..40).chain([3, 2]);
+    assert_eq!(asked, [4, 6, 7].into_iter().chain(rest).collect::<Vec<_>>());
+
+    // Every thumbnail stays, also while playback has the decoder.
+    preview.input(Input::PlayPause);
+    preview.filmstrip_input(FilmstripInput::ScrollBy(20));
+    assert_eq!(filled(&preview).len(), 4);
+}
+
+#[test]
+fn a_thumbnail_that_names_no_output_of_the_file_is_refused() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    let play = preview.input(Input::PlayPause);
+    let mut wrong = output_picture(only(&play).request_id, 1, None);
+    wrong.header.output = None;
+    preview.played_thumbnails(vec![wrong]);
+    assert!(!preview.view().playing);
+    assert!(preview.view().message.contains("invalid thumbnail"));
+}
+
+#[test]
 fn filmstrip_shows_loading_only_when_the_first_picture_can_resume() {
     for resume in [Input::Zoom(2), Input::Retry] {
         let (mut preview, _) = shown(document_subject(7));
@@ -1730,92 +2169,65 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(!preview.filmstrip().following);
     none(preview.filmstrip_input(FilmstripInput::CenterCurrent));
     assert!(preview.filmstrip().following);
+
+    // Without grain, the old thumbnails stay, but the strip decodes new ones.
+    let states = |preview: &Preview| [0, 1, 2].map(|cell| preview.filmstrip().items[cell].state);
+    let grain = only(&preview.input(Input::Grain(GrainPolicy::Skip))).request_id;
+    let kept = [
+        FilmstripCellState::Picture,
+        FilmstripCellState::Queued,
+        FilmstripCellState::Picture,
+    ];
+    assert_eq!(states(&preview), kept);
+    let bare = |id| {
+        let mut picture = output_picture(id, 0, None);
+        picture.header.options.grain = GrainPolicy::Skip;
+        picture
+    };
+    let first = only(&preview.picture(bare(grain))).request_id;
+    assert_eq!(states(&preview), kept);
+    assert!(preview.filmstrip().status.contains("(0/3)"));
+    // A thumbnail that fails does not pass the old one off as its own.
+    preview.unavailable(first, PictureFailure::Unreadable, "bad frame", None);
+    assert_eq!(states(&preview)[0], FilmstripCellState::Unavailable);
 }
 
-/// A wide window has room for more thumbnails than the 24 of old.
+/// A thumbnail that the engine has not saved costs no decode out of view.
 #[test]
-fn a_wide_filmstrip_decodes_each_thumbnail_that_fits() {
+fn only_the_cells_in_view_decode_a_thumbnail_that_is_not_saved() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let start = preview.filmstrip_input(FilmstripInput::SetViewport {
         first: 0,
         visible: 40,
     });
-    none(preview.sync_filmstrip_timeline(7, Some(100), true, Vec::new()));
+    none(preview.sync_filmstrip_timeline(7, Some(60), true, Vec::new()));
     let mut request = only(&start).request_id;
     for ordinal in 0..40 {
+        assert!(preview.making_thumbnails());
         let next = preview.picture(output_picture(request, ordinal, None));
-        if ordinal == 39 {
+        request = only(&next).request_id;
+    }
+    for ordinal in 40..60 {
+        assert!(!preview.making_thumbnails());
+        let message = "not saved";
+        let next = preview.unavailable(request, PictureFailure::OutOfRange, message, None);
+        if ordinal == 59 {
             none(next);
         } else {
             request = only(&next).request_id;
         }
     }
+    let scrolled = preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert!(matches!(
+        only(&scrolled).command,
+        Command::Picture {
+            frame: PictureFrame::Filmstrip { index: 40 },
+            ..
+        }
+    ));
     let strip = preview.filmstrip();
-    assert_eq!(strip.items.len(), 40);
-    assert!(
-        strip
-            .items
-            .iter()
-            .all(|cell| cell.state == FilmstripCellState::Picture)
-    );
-}
-
-/// At their full size, these thumbnails need more than the cache has.
-#[test]
-fn visible_thumbnails_over_the_cache_size_all_settle() {
-    const VISIBLE: u32 = 300;
-    let (mut preview, opening) = shown(document_subject(7));
-    preview.picture(output_picture(only(&opening).request_id, 0, None));
-    preview.input(Input::Resized {
-        stage: STAGE,
-        thumb: PictureBox::clamped(256, 144),
-    });
-    let total = u64::from(VISIBLE);
-    preview.filmstrip_input(FilmstripInput::SetViewport {
-        first: 0,
-        visible: VISIBLE,
-    });
-    preview.sync_filmstrip_timeline(7, Some(total), true, Vec::new());
-    let full = PictureBox::clamped(384, 216);
-    assert!(
-        picture(header(
-            0,
-            PictureOrigin::Document,
-            0,
-            full.width,
-            full.height
-        ))
-        .bytes()
-            * 300
-            > CACHE_BYTES
-    );
-    let mut decoded = 0;
-    while let Some(Sent::Picture {
-        generation, key, ..
-    }) = &preview.inflight
-    {
-        let (generation, size) = (*generation, key.size);
-        let PictureFrame::Filmstrip { index } = key.frame else {
-            // The stage comes first, at its new size.
-            let ordinal = 0;
-            let _ = preview.picture(output_picture(generation, ordinal, None));
-            continue;
-        };
-        assert!(decoded < VISIBLE, "a thumbnail is decoded again");
-        decoded += 1;
-        let mut answer = output_picture(generation, index, None).header.clone();
-        (answer.width, answer.height) = (size.width, size.height);
-        let _ = preview.picture(picture(answer));
-    }
-    let strip = preview.filmstrip();
-    assert_eq!(strip.items.len(), VISIBLE as usize);
-    assert!(
-        strip
-            .items
-            .iter()
-            .all(|cell| cell.state == FilmstripCellState::Picture)
-    );
+    assert_eq!(strip.items[39].state, FilmstripCellState::Decoding);
 }
 
 #[test]
@@ -1930,7 +2342,7 @@ fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip()
             x: 2,
             y: 3,
         },
-        120,
+        SampleColor::single(SamplePlane::Y, 120),
     );
     assert!(matches!(
         only(&resumed).command,
@@ -2104,6 +2516,44 @@ fn repeated_filmstrip_worker_crashes_do_not_break_foreground_preview() {
 }
 
 #[test]
+fn a_crash_while_reading_ahead_ends_only_the_reading_ahead() {
+    let (mut preview, opening) = shown(document_subject(16));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let mut next = preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 3,
+    });
+    none(preview.sync_filmstrip_timeline(16, Some(40), true, Vec::new()));
+    while let Command::Picture {
+        frame: PictureFrame::Filmstrip { index },
+        ..
+    } = only(&next).command
+    {
+        next = preview.picture(output_picture(only(&next).request_id, index, None));
+    }
+    assert!(matches!(
+        only(&next).command,
+        Command::Picture {
+            frame: PictureFrame::SavedThumbnail { index: 3 },
+            ..
+        }
+    ));
+    none(preview.process_ended("worker crashed", false));
+    assert_eq!(preview.view().state, StageState::Picture);
+    assert_eq!(preview.deaths, 0);
+
+    // A cell that comes into view still loads.
+    let scrolled = preview.filmstrip_input(FilmstripInput::ScrollBy(1));
+    assert!(matches!(
+        only(&scrolled).command,
+        Command::Picture {
+            frame: PictureFrame::Filmstrip { index: 3 },
+            ..
+        }
+    ));
+}
+
+#[test]
 fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflate_total() {
     let (mut preview, opening) = shown(document_subject(17));
     let _ = preview.picture(output_picture(only(&opening).request_id, 0, None));
@@ -2237,7 +2687,7 @@ fn change_grain_while_following_a_canvas_sample() {
             only(&read).request_id,
             key,
             point,
-            512,
+            SampleColor::single(SamplePlane::Y, 512),
             CanvasInputs::Single { source },
             &mut Vec::new(),
         )
@@ -2296,7 +2746,14 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
     let mut effects = Vec::new();
     assert!(
         preview
-            .canvas_answer(old, key, point, 11, CanvasInputs::Background, &mut effects)
+            .canvas_answer(
+                old,
+                key,
+                point,
+                SampleColor::single(SamplePlane::Y, 11),
+                CanvasInputs::Background,
+                &mut effects
+            )
             .is_none()
     );
     assert!(preview.waiting());
@@ -2304,12 +2761,18 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         latest,
         key,
         point,
-        512,
+        SampleColor::single(SamplePlane::Y, 512),
         CanvasInputs::Background,
         &mut effects,
     );
     assert!(preview.view().viewer.sample_text.contains("background"));
     let pending = only(&preview.input(read)).request_id;
+    let view = preview.view();
+    assert!(
+        view.viewer.sample_text.contains("background"),
+        "stays until the answer"
+    );
+    assert_eq!((view.decode_work.as_str(), code(&preview)), ("", Some(512)));
     let mut subject = document_subject(7);
     if let Subject::Document { selection, .. } = &mut subject {
         *selection = LayerDecodeSelection::OperatingPoint {
@@ -2323,7 +2786,7 @@ fn canvas_cancellation_and_changed_policy_drop_late_pixels_and_samples() {
         pending,
         key,
         point,
-        27,
+        SampleColor::single(SamplePlane::Y, 27),
         CanvasInputs::Background,
         &mut effects,
     );
@@ -2360,19 +2823,26 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
         stage: PictureBox::clamped(640, 360),
         thumb: THUMB,
     });
-    preview.picture(canvas_picture(only(&resize).request_id, key));
-    assert!(!preview.waiting());
+    // The click is not lost: the new view of the canvas reads it again.
+    let again = preview.picture(canvas_picture(only(&resize).request_id, key));
+    assert!(matches!(only(&again).command,
+        Command::CanvasSample { point: sent, .. } if sent == point));
     let mut effects = Vec::new();
     preview.canvas_answer(
         pending,
         key,
         point,
-        42,
+        SampleColor::single(SamplePlane::Y, 42),
         CanvasInputs::Background,
         &mut effects,
     );
     none(effects);
     assert_eq!(preview.view().viewer.sample_text, "");
+    assert_eq!(
+        only(&preview.input(Input::CancelDecode)).command,
+        Command::StopPlayback
+    );
+    assert!(!preview.waiting());
     let mut thumbs = preview.sync_filmstrip_timeline(7, Some(3), true, Vec::new());
     let strip = preview.filmstrip();
     assert!(!strip.items.is_empty());
@@ -2393,7 +2863,7 @@ fn canvas_resize_replaces_pending_sample_and_background_restarts_thumbnails() {
                     ask[1].request_id,
                     key,
                     point,
-                    value,
+                    SampleColor::single(SamplePlane::Y, value),
                     CanvasInputs::Background,
                     &mut thumbs
                 )

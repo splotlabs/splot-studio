@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Frame-level reference evidence as a bounded text table.
+//! The pictures that the selected one is built from, and what the decoder
+//! keeps for later ones.
 
 use std::fmt::Write as _;
 
@@ -10,17 +11,28 @@ use studio_domain::references::{
 };
 
 use super::model;
-use crate::analysis::{Document, references::follow_offset};
+use crate::analysis::{Document, references::retained_frame};
 use crate::present::number;
-use crate::ui::{ReferenceLinkRow, ReferenceSlotRow, References};
+use studio_ui::{ReferenceLinkRow, ReferenceNode, ReferenceSlotRow, References};
+
+/// More pictures than this have no room side by side.
+const MAP_PICTURES: usize = 8;
 
 pub(super) fn render_document(view: &References<'_>, document: Option<&Document>) {
-    let Some(document) =
-        document.filter(|doc| doc.evidence.tab == crate::analysis::references::TAB)
-    else {
+    let shown = document.filter(|doc| doc.evidence.tab == crate::analysis::references::TAB);
+    if shown.is_none() {
         view.set_can_inspect(false);
         extraction(view, None);
-        render(view, None, "", false, "");
+        view.set_status("".into());
+        view.set_busy(false);
+        if document.is_some_and(|doc| view.get_document() == doc.id().to_string().as_str()) {
+            // The next look at the panel starts with these facts.
+            return;
+        }
+    }
+    let Some(document) = shown else {
+        show(view, &[], None);
+        view.set_document("".into());
         view.set_title("".into());
         view.set_summary("".into());
         return;
@@ -28,56 +40,250 @@ pub(super) fn render_document(view: &References<'_>, document: Option<&Document>
     let ready = document.coded_offset().is_some()
         && !document.selection_pending()
         && !document.timeline().selection_pending();
-    extraction(view, document.extraction_offset().map(|_| document));
     let references = &document.references;
     let busy = references.busy();
     let evidence = document.reference_evidence().filter(|_| ready);
-    view.set_can_inspect(ready && !busy && evidence.is_none() && references.notice().is_some());
-    let status = references.notice().unwrap_or_else(|| {
-        if references.extracting() {
-            "Checking the independent start…"
-        } else if busy {
-            "Reading reference state…"
-        } else if !ready {
-            "Select a coded-frame OBU to inspect its references."
+    let id = document.id().to_string();
+    let coming = busy
+        || document.selection_pending()
+        || document.timeline().selection_pending()
+        || document.timeline().resolving();
+    if evidence.is_none() && coming && view.get_document() == id.as_str() {
+        // The facts of the previous picture stay until the next ones arrive,
+        // so a step does not blank the panel. The top bar says when it is late.
+        return;
+    }
+    view.set_document(
+        if evidence.is_some() {
+            id
         } else {
-            ""
+            String::new()
         }
-    });
-    let output = evidence.map_or_else(String::new, |evidence| {
-        output_text(document, evidence.frame.coded_offset)
-    });
-    render(view, evidence, status, busy, &output);
-    let (title, summary) = headline(
-        document,
-        evidence,
-        busy || document.timeline().resolving(),
-        ready,
+        .into(),
     );
+    extraction(view, document.extraction_offset().map(|_| document));
+    view.set_can_inspect(ready && !busy && evidence.is_none() && references.notice().is_some());
+    let status = references.notice().unwrap_or(if references.extracting() {
+        "Checking the independent start…"
+    } else if ready || busy {
+        ""
+    } else {
+        "Select a coded-frame OBU to inspect its references."
+    });
+    view.set_status(status.into());
+    view.set_busy(references.extracting());
+    let sources = evidence.map_or_default(|evidence| sources(document, evidence));
+    let (title, summary) = headline(evidence, sources.len(), coming, ready);
     view.set_title(title.into());
     view.set_summary(summary.into());
-    if let Some(evidence) = evidence {
-        view.set_links(model(links(document, evidence)));
+    show(
+        view,
+        &sources,
+        evidence.map(|evidence| (document, evidence)),
+    );
+}
+
+fn show(
+    view: &References<'_>,
+    sources: &[Source],
+    evidence: Option<(&Document, &ReferenceEvidence)>,
+) {
+    let current = evidence
+        .and_then(|(document, evidence)| Shown::of(document, evidence.frame.coded_offset).output());
+    view.set_links(model(
+        sources.iter().map(|source| source.row(current)).collect(),
+    ));
+    let nodes = nodes(sources, current);
+    let selected = nodes.iter().position(|node| node.index < 0);
+    view.set_current_node(selected.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1));
+    view.set_nodes(model(nodes));
+    let Some((document, evidence)) = evidence else {
+        view.set_frame("".into());
+        view.set_context("".into());
+        view.set_output("".into());
+        view.set_technical("".into());
+        view.set_slots(model(Vec::new()));
+        return;
+    };
+    view.set_frame(format!("Coded frame at byte {}", evidence.frame.coded_offset).into());
+    view.set_context(context(evidence).into());
+    view.set_output(output_text(document, evidence.frame.coded_offset).into());
+    view.set_technical(technical(evidence).into());
+    view.set_slots(model(
+        evidence
+            .slots
+            .iter()
+            .map(|slot| ReferenceSlotRow {
+                slot: slot.slot.to_string().into(),
+                before: slot_name(document, slot.before).into(),
+                after: slot_name(document, slot.after).into(),
+                changed: slot.before != slot.after,
+            })
+            .collect(),
+    ));
+}
+
+/// Where the user finds a coded frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// The zero-based output.
+    Output(u64),
+    /// The stream never shows it. Other pictures use it.
+    Never,
+    /// The loaded part of the timeline does not have it.
+    Unknown(u64),
+}
+
+impl Shown {
+    fn of(document: &Document, offset: u64) -> Self {
+        let selected = document
+            .coded_timeline()
+            .filter(|frame| frame.coded_offset == offset)
+            .map(|frame| frame.output_ordinal);
+        let output = selected
+            .or_else(|| super::picture::entry(document, offset).map(|entry| entry.output_ordinal));
+        let complete = document
+            .timeline()
+            .has_verified_index(document.layer_decode_selection());
+        match output {
+            Some(Some(output)) => Self::Output(output),
+            Some(None) if complete => Self::Never,
+            _ => Self::Unknown(offset),
+        }
+    }
+
+    const fn output(self) -> Option<u64> {
+        match self {
+            Self::Output(output) => Some(output),
+            Self::Never | Self::Unknown(_) => None,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Output(output) => format!("Picture {}", number(output)),
+            Self::Never => "Hidden picture".to_owned(),
+            Self::Unknown(offset) => format!("Frame at byte {offset}"),
+        }
     }
 }
 
-/// `Picture 12` for the coded frame at `offset`, when the loaded timeline
-/// knows its output.
-fn picture_name(document: &Document, offset: u64) -> Option<String> {
-    let output = super::picture::entry(document, offset)?.output_ordinal?;
-    Some(format!("Picture {}", number(output)))
+/// One picture that the selected one can be built from.
+#[derive(Debug, PartialEq, Eq)]
+struct Source {
+    /// Its first place in the reference list. "Show" goes there.
+    index: usize,
+    /// `None` when the decoder has no picture in that place.
+    shown: Option<Shown>,
+    /// Its size when it is not the size of the selected picture.
+    size: Option<(u32, u32)>,
 }
 
-/// The answer in plain words: what this frame needs, and what it leaves for
-/// later frames.
+impl Source {
+    fn row(&self, current: Option<u64>) -> ReferenceLinkRow {
+        let (label, mut detail) = match self.shown {
+            Some(shown) => (shown.name(), place(shown, current)),
+            None => (
+                "Missing picture".to_owned(),
+                "The decoder has no picture in this place.".to_owned(),
+            ),
+        };
+        if let Some((width, height)) = self.size {
+            let _ = write!(detail, " · {width} × {height}, scaled to fit");
+        }
+        ReferenceLinkRow {
+            index: i32::try_from(self.index).unwrap_or(-1),
+            label: label.into(),
+            detail: detail.into(),
+            available: self.shown.is_some(),
+        }
+    }
+}
+
+/// Where `shown` is on the way from the selected picture.
+fn place(shown: Shown, current: Option<u64>) -> String {
+    match (shown, current) {
+        (Shown::Output(output), Some(current)) if output != current => {
+            let pictures = match output.abs_diff(current) {
+                1 => "1 picture".to_owned(),
+                count => format!("{} pictures", crate::present::count(count)),
+            };
+            let side = if output < current { "earlier" } else { "later" };
+            format!("{pictures} {side}")
+        }
+        (Shown::Output(_), _) => "A part of the video".to_owned(),
+        (Shown::Never, _) => "Never on screen".to_owned(),
+        (Shown::Unknown(_), _) => "Its picture number is not known yet".to_owned(),
+    }
+}
+
+/// Each picture once, in the order of the reference list, which can name one
+/// picture many times.
+fn sources(document: &Document, evidence: &ReferenceEvidence) -> Vec<Source> {
+    let mut seen = Vec::new();
+    let mut sources = Vec::new();
+    for (index, link) in evidence.dependencies.iter().enumerate() {
+        let frame = retained_frame(evidence, link.slot);
+        let key = frame.map_or(Err(link.slot), |frame| Ok(frame.coded_offset));
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        let size = frame.map(|frame| (frame.width, frame.height));
+        sources.push(Source {
+            index,
+            shown: frame.map(|frame| Shown::of(document, frame.coded_offset)),
+            size: size.filter(|&size| size != (evidence.frame.width, evidence.frame.height)),
+        });
+    }
+    // The same order as in the map.
+    sources.sort_by_key(|source| match source.shown {
+        Some(Shown::Never) => (0, 0),
+        Some(Shown::Output(output)) => (1, output),
+        Some(Shown::Unknown(offset)) => (2, offset),
+        None => (3, 0),
+    });
+    sources
+}
+
+/// The sources and the selected picture side by side, in the order on screen.
+/// Hidden pictures come first. Without a place for each one there is no map.
+fn nodes(sources: &[Source], current: Option<u64>) -> Vec<ReferenceNode> {
+    let Some(current) = current.filter(|_| !sources.is_empty() && sources.len() < MAP_PICTURES)
+    else {
+        return Vec::new();
+    };
+    let mut places = vec![(Some(current), -1)];
+    for source in sources {
+        let place = match source.shown {
+            Some(Shown::Output(output)) if output != current => Some(output),
+            Some(Shown::Never) => None,
+            _ => return Vec::new(),
+        };
+        places.push((place, i32::try_from(source.index).unwrap_or(-1)));
+    }
+    places.sort_unstable();
+    places
+        .into_iter()
+        .map(|(output, index)| ReferenceNode {
+            label: output
+                .map_or_else(String::new, |output| number(output).to_string())
+                .into(),
+            index,
+        })
+        .collect()
+}
+
+/// The answer in plain words: what this picture needs, and what it leaves for
+/// later ones.
 fn headline(
-    document: &Document,
     evidence: Option<&ReferenceEvidence>,
-    busy: bool,
+    sources: usize,
+    coming: bool,
     ready: bool,
 ) -> (String, String) {
     let Some(evidence) = evidence else {
-        let title = if busy && !document.references.extracting() {
+        let title = if coming {
             "Reading references…"
         } else if ready {
             "The references are not read"
@@ -86,24 +292,19 @@ fn headline(
         };
         return (title.to_owned(), String::new());
     };
-    let mut sources: Vec<_> = (0..evidence.dependencies.len())
-        .map(|index| follow_offset(evidence, index).ok_or(index))
-        .collect();
-    sources.sort_unstable();
-    sources.dedup();
-    let title = match sources.len() {
+    let title = match sources {
         0 => "Uses no other picture".to_owned(),
-        1 => "Predicts from 1 picture".to_owned(),
-        count => format!("Predicts from {count} pictures"),
+        1 => "Built from 1 picture".to_owned(),
+        count => format!("Built from up to {count} pictures"),
     };
-    let kept = match evidence.refresh_mask.count_ones() {
-        0 => "Later pictures cannot use it.",
-        _ => "It is kept so that later pictures can use it.",
+    let kept = match evidence.refresh_mask {
+        0 => "Later pictures cannot use this one.",
+        _ => "Later pictures can use this one too.",
     };
-    let summary = if sources.is_empty() {
+    let summary = if sources == 0 {
         kept.to_owned()
     } else {
-        format!("{kept} Single blocks can use fewer references.")
+        format!("Blocks of this picture copy from them. {kept}")
     };
     (title, summary)
 }
@@ -142,79 +343,55 @@ pub(super) fn output_text(document: &Document, coded_offset: u64) -> String {
     }
 }
 
-fn render(
-    view: &References<'_>,
-    evidence: Option<&ReferenceEvidence>,
-    status: &str,
-    busy: bool,
-    output: &str,
-) {
-    view.set_status(status.into());
-    view.set_busy(busy);
-    view.set_output(output.into());
-    let Some(evidence) = evidence else {
-        view.set_frame("".into());
-        view.set_context("".into());
-        view.set_links(model(Vec::new()));
-        view.set_slots(model(Vec::new()));
-        return;
-    };
-    view.set_frame(format!("Coded frame at byte {}", evidence.frame.coded_offset).into());
-    view.set_context(context(evidence).into());
-    view.set_slots(model(
-        evidence
-            .slots
-            .iter()
-            .map(|slot| ReferenceSlotRow {
-                slot: slot.slot.to_string().into(),
-                before: slot_text(slot.before).into(),
-                after: slot_text(slot.after).into(),
-                changed: slot.before != slot.after,
-            })
-            .collect(),
-    ));
+/// The exact role of each entry in the reference list, and the full state of
+/// each slot.
+fn technical(evidence: &ReferenceEvidence) -> String {
+    let mut lines = Vec::new();
+    for link in &evidence.dependencies {
+        let kind = match link.origin {
+            ReferenceOrigin::Signaled => "Signaled",
+            ReferenceOrigin::Derived => "Derived",
+            ReferenceOrigin::Bridge => "Bridge source",
+        };
+        let role = link.index.map_or_else(
+            || format!("{kind} · slot {}", link.slot),
+            |index| format!("{kind} reference {index} · slot {}", link.slot),
+        );
+        lines.push(match retained_frame(evidence, link.slot) {
+            Some(frame) => format!(
+                "{role} · Coded frame at byte {} · {} × {} luma samples{}",
+                frame.coded_offset,
+                frame.width,
+                frame.height,
+                if link.scaled { ", scaled" } else { "" }
+            ),
+            None => format!("{role} · No picture. Scale unavailable."),
+        });
+    }
+    for slot in &evidence.slots {
+        let before = slot_text(slot.before);
+        lines.push(if slot.before == slot.after {
+            format!("Slot {} · {before}. No change.", slot.slot)
+        } else {
+            format!(
+                "Slot {} · Before: {before}. After: {}.",
+                slot.slot,
+                slot_text(slot.after)
+            )
+        });
+    }
+    lines.join("\n")
 }
 
-fn links(document: &Document, evidence: &ReferenceEvidence) -> Vec<ReferenceLinkRow> {
-    evidence
-        .dependencies
-        .iter()
-        .enumerate()
-        .map(|(index, link)| {
-            let kind = match link.origin {
-                ReferenceOrigin::Signaled => "Signaled",
-                ReferenceOrigin::Derived => "Derived",
-                ReferenceOrigin::Bridge => "Bridge source",
-            };
-            let role = link.index.map_or_else(
-                || format!("{kind} · slot {}", link.slot),
-                |index| format!("{kind} reference {index} · slot {}", link.slot),
-            );
-            let source = follow_offset(evidence, index);
-            let slot = evidence.slots.iter().find(|slot| slot.slot == link.slot);
-            let (label, detail) = match (source, slot.map(|slot| slot.before)) {
-                (Some(offset), Some(ReferenceSlotState::Retained { frame, .. })) => {
-                    let scale = if link.scaled { ", scaled" } else { "" };
-                    let place = format!("Coded frame at byte {offset}");
-                    let size = format!("{} × {} luma samples{scale}", frame.width, frame.height);
-                    picture_name(document, offset).map_or_else(
-                        || (place.clone(), format!("{size}\n{role}")),
-                        |name| (name, format!("{size}\n{place} · {role}")),
-                    )
-                }
-                (_, slot) => {
-                    let state =
-                        slot.map_or_else(|| "Source slot unavailable".to_owned(), slot_text);
-                    (role.clone(), format!("{state}. Scale unavailable."))
-                }
-            };
-            ReferenceLinkRow {
-                label: label.into(),
-                detail: detail.into(),
-                available: source.is_some(),
-            }
-        })
-        .collect()
+fn slot_name(document: &Document, state: ReferenceSlotState) -> String {
+    match state {
+        ReferenceSlotState::Retained { frame, .. } => {
+            Shown::of(document, frame.coded_offset).name()
+        }
+        ReferenceSlotState::Absent => "Not in this stream".to_owned(),
+        ReferenceSlotState::Empty | ReferenceSlotState::Invalid => "Empty".to_owned(),
+        ReferenceSlotState::Unavailable => "Unknown".to_owned(),
+    }
 }
 
 fn context(evidence: &ReferenceEvidence) -> String {

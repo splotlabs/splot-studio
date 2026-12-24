@@ -18,7 +18,8 @@
 //!   latest position while it waits for a still picture.
 //! - Thumbnails go out only when no stage request waits and nothing plays.
 //! - Answered pictures are kept in a [`CACHE_BYTES`] cache, least recently
-//!   used first out, and dropped once their file leaves the list.
+//!   used first out, and dropped once their file leaves the list. Thumbnails
+//!   have their own room beside it.
 //! - Nothing is sent while the window is hidden; playback stops then.
 //! - A process that dies is restarted for the next request, at most
 //!   [`MAX_DEATHS`] times in a row without an answer in between.
@@ -147,8 +148,10 @@ pub enum Input {
         /// The painted image height in physical pixels.
         height: i32,
     },
-    /// Measure a region in the selected visible plane.
-    MeasureScope(studio_domain::preview::SampleRect),
+    /// Measure the area in view again, after a cancel or a failure.
+    MeasureScope,
+    /// Measure the whole picture, or only the part in view.
+    ScopeWhole(bool),
     /// Cancel the current measurement.
     CancelScope,
     /// Read a sample at typed coordinates in the selected visible plane.
@@ -249,7 +252,7 @@ impl Shown {
             && self.picture.header.options == key.options
             && match key.frame {
                 PictureFrame::Poster => self.poster,
-                PictureFrame::Filmstrip { .. } => false,
+                PictureFrame::Filmstrip { .. } | PictureFrame::SavedThumbnail { .. } => false,
                 PictureFrame::Canvas { key } => {
                     self.picture.header.origin == PictureOrigin::Canvas(key)
                 }
@@ -297,6 +300,16 @@ pub struct Preview {
     document_digest: Option<Box<SourceDigest>>,
     /// The last output while Next checks for the end of a stream with an unknown count.
     before_next: Option<Shown>,
+    /// The previous document picture. It stays on screen until the wanted one
+    /// arrives. Only the drawing uses it: samples, links and exports come from
+    /// `shown`.
+    held: Option<Shown>,
+    /// The next picture waits for its block outlines, so that both change at
+    /// once.
+    with_blocks: bool,
+    /// The wanted picture, complete, while its block outlines are read. `held`
+    /// is on screen meanwhile.
+    next: Option<Shown>,
     viewer: Viewer,
     /// The stage request that failed, not asked again.
     failed: Option<Key>,
@@ -367,6 +380,9 @@ impl Preview {
             layer_decode_feedback: None,
             document_digest: None,
             before_next: None,
+            held: None,
+            with_blocks: false,
+            next: None,
             viewer: Viewer::default(),
             failed: None,
             live: None,
@@ -396,7 +412,7 @@ impl Preview {
     /// The bytes the cache holds.
     #[must_use]
     pub const fn cached_bytes(&self) -> usize {
-        self.cache.bytes
+        self.cache.bytes()
     }
 
     /// What changed since the last call.
@@ -477,6 +493,8 @@ impl Preview {
             self.revive();
             self.live = None;
             self.live_note = None;
+            self.held = None;
+            self.next = None;
             if !keep {
                 self.shown = None;
             }
@@ -551,7 +569,7 @@ impl Preview {
             Input::CancelScope if !self.scope_running() => return Vec::new(),
             Input::CancelDecode | Input::CancelScope => {
                 if self.scope_running() {
-                    self.viewer.scope_cancelled = self.scope_query();
+                    self.viewer.cancel_scope(self.scope_query());
                 }
                 return self.cancel_document_work();
             }
@@ -595,7 +613,8 @@ impl Preview {
                 }
                 return out;
             }
-            Input::MeasureScope(region) => return self.measure_scope(region),
+            Input::MeasureScope => return self.measure_scope(),
+            Input::ScopeWhole(whole) => return self.choose_scope_area(whole),
             Input::ReadSample { x, y } => {
                 let mut out = Vec::new();
                 if self.playing {
@@ -633,6 +652,7 @@ impl Preview {
                         self.position = Some(0);
                     }
                     self.playing = true;
+                    self.attach_filmstrip();
                 }
                 self.dirty.view = true;
             }
@@ -744,14 +764,13 @@ impl Preview {
         if self.document_id().is_some() {
             self.promote_document_digest();
             if self.viewer.canvas.take().is_some() {
-                self.viewer.clear_sample();
-                self.shown = None;
-                self.dirty.picture = true;
+                self.viewer.clear_inspection();
+                self.hold_picture();
             }
             self.before_next = None;
-            if self.current_frame() != Some(frame) {
-                self.viewer.clear_sample();
-            }
+            let options = self.viewer.options;
+            self.viewer
+                .retain_sample_for(frame, options.surface, options.grain);
             self.clear_stage_failure();
             self.document_notice.clear();
             // Keep only a picture that still represents the requested output.
@@ -760,18 +779,16 @@ impl Preview {
                 .as_ref()
                 .is_some_and(|s| s.picture.header.frame != frame)
             {
-                self.shown = None;
-                self.dirty.picture = true;
+                self.hold_picture();
             }
         }
         self.position = Some(frame);
-        self.follow_filmstrip();
+        self.attach_filmstrip();
         if self.comparing {
             self.compare_frame = Some(frame);
         }
         self.replay = self.playing;
         self.dirty.view = true;
-        self.dirty.thumbs |= self.document_id().is_some();
     }
 
     pub(crate) const fn is_playing(&self) -> bool {
@@ -801,12 +818,57 @@ impl Preview {
                     || old.picture.header.options != shown.picture.header.options
             });
         self.shown = Some(shown);
+        self.held = None;
+        self.next = None;
         self.follow_filmstrip();
         self.clear_stage_failure();
         self.process_failed = false;
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
+    }
+
+    /// Shows the wanted picture, or keeps it until its block outlines are
+    /// ready. Without an old picture there is nothing to look at meanwhile.
+    fn receive(&mut self, shown: Shown) {
+        if self.with_blocks && self.held.is_some() && self.document_id().is_some() {
+            self.next = Some(shown);
+            self.dirty.view = true;
+        } else {
+            self.show(shown);
+        }
+    }
+
+    /// Whether the block outlines are on, and with them [`Self::next`].
+    pub(crate) const fn wait_for_blocks(&mut self, on: bool) {
+        self.with_blocks = on;
+    }
+
+    /// The block outlines are ready, or there are none to wait for.
+    pub(crate) fn show_next(&mut self) -> Vec<Effect> {
+        let Some(next) = self.next.take() else {
+            return Vec::new();
+        };
+        self.show(next);
+        self.pump()
+    }
+
+    /// The previous picture is on screen until the wanted one is ready.
+    pub(crate) const fn changing_picture(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Asks for another document picture. The old one stays on screen.
+    fn hold_picture(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            self.held = Some(shown);
+            self.dirty.picture = true;
+        }
+    }
+
+    /// The wanted picture, or the previous one until it arrives.
+    fn on_screen(&self) -> Option<&Shown> {
+        self.shown.as_ref().or(self.held.as_ref())
     }
 
     /// The frame the user is at: the one asked for, or the one shown.

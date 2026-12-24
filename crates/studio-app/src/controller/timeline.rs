@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 
 use super::Controller;
 use crate::journal::Staging;
-use crate::ui::{AppWindow, CoefficientView, StatisticsUi, TimelineUi};
+use studio_ui::{AppWindow, CoefficientView, StatisticsUi, TimelineUi};
 
 pub(super) struct ReportWriters {
     tasks: RefCell<Vec<JoinHandle<()>>>,

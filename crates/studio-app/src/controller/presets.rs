@@ -12,7 +12,7 @@ use studio_domain::protocol::OptionsIdentity;
 
 use crate::journal::Staging;
 use crate::portable_preset::{self, PresetChange};
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 use super::{Controller, current, with};
 

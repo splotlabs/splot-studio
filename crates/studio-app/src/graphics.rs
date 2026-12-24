@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use slint::{ComponentHandle, PlatformError, wgpu_30::wgpu};
 
 use crate::APP_NAME;
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 /// New devices in one [`PERIOD`] before Studio changes to the processor.
 const MAX_LOSSES: usize = 3;

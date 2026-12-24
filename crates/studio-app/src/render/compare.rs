@@ -11,7 +11,7 @@ use crate::compare::{Compare, OperationKind, SideActions};
 use crate::present::compare::{self as text, SideText, State};
 use crate::present::number;
 use crate::session::Session;
-use crate::ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
+use studio_ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
 
 const REFERENCE_EXAMPLE: &str = r#"{
   "width": 64, "height": 48,
@@ -95,7 +95,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     global.set_message(view.message.into());
     let reference = compare.reference_draft();
     window
-        .global::<crate::ui::ComparePictures>()
+        .global::<studio_ui::ComparePictures>()
         .set_focus_viewer_available(reference.is_none() && compare.running().is_none());
     global.set_reference_setup(reference.is_some());
     global.set_reference_awaits_b(compare.waiting_for_b());
@@ -172,7 +172,7 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
     use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 
     use crate::jobs::State;
-    use crate::ui::{DifferenceDetails, FirstDifference};
+    use studio_ui::{DifferenceDetails, FirstDifference};
 
     let controls = window.global::<FirstDifference>();
     let refusal = session.difference_request().err();
@@ -257,7 +257,7 @@ pub fn render_canvases(window: &AppWindow, session: &Session) {
             .into_iter()
             .zip(&pair.sides)
             .zip(readings)
-            .map(|((side, location), reading)| crate::ui::CanvasSide {
+            .map(|((side, location), reading)| studio_ui::CanvasSide {
                 value: format!(
                     "Canvas {side} · {} · {} bit · {} × {}",
                     reading.value,

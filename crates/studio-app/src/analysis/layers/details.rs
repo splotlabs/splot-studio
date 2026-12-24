@@ -40,14 +40,21 @@ pub(crate) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             last,
             member,
         } => {
+            let name = match row.scope {
+                LayerScope::Global => scope,
+                LayerScope::Extended { id } => {
+                    format!("Extended {id}, embedded {embedded}, temporal {temporal}")
+                }
+            };
+            let units = if count == 1 { "unit" } else { "units" };
             details.push(detail(
-                target_name(embedded, temporal),
-                format!("Observed OBUs {count} · Latest header byte {last}"),
+                name,
+                format!("{} {units} so far, the last at byte {last}", crate::present::count(count)),
                 match (row.scope, member) {
-                    (LayerScope::Global, _) => "Global scope has no layer membership.",
+                    (LayerScope::Global, _) => "These units apply to all layers.",
                     (_, Some(true)) => "The requested operating point includes this layer.",
                     (_, Some(false)) => "The requested operating point excludes this layer.",
-                    (_, None) => "Operating-point membership is unknown.",
+                    (_, None) => "Studio cannot tell if the operating point includes this layer.",
                 },
                 row.origin,
             ));
@@ -135,7 +142,7 @@ pub(crate) fn detail_rows(row: LayerRow) -> Vec<Detail> {
                     |embedded| format!("Extended layer {}, embedded {embedded}", entry.xlayer),
                 );
                 detail(
-                    "Declared dependency map",
+                    "Layer dependencies",
                     format!("{layer} · {:#010x}", entry.mask),
                     &scope,
                     row.origin,
@@ -228,7 +235,7 @@ pub(crate) fn detail_rows(row: LayerRow) -> Vec<Detail> {
             ));
         }
         LayerFact::Metadata { name, declaration } => {
-            details.push(detail("Observed metadata OBU", name, &scope, row.origin));
+            details.push(detail("Metadata OBU", name, &scope, row.origin));
             if let Some(declaration) = declaration.as_ref() {
                 details.push(metadata_declaration(declaration, &scope, row.origin));
             }
@@ -282,10 +289,7 @@ fn canvas_status(status: CanvasStatus) -> String {
 }
 
 fn point_layers(layer: &OperatingPointLayers, scope: &str, origin: Option<u64>) -> Detail {
-    let label = format!(
-        "Declared operating-point layer map · Extended layer {}",
-        layer.xlayer
-    );
+    let label = format!("Operating-point layers · Extended layer {}", layer.xlayer);
     let value = match &layer.source {
         OperatingPointLayerSource::Absent => "Embedded and temporal maps are not signaled".into(),
         OperatingPointLayerSource::Unknown => "Layer map source unavailable".into(),
@@ -323,7 +327,7 @@ fn metadata_declaration(
         format!("Embedded-layer maps {}", maps.join(", "))
     });
     detail(
-        "Declared metadata scope and lifetime",
+        "Metadata scope and lifetime",
         with_codes(
             &format!(
                 "Type code {} · {}",
@@ -464,7 +468,7 @@ fn tier_name(high_tier: bool) -> &'static str {
 fn profile_row(profile: &ProfileTierLevel, scope: &str, origin: Option<u64>) -> Detail {
     detail(
         format!(
-            "Declared profile, tier and level · Extended layer {}",
+            "Profile, tier and level · Extended layer {}",
             profile.xlayer
         ),
         with_codes(

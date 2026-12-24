@@ -42,6 +42,7 @@ use studio_app::preview::ViewerTool;
 use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, Startup};
+use studio_app::work::Source;
 use studio_app::workspace::Workspace;
 use studio_app::{
     AppWindow, CompareArrangement, ComparePictures, CompareState, Comparison, Opening, StageState,
@@ -1885,7 +1886,10 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
         .iter()
         .position(|job| matches!(job.work, Work::Compare(_)) && job.can_cancel())
         .unwrap_or_else(|| unreachable!());
-    rig.session.cancel_job(compare_job, now);
+    // Stop beside the activity indicator ends only the work that it names.
+    rig.session.stop_work(Source::Picture, now);
+    assert!(rig.session.compare().running().is_some());
+    rig.session.stop_work(Source::Job(compare_job), now);
     assert_eq!(
         rig.session.investigation_snapshot().first_difference,
         old.first_difference

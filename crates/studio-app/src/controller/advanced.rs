@@ -15,8 +15,8 @@ use crate::queue::{Item, ItemId};
 use crate::render::model;
 use crate::session::Session;
 use crate::state::{AppState, Intent};
-use crate::ui::{AdvancedOptionRow, AppWindow, FieldRow};
 use crate::workspace::Workspace;
+use studio_ui::{AdvancedOptionRow, AppWindow, FieldRow};
 
 use super::{Controller, with};
 

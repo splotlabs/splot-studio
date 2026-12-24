@@ -11,7 +11,7 @@ use super::model;
 use crate::decisions::text::{self, Fact, Row};
 use crate::decisions::{Decisions, List, Listing};
 use crate::session::Session;
-use crate::ui::{AppWindow, DecisionFact, DecisionRow, DecisionRows, EncoderDecisions};
+use studio_ui::{AppWindow, DecisionFact, DecisionRow, DecisionRows, EncoderDecisions};
 
 /// `list`, with its rows in view.
 fn rows<T>(

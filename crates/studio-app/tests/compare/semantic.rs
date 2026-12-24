@@ -185,7 +185,7 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Res
                 thumb: studio_domain::preview::PictureBox::clamped(64, 36),
             });
         rig.settle("semantic sample", ANSWER_TIMEOUT, |s| {
-            !s.preview().view().viewer.sample_copy.is_empty()
+            s.preview().view().viewer.reading.is_some()
         });
         rig.session
             .analysis_input(studio_app::analysis::Input::Stage(

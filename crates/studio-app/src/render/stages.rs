@@ -17,7 +17,7 @@ use super::model;
 use super::picture::fact;
 use crate::analysis::stages::{Stages, TAB};
 use crate::analysis::{Analysis, Document, Input, StageInput};
-use crate::ui::{AppWindow, Fact, StageInspector};
+use studio_ui::{AppWindow, Fact, StageInspector};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<StageInspector>();

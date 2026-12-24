@@ -11,8 +11,10 @@ import { Appearance, Motion, Tokens } from "tokens.slint";
 import {
     ActionButton, Caption, CheckField, DialogCard, Fact, IconButton, Icons, ModalScrim, PrimaryButton, Tone, TooltipOverlay, TooltipState, Wordmark, WorkspaceSwitch,
 } from "controls.slint";
-import { Scopes, ScopeBar, ScopeColumn } from "scopes.slint";
-export { Scopes, ScopeBar, ScopeColumn }
+import { Activity, ActivityIndicator } from "activity.slint";
+export { Activity }
+import { Scopes, ScopeColumn } from "scopes.slint";
+export { Scopes, ScopeColumn }
 import { Playback, StageState } from "stage.slint";
 import {
     CheckRow, EncodeView, JobView, Notice, QueueRow, RowState, SourceView, ViewMode
@@ -37,7 +39,7 @@ export { Curves, CurvePlot, CurveRow } from "curves.slint";
 export { DecisionRow, DecisionRows, EncoderDecisions } from "decisions.slint";
 export { AdvancedOptionRow, FieldRow }
 export { Appearance, Motion, Palette, Playback, StageState }
-export { ViewerKeys } from "stage.slint";
+export { PixelReading, ViewerKeys } from "stage.slint";
 export { Share, TooltipState } from "controls.slint";
 export { BufferRow, BufferUi } from "buffer.slint";
 export { StatisticsUi } from "statistics.slint";
@@ -52,7 +54,7 @@ export { CoefficientRow, CoefficientView } from "coefficients.slint";
 export { BlockMotionView, MotionGlyph, MotionRegion, PredictorRow } from "block-motion.slint";
 import { References } from "references.slint";
 export { References }
-export { ReferenceLinkRow, ReferenceSlotRow } from "references.slint";
+export { ReferenceLinkRow, ReferenceNode, ReferenceSlotRow } from "references.slint";
 export { Analysis, AnalysisState, ByteCell, ByteLine, ByteRegion, EvidenceRow, Legend, NavRow, NavStep, PictureFacts, Property } from "analyze.slint";
 export { Semantic, SemanticAction, SemanticView } from "semantic.slint";
 export { CanvasSide, CompareActions, CompareSetting, CompareSide, CompareState, Comparison } from "compare.slint";
@@ -987,9 +989,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Rectangle {
-                        horizontal-stretch: 1;
-                    }
+                    ActivityIndicator { }
 
                     if root.width >= 640px: ChromeActions {
                         investigation-label: Investigation.label;

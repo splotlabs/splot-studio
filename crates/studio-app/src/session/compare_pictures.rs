@@ -108,9 +108,9 @@ impl Session {
                 Some(pictures) if current => self.compare_pictures.pictures(pictures),
                 _ => Vec::new(),
             },
-            Delivery::Pictures(slot) => {
+            delivery @ (Delivery::Pictures(_) | Delivery::Thumbnails(_)) => {
                 // A comparison asks for no single picture.
-                let _ = slot.take();
+                delivery.discard();
                 Vec::new()
             }
             _ if !current => Vec::new(),

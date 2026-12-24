@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 studio-domain.workspace = true
+studio-ui.workspace = true
 # Winit backend (Wayland + X11 on Linux, native on Windows/macOS) with AccessKit
 # accessibility; FemtoVG on wgpu or OpenGL, with the software renderer as
 # the fallback (`SLINT_BACKEND=winit-software`). `raw-window-handle-06` lets the
@@ -74,9 +75,6 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_LibraryLoader",
   "Win32_UI_WindowsAndMessaging",
 ] }
-
-[build-dependencies]
-slint-build.workspace = true
 
 [lints]
 workspace = true

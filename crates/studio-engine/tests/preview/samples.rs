@@ -11,7 +11,7 @@ use studio_domain::preview::scopes::ScopeQuery;
 use studio_domain::preview::{
     CanvasInputs, CanvasKey, GrainPolicy, PictureBox, PictureColor, PictureFailure, PictureFrame,
     PictureHeader, PictureOptions, PictureOrigin, PictureSurface, PictureTarget, PictureView,
-    SamplePlane, SamplePoint, SampleRect,
+    SampleColor, SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::{Command, Event};
 
@@ -65,6 +65,19 @@ impl Viewer {
         grain: GrainPolicy,
         point: SamplePoint,
     ) -> Fallible<Result<u16, PictureFailure>> {
+        Ok(match self.color(target, ordinal, grain, point)? {
+            Ok(color) => Ok(color.code(point.plane).ok_or("missing code")?),
+            Err(code) => Err(code),
+        })
+    }
+
+    fn color(
+        &mut self,
+        target: &PictureTarget,
+        ordinal: u64,
+        grain: GrainPolicy,
+        point: SamplePoint,
+    ) -> Fallible<Result<SampleColor, PictureFailure>> {
         let (event, pixels) = self.ask(|generation| Command::PictureSample {
             generation,
             target: target.clone(),
@@ -79,13 +92,13 @@ impl Viewer {
                 ordinal: answer_ordinal,
                 grain: answer_grain,
                 point: answer_point,
-                value,
+                color,
             } => {
                 assert_eq!(
                     (generation, answer_ordinal, answer_grain, answer_point),
                     (self.generation, ordinal, grain, point)
                 );
-                Ok(Ok(value))
+                Ok(Ok(color))
             }
             Event::PictureUnavailable {
                 generation, code, ..
@@ -266,6 +279,70 @@ fn visible_plane_edges_match_reference_at_both_depths() -> TestResult {
     assert_eq!(
         viewer.sample(&yuv422, 1, GrainPolicy::Skip, point(U, 66, 69))?,
         Err(PictureFailure::OutOfRange)
+    );
+    viewer.worker.finish()
+}
+
+/// The RGB view is the oracle for the color, the single planes for the codes.
+#[test]
+fn a_luma_sample_gives_the_whole_displayed_pixel() -> TestResult {
+    use SamplePlane::{U, V, Y};
+    let dir = tempfile::tempdir()?;
+    let mono = fixture(
+        dir.path(),
+        1,
+        "mono.ivf",
+        include_bytes!("fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf"),
+    )?;
+    let yuv420 = IVF_10.write(dir.path(), 2)?;
+    let yuv422 = fixture(dir.path(), 3, "422.ivf", ODD_422)?;
+    let mut viewer = Viewer::open()?;
+    for (target, ordinal, chroma, points) in [
+        (&mono, 0, None, [(0, 0), (3, 5), (15, 15)]),
+        (&yuv420, 1, Some((2, 2)), [(0, 0), (31, 6), (63, 63)]),
+        (&yuv422, 1, Some((2, 1)), [(0, 0), (77, 41), (133, 68)]),
+    ] {
+        let grain = GrainPolicy::Skip;
+        let (header, pixels) = viewer
+            .picture(
+                target,
+                ordinal,
+                PictureSurface::Rgb,
+                grain,
+                PictureView::Fit,
+                BIG,
+            )?
+            .map_err(|code| format!("no RGB view: {code:?}"))?;
+        assert_eq!(u32::from(header.width), header.frame_width);
+        for (x, y) in points {
+            let color = viewer
+                .color(target, ordinal, grain, point(Y, x, y))?
+                .map_err(|code| format!("no color: {code:?}"))?;
+            let at = 3 * (y * header.frame_width + x) as usize;
+            assert_eq!(
+                color.rgb.as_ref().map(<[u8; 3]>::as_slice),
+                pixels.get(at..at + 3),
+                "({x}, {y})"
+            );
+            for plane in [U, V] {
+                let code = match chroma {
+                    Some((sx, sy)) => Some(
+                        viewer
+                            .sample(target, ordinal, grain, point(plane, x / sx, y / sy))?
+                            .map_err(|code| format!("no {plane:?}: {code:?}"))?,
+                    ),
+                    None => None,
+                };
+                assert_eq!(color.code(plane), code, "{plane:?} ({x}, {y})");
+            }
+        }
+    }
+    let chroma = viewer
+        .color(&yuv422, 1, GrainPolicy::Skip, point(U, 66, 68))?
+        .map_err(|code| format!("no color: {code:?}"))?;
+    assert_eq!(
+        (chroma.codes, chroma.rgb),
+        ([None, Some(493), Some(554)], None)
     );
     viewer.worker.finish()
 }
@@ -677,7 +754,7 @@ fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
         check_canvas(&mut viewer, &target, key, size, depth)?;
         let (sample, _) = viewer.ask(ask)?;
         let Event::CanvasSample {
-            value,
+            color,
             inputs: CanvasInputs::Single { source },
             ..
         } = sample
@@ -709,7 +786,7 @@ fn canvas_chroma_follows_the_verified_input_at_both_depths() -> TestResult {
         assert_eq!(event.showing_offset, Some(source.display));
         assert_eq!(
             viewer.sample(&target, source.output, GrainPolicy::Skip, source.point)?,
-            Ok(value)
+            Ok(color.code(point.plane).ok_or("missing code")?)
         );
         let path = dir.path().join("atlas.obu");
         if cfg!(windows) {
@@ -783,7 +860,7 @@ fn blend_inputs_refer_to_native_planes_in_the_same_document() -> TestResult {
         ));
         let (sample, _) = viewer.ask(canvas_sample(&target, key, point))?;
         let Event::CanvasSample {
-            value,
+            color,
             inputs:
                 CanvasInputs::Blend {
                     texture,
@@ -798,17 +875,20 @@ fn blend_inputs_refer_to_native_planes_in_the_same_document() -> TestResult {
             return Err(format!("{sample:?}").into());
         };
         assert_eq!(
-            (value, texture_value, mask_value, background),
-            (blend, tex, alpha, bg)
+            (
+                color.code(point.plane),
+                texture_value,
+                mask_value,
+                background
+            ),
+            (Some(blend), tex, alpha, bg)
         );
-        assert_eq!(
-            mask.point,
-            SamplePoint {
-                plane: SamplePlane::Y,
-                x: 62,
-                y: 40
-            }
-        );
+        let y_point = |x, y| SamplePoint {
+            plane: SamplePlane::Y,
+            x,
+            y,
+        };
+        assert_eq!(mask.point, y_point(62, 40));
         assert_eq!(
             texture.point,
             SamplePoint {
@@ -824,19 +904,14 @@ fn blend_inputs_refer_to_native_planes_in_the_same_document() -> TestResult {
             );
         }
         let (x, y) = if depth == 8 { (26, 33) } else { (45, 55) };
-        let y_point = |x, y| SamplePoint {
-            plane: SamplePlane::Y,
-            x,
-            y,
-        };
         let zero = viewer.ask(canvas_sample(&target, key, y_point(x, y)))?.0;
         assert!(
-            matches!(zero,Event::CanvasSample{value,inputs:CanvasInputs::Blend{mask_value:0,background,..},..} if value == background)
+            matches!(zero,Event::CanvasSample{color,inputs:CanvasInputs::Blend{mask_value:0,background,..},..} if color.code(SamplePlane::Y) == Some(background))
         );
         let full = viewer.ask(canvas_sample(&target, key, y_point(12, 2)))?.0;
         let expected = if depth == 8 { 83 } else { 404 };
         assert!(
-            matches!(full,Event::CanvasSample{value,inputs:CanvasInputs::Single {source},..} if value == expected && source.point == y_point(0,0))
+            matches!(full,Event::CanvasSample{color,inputs:CanvasInputs::Single {source},..} if color.code(SamplePlane::Y) == Some(expected) && source.point == y_point(0,0))
         );
         viewer.worker.finish()?;
     }

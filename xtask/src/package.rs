@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::inspect::{self, Linked};
 use crate::notices;
 use crate::release::{self, MACOS_BUNDLE_ID, PACKAGE_ID, VERSION};
-use crate::run::{capture, root};
+use crate::run::{capture, cargo_command, root};
 use crate::sha256;
 
 pub(crate) use crate::release_contract::{Os, TARGETS, Target};
@@ -469,12 +469,11 @@ fn build_with_vmaf(
         dir.display(),
         flags.join(" ")
     );
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let mut command = cargo_command();
     command
         .args(args)
         .arg("--target-dir")
         .arg(&dir)
-        .current_dir(&root)
         .env_remove("RUSTFLAGS")
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
         .env("SPLOT_STUDIO_BUILD_COMMIT", commit);

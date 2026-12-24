@@ -209,7 +209,9 @@ fn picture(output: Option<studio_domain::preview::OutputEvent>, offset: u64) -> 
 }
 
 fn ready(session: &Session) -> bool {
-    session.preview().view().viewer.can_sample && !session.analysis().waiting()
+    session.preview().view().viewer.can_sample
+        && !session.preview().waiting()
+        && !session.analysis().waiting()
 }
 
 fn pick(rig: &mut Rig, x: i32, y: i32, width: i32, height: i32) {

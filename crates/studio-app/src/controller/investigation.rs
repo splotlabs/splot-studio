@@ -16,10 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use crate::experiment::report::Export;
-use crate::ui::Curves;
 use slint::ComponentHandle;
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricReportFormat;
+use studio_ui::Curves;
 
 use super::{Controller, current, with};
 use crate::experiment::{Experiment, Selection};
@@ -28,7 +28,7 @@ use crate::investigation::{self, FILE_NAME, FileError, OpenFile, Record, RelinkE
 use crate::journal::Staging;
 use crate::publish::Saved;
 use crate::session::{Outcome, Session};
-use crate::ui::{AppWindow, Investigation};
+use studio_ui::{AppWindow, Investigation};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Task {

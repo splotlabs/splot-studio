@@ -4,76 +4,121 @@
 //! Derive filmstrip cells from native outputs without delaying presentation.
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 
-use super::{Display, DocumentPicture, FrameSource, render_frame};
+use super::{Display, DocumentPicture, FrameSource, THUMBNAIL_BACKLOG, render_frame};
 use crate::inspect::document::Thumbnails;
 use crate::stream::Enclosing;
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureHeader, PictureOptions, PictureSurface, PictureView,
+    SAVED_THUMBNAILS,
 };
 
-fn thumbnail(picture: &DocumentPicture, grain: GrainPolicy) -> Option<(PictureHeader, Vec<u8>)> {
-    let display = Display {
+type Thumbnail = (PictureHeader, Vec<u8>);
+
+const fn display(options: PictureOptions) -> Display {
+    Display {
         planar: false,
         size: PictureBox::FILMSTRIP,
         view: PictureView::Fit,
-        options: PictureOptions {
-            surface: PictureSurface::Rgb,
-            grain,
-        },
-    };
+        options,
+    }
+}
+
+const fn cached(grain: GrainPolicy) -> Display {
+    display(PictureOptions {
+        surface: PictureSurface::Rgb,
+        grain,
+    })
+}
+
+fn thumbnail(picture: &DocumentPicture, display: Display) -> Option<Thumbnail> {
     render_frame(FrameSource::Document(picture), None, display, 0, None).ok()
 }
 
 struct Cell {
-    cache: Arc<Thumbnails>,
-    grain: GrainPolicy,
+    cache: Option<Arc<Thumbnails>>,
+    options: PictureOptions,
     picture: Arc<DocumentPicture>,
+    wanted: Option<u64>,
+}
+
+impl Cell {
+    /// Fills the cache and returns the thumbnail that the app asked for.
+    fn make(self) -> Option<Thumbnail> {
+        let shared = cached(self.options.grain);
+        let kept = self.cache.and_then(|cache| {
+            cache
+                .get(self.picture.output.ordinal, self.options.grain)
+                .or_else(|| {
+                    let (header, pixels) = thumbnail(&self.picture, shared)?;
+                    let _ = cache.put(&header, &pixels);
+                    Some((header, pixels))
+                })
+        });
+        let generation = self.wanted?;
+        let wanted = display(self.options);
+        let (mut header, pixels) = kept
+            .filter(|_| wanted == shared)
+            .or_else(|| thumbnail(&self.picture, wanted))?;
+        header.generation = generation;
+        Some((header, pixels))
+    }
+}
+
+struct Worker {
+    cells: SyncSender<Cell>,
+    ready: Receiver<Thumbnail>,
+    thread: thread::JoinHandle<()>,
 }
 
 #[derive(Default)]
 pub(super) struct Writer {
-    worker: Option<(SyncSender<Cell>, thread::JoinHandle<()>)>,
+    worker: Option<Worker>,
+    /// The playback that the app wants the thumbnails of.
+    pub(super) wanted: Option<u64>,
 }
 
 impl Writer {
     pub(super) fn offer(
         &mut self,
-        cache: &Arc<Thumbnails>,
-        grain: GrainPolicy,
+        cache: Option<&Arc<Thumbnails>>,
+        options: PictureOptions,
         picture: &Arc<DocumentPicture>,
     ) {
+        if cache.is_none() && self.wanted.is_none() {
+            return;
+        }
         if self.worker.is_none() {
-            let (sender, receiver) = mpsc::sync_channel::<Cell>(2);
-            let Ok(worker) = thread::Builder::new()
+            let (cells, receiver) = mpsc::sync_channel::<Cell>(2);
+            let (sender, ready) = mpsc::sync_channel(THUMBNAIL_BACKLOG);
+            let Ok(thread) = thread::Builder::new()
                 .name("filmstrip".into())
                 .spawn(move || {
-                    for Cell {
-                        cache,
-                        grain,
-                        picture,
-                    } in receiver
-                    {
-                        if cache.get(picture.output.ordinal, grain).is_none()
-                            && let Some((header, pixels)) = thumbnail(&picture, grain)
-                        {
-                            let _ = cache.put(&header, &pixels);
+                    for cell in receiver {
+                        if let Some(thumbnail) = cell.make() {
+                            // Never wait: a playback that ended takes no more.
+                            let _ = sender.try_send(thumbnail);
                         }
                     }
                 })
             else {
                 return;
             };
-            self.worker = Some((sender, worker));
+            self.worker = Some(Worker {
+                cells,
+                ready,
+                thread,
+            });
         }
         // A slow cache can miss a cell. It must never stall the playback clock.
-        if let Some((sender, _)) = &self.worker {
-            let sent = sender.try_send(Cell {
-                cache: Arc::clone(cache),
-                grain,
+        if let Some(worker) = &self.worker {
+            let sent = worker.cells.try_send(Cell {
+                cache: cache.cloned(),
+                options,
                 picture: Arc::clone(picture),
+                wanted: self.wanted,
             });
             if matches!(sent, Err(TrySendError::Disconnected(_))) {
                 // The thread panicked. The next picture starts a new one.
@@ -81,19 +126,27 @@ impl Writer {
             }
         }
     }
+
+    /// The finished thumbnails of the playback `generation`.
+    pub(super) fn ready(&self, generation: u64) -> impl Iterator<Item = Thumbnail> {
+        self.worker
+            .iter()
+            .flat_map(|worker| worker.ready.try_iter())
+            .filter(move |(header, _)| header.generation == generation)
+    }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        if let Some((sender, worker)) = self.worker.take() {
-            drop(sender);
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take() {
+            drop(worker.cells);
+            let _ = worker.thread.join();
         }
     }
 }
 
 /// The identity scan cannot publish any pixels before verifying the full
-/// digest. Keep at most 32 MiB of reduced RGB, never a queue of native frames.
+/// digest. Keep at most 64 MiB of reduced RGB, never a queue of native frames.
 pub(crate) struct Scan {
     time_base: Option<(u32, u32)>,
     bytes: u64,
@@ -103,7 +156,7 @@ pub(crate) struct Scan {
 
 struct Pending {
     cache: Thumbnails,
-    cells: Vec<(PictureHeader, Vec<u8>)>,
+    cells: Vec<Thumbnail>,
 }
 
 impl Scan {
@@ -120,10 +173,10 @@ impl Scan {
                 let mut cells = Vec::new();
                 for picture in receiver {
                     if cache.get(picture.output.ordinal, grain).is_none()
-                        && let Some(cell) = thumbnail(&picture, grain)
+                        && let Some(cell) = thumbnail(&picture, cached(grain))
                     {
                         cells.push(cell);
-                        if cells.len() == 512 {
+                        if cells.len() as u64 == SAVED_THUMBNAILS {
                             break;
                         }
                     }

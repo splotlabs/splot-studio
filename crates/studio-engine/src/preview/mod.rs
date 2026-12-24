@@ -64,7 +64,7 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::{
     Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_command_lists, read_frame,
-    write_compare_pictures, write_message, write_picture,
+    write_compare_pictures, write_message, write_picture, write_thumbnail,
 };
 
 pub(crate) use self::document::picture_info;
@@ -88,9 +88,15 @@ pub const ACTIVE_SESSIONS: usize = 2;
 /// frame is late, so slow decoding still shows pictures.
 pub const MIN_PLAYBACK_INTERVAL: Duration = Duration::from_millis(250);
 
+/// A picture that takes longer than this gets a status.
+const STATUS_DELAY: Duration = Duration::from_secs(1);
+
 /// Command replies queued for a peer that does not read before the reader
 /// stops taking commands.
 const REPLY_BACKLOG: usize = 64;
+
+/// Most thumbnails of played pictures waiting for the writer.
+const THUMBNAIL_BACKLOG: usize = 8;
 
 /// The document playback interval when the stream provides no usable timing.
 const ASSUMED_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -199,10 +205,12 @@ fn picture_request(command: Command) -> Option<Request> {
             view,
             options,
             size,
+            thumbnails,
         } => Request::Play {
             generation,
             target,
             from,
+            thumbnails,
             display: Display {
                 planar,
                 view,
@@ -283,6 +291,8 @@ enum Request {
         target: PictureTarget,
         from: u64,
         display: Display,
+        /// Send the filmstrip cells too.
+        thumbnails: bool,
     },
     Scope {
         generation: u64,
@@ -464,6 +474,8 @@ enum Item {
     Event(Envelope<Event>),
     /// A picture with its `request_id`.
     Picture(u64, PictureHeader, Vec<u8>),
+    /// A thumbnail of a played picture with its `request_id`.
+    Thumbnail(u64, PictureHeader, Vec<u8>),
     /// The pictures of one comparison row with their `request_id`.
     Pair(u64, PairHeader, Vec<u8>),
 }
@@ -486,6 +498,8 @@ struct State {
     pair_sent: Option<(u64, Option<u64>)>,
     /// Generation and count of comparison pairs overwritten or discarded before writing.
     pair_overwritten: Option<(u64, u64)>,
+    /// Thumbnails of played pictures, not yet written, oldest first.
+    thumbnails: VecDeque<(u64, PictureHeader, Vec<u8>)>,
     /// The newest progress event. It never enters the control backlog.
     progress: Option<Envelope<Event>>,
     /// Release requests must run even when a newer picture replaces the request.
@@ -696,10 +710,17 @@ impl Shared {
                     Item::Picture(id, header, pixels) => {
                         write_picture(&mut output, id, header, &pixels)
                     }
+                    Item::Thumbnail(id, header, pixels) => {
+                        write_thumbnail(&mut output, id, header, &pixels)
+                    }
                     Item::Pair(id, header, pixels) => {
                         write_compare_pictures(&mut output, id, header, &pixels)
                     }
                 }
+            } else if let Some((id, header, pixels)) = state.thumbnails.pop_front() {
+                // Before the picture, so that the app shows both together.
+                self.notify(state);
+                write_thumbnail(&mut output, id, header, &pixels)
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
                 write_picture(&mut output, id, header, &pixels)
@@ -725,6 +746,7 @@ impl Shared {
                 state.picture = None;
                 state.first_pair = None;
                 state.pair = None;
+                state.thumbnails.clear();
                 state.progress = None;
                 self.notify(state);
                 // Nobody can see pictures any more; stop working on them.
@@ -763,6 +785,7 @@ impl State {
 
     fn discard_document_update(&mut self) {
         self.progress = None;
+        self.thumbnails.clear();
         if self.picture.as_ref().is_some_and(|(_, header, _)| {
             matches!(
                 header.origin,
@@ -779,8 +802,11 @@ impl State {
         }
     }
 
-    /// Queues a waiting picture or comparison row, so that what follows stays behind it.
+    /// Queues waiting pictures, so that what follows stays behind them.
     fn flush_pending(&mut self) {
+        for (id, header, pixels) in self.thumbnails.drain(..) {
+            self.queue.push_back(Item::Thumbnail(id, header, pixels));
+        }
         if let Some((id, header, pixels)) = self.picture.take() {
             self.queue.push_back(Item::Picture(id, header, pixels));
         }
@@ -797,7 +823,8 @@ struct Context<'a> {
     serial: u64,
     request_id: u64,
     generation: u64,
-    last_progress: Cell<Option<(PictureStage, Instant)>>,
+    /// When the next status can go out. The first call starts the clock.
+    next_progress: Cell<Option<Instant>>,
 }
 
 /// Why a request produced no picture.
@@ -882,12 +909,15 @@ impl Context<'_> {
         result
     }
 
-    /// Progress is advisory and at most one event is waiting to be sent.
+    /// Progress is advisory and at most one event is waiting to be sent. Work
+    /// that ends before [`STATUS_DELAY`] reports nothing: its status would flash.
     fn progress(&self, stage: PictureStage, completed: u64, total: Option<u64>) {
         let now = Instant::now();
-        if self.last_progress.get().is_some_and(|(previous, when)| {
-            previous == stage && now.duration_since(when) < MIN_PLAYBACK_INTERVAL
-        }) {
+        let Some(next) = self.next_progress.get() else {
+            self.next_progress.set(Some(now + STATUS_DELAY));
+            return;
+        };
+        if now < next {
             return;
         }
         let mut mailbox = self.shared.lock();
@@ -901,7 +931,7 @@ impl Context<'_> {
                     total,
                 },
             ));
-            self.last_progress.set(Some((stage, now)));
+            self.next_progress.set(Some(now + MIN_PLAYBACK_INTERVAL));
         }
         self.shared.notify(mailbox);
     }
@@ -912,6 +942,17 @@ impl Context<'_> {
         if !state.broken && !self.superseded() {
             state.progress = None;
             state.picture = Some((self.request_id, header, pixels));
+        }
+        self.shared.notify(state);
+    }
+
+    /// Offers a thumbnail of a played picture. A slow writer can skip some.
+    fn thumbnail(&self, header: PictureHeader, pixels: Vec<u8>) {
+        let mut state = self.shared.lock();
+        if !state.broken && !self.superseded() && state.thumbnails.len() < THUMBNAIL_BACKLOG {
+            state
+                .thumbnails
+                .push_back((self.request_id, header, pixels));
         }
         self.shared.notify(state);
     }
@@ -961,7 +1002,8 @@ impl Context<'_> {
             let needed = 1
                 + usize::from(state.picture.is_some())
                 + usize::from(state.first_pair.is_some())
-                + usize::from(state.pair.is_some());
+                + usize::from(state.pair.is_some())
+                + state.thumbnails.len();
             if state.queue.len() + needed <= REPLY_BACKLOG
                 || state.closed
                 || state.broken
@@ -1049,7 +1091,7 @@ fn work(shared: &Shared) {
             serial,
             request_id,
             generation,
-            last_progress: Cell::new(None),
+            next_progress: Cell::new(None),
         };
         previews.serve(&context, request);
     }
@@ -1482,8 +1524,10 @@ impl Previews {
                 target,
                 from,
                 display,
+                thumbnails,
                 ..
             } => {
+                self.filmstrip.wanted = thumbnails.then_some(context.generation);
                 let last = played.insert(None);
                 self.play(context, &target, from, display, last)
             }
@@ -1497,7 +1541,9 @@ impl Previews {
             } => match frame {
                 PictureFrame::Index { index } => self.sample(context, &target, index, grain, point),
                 PictureFrame::Canvas { key } => self.canvas_sample(context, &target, key, point),
-                PictureFrame::Poster | PictureFrame::Filmstrip { .. } => Err(Stopped::unavailable(
+                PictureFrame::Poster
+                | PictureFrame::Filmstrip { .. }
+                | PictureFrame::SavedThumbnail { .. } => Err(Stopped::unavailable(
                     PictureFailure::InvalidRequest,
                     "Select a document picture.",
                 )),
@@ -1611,7 +1657,8 @@ impl Previews {
         display: Display,
     ) -> Outcome<()> {
         let grain = display.options.grain;
-        let foreground = !matches!(frame, PictureFrame::Filmstrip { .. });
+        let saved_only = matches!(frame, PictureFrame::SavedThumbnail { .. });
+        let foreground = !saved_only && !matches!(frame, PictureFrame::Filmstrip { .. });
         if foreground {
             self.recent.prepare(target, grain);
         }
@@ -1622,7 +1669,12 @@ impl Previews {
             (PictureFrame::Canvas { key }, _) => {
                 return canvas::show(&mut self.canvas, context, entry, key, display);
             }
-            (PictureFrame::Index { index } | PictureFrame::Filmstrip { index }, _)
+            (
+                PictureFrame::Index { index }
+                | PictureFrame::Filmstrip { index }
+                | PictureFrame::SavedThumbnail { index },
+                _,
+            )
             | (PictureFrame::Poster, Some(index)) => (index, None),
             (PictureFrame::Poster, None) => {
                 let (index, decoded) = entry.target.poster(context, grain)?;
@@ -1655,6 +1707,12 @@ impl Previews {
             self.release_references();
             context.picture(header, pixels);
             return Ok(());
+        }
+        if saved_only {
+            return Err(Stopped::unavailable(
+                PictureFailure::OutOfRange,
+                "The thumbnail is not saved.",
+            ));
         }
         let decoded = if let Some(decoded) = decoded {
             decoded
@@ -1790,13 +1848,13 @@ impl Previews {
         point: SamplePoint,
     ) -> Outcome<()> {
         let picture = self.native_picture(context, target, ordinal, grain)?;
-        let value = picture.sample(point)?;
+        let color = picture.sample(point)?;
         context.event(Event::PictureSample {
             generation: context.generation,
             ordinal,
             grain,
             point,
-            value,
+            color,
         });
         Ok(())
     }
@@ -1925,9 +1983,10 @@ impl Previews {
                 }
                 return Ok(());
             };
-            if let (Some(cache), Decoded::Document(picture)) = (&thumbnails, &decoded) {
+            if let Decoded::Document(picture) = &decoded {
                 open.check_document()?;
-                self.filmstrip.offer(cache, grain, picture);
+                self.filmstrip
+                    .offer(thumbnails.as_ref(), display.options, picture);
             }
             let (offset, next_offset) = clock.offsets(open, index, &decoded);
             let now = Instant::now();
@@ -1955,6 +2014,10 @@ impl Previews {
             }
             open.check_document()?;
             self.recent.keep(target, grain, &decoded);
+            // The wait gave the thumbnail of this picture time to finish.
+            for (header, pixels) in self.filmstrip.ready(context.generation) {
+                context.thumbnail(header, pixels);
+            }
             show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
@@ -2149,15 +2212,7 @@ fn render_frame(
         )
     })?;
     let basis = || match source {
-        FrameSource::Document(picture) => {
-            let (w, h) = frame.size();
-            Ok(picture::basis(
-                picture.matrix()?,
-                frame.chroma.is_none(),
-                u32::try_from(w).unwrap_or(u32::MAX),
-                u32::try_from(h).unwrap_or(u32::MAX),
-            ))
-        }
+        FrameSource::Document(picture) => picture.basis(&frame),
         FrameSource::Other(open, ..) => open.basis(&frame),
     };
     let options = display.options;

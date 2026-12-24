@@ -324,9 +324,10 @@ fn changed(
 /// end, and returns the last frame.
 fn animate(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
     let deadline = Instant::now() + Duration::from_secs(10);
+    let size = window.window().size();
     loop {
         slint::platform::update_timers_and_animations();
-        let frame = pixels(platform, window);
+        let frame = pixels_sized(platform, window, size.width, size.height);
         if !window.window().has_active_animations() {
             return frame;
         }
@@ -1860,7 +1861,7 @@ fn report_parts_start_at_their_top(platform: &MinimalSoftwareWindow, window: &Ap
     let show = |name: &str| {
         let lines: Vec<_> = (0..500).map(|line| format!("{name} {line}\n")).collect();
         inv.set_preview_text(lines.concat().into());
-        let _ = pixels_sized(platform, window, 460, 540);
+        animate(platform, window);
         pixels_sized(platform, window, 460, 540)
     };
     inv.set_preview_first(500);

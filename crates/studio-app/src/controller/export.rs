@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 use crate::analysis::Document;
 use crate::export_setup::{Draft, Plan};
 use crate::session::{Outcome, Session};
-use crate::ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, References, StageInspector};
+use studio_ui::{AppWindow, DecodeExport, ExportForm, ExportPurpose, References, StageInspector};
 
 use super::{Controller, with};
 

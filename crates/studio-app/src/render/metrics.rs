@@ -10,7 +10,7 @@ use super::{model, refill};
 use crate::compare::Compare;
 use crate::metrics::{MetricChoice, Metrics};
 use crate::present::metrics::{self as text, GRAPH_HEIGHT, GRAPH_WIDTH};
-use crate::ui::{AppWindow, MetricFrame, MetricValue, QualityMetrics};
+use studio_ui::{AppWindow, MetricFrame, MetricValue, QualityMetrics};
 
 fn render_choices(global: &QualityMetrics<'_>, metrics: &Metrics) {
     let choices = MetricChoice::available(metrics.vmaf_capability());

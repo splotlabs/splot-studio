@@ -19,6 +19,8 @@ pub(super) enum Purpose {
     Thumbnail,
     Reference,
     Filmstrip,
+    /// A cell out of view, from the thumbnails that the engine saved.
+    Saved,
 }
 
 /// The request in flight.
@@ -97,9 +99,12 @@ impl Preview {
                     && referenced(&self.scene, &key.target)
                     && !matches!(key.frame, PictureFrame::Canvas { .. })
                 {
-                    self.cache.put(key.clone(), picture.clone());
+                    let in_view = self.filmstrip_range();
+                    self.cache.put(key.clone(), picture.clone(), &in_view);
                 }
-                if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
+                if purpose == Purpose::Saved {
+                    self.dirty.thumbs |= self.filmstrip_range().contains(&picture.header.frame);
+                } else if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
                     self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     if let Some(count) = picture.header.frame_count {
@@ -109,7 +114,7 @@ impl Preview {
                         self.native = Some((x, y));
                     }
                     let origin = self.viewer.origin;
-                    self.show(Shown {
+                    self.receive(Shown {
                         poster: key.frame == PictureFrame::Poster,
                         target: Some(key.target),
                         size: key.size,
@@ -208,6 +213,8 @@ impl Preview {
                 } else if purpose == Purpose::Filmstrip {
                     self.filmstrip.failures.record(&key);
                     self.dirty.thumbs = true;
+                } else if purpose == Purpose::Saved {
+                    self.filmstrip.unsaved.record(&key);
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     self.reject_layer_decode(&key.target, code, message);
                     self.stage_failed(key, code, message);
@@ -293,6 +300,8 @@ impl Preview {
         self.failed = Some(key);
         self.dirty.thumbs = true;
         self.shown = None;
+        self.held = None;
+        self.next = None;
         self.playing = false;
         self.dirty.picture = true;
         self.dirty.view = true;
@@ -366,6 +375,21 @@ impl Preview {
             self.filmstrip.failures.record(key);
             self.dirty.thumbs = true;
         }
+        let reading_ahead = matches!(
+            inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Saved,
+                ..
+            })
+        );
+        if reading_ahead {
+            // Hundreds of cells are left, and each could end a new process.
+            for ordinal in 0..self.filmstrip_total() {
+                if let Some(key) = self.filmstrip_key(ordinal) {
+                    self.filmstrip.unsaved.record(&key);
+                }
+            }
+        }
         if let Some(key) = thumb_key {
             self.thumb_failures.push(key);
             self.dirty.thumbs = true;
@@ -379,7 +403,7 @@ impl Preview {
         }
         // Background filmstrip crashes must not exhaust the shared death counter
         // or tear down foreground document viewing.
-        if filmstrip_key.is_some() {
+        if filmstrip_key.is_some() || reading_ahead {
             return self.pump();
         }
         self.deaths += 1;
@@ -506,6 +530,9 @@ impl Preview {
             self.stop_playback(&mut out);
             return out;
         }
+        if self.playing {
+            self.next = None;
+        }
         match self.want() {
             Some(Want::Play {
                 target,
@@ -536,7 +563,9 @@ impl Preview {
                 Some(Sent::Picture { .. }) => {}
             },
             Some(Want::Picture(key)) => {
-                let shown = self.shown.as_ref().is_some_and(|s| s.shows(&key));
+                self.next.take_if(|next| !next.shows(&key));
+                let shown = self.next.as_ref().or(self.shown.as_ref());
+                let shown = shown.is_some_and(|s| s.shows(&key));
                 if shown
                     && matches!(key.target, PictureTarget::Document { .. })
                     && let Some(Sent::Picture {
@@ -576,7 +605,7 @@ impl Preview {
                         let generation = self.take_generation();
                         self.stage_generation = generation;
                         picture.header.generation = generation;
-                        self.show(Shown {
+                        self.receive(Shown {
                             poster: key.frame == PictureFrame::Poster,
                             size: key.size,
                             target: Some(key.target),
@@ -609,22 +638,25 @@ impl Preview {
         }
         if self.inflight.is_none() {
             if let Some(key) = self.next_reference() {
-                out.extend(self.cancel_sample());
+                out.extend(self.stop_sample());
                 self.send_picture(key, Purpose::Reference, &mut out);
-            } else if let Some(key) = self.next_thumb() {
-                self.send_picture(key, Purpose::Thumbnail, &mut out);
-            } else if let Some(key) = self.next_filmstrip() {
-                self.send_picture(key, Purpose::Filmstrip, &mut out);
+            } else {
+                out.extend(self.read_next_sample());
+                if let Some(key) = self.next_thumb() {
+                    self.send_picture(key, Purpose::Thumbnail, &mut out);
+                } else if let Some((key, purpose)) = self.next_filmstrip() {
+                    self.send_picture(key, purpose, &mut out);
+                }
             }
         } else if matches!(
             self.inflight,
             Some(Sent::Picture {
-                purpose: Purpose::Filmstrip,
+                purpose: Purpose::Filmstrip | Purpose::Saved,
                 ..
             })
         ) && let Some(key) = self.next_reference()
         {
-            out.extend(self.cancel_sample());
+            out.extend(self.stop_sample());
             self.send_picture(key, Purpose::Reference, &mut out);
         }
         out
@@ -683,12 +715,18 @@ impl Preview {
         } else if purpose == Purpose::Filmstrip {
             self.dirty.thumbs = true;
         }
+        let frame = match key.frame {
+            PictureFrame::Filmstrip { index } if purpose == Purpose::Saved => {
+                PictureFrame::SavedThumbnail { index }
+            }
+            frame => frame,
+        };
         out.push(Effect {
             request_id: generation,
             command: Command::Picture {
                 generation,
                 target: key.target.clone(),
-                frame: key.frame,
+                frame,
                 view: key.view,
                 options: key.options,
                 size: key.size,
@@ -714,16 +752,18 @@ impl Preview {
         if matches!(target, PictureTarget::Document { .. }) {
             self.start_document_request();
         }
+        let document = matches!(target, PictureTarget::Document { .. });
         out.push(Effect {
             request_id: generation,
             command: Command::Play {
-                planar: self.planar && matches!(target, PictureTarget::Document { .. }),
+                planar: self.planar && document,
                 generation,
                 target: target.clone(),
                 from,
                 view,
                 options,
                 size: self.stage_box(),
+                thumbnails: self.filmstrip.enabled && document,
             },
         });
         self.inflight = Some(Sent::Play {

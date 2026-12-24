@@ -18,7 +18,7 @@ use studio_domain::timeline::{
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, Document, Input, Phase, TimelineRange};
 use crate::present::{count, number};
-use crate::ui::{AppWindow, TimelineBar, TimelineRow, TimelineUi};
+use studio_ui::{AppWindow, TimelineBar, TimelineRow, TimelineUi};
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<TimelineUi>();

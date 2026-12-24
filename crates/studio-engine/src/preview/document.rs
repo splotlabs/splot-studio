@@ -10,11 +10,13 @@ use splot_core::headers::ContentInterpretation;
 use splot_decode::{BitDepth, Picture, PictureFrame, PictureSamples, PixelFormat, PlaneId};
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
-    ColorMatrix, DocumentPictureInfo, GrainPolicy, MediaTime, OutputEvent, PictureChromaPosition,
-    PictureColor, PictureFailure, PictureTarget, SamplePoint, SampleRect,
+    ColorBasis, ColorMatrix, DocumentPictureInfo, GrainPolicy, MediaTime, OutputEvent,
+    PictureChromaPosition, PictureColor, PictureFailure, PictureTarget, SampleColor, SamplePoint,
+    SampleRect,
 };
 
 use super::{Decoded, Outcome, Stopped};
+use crate::picture::{self, Frame};
 use crate::stream;
 
 /// A decoded output and its links to source evidence.
@@ -125,20 +127,33 @@ impl DocumentPicture {
         picture_info(&self.picture)
     }
 
-    pub fn sample(&self, point: SamplePoint) -> Outcome<u16> {
+    /// The color conversion of an RGB view of `frame`, this picture's planes.
+    pub fn basis(&self, frame: &Frame<'_>) -> Outcome<ColorBasis> {
+        let (width, height) = frame.size();
+        Ok(picture::basis(
+            self.matrix()?,
+            frame.chroma.is_none(),
+            u32::try_from(width).unwrap_or(u32::MAX),
+            u32::try_from(height).unwrap_or(u32::MAX),
+        ))
+    }
+
+    pub fn sample(&self, point: SamplePoint) -> Outcome<SampleColor> {
         let frame = stream::frame(&self.picture).ok_or_else(|| {
             Stopped::unavailable(
                 PictureFailure::Unreadable,
                 "The decoder returned invalid planes.",
             )
         })?;
-        let plane = frame.plane(point.plane).ok_or_else(|| {
-            Stopped::unavailable(
+        if frame.plane(point.plane).is_none() {
+            return Err(Stopped::unavailable(
                 PictureFailure::Unsupported,
                 "The picture has no selected plane.",
-            )
-        })?;
-        plane.sample(point.x, point.y).ok_or_else(|| {
+            ));
+        }
+        // Native codes stay readable when Studio refuses the RGB view.
+        let basis = self.basis(&frame).ok();
+        frame.color(point, basis).ok_or_else(|| {
             Stopped::unavailable(
                 PictureFailure::OutOfRange,
                 "The sample coordinate is outside the visible plane.",

@@ -596,8 +596,7 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
         ANSWER_TIMEOUT,
         |s| {
             let viewer = s.preview().view().viewer;
-            viewer.sample_point == Some(COORDINATE)
-                && viewer.sample_copy == (vector.a + 1).to_string()
+            viewer.sample_point == Some(COORDINATE) && code(s) == Some(vector.a + 1)
         },
     );
     rig.press(Key::Escape);
@@ -696,6 +695,12 @@ fn handoff_focus(rig: &Rig, inputs: &Cell<Option<Action>>) {
 
 /// Opens side B of the mismatch in Analyze. The owning block and the exact
 /// sample of the mismatch are selected, in the verified file.
+/// The code of the native sample that Analyze shows.
+fn code(session: &studio_app::session::Session) -> Option<u16> {
+    let (point, color) = session.preview().view().viewer.reading?;
+    color.code(point.plane)
+}
+
 fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     analyze_block_of(rig, inputs, 2, COORDINATE, vector.a + 1, None);
     render(rig);
@@ -726,7 +731,6 @@ fn analyze_block_of(
     if let Some(at_capture) = at_capture {
         at_block_capture(rig, at_capture);
     }
-    let b = b.to_string();
     rig.settle(
         "the owning Analyze block and exact sample",
         ANSWER_TIMEOUT,
@@ -734,13 +738,13 @@ fn analyze_block_of(
             let viewer = session.preview().view().viewer;
             session.analysis().selected_block().is_some()
                 && viewer.sample_point == Some(point)
-                && viewer.sample_copy == b
+                && code(session) == Some(b)
         },
     );
     assert_eq!(rig.output(), Some(output));
     let viewer = rig.session.preview().view().viewer;
     assert_eq!(viewer.sample_point, Some(point));
-    assert_eq!(viewer.sample_copy, b);
+    assert_eq!(code(&rig.session), Some(b));
     // The block is in luma samples. The fixture is 4:2:0.
     let scale = if point.plane == SamplePlane::Y { 1 } else { 2 };
     let rect = rig
@@ -868,7 +872,8 @@ fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
             let request = request.clone();
             move || request.set(true)
         });
-    activate(rig, "Explain This Sample");
+    scroll_inspector(rig, -160.0);
+    activate(rig, "Explain This Pixel");
     assert!(request.take());
     rig.session
         .analysis_input(studio_app::analysis::Input::Stage(
@@ -955,11 +960,10 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
     at_block_capture(rig, |rig| {
         rig.session.block_overlay_input(BlockOverlayInput::Stop);
     });
-    let b = (vector.a + 1).to_string();
     rig.settle(
         "the sample without block evidence",
         ANSWER_TIMEOUT,
-        |session| session.preview().view().viewer.sample_copy == b,
+        |session| code(session) == Some(vector.a + 1),
     );
     assert_eq!(rig.output(), Some(2));
     assert_eq!(rig.session.analysis().selected_block(), None);
@@ -1036,12 +1040,16 @@ fn jump_and_leave(rig: &mut Rig, inputs: &Cell<Option<Action>>, leave: fn(&mut R
 /// asked, and checks that no block is selected. Then goes back to Compare.
 fn no_block_back(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
     rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
-        session.preview().view().state == studio_app::preview::StageState::Picture
+        !session.preview().waiting()
+            && session.preview().view().state == studio_app::preview::StageState::Picture
             && session.preview().view().position == output
             && !session.analysis().waiting()
     });
     assert_eq!(rig.output(), Some(output));
     assert_eq!(rig.session.analysis().selected_block(), None);
+    // The next jump must read the records of this output again. With the map
+    // in memory it selects the block at once and there is no capture.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
 }
@@ -1054,7 +1062,8 @@ fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vec
         rig.session.filmstrip_input(FilmstripInput::Pick(1));
     });
     rig.settle("the other output", ANSWER_TIMEOUT, |session| {
-        session.preview().view().state == studio_app::preview::StageState::Picture
+        !session.preview().waiting()
+            && session.preview().view().state == studio_app::preview::StageState::Picture
             && !session.analysis().waiting()
     });
     assert_eq!(rig.output(), Some(1));

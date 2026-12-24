@@ -12,7 +12,7 @@ use studio_domain::blocks::{
 use super::{model, picture::fact};
 use crate::analysis::{Analysis, BlockMotionInput, Input, SelectedMotion};
 use crate::preview::{BlockViewport, Preview};
-use crate::ui::{AppWindow, BlockMotionView, Fact, MotionGlyph, MotionRegion, PredictorRow};
+use studio_ui::{AppWindow, BlockMotionView, Fact, MotionGlyph, MotionRegion, PredictorRow};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let motion = window.global::<BlockMotionView>();

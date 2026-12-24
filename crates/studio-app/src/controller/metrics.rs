@@ -10,7 +10,7 @@ use studio_domain::compare::metrics::MetricReportFormat;
 
 use super::{Controller, with};
 use crate::session::{Outcome, Session};
-use crate::ui::AppWindow;
+use studio_ui::AppWindow;
 
 impl Controller {
     fn metrics(self: &Rc<Self>, act: impl FnOnce(&mut Session) -> Outcome) {
