@@ -957,3 +957,23 @@ fn an_element_found_during_the_scan_is_in_view() {
     engine.settle(&mut analysis, opened);
     in_view(&analysis);
 }
+
+/// #542: a byte that waits for the scan can have its answer after the answer
+/// to a later choice. The later choice stays selected.
+#[test]
+fn a_late_byte_does_not_replace_a_later_choice() {
+    for (choice, index) in [
+        (Input::GoTo("0".into()), 0),
+        (Input::RowClicked(2), 2),
+        (Input::Move(Step::End), 199),
+    ] {
+        let (mut analysis, engine) = opened(200);
+        let waiting = analysis.input(Input::GoTo((150 * 9).to_string()));
+        let effects = analysis.input(choice);
+        engine.settle(&mut analysis, effects);
+        let chosen = selected(&analysis);
+        assert_eq!(chosen.map(|(at, _)| at), Some(index));
+        engine.settle(&mut analysis, waiting);
+        assert_eq!(selected(&analysis), chosen);
+    }
+}
