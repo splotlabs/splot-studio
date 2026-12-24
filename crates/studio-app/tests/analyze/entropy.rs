@@ -390,10 +390,11 @@ fn read_and_stop(rig: &mut Rig) -> bool {
     rig.idle("the stopped entropy capture");
     assert!(!view(rig).get_busy());
     assert!(!view(rig).get_stopping());
-    assert!(view(rig).get_can_read());
     let status = view(rig).get_status();
     let stopped = status == "Entropy capture stopped." || status.starts_with("Capture stopped. ");
     assert!(stopped || status.ends_with(WHOLE), "{status}");
+    // A whole capture needs no second read.
+    assert_eq!(view(rig).get_can_read(), stopped, "{status}");
     stopped
 }
 

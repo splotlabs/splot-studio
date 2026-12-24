@@ -515,17 +515,12 @@ fn advanced_edits_and_submits_the_displayed_policy() {
 
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
 
+/// The spinner turns until the work ends, and the work needs its events.
 fn animate(rig: &Rig) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        platform::update_timers_and_animations();
+    rig.until("the animations to end", || {
         let _ = rig.pixels();
-        if !rig.window().window().has_active_animations() {
-            return;
-        }
-        assert!(Instant::now() < deadline, "the animations did not end");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        !rig.window().window().has_active_animations()
+    });
 }
 
 fn press_key(window: &AppWindow, key: impl Into<SharedString>) {

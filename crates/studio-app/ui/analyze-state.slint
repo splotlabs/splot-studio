@@ -105,6 +105,9 @@ export global Analysis {
     in property <AnalysisState> state;
     in property <[string]> documents;
     in-out property <int> document-index;
+    // The number of the shown document. It does not change when another
+    // document closes.
+    in property <int> document-id;
     in property <string> summary-line;
     in property <string> outcome-line;
     in property <bool> outcome-problem;
@@ -274,6 +277,7 @@ export component ByteView inherits RowList {
     selected: Analysis.cursor-row;
     first <=> Analysis.first-byte-line;
     keeps-first: true;
+    document: Analysis.document-id;
     // A read-only text field with a caret is the closest role that takes
     // keyboard focus; the value is the byte under the cursor, in words.
     accessible-role: text-input;

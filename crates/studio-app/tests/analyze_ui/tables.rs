@@ -552,6 +552,40 @@ fn places(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         sized(platform, window, size);
         assert_eq!(shown(), (first, first), "selection {selected}");
     }
+    // A taller window shows the last rows earlier. The place comes back with
+    // the old height, for a place of the document and for one of the user.
+    let list = || {
+        find(window, &|item| {
+            item.accessible_role() == AccessibleRole::List && named(item, table.label)
+        })
+        .unwrap_or_else(|| unreachable!("no elements"))
+    };
+    wheel(window, &list(), 1e5);
+    sized(platform, window, size);
+    let end = analysis.get_top_row();
+    let there_and_back = |what: &str| {
+        sized(platform, window, (1320, 1300));
+        assert!(
+            analysis.get_top_row() < end,
+            "{what}: the end stays in view"
+        );
+        sized(platform, window, size);
+        assert_eq!(analysis.get_top_row(), end, "{what}");
+    };
+    there_and_back("a scroll");
+    analysis.set_top_row(0);
+    sized(platform, window, size);
+    analysis.set_top_row(end);
+    sized(platform, window, size);
+    there_and_back("a document");
+    // The next document can have the same numbers. The place of the first one
+    // is not for it.
+    sized(platform, window, (1320, 1300));
+    let top = analysis.get_top_row();
+    analysis.set_document_id(analysis.get_document_id() + 1);
+    sized(platform, window, (1320, 1300));
+    sized(platform, window, size);
+    assert_eq!(analysis.get_top_row(), top, "the next document");
 }
 
 /// The byte view tells Rust the lines that fit.
@@ -668,6 +702,11 @@ fn large_file(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let settle = || sized(platform, window, (1320, 700));
     settle();
     let analysis = window.global::<Analysis>();
+    let id = model
+        .borrow()
+        .shown()
+        .map(studio_app::analysis::Document::id);
+    assert_eq!(u64::try_from(analysis.get_document_id()).ok(), id);
     let line = |at: u64| format!("{at:08X}");
     // The first line in view, which the window and the model must agree on.
     let top = || {

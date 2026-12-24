@@ -43,6 +43,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
         .collect();
     global.set_documents(model(documents));
     global.set_document_index(int(analysis.shown_index() as u64));
+    global.set_document_id(int(analysis.shown().map_or(0, Document::id)));
     let notice = analysis.notice_line().unwrap_or_default();
     global.set_notice(notice.into());
     global.set_clearing_cache(analysis.clearing_cache());
