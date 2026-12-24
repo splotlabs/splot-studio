@@ -539,7 +539,7 @@ impl Analysis {
     }
 
     /// Selects the picture that a new file opens on, as a step to it does.
-    /// The user's own selection ends the wait.
+    /// The user's own selection ends the wait, also when it finds nothing.
     fn select_first_picture(&mut self, at: usize, output: u64, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         if doc.auto_init != super::document::AutoInit::SelectFirstPicture
@@ -548,7 +548,8 @@ impl Analysis {
             return;
         }
         doc.auto_init = super::document::AutoInit::Done;
-        if doc.selected.is_none()
+        if !doc.user_selected
+            && doc.selected.is_none()
             && doc.locating.is_none()
             && doc.output_target.is_none()
             && doc.timeline.selection().is_none()

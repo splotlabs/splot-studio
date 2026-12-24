@@ -907,3 +907,53 @@ fn the_tab_operating_point_grain_surface_and_zoom_apply_again_only_to_the_same_f
     );
     assert_eq!(shown.picture_view(), (PictureSurface::Rgb, 0));
 }
+
+/// #542: the scan reaches the byte that the user asked for after the last
+/// page. The element is in view, although the list did not have its row.
+#[test]
+fn an_element_found_during_the_scan_is_in_view() {
+    let engine = Engine { rows: stream(200) };
+    let mut analysis = Analysis::new();
+    let open = analysis.input(Input::Open(vec![PathBuf::from(PATH)]))[0].request_id;
+    let mut partial = summary(40);
+    partial.fingerprint = fingerprint(200);
+    partial.outcome = ScanOutcome::Scanning;
+    let pages = analysis.event(
+        open,
+        Event::AnalysisOpenProgress {
+            file: None,
+            document: 1,
+            summary: Box::new(partial),
+        },
+    );
+    // The engine has 40 rows, and it reads bytes of the whole file.
+    for effect in pages {
+        let page = matches!(effect.command, Command::AnalysisPage { .. });
+        let rows = stream(if page { 40 } else { 200 });
+        Engine { rows }.settle(&mut analysis, vec![effect]);
+    }
+    assert_eq!(doc(&analysis).total(), Some(40));
+
+    let goto = analysis.input(Input::GoTo((150 * 9).to_string()));
+    engine.settle(&mut analysis, goto);
+    let in_view = |analysis: &Analysis| {
+        assert_eq!(selected(analysis), Some((150, Position::Row(150))));
+        let top = doc(analysis).top();
+        assert!(
+            (top..top + analysis.visible_rows()).contains(&150),
+            "the list starts at {top}"
+        );
+        assert!(doc(analysis).row(150).is_some());
+    };
+    in_view(&analysis);
+    let opened = analysis.event(
+        open,
+        Event::AnalysisOpened {
+            file: None,
+            document: 1,
+            summary: Box::new(summary(200)),
+        },
+    );
+    engine.settle(&mut analysis, opened);
+    in_view(&analysis);
+}

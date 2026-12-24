@@ -1430,6 +1430,8 @@ struct Scan {
     asked: WirePath,
     /// The canonical path of the file that the open reads.
     file: Option<WirePath>,
+    /// The locate requests for what the scan has not indexed yet.
+    waiting: Vec<(u64, Query)>,
 }
 
 fn work<'scope, W: Write + Send>(
@@ -1622,16 +1624,49 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 }
             }
             Request::Inspect(query) => {
-                let result = self
-                    .document_index(document)
-                    .ok_or_else(|| unknown_document(document))
-                    .and_then(|at| {
-                        serve_document(self.documents[at].1.document_mut(), document, id, query)
-                    });
-                result.unwrap_or_else(|error| self.fail_document(document, error))
+                self.inspect(id, document, query);
+                return;
             }
         };
         shared.send(id, answer);
+    }
+
+    /// Answers `query`. A locate waits while the scan of the document has not
+    /// indexed its target.
+    fn inspect(&mut self, id: u64, document: u64, query: Query) {
+        let answer = match self.document_index(document) {
+            None => Err(unknown_document(document)),
+            Some(at) => {
+                let doc = self.documents[at].1.document_mut();
+                if let Query::Locate { target, .. } = query
+                    && let Some(scan) = self.scans.iter_mut().find(|s| s.document == document)
+                    && matches!(doc.reaches(target), Ok(false))
+                {
+                    if scan.waiting.len() < REQUEST_BACKLOG {
+                        scan.waiting.push((id, query));
+                    } else {
+                        busy(self.shared, id, document);
+                    }
+                    return;
+                }
+                serve_document(doc, document, id, query)
+            }
+        };
+        let answer = answer.unwrap_or_else(|error| self.fail_document(document, error));
+        self.shared.send(id, answer);
+    }
+
+    fn take_scan(&mut self, document: u64) -> Option<Scan> {
+        let at = self.scans.iter().position(|s| s.document == document)?;
+        self.scans.remove(at)
+    }
+
+    /// Answers the open of an ended scan, and what still waited for the scan.
+    fn settle_scan(&mut self, scan: Scan, answer: Event) {
+        settle_open(self.shared, scan.request, scan.document, answer);
+        for (id, query) in scan.waiting {
+            self.inspect(id, scan.document, query);
+        }
     }
 
     fn open_document(
@@ -1684,6 +1719,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                         reported: Instant::now(),
                         asked,
                         file,
+                        waiting: Vec::new(),
                     });
                     return;
                 }
@@ -1699,67 +1735,63 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
     }
 
     fn advance_scan(&mut self, mut scan: Scan) {
-        let Scan {
-            request, document, ..
-        } = scan;
-        let file = scan.file.clone();
+        let document = scan.document;
         let Some(at) = self.document_index(document) else {
-            settle_open(
-                self.shared,
-                request,
-                document,
-                failed(document, unknown_document(document), file),
-            );
+            let answer = failed(document, unknown_document(document), scan.file.clone());
+            self.settle_scan(scan, answer);
             return;
         };
-        let shared = self.shared;
         let doc = &mut self.documents[at].1;
-        match doc.advance() {
-            Ok(true) => {
-                let summary = Box::new(doc.summary().clone());
-                // The read ends here: the path must still name its file.
-                if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
-                    let refusal = retargeted(now.as_ref());
-                    self.remove_document(at, document, &refusal);
-                    settle_open(shared, request, document, failed(document, refusal, now));
-                    return;
-                }
-                settle_open(
-                    shared,
-                    request,
-                    document,
-                    Event::AnalysisOpened {
-                        document,
-                        summary,
-                        file,
-                    },
-                );
-            }
-            Ok(false) => {
-                if scan.reported.elapsed() >= PROGRESS_INTERVAL {
-                    shared.send(
-                        request,
-                        Event::AnalysisOpenProgress {
-                            document,
-                            summary: Box::new(doc.summary().clone()),
-                            file,
-                        },
-                    );
-                    scan.reported = Instant::now();
-                }
-                self.scans.push_back(scan);
-            }
+        let ended = match doc.advance() {
+            Ok(ended) => ended,
             Err(error) => {
                 // A failure can be about a file that the path no longer names.
-                let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
+                let (error, file) = match source::still_names(&scan.asked, scan.file.as_ref()) {
                     Err(now) if error.code != AnalysisFailure::Cancelled => {
                         (retargeted(now.as_ref()), now)
                     }
-                    _ => (error, file),
+                    _ => (error, scan.file.clone()),
                 };
                 self.remove_document(at, document, &error);
-                settle_open(shared, request, document, failed(document, error, file));
+                self.settle_scan(scan, failed(document, error, file));
+                return;
             }
+        };
+        // The read ends here: the path must still name its file.
+        if ended && let Err(now) = source::still_names(&scan.asked, scan.file.as_ref()) {
+            let refusal = retargeted(now.as_ref());
+            self.remove_document(at, document, &refusal);
+            self.settle_scan(scan, failed(document, refusal, now));
+            return;
+        }
+        if !ended && scan.reported.elapsed() >= PROGRESS_INTERVAL {
+            self.shared.send(
+                scan.request,
+                Event::AnalysisOpenProgress {
+                    document,
+                    summary: Box::new(doc.summary().clone()),
+                    file: scan.file.clone(),
+                },
+            );
+            scan.reported = Instant::now();
+        }
+        let waiting = std::mem::take(&mut scan.waiting);
+        self.scans.push_back(scan);
+        for (id, query) in waiting {
+            self.inspect(id, document, query);
+        }
+        // The open is answered last, so a byte that the user chose during the
+        // scan replaces the view that the app restores after it.
+        if ended
+            && let Some(at) = self.document_index(document)
+            && let Some(scan) = self.take_scan(document)
+        {
+            let answer = Event::AnalysisOpened {
+                document,
+                summary: Box::new(self.documents[at].1.summary().clone()),
+                file: scan.file.clone(),
+            };
+            self.settle_scan(scan, answer);
         }
     }
 
@@ -1877,13 +1909,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
         }
         self.shared.foreground.wake();
-        abandon_scan(
-            self.shared,
-            &mut self.scans,
-            document,
-            reason.code,
-            &reason.message,
-        );
+        if let Some(scan) = self.take_scan(document) {
+            let answer = failed(document, reason.clone(), scan.file.clone());
+            self.settle_scan(scan, answer);
+        }
     }
 }
 
@@ -2069,32 +2098,16 @@ fn settle_open<W: Write>(shared: &Shared<W>, id: u64, document: u64, answer: Eve
     drop(ledger);
 }
 
-fn abandon_scan<W: Write>(
-    shared: &Shared<W>,
-    scans: &mut VecDeque<Scan>,
-    document: u64,
-    code: AnalysisFailure,
-    message: &str,
-) {
-    if let Some(at) = scans.iter().position(|scan| scan.document == document)
-        && let Some(scan) = scans.remove(at)
-    {
-        settle_open(
-            shared,
-            scan.request,
-            document,
-            failed(document, Refusal::new(code, message), scan.file),
-        );
-    }
-}
-
 #[cfg(test)]
 mod cancellation_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Ledger, Pending, Request, Shared, route};
+    use super::{Command, Ledger, Pending, Query, REQUEST_BACKLOG, Request, Shared, route, work};
     use std::sync::mpsc;
+    use studio_domain::analysis::{AnalysisFailure, LocateTarget, RowFilter};
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::protocol::{Event, read_event};
 
     /// #387: an open whose path names another file at its end answers that
     /// the file at the path is not the file that it read, and names that
@@ -2102,10 +2115,6 @@ mod tests {
     /// file is a change.
     #[test]
     fn an_open_of_a_moved_path_names_the_file_at_the_path() -> std::io::Result<()> {
-        use studio_domain::analysis::AnalysisFailure;
-        use studio_domain::job::{SourceFingerprint, WirePath};
-        use studio_domain::protocol::Event;
-
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("b.ivf");
         std::fs::write(&path, b"bytes")?;
@@ -2222,6 +2231,88 @@ mod tests {
             shared.out().error.as_ref(),
             Some(super::ProtocolError::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe
         ));
+    }
+
+    /// The events of the open of document 1 as request 1 and of `requests`
+    /// after it. All of them wait before the first slice of the scan.
+    fn during_a_scan(
+        requests: impl IntoIterator<Item = Request>,
+    ) -> Result<Vec<(u64, Event)>, Box<dyn std::error::Error>> {
+        const STREAM: &[u8] =
+            include_bytes!("../../tests/preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stream.obu");
+        std::fs::write(&path, STREAM)?;
+        let shared = Shared::new(Vec::new());
+        shared.ledger().queue_open(1);
+        let (tx, rx) = mpsc::sync_channel(REQUEST_BACKLOG);
+        let open = Request::Open {
+            source: WirePath::from_path(&path),
+            expected: None,
+            progressive: true,
+        };
+        for (id, request) in (1..).zip(std::iter::once(open).chain(requests)) {
+            tx.send((id, 1, request))?;
+        }
+        tx.send((0, 0, Request::ReaderStopped))?;
+        std::thread::scope(|scope| work(&rx, &tx, &shared, scope));
+        let written = std::mem::take(&mut shared.out().writer);
+        let mut written = &written[..];
+        let mut events = Vec::new();
+        while let Some((event, _)) = read_event(&mut written)? {
+            events.push((event.request_id, event.body));
+        }
+        Ok(events)
+    }
+
+    /// The scan did not reach the byte when the request came. The answer is
+    /// not a refusal, and it comes before the end of the open.
+    #[test]
+    fn a_locate_waits_for_the_scan_to_reach_its_byte() -> Result<(), Box<dyn std::error::Error>> {
+        let locate = |offset| {
+            Request::Inspect(Query::Locate {
+                filter: RowFilter::default(),
+                target: LocateTarget::Offset { offset },
+            })
+        };
+        let events = during_a_scan([locate(300), locate(0)])?;
+        let [
+            (1, Event::AnalysisOpenProgress { .. }),
+            (3, Event::AnalysisLocated { found: first, .. }),
+            (2, Event::AnalysisLocated { found: far, .. }),
+            (1, Event::AnalysisOpened { .. }),
+        ] = &events[..]
+        else {
+            return Err(format!("{events:?}").into());
+        };
+        assert!(first.index == 0 && far.index > 0, "{events:?}");
+
+        let closed = during_a_scan([locate(300), Request::Close])?;
+        assert!(
+            matches!(
+                closed[..],
+                [
+                    (1, Event::AnalysisOpenProgress { .. }),
+                    (
+                        1,
+                        Event::AnalysisFailed {
+                            code: AnalysisFailure::Cancelled,
+                            ..
+                        }
+                    ),
+                    (
+                        2,
+                        Event::AnalysisFailed {
+                            code: AnalysisFailure::UnknownDocument,
+                            ..
+                        }
+                    ),
+                    (3, Event::AnalysisClosed { document: 1 }),
+                ]
+            ),
+            "{closed:?}"
+        );
+        Ok(())
     }
 
     /// An open the full queue refused is not recorded: its id can be sent

@@ -489,7 +489,8 @@ pub enum Command {
     /// the scan continues. Page, locate, byte and syntax requests can use the
     /// document after the first such event. The engine answers them between
     /// scan slices, in the order they arrive, so more progress events can come
-    /// before an answer. The final reply is [`Event::AnalysisOpened`],
+    /// before an answer. A locate request waits until the scan indexes its
+    /// target or ends. The final reply is [`Event::AnalysisOpened`],
     /// [`Event::AnalysisChanged`] or [`Event::AnalysisFailed`].
     AnalysisOpenProgressive {
         /// A document ID greater than each previously accepted ID.
