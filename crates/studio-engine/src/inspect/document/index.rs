@@ -510,6 +510,22 @@ impl Index {
         Ok((total as u64, rows))
     }
 
+    /// Whether a longer index gives the same answer to a locate of `target`.
+    /// The scan adds a packet before the OBUs in it.
+    pub(super) fn reaches(&self, target: LocateTarget) -> Result<bool, Refusal> {
+        let offset = match target {
+            LocateTarget::Element { index } => return Ok(index < self.len() as u64),
+            LocateTarget::Offset { offset } => offset,
+        };
+        let Some(at) = self.preceding(offset)? else {
+            return Ok(false);
+        };
+        Ok(at + 1 < self.len()
+            || self
+                .item(at)?
+                .is_some_and(|last| !matches!(last, Item::Packet { .. }) && offset < last.end()))
+    }
+
     pub(super) fn locate(
         &self,
         filter: RowFilter,

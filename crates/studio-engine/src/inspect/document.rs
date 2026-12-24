@@ -350,6 +350,12 @@ impl Document {
         row
     }
 
+    /// Whether the scan ended or indexed what decides [`Self::locate`] of
+    /// `target`.
+    pub(super) fn reaches(&self, target: LocateTarget) -> Result<bool, Refusal> {
+        Ok(self.summary.outcome != ScanOutcome::Scanning || self.index.reaches(target)?)
+    }
+
     /// The file's bytes `offset..offset + len`.
     ///
     /// # Errors

@@ -1454,6 +1454,43 @@ fn progressive_pages_keep_packet_links_and_source_coordinates()
     Ok(())
 }
 
+/// A slice of the scan can end inside a packet. The packet is then the last
+/// element, and it is not the answer for an OBU in it.
+#[test]
+fn a_reached_byte_has_the_same_element_at_the_end_of_the_scan()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reached.ivf");
+    let mut bytes = ivf_header(*b"AV02", 32);
+    bytes.extend(record(0, &TD_TG.repeat(280)));
+    bytes.extend(record(1, &TD_SH));
+    std::fs::write(&path, &bytes)?;
+    let reference = scanned(&bytes).map_err(|reason| reason.message)?;
+    let all = RowFilter::default();
+    let mut doc = Document::open_progressive(&WirePath::from_path(&path), None, never)
+        .map_err(|reason| reason.message)?;
+    let mut packet_for_obu = false;
+    loop {
+        let ended = doc.advance().map_err(|reason| reason.message)?;
+        for offset in 0..bytes.len() as u64 {
+            let target = LocateTarget::Offset { offset };
+            let last = locate(&reference.items, all, target).map_err(|reason| reason.message)?;
+            let now = doc.locate(all, target).ok();
+            if doc.reaches(target).map_err(|reason| reason.message)? {
+                assert_eq!(now, Some(last), "byte {offset}");
+            } else {
+                assert!(!ended, "byte {offset}");
+                packet_for_obu |= now.is_some_and(|found| found != last);
+            }
+        }
+        if ended {
+            break;
+        }
+    }
+    assert!(packet_for_obu, "no slice ended inside the packet");
+    Ok(())
+}
+
 #[test]
 fn a_large_ivf_record_yields_and_cancels_during_payload_indexing()
 -> Result<(), Box<dyn std::error::Error>> {

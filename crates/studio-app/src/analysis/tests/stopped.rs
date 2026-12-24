@@ -4,7 +4,7 @@
 //! The answer to a request that Studio stopped. The engine closes a document
 //! when it finds that its source changed, also for a stopped request.
 
-use super::held_pick::pending_pick;
+use super::held_pick::{pending_pick, picture};
 use super::*;
 
 pub(super) fn failure(code: AnalysisFailure) -> Event {
@@ -253,4 +253,57 @@ fn cancellation_before_the_first_frame_keeps_only_the_partial_report() {
             .len(),
         0
     );
+}
+
+/// #542: the first picture becomes the selection of a new file. It does not
+/// take the place of a byte that the user asked for and that has no element.
+#[test]
+fn a_refused_byte_does_not_select_the_first_picture() {
+    let first_picture = |goto: Option<&str>| {
+        let (mut analysis, _) = opened(6);
+        start_timeline(&mut analysis);
+        analysis.documents[0].auto_init = super::document::AutoInit::SelectFirstPicture;
+        for effect in goto.map_or_else(Vec::new, |byte| analysis.input(Input::GoTo(byte.into()))) {
+            let _ = analysis.event(effect.request_id, failure(AnalysisFailure::InvalidRequest));
+        }
+        let shown = picture(&analysis, 0, 64);
+        let effects = analysis.sync_shown_picture(Some(shown));
+        assert!(!doc(&analysis).selection_pending());
+        assert_eq!(doc(&analysis).notice().is_some(), goto.is_some());
+        commands(&effects)
+            .iter()
+            .any(|command| matches!(command, Command::AnalysisTimelineLocate { .. }))
+    };
+    assert!(first_picture(None));
+    assert!(!first_picture(Some("20")));
+    assert!(!first_picture(Some("not a byte")));
+}
+
+/// A request that waited for the scan is answered after the open failed. The
+/// document keeps the reason of the open.
+#[test]
+fn a_late_answer_keeps_why_the_open_failed() {
+    let mut analysis = Analysis::new();
+    let open = analysis.input(Input::Open(vec![PathBuf::from("/media/long.obu")]));
+    let mut partial = summary(4);
+    partial.outcome = ScanOutcome::Scanning;
+    let _ = analysis.event(
+        open[0].request_id,
+        Event::AnalysisOpenProgress {
+            file: None,
+            document: 1,
+            summary: Box::new(partial),
+        },
+    );
+    let locate = analysis.input(Input::GoTo("20".into()));
+    let _ = analysis.event(open[0].request_id, failure(AnalysisFailure::Io));
+    let failed = doc(&analysis).phase().clone();
+    assert!(
+        matches!(&failed, Phase::Failed { message, .. } if message == "the engine refused the request"),
+        "{failed:?}"
+    );
+    for effect in locate {
+        let _ = analysis.event(effect.request_id, failure(AnalysisFailure::UnknownDocument));
+    }
+    assert_eq!(doc(&analysis).phase(), &failed);
 }

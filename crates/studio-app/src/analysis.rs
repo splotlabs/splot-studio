@@ -2388,10 +2388,12 @@ impl Analysis {
         }
     }
 
-    /// Keeps `position` among the visible rows.
+    /// Keeps `position` among the visible rows. During a scan the row can be
+    /// past the total of the last page.
     fn reveal(&mut self, at: usize, position: u64) {
         let visible = self.visible_rows();
         let doc = &mut self.documents[at];
+        doc.total = doc.total.map(|total| total.max(position.saturating_add(1)));
         if position < doc.top {
             doc.top = position;
         } else if position >= doc.top.saturating_add(visible) {
@@ -2554,9 +2556,9 @@ fn fail_or_notice(doc: &mut Document, code: Option<AnalysisFailure>, message: &s
                 ReadEnd::SourceChanged,
             );
         }
-        // The engine closed the changed document, so it does not know the
-        // requests that came after. The document already failed as changed.
-        Some(AnalysisFailure::UnknownDocument) if doc.changed_on_disk => {}
+        // The engine closed the document, so it does not know the requests
+        // that came after. The document already says why.
+        Some(AnalysisFailure::UnknownDocument) if !doc.in_engine() => {}
         Some(AnalysisFailure::UnknownDocument) => doc.fail(
             "The engine no longer has this document open. Reopen it to read it again.".to_owned(),
             ReadEnd::Failure,
