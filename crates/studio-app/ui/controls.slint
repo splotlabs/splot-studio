@@ -3003,6 +3003,9 @@ export component RowList inherits PressFocus {
     // The owner holds `first`, and its value wins over the selection. A
     // document or a pane that comes back then has its rows.
     in property <bool> keeps-first;
+    // The document of these rows. The next document can have the same row
+    // numbers, and the place of this one is not for it.
+    in property <int> document;
     // The right edge of the scrollbar, for a list wider than its view.
     in property <length> bar-right: self.width;
     // The room at the right of the cells for the scrollbar.
@@ -3178,17 +3181,18 @@ export component RowList inherits PressFocus {
         }
     }
 
+    // Other rows: the place of the rows before is not for them.
+    function renew() {
+        root.keep();
+        root.settle();
+    }
+
     init => { self.reveal(); }
     changed selected => { self.reveal(); }
-    changed count => {
-        self.keep();
-        self.settle();
-    }
+    changed document => { self.renew(); }
+    changed count => { self.renew(); }
     changed height => { self.settle(); }
-    changed enabled => {
-        self.keep();
-        self.settle();
-    }
+    changed enabled => { self.renew(); }
     changed first => {
         if self.first != self.placed {
             self.reveal();
