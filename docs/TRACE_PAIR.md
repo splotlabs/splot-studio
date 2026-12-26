@@ -130,9 +130,9 @@ A frame match has no spatial rectangle and returns `overlap` as `None`.
   Different or uncertain `preset.psy_rd` percentages prevent cost and
   lambda comparisons. If a cost is absent, its change is unavailable.
   Studio uses the recorded totals. It does not recompute a winner.
-- Read the measured bits, buffer room, base quantizer and recode count
-  changes for the two committed codings. Buffer room requires a value
-  on both sides. Use `History` for one side and display index, with a
+- Read the measured bits, most bits allowed, base quantizer and recode count
+  changes for the two committed codings. A change of the limit requires a
+  value on both sides. Use `History` for one side and display index, with a
   zero-based first attempt and a count from 1 to 8. The coding page gives
   the total attempts for that frame. Zero means no capture. Each row has
   its own frame event index. A replaced attempt has no output byte range.

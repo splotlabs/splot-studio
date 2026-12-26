@@ -571,13 +571,16 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
     assert!(value(&node_facts, "Measured bits").starts_with("Not recorded for a block."));
     assert!(value(&node_facts, "Decoder").contains("did not find the bytes"));
 
-    // A coding has measured bits. A missing buffer model is not zero.
+    // A coding has measured bits. A missing limit is not zero.
     let coding_facts = text::coding_facts(&coding(0, committed()), false);
     assert!(value(&coding_facts, "Measured bits").starts_with("800 bits: the measured size"));
-    assert!(value(&coding_facts, "Buffer room").starts_with("Not recorded."));
+    assert!(value(&coding_facts, "Most bits allowed").starts_with("Not recorded."));
     assert!(value(&coding_facts, "Outcome").contains("Output bytes 0 to 99."));
     let replaced = text::coding_facts(&coding(1, TraceFrameOutcome::Recoded), true);
-    assert!(value(&replaced, "Outcome").starts_with("Replaced."));
+    assert!(
+        value(&replaced, "Outcome")
+            .starts_with("Replaced. The coding took more bits than allowed.")
+    );
     assert!(value(&replaced, "Events").contains("The capture stopped in this coding."));
 
     // A partial trace says so, and its last coding is where it stopped.
