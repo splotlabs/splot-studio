@@ -213,9 +213,6 @@ fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
         for ((name, values), kind) in cases
             .into_iter()
             .flat_map(|case| OutputKind::ALL.map(|kind| (case, kind)))
-            // The IVF check requires display order, and this option codes the
-            // records in coding order.
-            .filter(|((name, _), kind)| *name != "implicit_output" || *kind != OutputKind::Ivf)
         {
             let output = dir
                 .path()

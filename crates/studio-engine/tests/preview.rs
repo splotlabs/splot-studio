@@ -789,6 +789,76 @@ fn a_result_shows_one_picture_for_each_frame() -> TestResult {
     preview.finish()
 }
 
+/// With implicit output a job writes the frames in coding order. The preview
+/// shows them in display order, from each key frame and in playback.
+#[test]
+fn a_result_in_coding_order_is_shown_in_display_order() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut preview = Preview::spawn()?;
+    let mut generation = 0;
+    for (colorspace, kind) in ["420", "420p10"]
+        .into_iter()
+        .flat_map(|c| OutputKind::ALL.map(|kind| (c, kind)))
+    {
+        let clip = Clip::new(64, 48, colorspace, 14);
+        let src = y4m(dir.path(), &format!("{colorspace}.y4m"), &clip)?;
+        let out = dir
+            .path()
+            .join(format!("{colorspace}.{}", kind.extension()));
+        let mut job = common::spec(&src, &out, kind);
+        job.identity = Some(studio_engine::job::options_identity());
+        for (key, value) in [
+            ("keyint", "10"),
+            ("preset.mini_gop_size", "4"),
+            ("preset.implicit_output", "true"),
+            // These frames start a new count of the order hints.
+            ("preset.switch_frames", "1"),
+            ("preset.switch_type", "2"),
+        ] {
+            job.settings
+                .values
+                .insert(key.into(), serde_json::from_str(value)?);
+        }
+        let (_, end) = common::run_job(job, |_, _| {});
+        assert!(matches!(end, Event::Completed { .. }), "{end:?}");
+        let target = result_target(&out, Some(&src));
+        let pictures = decoded_frames(&out, &clip)?;
+        assert_eq!(pictures.len(), clip.frames);
+        let depth = u8::try_from(clip.depth())?;
+        let mut times = Vec::new();
+        for index in (0..14).rev().chain(0..14) {
+            generation += 1;
+            let (header, pixels) = preview.frame(generation, &target, index)?;
+            assert_eq!((header.frame, header.frame_count), (index, Some(14)));
+            let want = &pictures[usize::try_from(index)?];
+            assert!(
+                pixels == rendered(want, sizes(&clip), depth, NATIVE, BIG)?,
+                "{colorspace} {kind:?} frame {index}"
+            );
+            times.push(header.time.ok_or("no time")?);
+        }
+        let seconds = |t: &studio_domain::preview::MediaTime| t.num as f64 / t.den as f64;
+        assert!(
+            times[14..]
+                .windows(2)
+                .all(|t| seconds(&t[0]) < seconds(&t[1])),
+            "{times:?}"
+        );
+        generation += 1;
+        preview.send(generation, play(generation, &target, 0))?;
+        let (frames, end) = playback(&mut preview, generation)?;
+        assert!(frames.is_sorted(), "{frames:?}");
+        assert_eq!(
+            end,
+            Event::PlaybackEnded {
+                generation,
+                frame: Some(13)
+            }
+        );
+    }
+    preview.finish()
+}
+
 /// A truncated file shows the frames before the damage and reports the
 /// rest unreadable; garbage in a frame is unreadable; a file that is not
 /// AV2 at all is unreadable.
