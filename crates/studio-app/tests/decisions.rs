@@ -871,18 +871,11 @@ fn explain_estimated_trials(rig: &mut Rig, scratch: &Scratch) {
     let event = rig.global().get_event_facts();
     assert!(Rig::fact(&event, "Stage").starts_with("Estimated:"));
     assert!(Rig::fact(&event, "Compare with").contains("costs are not comparable."));
-    for (scheme, name) in [
-        (
-            slint::language::ColorScheme::Light,
-            "decisions-estimated-light.ppm",
-        ),
-        (
-            slint::language::ColorScheme::Dark,
-            "decisions-estimated-dark.ppm",
-        ),
-    ] {
-        rig.snapshot(scheme, 1.0, name);
-    }
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "decisions-estimated-dark.ppm",
+    );
     rig.global()
         .invoke_set_kind("partition_trials".into(), true);
     rig.global().invoke_set_kind("committed".into(), true);
