@@ -1061,6 +1061,17 @@ fn populate_decisions(window: &studio_app::AppWindow) {
         value: value.into(),
         exact,
     };
+    dec.set_coding_facts(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            fact(
+                "Measured bits",
+                "384,960 bits: the measured size of this coding",
+                true,
+            ),
+            fact("Most bits allowed", "412,000 bits", true),
+        ]))
+        .into(),
+    );
     dec.set_event_facts(
         std::rc::Rc::new(slint::VecModel::from(vec![
             fact("Node", "(0, 0) 64×64", false),

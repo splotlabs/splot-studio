@@ -156,7 +156,7 @@ pub enum TraceFrameType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TraceFrameOutcome {
-    /// The coding was over the buffer room. The encoder coded the frame again
+    /// The coding took more bits than allowed. The encoder coded the frame again
     /// at a coarser quantizer. This coding is not in the output.
     Recoded,
     /// The coding is in the output.
@@ -201,8 +201,8 @@ pub struct TraceFrame {
     pub qindex: u32,
     /// The measured size of this coding in bits.
     pub bits: u64,
-    /// The bits that the decoder buffer model had room for. Absent for a rate
-    /// control mode without the model.
+    /// The most bits that rate control allowed for this frame. Absent for a
+    /// rate control mode without a limit for one frame.
     pub buffer_room_bits: Option<u64>,
     /// What the encoder did with the coding.
     pub outcome: TraceFrameOutcome,

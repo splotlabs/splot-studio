@@ -206,7 +206,7 @@ fn output_facts(pair: &Browser, page: &MatchPage, facts: &mut Vec<Fact>) {
                 facts.push((
                     label,
                     format!(
-                        "Attempt {} · {state} · qindex {} · {} measured bits · buffer room {room}",
+                        "Attempt {} · {state} · qindex {} · {} measured bits · most bits allowed {room}",
                         c.frame.attempt, c.frame.qindex, c.frame.bits
                     ),
                 ));
@@ -266,7 +266,7 @@ pub(crate) fn differences(pair: &Browser) -> Vec<Fact> {
             ),
         ));
         if let Some(room) = d.buffer_room_bits {
-            facts.push(("Buffer change", format!("{} bits", delta(room))));
+            facts.push(("Frame limit", format!("{} bits allowed", delta(room))));
         }
     }
     output_facts(pair, page, &mut facts);
