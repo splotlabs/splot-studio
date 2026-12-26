@@ -20,8 +20,44 @@ pub(super) struct FrameImage {
     image: Image,
 }
 
+/// One picture that waits until the window has drawn the picture before it.
+/// Pictures do not arrive in step with the display. Without this, two of them
+/// in one refresh lose the first, and the next refresh has nothing new.
+struct Pace<T> {
+    undrawn: bool,
+    held: Option<T>,
+}
+
+impl<T> Pace<T> {
+    const NEW: Self = Self {
+        undrawn: false,
+        held: None,
+    };
+
+    /// Gives `picture` back when the window can show it now. `last` pictures
+    /// never wait, because a covered window can stay without a draw.
+    fn ready(&mut self, picture: T, last: bool) -> Option<T> {
+        if self.undrawn && !last {
+            self.held = Some(picture);
+            return None;
+        }
+        self.undrawn = true;
+        Some(picture)
+    }
+
+    /// The window drew. Gives the picture that waited for this.
+    const fn drawn(&mut self) -> Option<T> {
+        self.undrawn = false;
+        self.held.take()
+    }
+}
+
+type Converted = (Arc<Planes>, Option<wgpu::Texture>);
+
 pub(super) struct VideoGpu {
     sender: mpsc::SyncSender<Arc<Planes>>,
+    /// Holds the conversion of `active`, so no other upload starts meanwhile.
+    pace: Pace<Converted>,
     active: Option<(Route, Picture)>,
     next: Option<PictureSlot>,
     end: Option<studio_domain::protocol::Envelope<studio_domain::protocol::Event>>,
@@ -43,13 +79,7 @@ impl VideoGpu {
                 {
                     let gpu = converter.get_or_insert_with(|| Converter::new(&device));
                     let texture = gpu.convert(&device, &queue, &frame);
-                    if slint::invoke_from_event_loop(move || {
-                        if let Some(ctl) = super::current() {
-                            ctl.video_ready(&frame, texture);
-                        }
-                    })
-                    .is_err()
-                    {
+                    if post_ready((frame, texture)).is_err() {
                         break;
                     }
                 }
@@ -57,6 +87,7 @@ impl VideoGpu {
             .ok()?;
         Some(Self {
             sender,
+            pace: Pace::NEW,
             active: None,
             next: None,
             end: None,
@@ -73,6 +104,14 @@ impl VideoGpu {
             Some(picture)
         }
     }
+}
+
+fn post_ready((frame, texture): Converted) -> Result<(), slint::EventLoopError> {
+    slint::invoke_from_event_loop(move || {
+        if let Some(ctl) = super::current() {
+            ctl.video_ready(frame, texture);
+        }
+    })
 }
 
 impl Controller {
@@ -96,6 +135,10 @@ impl Controller {
                     ) =>
                 {
                     gpu.end = Some(event.clone());
+                    if let Some((frame, texture)) = gpu.pace.drawn() {
+                        drop(state);
+                        self.video_ready(frame, texture);
+                    }
                 }
                 _ => return false,
             }
@@ -122,28 +165,45 @@ impl Controller {
         self.consume(route, Delivery::Pictures(slot));
     }
 
-    fn video_ready(self: &Rc<Self>, frame: &Arc<Planes>, texture: Option<wgpu::Texture>) {
+    fn video_drawn(&self) {
+        let held = self
+            .video_gpu
+            .borrow_mut()
+            .as_mut()
+            .and_then(|gpu| gpu.pace.drawn());
+        if let Some(held) = held {
+            // After this draw, not inside it. It fails only without a loop.
+            let _ = post_ready(held);
+        }
+    }
+
+    fn video_ready(self: &Rc<Self>, frame: Arc<Planes>, texture: Option<wgpu::Texture>) {
         let mut state = self.video_gpu.borrow_mut();
         let Some(gpu) = state.as_mut() else { return };
         if !gpu
             .active
             .as_ref()
             .and_then(|(_, p)| p.planes())
-            .is_some_and(|p| Arc::ptr_eq(p, frame))
+            .is_some_and(|p| Arc::ptr_eq(p, &frame))
         {
             return;
         }
+        let last = gpu.end.is_some();
+        let Some((frame, texture)) = gpu.pace.ready((frame, texture), last) else {
+            return;
+        };
         let Some((route, picture)) = gpu.active.take() else {
             return;
         };
         let next = gpu.next.take().and_then(|slot| slot.take());
         if self.updates.frozen() {
+            gpu.pace = Pace::NEW;
             gpu.end = None;
             return;
         }
         let image = texture.and_then(|t| Image::try_from(t).ok());
         self.video_image.replace(image.map(|image| FrameImage {
-            frame: Arc::downgrade(frame),
+            frame: Arc::downgrade(&frame),
             image,
         }));
         let next = next.and_then(|p| gpu.submit(route, p));
@@ -153,6 +213,11 @@ impl Controller {
             None
         };
         drop(state);
+        // The next picture can wait for a draw, and a picture from before a
+        // seek changes nothing that would cause one.
+        if let Some(window) = self.window.upgrade() {
+            window.window().request_redraw();
+        }
         self.consume_picture(route, picture);
         if let Some(picture) = next {
             self.consume_picture(route, picture);
@@ -167,6 +232,7 @@ impl Controller {
     pub(super) fn finish_video(self: &Rc<Self>) {
         let mut state = self.video_gpu.borrow_mut();
         let Some(gpu) = state.as_mut() else { return };
+        gpu.pace = Pace::NEW;
         let Some((route, picture)) = gpu.active.take() else {
             return;
         };
@@ -193,6 +259,9 @@ impl Controller {
         let _ = window.window().set_rendering_notifier(move |state, api| {
             if matches!(state, RenderingState::AfterRendering) {
                 after_draw(api);
+                if let Some(ctl) = weak.upgrade() {
+                    ctl.video_drawn();
+                }
                 return;
             }
             let (Some(ctl), GraphicsAPI::WGPU30 { device, queue, .. }) = (weak.upgrade(), api)

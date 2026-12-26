@@ -337,6 +337,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct Drawn {
     asked: bool,
     began: bool,
+    /// Playback ended. The last picture can still wait for its draw.
+    ended: bool,
     /// The slider position of each draw that showed another picture, and its time.
     pictures: Vec<(f32, Instant)>,
 }
@@ -375,6 +377,10 @@ fn playback(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             || picture.get_state() != StageState::Picture
             || now.asked != now.began
         {
+            return;
+        }
+        if now.began && !now.ended {
+            now.ended = true;
             return;
         }
         if now.began {

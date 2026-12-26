@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 
 use studio_domain::preview::ColorMatrix;
 
-use super::{Converter, Planes, wgpu};
+use super::{Converter, Pace, Planes, wgpu};
 
 // Native wgpu completes adapter and device requests synchronously.
 fn ready<T>(request: impl Future<Output = T>) -> Result<T, &'static str> {
@@ -13,6 +13,19 @@ fn ready<T>(request: impl Future<Output = T>) -> Result<T, &'static str> {
         Poll::Ready(value) => Ok(value),
         Poll::Pending => Err("native GPU request pending"),
     }
+}
+
+#[test]
+fn a_picture_waits_for_the_draw_of_the_picture_before_it() {
+    let mut pace = Pace::NEW;
+    assert_eq!(pace.ready(1, false), Some(1));
+    assert_eq!(pace.ready(2, false), None, "the window did not draw 1");
+    assert_eq!(pace.drawn(), Some(2));
+    assert_eq!(pace.ready(2, false), Some(2));
+    assert_eq!(pace.drawn(), None);
+    assert_eq!(pace.ready(3, false), Some(3), "the window drew 2");
+    // Playback ended, and a covered window does not draw.
+    assert_eq!(pace.ready(4, true), Some(4));
 }
 
 #[test]
