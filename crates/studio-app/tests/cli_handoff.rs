@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -45,9 +46,14 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
+        // Tests of one process can read the same clock value.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let time = ok(SystemTime::now().duration_since(UNIX_EPOCH)).as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("studio-cli-handoff-{}-{time}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "studio-cli-handoff-{}-{}-{time}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         ok(fs::create_dir(&path));
         Self(path)
     }
