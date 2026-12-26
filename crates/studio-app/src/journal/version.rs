@@ -11,6 +11,13 @@ use super::{
     external_metrics, vmaf_metrics,
 };
 
+/// Whether `value` holds a [`studio_domain::layers::LayerDecodeSelection`] of
+/// one embedded layer. Many saved types hold a selection, so this reads the
+/// serialized form. JSON escapes a quote in a text, so only the tag matches.
+pub(crate) fn names_embedded_layer(value: &impl serde::Serialize) -> bool {
+    serde_json::to_string(value).is_ok_and(|text| text.contains(r#""kind":"embedded_layer""#))
+}
+
 impl Journal {
     fn has_external_reference(&self) -> bool {
         self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics)
@@ -46,7 +53,9 @@ impl Journal {
     }
 
     pub(super) fn write_version(&self) -> u32 {
-        let view = if self.view.investigation.has_canvases() {
+        let view = if names_embedded_layer(self) {
+            37
+        } else if self.view.investigation.has_canvases() {
             31
         } else if self.view.investigation.trace_pair.is_some() {
             30
@@ -85,6 +94,11 @@ impl Journal {
         if version < VMAF_METRICS_VERSION && self.has_vmaf_metrics() {
             return Err(serde::de::Error::custom(
                 "a VMAF measurement in a format that has none",
+            ));
+        }
+        if version < 37 && names_embedded_layer(&self) {
+            return Err(serde::de::Error::custom(
+                "A selection of one embedded layer requires journal version 37.",
             ));
         }
         let required = self.export_version();

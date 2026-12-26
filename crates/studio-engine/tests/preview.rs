@@ -745,6 +745,50 @@ fn a_job_output_is_shown() -> TestResult {
     preview.finish()
 }
 
+/// A result shows one picture for each frame: the better of two embedded
+/// layers, and the coded size of a frame that the job made smaller.
+#[test]
+fn a_result_shows_one_picture_for_each_frame() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut preview = Preview::spawn()?;
+    let mut generation = 0;
+    for colorspace in ["420", "420p10"] {
+        let clip = Clip::new(64, 48, colorspace, 6);
+        let src = y4m(dir.path(), &format!("{colorspace}.y4m"), &clip)?;
+        let encode = |name: &str, key: &str, value: &str| -> Fallible<PictureTarget> {
+            let out = dir.path().join(format!("{colorspace}-{name}.ivf"));
+            let mut job = common::spec(&src, &out, OutputKind::Ivf);
+            job.identity = Some(studio_engine::job::options_identity());
+            job.settings
+                .values
+                .insert(key.into(), serde_json::from_str(value)?);
+            let (_, end) = common::run_job(job, |_, _| {});
+            assert!(matches!(end, Event::Completed { .. }), "{end:?}");
+            Ok(result_target(&out, Some(&src)))
+        };
+        let layers = encode("layers", "embedded_layers", "2")?;
+        let resized = encode("resized", "resize_schedule", "[8,16]")?;
+        let pictures = decoded_frames(&dir.path().join(format!("{colorspace}-layers.ivf")), &clip)?;
+        assert_eq!(pictures.len(), 2 * clip.frames);
+        for index in [5_u64, 0, 3, 4] {
+            generation += 1;
+            let (header, pixels) = preview.frame(generation, &layers, index)?;
+            assert_eq!((header.frame, header.frame_count), (index, Some(6)));
+            let best = &pictures[2 * usize::try_from(index)? + 1];
+            let depth = u8::try_from(clip.depth())?;
+            assert!(
+                pixels == rendered(best, sizes(&clip), depth, NATIVE, BIG)?,
+                "{colorspace} frame {index}"
+            );
+            generation += 1;
+            let (header, _) = preview.frame(generation, &resized, index)?;
+            let size = if index % 2 == 0 { (64, 48) } else { (32, 24) };
+            assert_eq!((header.frame_width, header.frame_height), size);
+        }
+    }
+    preview.finish()
+}
+
 /// A truncated file shows the frames before the damage and reports the
 /// rest unreadable; garbage in a frame is unreadable; a file that is not
 /// AV2 at all is unreadable.

@@ -260,6 +260,7 @@ fn describe(identity: ComparisonIdentity, codec: &str) -> Result<(String, Vec<So
             };
             format!("{scope}, set {set}, operating point {point}")
         }
+        LayerDecodeSelection::EmbeddedLayer { id } => format!("embedded layer {id} only"),
     };
     let a = Source::new(
         &format!("Source A · {}", selection(identity.a.selection)),

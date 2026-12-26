@@ -11,8 +11,7 @@ use studio_domain::statistics::{Costs, StatisticsKey};
 use super::{
     BlockCoverage, BlockEvidenceData, BlockEvidenceRequest, BlockFrame, BlockRecord, Cancellation,
     DecodeLimits, Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress, absolute,
-    decode_failed, entropy, feed, metadata, operating_point_selection, preview_decoder_settings,
-    record,
+    decode_failed, entropy, feed, metadata, record, selected_settings,
 };
 
 /// A record of the structure. A coding leaf also has its costs, if the policy
@@ -44,9 +43,8 @@ pub(in crate::inspect) fn walk(
         presentation: None,
         capture_presentation: false,
     };
-    let selection = operating_point_selection(key.selection).map_err(|e| decode_failed(&e))?;
-    let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
-        .with_operating_point_selection(selection);
+    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, key.selection)
+        .map_err(|e| decode_failed(&e))?;
     let stopped = cancel.clone();
     // The native budget counts the whole session. Only the records of one
     // temporal unit are in memory, and the decode limits bound its pictures.

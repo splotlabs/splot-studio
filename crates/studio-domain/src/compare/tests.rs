@@ -393,6 +393,29 @@ fn an_older_job_is_checked_only_at_the_stream_default() {
     );
 }
 
+/// A job with two embedded layers codes two pictures for each frame. The
+/// higher layer gives one, so it is the selection that Studio compares.
+#[test]
+fn a_job_with_embedded_layers_is_compared_at_its_highest_layer() {
+    use crate::options::OptionValue;
+
+    let highest = LayerDecodeSelection::EmbeddedLayer { id: 1 };
+    let mut job = encode(10, 700);
+    assert_eq!(job.selection(), LayerDecodeSelection::Default);
+    job.effective.push(EffectiveOption {
+        key: "embedded_layers".into(),
+        requested: None,
+        value: OptionValue::Integer(2),
+        screen: None,
+        origin: OptionValue::Choice("explicit".into()),
+        screen_origin: None,
+    });
+    assert_eq!(job.selection(), highest);
+    let count = |outputs| facts(700, outputs, Clock::Absent);
+    assert!(job.published(LayerDecodeSelection::Default, &count(20)));
+    assert!(!job.published(LayerDecodeSelection::Default, &count(10)));
+}
+
 /// The verification of a job decoded the stream default, so only that
 /// selection must give the picture count of the job. Another operating point
 /// of the same content is the same published file. The frame order of the

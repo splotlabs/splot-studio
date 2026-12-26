@@ -75,7 +75,7 @@ use crate::job::{
     WirePath,
 };
 use crate::layers::LayerDecodeSelection;
-use crate::options::{EffectiveOption, OptionRequest};
+use crate::options::{EffectiveOption, OptionRequest, OptionValue};
 use crate::preview::{GrainPolicy, SourceRef};
 use crate::protocol::OptionsIdentity;
 
@@ -153,9 +153,33 @@ impl EncodeProvenance {
         })
     }
 
+    /// The number of embedded layers that the job coded for each frame.
+    fn embedded_layers(&self) -> u8 {
+        self.effective
+            .iter()
+            .find(|option| option.key == "embedded_layers")
+            .and_then(|option| match option.value {
+                OptionValue::Integer(layers) => u8::try_from(layers).ok(),
+                _ => None,
+            })
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// The selection that gives one picture for each frame of the job: the
+    /// embedded layer with the best quality, when the job coded more than one.
+    #[must_use]
+    pub fn selection(&self) -> LayerDecodeSelection {
+        match self.embedded_layers() {
+            1 => LayerDecodeSelection::Default,
+            layers => LayerDecodeSelection::EmbeddedLayer { id: layers - 1 },
+        }
+    }
+
     /// Whether `facts`, read at `selection`, describe the file this job
     /// published: the same content and, at the stream default that the
-    /// verification of the job decoded, the same number of pictures.
+    /// verification of the job decoded, one picture for each embedded layer
+    /// of each frame.
     /// Another operating point can give another number. A job that
     /// recorded no digest is checked by the size and the picture count, so
     /// only at the stream default; see [`Self::checkable`].
@@ -167,7 +191,8 @@ impl EncodeProvenance {
         };
         self.checkable(selection)
             && same
-            && (selection != LayerDecodeSelection::Default || facts.outputs == Some(self.frames))
+            && (selection != LayerDecodeSelection::Default
+                || facts.outputs == self.frames.checked_mul(u64::from(self.embedded_layers())))
     }
 
     /// Whether Studio can check a file read at `selection` against this
@@ -432,7 +457,8 @@ pub struct SideFacts {
     /// The presentation clock.
     pub clock: Clock,
     /// The operating points that the stream declares, in the order of their
-    /// first declaration, at most [`MAX_OPERATING_POINTS`]. Empty for a source.
+    /// first declaration, then each embedded layer of a stream that has more
+    /// than one, at most [`MAX_OPERATING_POINTS`]. Empty for a source.
     pub operating_points: Vec<LayerDecodeSelection>,
 }
 

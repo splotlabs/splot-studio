@@ -8,14 +8,14 @@
 //! frame uses. The pinned encoder codes such a unit at the first frame, every
 //! `keyint` frames after the last one (120 by default; Studio does not change
 //! it) and at scene cuts, and nothing after it refers to anything before it. Every temporal unit of this encoder outputs exactly
-//! one frame, so a unit's index is its frame's display index.
+//! one frame, in one picture for each embedded layer, so a unit's index is its frame's display index.
 
 use splot_core::span::ByteOffset;
 use splot_core::types::ObuType;
 use splot_decode::{
     BitDepth, DecodeError, DecodeLimitThreshold, DecodeLimits, Decoder, DecoderSettings,
-    ExtendedLayerId, FrameDelay, OperatingPointSelection, Picture, PictureSamples, PlaneId,
-    PlaneRef, ReconSample, ThreadCount,
+    EmbeddedLayerId, EmbeddedLayerSelection, ExtendedLayerId, FrameDelay, OperatingPointSelection,
+    Picture, PictureSamples, PlaneId, PlaneRef, ReconSample, ThreadCount,
 };
 use splot_parser::Obus;
 
@@ -124,11 +124,14 @@ pub(crate) fn preview_decoder(
     Decoder::new(preview_decoder_settings(threads, limits, grain))
 }
 
+/// The operating point of `selection`, if it names one.
 pub(crate) fn operating_point_selection(
     selection: LayerDecodeSelection,
 ) -> splot_decode::Result<OperatingPointSelection> {
     Ok(match selection {
-        LayerDecodeSelection::Default => OperatingPointSelection::None,
+        LayerDecodeSelection::Default | LayerDecodeSelection::EmbeddedLayer { .. } => {
+            OperatingPointSelection::None
+        }
         LayerDecodeSelection::OperatingPoint { scope, set, point } => match scope {
             LayerScope::Global => OperatingPointSelection::Global {
                 ops_id: set,
@@ -162,8 +165,17 @@ pub(crate) fn selected_settings(
     grain: GrainPolicy,
     selection: LayerDecodeSelection,
 ) -> splot_decode::Result<DecoderSettings> {
+    let embedded = match selection {
+        LayerDecodeSelection::EmbeddedLayer { id } => EmbeddedLayerSelection::Target(
+            EmbeddedLayerId::try_new(id).ok_or(DecodeError::InvalidOperatingPointSelection {
+                reason: "embedded layer ID is out of range",
+            })?,
+        ),
+        _ => EmbeddedLayerSelection::All,
+    };
     Ok(preview_decoder_settings(threads, limits, grain)
-        .with_operating_point_selection(operating_point_selection(selection)?))
+        .with_operating_point_selection(operating_point_selection(selection)?)
+        .with_embedded_layer_selection(embedded))
 }
 
 pub(crate) fn preview_decoder_settings(

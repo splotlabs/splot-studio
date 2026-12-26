@@ -192,6 +192,8 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "tile_groups":2,
         "keyint":48,
         "resize_denominator":10,
+        "resize_schedule":[8,12],
+        "bridge_frames":true,
         "crop":{"left":2,"right":0,"top":2,"bottom":0},
         "threads":{"mode":"fixed","count":2},
         "content":{"timing_info":true},
@@ -213,6 +215,7 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "film_grain_update":true,
         "decoder_model":true,
         "extended_layer":1,
+        "embedded_layers":2,
         "atlas":true,
         "bru":true
     }))
@@ -227,6 +230,7 @@ fn prerequisites(key: &str) -> serde_json::Result<BTreeMap<String, OptionValue>>
             json!({"film_grain":true})
         }
         "decoder_model" => json!({"rate_control":cbr,"level":0,"content":{"timing_info":true}}),
+        "bridge_frames" => json!({"resize_schedule":[8,12]}),
         "bru" => json!({"preset.mini_gop_size":1}),
         _ => json!({}),
     })
@@ -345,9 +349,6 @@ fn source_and_workflow_fields_refuse_direct_overrides() -> TestResult {
         "preset_overrides",
         "preset",
         "output",
-        "resize_schedule",
-        "bridge_frames",
-        "embedded_layers",
     ] {
         let mut edited = request.clone();
         edited.values.insert(key.to_owned(), OptionValue::None);

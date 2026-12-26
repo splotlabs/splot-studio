@@ -21,7 +21,7 @@ use studio_domain::references::{
 };
 
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
-use crate::stream::{operating_point_selection, preview_decoder_settings};
+use crate::stream::selected_settings;
 
 pub(super) fn replay(
     input: impl Read,
@@ -32,9 +32,8 @@ pub(super) fn replay(
 ) -> Result<ReferenceEvidence, Refusal> {
     let captured = Arc::new(Mutex::new(None));
     let output = Arc::clone(&captured);
-    let selection = operating_point_selection(query.selection).map_err(decode_failed)?;
-    let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
-        .with_operating_point_selection(selection);
+    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, query.selection)
+        .map_err(decode_failed)?;
     let mut decoder = Decoder::new_with_reference_observer(settings, move |event| {
         if absolute(event.frame.coded) == Some(query.coded_offset) {
             let mut captured = output.lock().unwrap_or_else(PoisonError::into_inner);

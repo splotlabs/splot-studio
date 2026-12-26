@@ -327,6 +327,14 @@ impl Analysis {
                 self.invalidate_timeline_policy(at, out);
             }
         }
+        // The inspector lists declared operating points only, so the user
+        // cannot choose this layer there.
+        if matches
+            && matches!(target.selection, LayerDecodeSelection::EmbeddedLayer { .. })
+            && self.documents[at].layers.select(target.selection)
+        {
+            self.invalidate_timeline_policy(at, out);
+        }
         let doc = &mut self.documents[at];
         let picture = number(output);
         let problem = if !matches {

@@ -52,6 +52,7 @@
 //! Version 34 records decode benchmark jobs and their timing summaries.
 //! Version 35 binds optional decoder stage measurements to the requested build.
 //! Version 36 records the verified benchmark report digest.
+//! Version 37 adds a selection of one embedded layer.
 //! Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
@@ -97,6 +98,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::settings::EncoderSettings;
+pub(crate) use version::names_embedded_layer;
 
 use crate::analysis::{
     AnalyzeTask, InspectDetail, Layout, Origin, Restore, ResultOf, Saved, WorkbenchLayout,
@@ -118,7 +120,7 @@ const REDUCE_MOTION_VERSION: u32 = 27;
 const SAMPLE_OPERATION_VERSION: u32 = 28;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = 36;
+pub const VERSION: u32 = 37;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -2400,6 +2402,34 @@ mod tests {
             staging.record(file("late.txt")),
             Err("Studio is closing.".to_owned())
         );
+    }
+
+    #[test]
+    fn a_selection_of_one_embedded_layer_needs_version_37() -> serde_json::Result<()> {
+        let dir = Scratch::new("embedded-layer");
+        let path = dir.path(FILE_NAME);
+        let mut entry = journal();
+        // A text that looks like the selection is not one.
+        entry.view.investigation.notes = r#""kind":"embedded_layer""#.into();
+        assert_eq!(entry.write_version(), PRE_REFERENCE_VERSION);
+        let read = entry
+            .view
+            .documents
+            .iter_mut()
+            .find_map(|document| document.read.as_mut())
+            .unwrap_or_else(|| unreachable!("a document that was read"));
+        read.layer = LayerDecodeSelection::EmbeddedLayer { id: 1 };
+        let bytes = encode(&entry)?;
+        assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, 37);
+        assert!(write_atomically(&path, &bytes).is_ok());
+        entry.version = 37;
+        assert_eq!(load(&path), Loaded::Found(entry.clone()));
+
+        let mut stale = serde_json::to_value(&entry)?;
+        stale["version"] = 36.into();
+        assert!(write_atomically(&path, &serde_json::to_vec(&stale)?).is_ok());
+        assert!(!matches!(load(&path), Loaded::Found(_)));
+        Ok(())
     }
 
     #[test]

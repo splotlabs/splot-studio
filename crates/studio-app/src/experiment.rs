@@ -39,7 +39,6 @@ use studio_domain::compare::{
     StreamInput,
 };
 use studio_domain::job::{JobPurpose, JobSpec, JobTiming, Rational};
-use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::OptionsIdentity;
 
@@ -264,7 +263,7 @@ fn outcome_of(item: &Item, ending: &Ending, now: Instant) -> TrialOutcome {
             TrialOutcome::Completed {
                 result: StreamInput {
                     path: report.destination.clone(),
-                    selection: LayerDecodeSelection::Default,
+                    selection: encode.selection(),
                     encode: Some(Box::new(encode)),
                 },
                 wall_us: item

@@ -989,20 +989,28 @@ fn partial_updates_keep_the_decode_request_and_completion_verifies_the_selected_
 }
 
 #[test]
-fn operating_point_feedback_matches_the_active_document_generation() {
+fn layer_feedback_matches_the_active_document_generation() {
     use studio_domain::layers::LayerScope;
 
+    for policy in [
+        LayerDecodeSelection::OperatingPoint {
+            scope: LayerScope::Extended { id: 0 },
+            set: 2,
+            point: 0,
+        },
+        LayerDecodeSelection::EmbeddedLayer { id: 0 },
+    ] {
+        check_layer_feedback(policy);
+    }
+}
+
+fn check_layer_feedback(policy: LayerDecodeSelection) {
     let initial = document_subject(7);
     let (mut preview, opening) = shown(initial.clone());
     let old_generation = only(&opening).request_id;
     let mut selected = initial;
     let Subject::Document { selection, .. } = &mut selected else {
         unreachable!("a document subject");
-    };
-    let policy = LayerDecodeSelection::OperatingPoint {
-        scope: LayerScope::Extended { id: 0 },
-        set: 2,
-        point: 0,
     };
     *selection = policy;
     let switch = preview.sync(stage(selected));

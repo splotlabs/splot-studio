@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! Studio encoder output uses a bounded random-access index and emits one
-//! picture per temporal unit. Documents stream framed units in order and
+//! picture per temporal unit: the highest embedded layer. Documents stream framed units in order and
 //! replay from the start when no session can continue to the requested ordinal.
 
 mod replay;
@@ -236,11 +236,15 @@ impl ResultPictures {
             let time_base = header
                 .map(|header| (header.timebase_numerator, header.timebase_denominator))
                 .filter(|(num, den)| *num != 0 && *den != 0);
-            ((Vec::new(), None, time_base), Some(stamp), digest.bytes)
+            (
+                (Vec::new(), None, time_base, LayerDecodeSelection::Default),
+                Some(stamp),
+                digest.bytes,
+            )
         } else {
             (index(reader), None, fingerprint.len)
         };
-        let (units, damaged, ivf_time_base) = indexed;
+        let (units, damaged, ivf_time_base, selection) = indexed;
         let (matrix, source_rate) = reference.map_or((None, None), facts_of);
         Ok(Self {
             path,
@@ -249,7 +253,7 @@ impl ResultPictures {
             document,
             thumbnails: None,
             verified_bytes,
-            selection: LayerDecodeSelection::Default,
+            selection,
             file,
             units,
             damaged,
@@ -450,7 +454,13 @@ impl ResultPictures {
                     stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
                         .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))
                 } else {
-                    stream::decoder(PREVIEW_DECODE_THREADS)
+                    stream::selected_settings(
+                        PREVIEW_DECODE_THREADS,
+                        DecodeLimits::DEFAULT,
+                        grain,
+                        self.selection,
+                    )
+                    .and_then(Decoder::new)
                 };
                 decoder.map_err(|e| decode_failure(document, 0, DecodePosition::Output, &e))?
             };
@@ -696,7 +706,12 @@ struct Damage {
     message: String,
 }
 
-type Index = (Vec<Unit>, Option<Damage>, Option<(u32, u32)>);
+type Index = (
+    Vec<Unit>,
+    Option<Damage>,
+    Option<(u32, u32)>,
+    LayerDecodeSelection,
+);
 
 /// A change found after a read wins over the result of the read. Then the
 /// read result, with its stop, wins over a file that cannot be inspected.
@@ -784,11 +799,13 @@ fn starts_decoding(parser: &mut Parser, unit: &splot_parser::Unit<'_>) -> bool {
 }
 
 /// Reads the file's framing: the temporal units, why reading stopped early
-/// (if it did), and the IVF time base.
+/// (if it did), the IVF time base, and the selection that gives one picture
+/// for each unit.
 fn index(file: impl Read) -> Index {
     let mut reader = UnitReader::with_max_unit_bytes(BufReader::new(file), MAX_UNIT_BYTES);
     let mut parser = Parser::new();
     let mut units: Vec<Unit> = Vec::new();
+    let mut highest = 0;
     let damaged = loop {
         if units.len() >= MAX_UNITS {
             break Some(Damage {
@@ -814,6 +831,9 @@ fn index(file: impl Read) -> Index {
                 ),
             });
         }
+        for obu in unit.obus().flatten() {
+            highest = highest.max(obu.header.embedded_layer_id.get());
+        }
         units.push(Unit {
             offset: unit.offset.get(),
             len: unit.bytes.len(),
@@ -825,7 +845,11 @@ fn index(file: impl Read) -> Index {
         .ivf_header()
         .map(|header| (header.timebase_numerator, header.timebase_denominator));
     let damaged = damaged.or_else(|| units.is_empty().then(empty_stream));
-    (units, damaged, time_base)
+    let selection = match highest {
+        0 => LayerDecodeSelection::Default,
+        id => LayerDecodeSelection::EmbeddedLayer { id },
+    };
+    (units, damaged, time_base, selection)
 }
 
 fn empty_stream() -> Damage {
@@ -962,7 +986,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         for kind in [OutputKind::Ivf, OutputKind::Av2AnnexB] {
             let (bytes, _) = encoded(kind);
-            let (units, _, _) = index(bytes.as_slice());
+            let (units, ..) = index(bytes.as_slice());
             let fourth = units.get(3).ok_or("Missing fourth temporal unit.")?;
             let end = usize::try_from(fourth.offset)? + fourth.len;
             let mut source = tempfile::NamedTempFile::new()?;
@@ -1082,7 +1106,7 @@ mod tests {
             let mut file = tempfile::tempfile()?;
             file.write_all(&bytes)?;
             file.seek(SeekFrom::Start(0))?;
-            let (units, damaged, time_base) = index(file);
+            let (units, damaged, time_base, _) = index(file);
             assert!(damaged.is_none());
             assert_eq!(units.len(), 9);
             let found: Vec<u64> = (0_u64..)

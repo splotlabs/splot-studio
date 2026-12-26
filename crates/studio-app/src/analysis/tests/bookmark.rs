@@ -433,6 +433,27 @@ fn scans(effects: &[Effect]) -> usize {
         .count()
 }
 
+/// The layer list has no row for one embedded layer, so Studio selects it.
+#[test]
+fn a_compared_embedded_layer_is_selected_with_its_output() {
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let mut analysis = restored(moved());
+    open_with(&mut analysis, read(200, digest("ab", 1800)));
+    let layer = LayerDecodeSelection::EmbeddedLayer { id: 1 };
+    let target = OutputTarget::new(3, layer, summary(200).fingerprint, Some(digest("ab", 1800)));
+    let path = doc(&analysis).path().to_owned();
+    let _ = analysis.open_output(&path, Origin::File, target);
+    assert_eq!(doc(&analysis).layer_decode_selection(), layer);
+    assert!(
+        doc(&analysis)
+            .notice()
+            .is_none_or(|notice| !notice.contains("other layers")),
+        "{:?}",
+        doc(&analysis).notice()
+    );
+}
+
 #[test]
 fn a_new_compare_digest_supersedes_the_trial_check_at_the_same_path() {
     let path = PathBuf::from("/media/clip.obu");
