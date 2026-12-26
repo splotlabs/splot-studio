@@ -197,6 +197,7 @@ impl Controller {
         };
         let next = gpu.next.take().and_then(|slot| slot.take());
         if self.updates.frozen() {
+            gpu.pace = Pace::NEW;
             gpu.end = None;
             return;
         }
@@ -212,6 +213,11 @@ impl Controller {
             None
         };
         drop(state);
+        // The next picture can wait for a draw, and a picture from before a
+        // seek changes nothing that would cause one.
+        if let Some(window) = self.window.upgrade() {
+            window.window().request_redraw();
+        }
         self.consume_picture(route, picture);
         if let Some(picture) = next {
             self.consume_picture(route, picture);
