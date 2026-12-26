@@ -9,8 +9,9 @@ capture. If the file still permits ordinary reading, Studio finishes the
 encode without a trace and reports the sharing conflict.
 
 Schema 3 adds the estimated stage of mode trials. Older versions of Studio
-cannot open a schema 3 trace. Studio still reads schemas 1 and 2.
-Schema 1 files open only for single-trace inspection.
+cannot open a schema 3 trace. A trace opens only with the codec revision that
+wrote it. After a codec update, Studio still reads the older schemas, but it
+refuses these traces and names the codec. Encode again to get a new trace.
 The single-trace source check uses size and modification time when available.
 Verified pairing requires native Y4M. This reader decodes the same open file
 that Studio hashes. FFmpeg opens a path independently. Its captures remain
@@ -21,8 +22,9 @@ cannot establish the contents of the original source at encode time.
 
 A search can select a mode without comparing several candidates. The trace
 contains only the trials that the encoder recorded. Check the event counts
-before you compare costs. The fast search, for example at presets 5 to 10, scores most
-candidates without a transform. The trace records them as estimated trials.
+before you compare costs. The fast search, for example at presets 5 to 10,
+scores most candidates without a transform. The trace records them as
+estimated trials.
 Presets 9 and 10 can record no other mode trials. A detailed 1920×1080 key
 frame can have more events than the default limit of 16,384. Increase the
 event limit or select a region if the trace stops.

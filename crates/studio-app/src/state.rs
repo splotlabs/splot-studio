@@ -72,7 +72,7 @@ pub(crate) fn trace_digest(item: &Item) -> Option<[u8; 32]> {
         return None;
     };
     if summary.status != studio_domain::trace::TraceStatus::Complete
-        || summary.schema == studio_domain::trace::LEGACY_TRACE_SCHEMA
+        || summary.schema != studio_domain::trace::TRACE_SCHEMA_VERSION
     {
         return None;
     }
