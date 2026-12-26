@@ -90,9 +90,9 @@ fn frames_of(src: &Path, stream: Option<u32>) -> Fallible<Vec<[Vec<u16>; 3]>> {
     .map_err(|e| e.to_string())?;
     let mut frames = Vec::new();
     while let Some(planes) = source.read_frame().map_err(|e| e.to_string())? {
-        // What the encoder is given, after the codec's own checks.
-        let frame = SourceFrame::new(&config, frames.len() as u64, planes)?;
-        frames.push(frame.planes().clone());
+        // The codec must accept what the encoder is given.
+        SourceFrame::new(&config, frames.len() as u64, planes.clone())?;
+        frames.push(planes);
     }
     Ok(frames)
 }

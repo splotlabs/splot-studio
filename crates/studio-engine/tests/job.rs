@@ -196,14 +196,10 @@ fn import_preserves_8_and_10_bit_samples() -> TestResult {
                 .read_frame()
                 .map_err(|e| e.to_string())?
                 .ok_or("missing frame")?;
-            let frame_value = SourceFrame::new(&config, frame as u64, planes)?;
             let mut expected = clip.samples(frame);
             expected.resize(3, Vec::new());
-            assert_eq!(
-                frame_value.planes().as_slice(),
-                expected.as_slice(),
-                "{colorspace}"
-            );
+            assert_eq!(planes.as_slice(), expected.as_slice(), "{colorspace}");
+            SourceFrame::new(&config, frame as u64, planes)?;
         }
         if clip.depth() == 10 {
             assert!(clip.samples(0)[0].iter().any(|s| s & 3 != 0));

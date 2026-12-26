@@ -7,8 +7,7 @@
 //! made its facts: a source through the reader of an encode job, a stream
 //! through the Splot decoder. One picture of each side is held at a time.
 //! The sum of squared differences is exact integer arithmetic on the native
-//! planes. It is not a codec algorithm. `splot_encode::stats::psnr` gives a
-//! floating-point PSNR of packed planes only, which cannot be aggregated.
+//! planes. It is not a codec algorithm.
 //!
 //! Each input must still have the fingerprint and the digest from the
 //! comparison. An older encode source can have only a fingerprint. When
