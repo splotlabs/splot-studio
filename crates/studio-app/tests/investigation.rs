@@ -897,6 +897,21 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     assert_eq!(rig.selected(), Some(plain));
     assert!(rig.rows().iter().all(|row| row.usable));
 
+    // Format 17 has no selection of one embedded layer.
+    let layered = work.join("layered.json");
+    rewrite(&file, &layered, |v| {
+        v["version"] = 17.into();
+        v["view"]["documents"][0]["read"]["layer"] =
+            serde_json::json!({"kind": "embedded_layer", "id": 1});
+    });
+    let refused = rig.open_file(&layered);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("a selection of one embedded layer")),
+        "{refused:?}"
+    );
+
     // A file of another format version changes nothing.
     let state = (
         rig.session.analysis().saved(),

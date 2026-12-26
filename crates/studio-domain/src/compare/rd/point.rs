@@ -10,7 +10,6 @@ use crate::compare::metrics::{
 };
 use crate::compare::{AlignmentBasis, DescribeInput, EncodeProvenance};
 use crate::job::Rational;
-use crate::layers::LayerDecodeSelection;
 use crate::options::OPTIONS_SCHEMA_VERSION;
 
 /// One completed encode and its measurement. The request keeps both input
@@ -118,10 +117,7 @@ impl Point<'_> {
         let file = self.encode.file.as_ref().ok_or(Refusal::Output)?;
         if !matches!(
             output.input,
-            DescribeInput::Stream {
-                selection: LayerDecodeSelection::Default,
-                ..
-            }
+            DescribeInput::Stream { selection, .. } if selection == self.encode.selection()
         ) || output.fingerprint != file.fingerprint
             || output.digest.as_ref() != Some(&file.digest)
             || self.encode.bytes != file.fingerprint.len

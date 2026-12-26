@@ -54,15 +54,22 @@ impl Preview {
         };
         let PictureTarget::Document {
             document,
-            selection: selection @ LayerDecodeSelection::OperatingPoint { scope, .. },
+            selection,
             ..
         } = target
         else {
             return;
         };
-        if !self.on_side(target)
-            || matches!(scope, LayerScope::Extended { id } if *id != output.extended_layer)
-        {
+        let asked = match selection {
+            LayerDecodeSelection::Default => return,
+            LayerDecodeSelection::OperatingPoint {
+                scope: LayerScope::Extended { id },
+                ..
+            } => *id == output.extended_layer,
+            LayerDecodeSelection::OperatingPoint { .. } => true,
+            LayerDecodeSelection::EmbeddedLayer { id } => *id == output.embedded_layer,
+        };
+        if !self.on_side(target) || !asked {
             return;
         }
         self.layer_decode_feedback = Some((*document, *selection, LayerDecodeStatus::Active));
@@ -76,7 +83,9 @@ impl Preview {
     ) {
         let PictureTarget::Document {
             document,
-            selection: selection @ LayerDecodeSelection::OperatingPoint { .. },
+            selection:
+                selection @ (LayerDecodeSelection::OperatingPoint { .. }
+                | LayerDecodeSelection::EmbeddedLayer { .. }),
             ..
         } = target
         else {
@@ -100,7 +109,9 @@ impl Preview {
     pub(super) fn reset_layer_decode_feedback(&mut self) {
         if let Some(Subject::Document {
             document,
-            selection: selection @ LayerDecodeSelection::OperatingPoint { .. },
+            selection:
+                selection @ (LayerDecodeSelection::OperatingPoint { .. }
+                | LayerDecodeSelection::EmbeddedLayer { .. }),
             ..
         }) = &self.scene.stage
         {

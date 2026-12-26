@@ -231,8 +231,11 @@ fn decode_pictures(reader: impl Read, config: &Config, cancel: &AtomicBool) -> R
         .next_unit()
         .map_err(|e| format!("the stream does not parse: {e}"))?
     {
-        let props = DataProps::default().with_user_data(unit.index as u64);
-        while decoder.send_data(unit.bytes, props).map_err(failed)? == SendStatus::Full {
+        while decoder
+            .send_data(unit.bytes, DataProps::default())
+            .map_err(failed)?
+            == SendStatus::Full
+        {
             if let Some(picture) = decoder.get_picture().map_err(failed)? {
                 check_picture(&picture, config, pictures)?;
                 pictures += 1;
@@ -249,21 +252,20 @@ fn decode_pictures(reader: impl Read, config: &Config, cancel: &AtomicBool) -> R
     Ok(pictures)
 }
 
-/// Checks the picture at `index` in output order: its temporal unit, layer,
-/// visible size and sample format.
+/// Checks the picture at `index` in output order: its layer, visible size and
+/// sample format. With implicit output, the order of the temporal units is
+/// the coding order, so a picture can come from another unit.
 fn check_picture(picture: &Picture, config: &Config, index: u64) -> Result<(), String> {
     let layers = u64::from(config.embedded_layers.max(1));
     let (frame, layer) = (index / layers, index % layers);
     let (width, height) =
         visible_size(config, frame).ok_or("The expected visible frame size is invalid.")?;
     let found = (
-        picture.props().user_data,
         u64::from(picture.embedded_layer_id().get()),
         (picture.width() as u64, picture.height() as u64),
         (picture.bit_depth(), picture.pixel_format()),
     );
     let wanted = (
-        frame,
         layer,
         (u64::from(width), u64::from(height)),
         (config.bit_depth, config.chroma),
@@ -272,7 +274,7 @@ fn check_picture(picture: &Picture, config: &Config, index: u64) -> Result<(), S
         return Ok(());
     }
     Err(format!(
-        "picture {}: (temporal unit, layer, size, format) {found:?} differs from the expected {wanted:?}",
+        "picture {}: (layer, size, format) {found:?} differs from the expected {wanted:?}",
         index + 1
     ))
 }

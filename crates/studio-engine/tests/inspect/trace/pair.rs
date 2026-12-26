@@ -6,6 +6,7 @@
 use std::error::Error;
 use std::path::Path;
 use studio_domain::blocks::{BlockRect, BlockTree};
+use studio_domain::options::OptionValue;
 use studio_domain::settings::{Crf, SpeedPreset};
 use studio_domain::trace::pair::{
     Correspondence, MatchPage, PairId, PairQuery, PairRequest, Read, Side,
@@ -26,6 +27,15 @@ fn captures(dir: &Path, tag: &'static str) -> Result<PairRequest, Box<dyn Error>
 }
 
 fn encode_pair(dir: &Path, source: &Path) -> Result<PairRequest, Box<dyn Error>> {
+    encode_pair_with(dir, source, |_| {})
+}
+
+/// `change` edits the options of side B.
+fn encode_pair_with(
+    dir: &Path,
+    source: &Path,
+    change: impl Fn(&mut std::collections::BTreeMap<String, OptionValue>),
+) -> Result<PairRequest, Box<dyn Error>> {
     let encode = |crf| -> Result<_, Box<dyn Error>> {
         let output = dir.join(format!("crf-{crf}.ivf"));
         let mut job = spec(source, &output, OutputKind::Ivf);
@@ -33,6 +43,9 @@ fn encode_pair(dir: &Path, source: &Path) -> Result<PairRequest, Box<dyn Error>>
         job.settings.base.crf = Crf::new(crf)?;
         job.settings.values =
             serde_json::from_str(include_str!("../fixtures/c14-trace-still.json"))?;
+        if crf == 44 {
+            change(&mut job.settings.values);
+        }
         job.trace = Some(Box::new(TraceRequest {
             max_events: MAX_TRACE_EVENTS,
             max_bytes: MAX_TRACE_BYTES,
@@ -277,6 +290,27 @@ fn a_failed_check_clears_the_pair_and_invalid_queries_return_no_data() -> TestRe
     wrong.b.settings = pair.a.settings.clone();
     assert_eq!(
         attach(&mut inspect, &wrong)?,
+        Event::TraceRefused {
+            refusal: TraceRefusal::WrongConfiguration
+        }
+    );
+    Ok(())
+}
+
+/// A block of a resized frame has no position in the source picture.
+#[test]
+fn a_resize_schedule_is_not_paired() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("clip.y4m");
+    Clip::new(64, 64, "420", 2).write(&source)?;
+    let pair = encode_pair_with(dir.path(), &source, |values| {
+        values.insert(
+            "resize_schedule".into(),
+            OptionValue::List([8, 16].map(OptionValue::Integer).into()),
+        );
+    })?;
+    assert_eq!(
+        attach(&mut Inspect::spawn()?, &pair)?,
         Event::TraceRefused {
             refusal: TraceRefusal::WrongConfiguration
         }

@@ -292,6 +292,43 @@ fn the_result_keeps_its_inputs_method_and_exact_overlap() -> TestResult {
     Ok(())
 }
 
+/// A trial with two embedded layers is measured at its highest layer.
+#[test]
+fn trials_with_embedded_layers_give_a_percentage() -> TestResult {
+    let anchor = trials(100, 8)?;
+    let mut layered = trials(80, 8)?;
+    for trial in &mut layered {
+        trial
+            .encode
+            .effective
+            .push(crate::options::EffectiveOption {
+                key: "embedded_layers".into(),
+                requested: None,
+                value: crate::options::OptionValue::Integer(2),
+                screen: None,
+                origin: crate::options::OptionValue::Choice("explicit".into()),
+                screen_origin: None,
+            });
+    }
+    let anchor = anchor.each_ref().map(Trial::point);
+    assert_eq!(
+        compare(&anchor, &layered.each_ref().map(Trial::point)),
+        Err(Refusal::Output),
+        "a measurement of all layers is not the output of the job"
+    );
+    for trial in &mut layered {
+        let DescribeInput::Stream { selection, .. } = &mut trial.request.identity.b.input else {
+            return Err("not a stream".into());
+        };
+        *selection = trial.encode.selection();
+    }
+    close(
+        compare(&anchor, &layered.each_ref().map(Trial::point))?.percent,
+        -20.0,
+    );
+    Ok(())
+}
+
 #[test]
 fn incompatible_trials_do_not_produce_a_percentage() -> TestResult {
     let a = trials(100, 8)?;

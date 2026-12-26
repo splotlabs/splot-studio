@@ -249,6 +249,11 @@ fn compatible(
             a.preprocessing.get("resize_denominator"),
             Some(OptionValue::None)
         )
+        || [a, b].iter().any(|m| {
+            m.effective.iter().any(|option| {
+                option.key == "resize_schedule" && option.value != OptionValue::List(Vec::new())
+            })
+        })
     {
         return Err(TraceRefusal::WrongConfiguration);
     }

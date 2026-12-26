@@ -165,7 +165,7 @@ fn typed_rate_modes_execute_with_the_requested_codec_settings() -> TestResult {
 #[test]
 fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
     let cbr = r#"{"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300}"#;
-    let cases: [(&str, &[(&str, &str)]); 12] = [
+    let cases: [(&str, &[(&str, &str)]); 13] = [
         ("denoise", &[("denoise_noise_level", "10")]),
         (
             "grain_block",
@@ -198,6 +198,13 @@ fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
             &[("resize_schedule", "[8,16]"), ("bridge_frames", "true")],
         ),
         ("embedded_layers", &[("embedded_layers", "2")]),
+        (
+            "implicit_output",
+            &[
+                ("preset.mini_gop_size", "4"),
+                ("preset.implicit_output", "true"),
+            ],
+        ),
     ];
     let dir = tempfile::tempdir()?;
     for format in ["420", "420p10"] {
@@ -206,6 +213,9 @@ fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
         for ((name, values), kind) in cases
             .into_iter()
             .flat_map(|case| OutputKind::ALL.map(|kind| (case, kind)))
+            // The IVF check requires display order, and this option codes the
+            // records in coding order.
+            .filter(|((name, _), kind)| *name != "implicit_output" || *kind != OutputKind::Ivf)
         {
             let output = dir
                 .path()

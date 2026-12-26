@@ -52,7 +52,7 @@ use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
 use crate::compare::semantic::Selection;
 use crate::experiment::{Experiment, Trial, TrialOutcome};
-use crate::journal::{JournalOrigin, JournalView};
+use crate::journal::{JournalOrigin, JournalView, names_embedded_layer};
 use crate::metrics::SavedMetrics;
 use crate::publish::new_file;
 use crate::recovery::{self, RestoredView};
@@ -80,8 +80,9 @@ const VMAF_METRICS_VERSION: u32 = 12;
 /// Format 15 adds the BD-rate method and trial selection.
 /// Format 16 adds a link to one encoder trace pair.
 /// Format 17 adds native canvas comparison bookmarks.
+/// Format 18 adds a selection of one embedded layer.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -284,8 +285,10 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.investigation.has_canvases() {
+        version: if names_embedded_layer(&(&view, &first_difference, &semantic)) {
             VERSION
+        } else if view.investigation.has_canvases() {
+            17
         } else if view.investigation.trace_pair.is_some() {
             16
         } else if view.curves.is_some() {
@@ -606,6 +609,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     {
         return Err(FileError::Limit(
             "a first-difference result or bookmark in a format that has none",
+        ));
+    }
+    if version < 18 && names_embedded_layer(file) {
+        return Err(FileError::Limit(
+            "a selection of one embedded layer in a format that has none",
         ));
     }
     if version < 17 && file.view.investigation.has_canvases() {
