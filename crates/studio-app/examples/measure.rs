@@ -64,6 +64,16 @@
 //! engine process is sampled with `ps` every 100 ms. At the end, the table
 //! of the panel is printed as it shows the trials, with their timings.
 //!
+//! ```text
+//! cargo run --release -p studio-app --example measure -- playback FILE [RUNS]
+//! ```
+//!
+//! Playback in Analyze (any desktop with a GPU, not `--headless`): plays FILE
+//! from its first picture RUNS times. For each run it prints how many
+//! different pictures the window drew, the time between them, and whether
+//! playback ended on the last picture. The draw time is the time when Slint
+//! finished a frame. It is not the time when the display showed it.
+//!
 //! `--headless` before the mode runs the window on Slint's software renderer
 //! without a display (for example while the screen is locked): the same app,
 //! callbacks and engine processes, a 1280 x 900 window drawn into memory.
@@ -235,6 +245,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.first().is_some_and(|a| a == "experiment") {
         return experiment(&args[1..]);
     }
+    if args.first().is_some_and(|a| a == "playback") {
+        return playback(&args[1..]);
+    }
     let (size, frames, passes) = match args.as_slice() {
         [size, frames] => (size.clone(), frames.parse::<usize>()?, PASSES),
         [size, frames, passes] => (size.clone(), frames.parse()?, passes.parse()?),
@@ -317,6 +330,94 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = fs::remove_dir_all(&scratch);
     Ok(())
+}
+
+/// What the window drew during one playback.
+#[derive(Default)]
+struct Drawn {
+    asked: bool,
+    began: bool,
+    /// The slider position of each draw that showed another picture, and its time.
+    pictures: Vec<(f32, Instant)>,
+}
+
+fn playback(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (file, runs) = match args {
+        [file] => (file, 5),
+        [file, runs] => (file, runs.parse::<usize>()?),
+        _ => return Err("usage: measure playback FILE [RUNS]".into()),
+    };
+    // As the app does: Slint's own limits disable the planar playback.
+    let mut settings = slint::wgpu_30::WGPUSettings::default();
+    settings.power_preference = slint::wgpu_30::wgpu::PowerPreference::HighPerformance;
+    settings.device_required_limits = slint::wgpu_30::wgpu::Limits::downlevel_defaults();
+    slint::BackendSelector::new()
+        .require_wgpu_30(slint::wgpu_30::WGPUConfiguration::Automatic(settings))
+        .select()?;
+    let scratch: PathBuf =
+        std::env::temp_dir().join(format!("studio-measure-{}", std::process::id()));
+    fs::create_dir_all(&scratch)?;
+    let Opening::Owner(prepared) = studio_app::prepare(Ok(scratch.clone())) else {
+        return Err("the scratch data folder is taken".into());
+    };
+    let studio = studio_app::build(*prepared, vec![fs::canonicalize(file)?])?;
+    let drawn = Rc::new(RefCell::new(Drawn::default()));
+
+    let driver = Timer::default();
+    let (window, seen) = (studio.window().as_weak(), drawn.clone());
+    let mut run = 0;
+    driver.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        let Some(win) = window.upgrade() else { return };
+        let picture = win.global::<studio_app::Playback>();
+        let mut now = seen.borrow_mut();
+        now.began |= now.asked && picture.get_playing();
+        if picture.get_playing()
+            || picture.get_state() != StageState::Picture
+            || now.asked != now.began
+        {
+            return;
+        }
+        if now.began {
+            run += 1;
+            println!(
+                "run {run}: {}",
+                cadence(&now.pictures, picture.get_frames())
+            );
+        }
+        *now = Drawn::default();
+        if run == runs {
+            let _ = slint::quit_event_loop();
+        } else if picture.get_position() > 0.0 {
+            drop(now);
+            picture.invoke_seek(0);
+        } else if picture.get_can_play() {
+            now.asked = true;
+            drop(now);
+            picture.invoke_play_pause();
+        }
+    });
+    let window = studio.window().as_weak();
+    studio.run_observed(move |_| {
+        let Some(win) = window.upgrade() else { return };
+        let mut drawn = drawn.borrow_mut();
+        let at = win.global::<studio_app::Playback>().get_position();
+        if drawn.asked && drawn.pictures.last().is_none_or(|(last, _)| *last < at) {
+            drawn.pictures.push((at, Instant::now()));
+        }
+    })?;
+    let _ = fs::remove_dir_all(&scratch);
+    Ok(())
+}
+
+fn cadence(pictures: &[(f32, Instant)], frames: i32) -> String {
+    let mut gaps: Vec<Duration> = pictures.windows(2).map(|w| w[1].1 - w[0].1).collect();
+    format!(
+        "{} of {frames} pictures drawn in {:?}, {} apart; ended on output {}",
+        pictures.len(),
+        gaps.iter().sum::<Duration>(),
+        summary(&mut gaps),
+        pictures.last().map_or(0.0, |(at, _)| at + 1.0)
+    )
 }
 
 /// Navigator moves timed while the clip converts.
