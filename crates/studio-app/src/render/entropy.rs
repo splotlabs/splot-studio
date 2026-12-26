@@ -233,7 +233,7 @@ fn headline(
     let noun = if count == 1 { "symbol" } else { "symbols" };
     let mut title = format!("{} {noun}", present::count(count as u64));
     if capture.microbits > 0 {
-        let _ = write!(title, ", about {}", whole_bits(capture.microbits));
+        let _ = write!(title, ", {}", about_bits(capture.microbits));
     }
     let coverage = capture.evidence().coverage;
     if coverage == BlockCoverage::Truncated && entropy.start == 0 {
@@ -246,6 +246,15 @@ fn headline(
         return (title, format!("{place}. {status}"));
     }
     (title, place)
+}
+
+/// An estimated cost in a sentence, rounded to whole bits.
+pub(super) fn about_bits(microbits: u64) -> String {
+    let bits = whole_bits(microbits);
+    if microbits < u64::from(MICROBITS_PER_BIT) / 2 {
+        return bits;
+    }
+    format!("about {bits}")
 }
 
 fn whole_bits(microbits: u64) -> String {
