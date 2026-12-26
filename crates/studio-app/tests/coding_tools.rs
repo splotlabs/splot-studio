@@ -201,7 +201,7 @@ fn check_compact_busy_cancel_state(
 
 fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let ui = window.global::<StatisticsUi>();
-    let long_spaced = "Coded 31 · output 31 · byte 12345678 · Shared 128×128 at 1920, 1080 · Q 214 · 987654321 microbits estimated across extended coding-tool replay".to_owned();
+    let long_spaced = "Coded 31 · output 31 · byte 12345678 · Shared 128×128 at 1920, 1080 · Q 214 · about 987,654,321 bits across an extended coding-tool replay of the complete stream".to_owned();
     let long_unspaced = format!("Coded 32 · token_{}", "0123456789abcdef".repeat(6));
     ui.set_busy(false);
     ui.set_can_cancel(false);
