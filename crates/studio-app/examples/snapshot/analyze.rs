@@ -271,7 +271,7 @@ impl Scenario {
                     studio_app::HitRow {
                         index: 0,
                         label: "Hit 1".into(),
-                        detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · 443821527 microbits estimated across extended coding-tool replay".into(),
+                        detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · about 444 bits across extended coding-tool replay".into(),
                     },
                     studio_app::HitRow {
                         index: 1,

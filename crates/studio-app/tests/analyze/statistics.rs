@@ -47,7 +47,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         ui.get_bytes()
             .contains("118 total = 56 wrapper + 6 length prefixes + 6 OBU headers + 50 payloads")
     );
-    assert!(ui.get_costs().contains("37551477 microbits"));
+    assert!(ui.get_costs().contains("about 38 bits"));
     assert_eq!(ui.get_hits().row_count(), 3);
     ui.invoke_select_hit(2);
     rig.idle("the third matched leaf");
@@ -431,7 +431,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     assert!(ui.get_usage().contains("adaptive MVD 1"));
     assert!(ui.get_frame().contains("byte 207"));
     assert!(ui.get_frame().contains("64×16 at 0, 0"));
-    assert!(ui.get_costs().contains("1555554341 microbits"));
+    assert!(ui.get_costs().contains("about 1,556 bits"));
     replace_pending_inspect(rig);
     // Back arrives before the session receives the locate reply.
     rig.session
@@ -629,7 +629,7 @@ fn stop_and_continue(rig: &mut Rig) {
         assert!(!ui.get_busy() && ui.get_can_resume());
         assert!(ui.get_result().contains("Stopped after"));
         assert!(ui.get_result().contains("Select Continue"));
-        assert!(ui.get_costs().contains("microbits"));
+        assert!(ui.get_costs().contains(" bits · "));
         let report = saved(rig);
         assert_eq!(report["statistics"]["end"], "cancelled");
         assert_eq!(report["coverage"], "partial");

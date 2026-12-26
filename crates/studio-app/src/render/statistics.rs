@@ -12,6 +12,7 @@ use studio_domain::statistics::{BlockHit, Cost, Statistics, StatisticsEnd, Tool,
 use crate::analysis::layers::selection_name;
 use crate::analysis::{Analysis, FrameRange, Input, InspectDetail, StatisticsInput};
 use crate::present::{count, number};
+use crate::render::entropy::about_bits;
 use studio_ui::{AppWindow, HitRow, StatisticsUi};
 
 const TOOLS: [(&str, Option<Tool>); 8] = [
@@ -246,10 +247,9 @@ fn detail(hit: BlockHit) -> String {
         || "no displayed output".into(),
         |index| format!("output {}", number(index)),
     );
-    let estimate = hit.block_microbits.map_or_else(
-        || "no complete estimate".into(),
-        |value| format!("{value} microbits estimated"),
-    );
+    let estimate = hit
+        .block_microbits
+        .map_or_else(|| "no complete estimate".into(), about_bits);
     format!(
         "Coded {} · {output} · byte {} · {:?} {}×{} at {}, {} · Q {} · {estimate}",
         number(hit.ordinal),
@@ -356,7 +356,7 @@ fn costs(report: &Statistics) -> String {
         ..
     } = report.costs.total();
     let value = if priced > 0 {
-        format!("{microbits} microbits")
+        about_bits(microbits)
     } else {
         "No priced operations".into()
     };

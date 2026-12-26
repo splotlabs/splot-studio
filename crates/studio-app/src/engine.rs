@@ -567,7 +567,14 @@ impl Worker {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = command.spawn();
+        let child = {
+            // macOS makes a pipe first and marks it close-on-exec after that.
+            // A process that starts between the two steps keeps the input of
+            // this worker open, so the worker never sees its end.
+            static STARTING: Mutex<()> = Mutex::new(());
+            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+            command.spawn()
+        };
         let mut child = match child {
             Ok(child) => child,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1131,8 +1138,40 @@ mod tests {
         let exit = worker.close_for_update(Duration::from_secs(2));
         let got = rx.recv_timeout(Duration::from_secs(5));
         assert!(matches!(got, Ok(Delivery::Ended(_))), "{got:?}");
-        assert!(exit.load(Ordering::Acquire));
+        assert!(exit.load(Ordering::Acquire), "{got:?}");
         assert!(worker.stopped_cleanly_for_update());
+    }
+
+    /// Workers that start together do not keep each other's input open.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_ends_with_its_input_while_others_run() {
+        const THREADS: usize = 16;
+        for _ in 0..8 {
+            let barrier = std::sync::Barrier::new(THREADS);
+            let start = || {
+                barrier.wait();
+                (0..4)
+                    .map(|_| script_worker("shared-input", "#!/bin/sh\nexec cat\n"))
+                    .collect()
+            };
+            let workers: Vec<_> = thread::scope(|scope| {
+                let starts: Vec<_> = (0..THREADS).map(|_| scope.spawn(start)).collect();
+                starts
+                    .into_iter()
+                    .flat_map(|start| start.join().unwrap_or_else(|_| Vec::new()))
+                    .collect()
+            });
+            assert_eq!(workers.len(), THREADS * 4);
+            for (mut worker, rx, _scratch) in workers {
+                worker.close_input();
+                let got = rx.recv_timeout(Duration::from_secs(5));
+                assert!(
+                    matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("status: 0")),
+                    "{got:?}"
+                );
+            }
+        }
     }
 
     #[cfg(unix)]
