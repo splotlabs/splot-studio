@@ -266,7 +266,7 @@ pub(crate) fn differences(pair: &Browser) -> Vec<Fact> {
             ),
         ));
         if let Some(room) = d.buffer_room_bits {
-            facts.push(("Frame limit", format!("{} bits allowed", delta(room))));
+            facts.push(("Limit change", format!("{} bits", delta(room))));
         }
     }
     output_facts(pair, page, &mut facts);
