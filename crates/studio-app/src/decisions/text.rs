@@ -405,9 +405,9 @@ pub fn coding_facts(coding: &TraceCoding, stopped: bool) -> Vec<Fact> {
             ),
         ),
         (
-            "Buffer room",
+            "Most bits allowed",
             frame.buffer_room_bits.map_or_else(
-                || "Not recorded. This rate control mode has no buffer model.".to_owned(),
+                || "Not recorded. This rate control mode has no limit for one frame.".to_owned(),
                 |room| format!("{} bits", count(room)),
             ),
         ),
@@ -422,7 +422,7 @@ pub fn coding_facts(coding: &TraceCoding, stopped: bool) -> Vec<Fact> {
         ),
     ];
     let outcome = match frame.outcome {
-        TraceFrameOutcome::Recoded => "Replaced. The coding was over the buffer room. The encoder coded the frame again at a coarser quantizer. This coding is not in the output, and its blocks are not recorded.".to_owned(),
+        TraceFrameOutcome::Recoded => "Replaced. The coding took more bits than allowed. The encoder coded the frame again at a coarser quantizer. This coding is not in the output, and its blocks are not recorded.".to_owned(),
         TraceFrameOutcome::Committed {
             frame_type: kind,
             packet,
