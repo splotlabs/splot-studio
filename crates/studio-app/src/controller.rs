@@ -58,7 +58,9 @@ pub struct Controller {
     graphics: crate::graphics::Watch,
     video_gpu: RefCell<Option<playback::VideoGpu>>,
     video_image: RefCell<Option<playback::FrameImage>>,
-    playback_slot: RefCell<Option<(Route, Delivery)>>,
+    /// Paces the played pictures that need no GPU conversion. `None` when the
+    /// renderer does not tell when the window drew.
+    playback_pace: RefCell<Option<playback::Pace<(Route, Delivery)>>>,
     /// Ticks the elapsed time while a file converts; stopped otherwise.
     clock: Timer,
     /// Fires once [`activity::CANCEL_TIMEOUT`] after Cancel.
@@ -150,16 +152,14 @@ fn deliver(route: Route, delivery: Delivery) {
         }
         if matches!(route, Route::Preview(_) | Route::ComparePictures(_)) {
             // The final picture precedes PlaybackEnded even when both arrive
-            // between redraws. Never let a control message overtake the slot.
+            // between draws. Never let a control message overtake the picture.
             ctl.flush_playback();
-            if ctl.playback_frame(route, &delivery)
-                && let Some(window) = ctl.window.upgrade()
-                && window.window().has_winit_window()
-            {
-                // Leave the reader's latest-only slot occupied until paint.
+            if ctl.playback_frame(route, &delivery) {
+                // While it waits, the reader's latest-only slot stays occupied.
                 // New frames replace it without posting more UI work.
-                ctl.playback_slot.replace(Some((route, delivery)));
-                window.window().request_redraw();
+                if let Some((route, delivery)) = ctl.pace_playback(route, delivery) {
+                    ctl.consume_played(route, delivery);
+                }
                 return;
             }
         }
@@ -258,12 +258,26 @@ impl Controller {
     }
 
     fn flush_playback(self: &Rc<Self>) {
-        if let Some((route, delivery)) = self.playback_slot.take() {
+        let held = self
+            .playback_pace
+            .borrow_mut()
+            .as_mut()
+            .and_then(playback::Pace::release);
+        if let Some((route, delivery)) = held {
             if self.updates.frozen() {
                 delivery.discard();
             } else {
-                self.consume(route, delivery);
+                self.consume_played(route, delivery);
             }
+        }
+    }
+
+    /// Asks for a draw, because the next picture can wait for one and a picture
+    /// from before a seek changes nothing that would cause one.
+    fn consume_played(self: &Rc<Self>, route: Route, delivery: Delivery) {
+        self.consume(route, delivery);
+        if let Some(window) = self.window.upgrade() {
+            window.window().request_redraw();
         }
     }
 
@@ -283,7 +297,7 @@ impl Controller {
             graphics: crate::graphics::Watch::default(),
             video_gpu: RefCell::default(),
             video_image: RefCell::default(),
-            playback_slot: RefCell::default(),
+            playback_pace: RefCell::default(),
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
@@ -546,11 +560,6 @@ impl Controller {
                 return EventResult::Propagate;
             };
             desktop.update(&w, event);
-            if matches!(event, WinitWindowEvent::RedrawRequested)
-                && let Some(ctl) = weak_ctl.upgrade()
-            {
-                ctl.flush_playback();
-            }
             // The pointer can be over a picture while the keyboard focus is
             // still in the toolbar, or before any item has taken focus.
             match event {

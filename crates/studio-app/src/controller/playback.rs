@@ -23,7 +23,7 @@ pub(super) struct FrameImage {
 /// One picture that waits until the window has drawn the picture before it.
 /// Pictures do not arrive in step with the display. Without this, two of them
 /// in one refresh lose the first, and the next refresh has nothing new.
-struct Pace<T> {
+pub(super) struct Pace<T> {
     undrawn: bool,
     held: Option<T>,
 }
@@ -49,6 +49,13 @@ impl<T> Pace<T> {
     const fn drawn(&mut self) -> Option<T> {
         self.undrawn = false;
         self.held.take()
+    }
+
+    /// Gives the picture that waits, to show it now.
+    pub(super) fn release(&mut self) -> Option<T> {
+        let held = self.held.take();
+        self.undrawn |= held.is_some();
+        held
     }
 }
 
@@ -165,6 +172,32 @@ impl Controller {
         self.consume(route, Delivery::Pictures(slot));
     }
 
+    /// Gives the played picture back when the window can show it now.
+    pub(super) fn pace_playback(
+        &self,
+        route: Route,
+        delivery: Delivery,
+    ) -> Option<(Route, Delivery)> {
+        match self.playback_pace.borrow_mut().as_mut() {
+            Some(pace) => pace.ready((route, delivery), false),
+            None => Some((route, delivery)),
+        }
+    }
+
+    fn playback_drawn(&self) {
+        let mut pace = self.playback_pace.borrow_mut();
+        let Some(pace) = pace.as_mut() else { return };
+        pace.undrawn = false;
+        if pace.held.is_some() {
+            // After this draw, not inside it. It fails only without a loop.
+            let _ = slint::invoke_from_event_loop(|| {
+                if let Some(ctl) = super::current() {
+                    ctl.flush_playback();
+                }
+            });
+        }
+    }
+
     fn video_drawn(&self) {
         let held = self
             .video_gpu
@@ -255,12 +288,14 @@ impl Controller {
         mut after_draw: impl FnMut(&GraphicsAPI<'_>) + 'static,
     ) {
         let weak = Rc::downgrade(self);
-        // A software window without a rendering notifier keeps RGB.
-        let _ = window.window().set_rendering_notifier(move |state, api| {
+        // A software window without a rendering notifier keeps RGB, and shows
+        // each picture at once.
+        let notified = window.window().set_rendering_notifier(move |state, api| {
             if matches!(state, RenderingState::AfterRendering) {
                 after_draw(api);
                 if let Some(ctl) = weak.upgrade() {
                     ctl.video_drawn();
+                    ctl.playback_drawn();
                 }
                 return;
             }
@@ -302,6 +337,8 @@ impl Controller {
                 _ => {}
             }
         });
+        self.playback_pace
+            .replace(notified.is_ok().then_some(Pace::NEW));
     }
 
     pub(super) fn show_picture(&self, window: &AppWindow, picture: Option<&Picture>) {
