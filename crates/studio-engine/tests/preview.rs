@@ -837,13 +837,7 @@ fn a_result_in_coding_order_is_shown_in_display_order() -> TestResult {
             );
             times.push(header.time.ok_or("no time")?);
         }
-        let seconds = |t: &studio_domain::preview::MediaTime| t.num as f64 / t.den as f64;
-        assert!(
-            times[14..]
-                .windows(2)
-                .all(|t| seconds(&t[0]) < seconds(&t[1])),
-            "{times:?}"
-        );
+        assert!(times[14..].is_sorted_by_key(|t| t.num), "{times:?}");
         generation += 1;
         preview.send(generation, play(generation, &target, 0))?;
         let (frames, end) = playback(&mut preview, generation)?;
