@@ -8,6 +8,7 @@
 //! cancelled. Verification checks container/stream framing, Splot conformance
 //! validation (`splot-validate`), and a full reference decode (`splot-decode`).
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,6 +96,7 @@ fn framing(
 ) -> Result<Result<(), String>, Stop> {
     let mut reader = TemporalUnitReader::new(reader(file, cancel)?);
     let mut units = TemporalUnits::default();
+    let mut times = Timestamps::new(expected);
     loop {
         let unit = match reader.next_unit() {
             Ok(Some(unit)) => unit,
@@ -114,14 +116,11 @@ fn framing(
                     payload,
                 },
             ) => {
-                // One record per temporal unit, each showing the next frame.
+                // One record per temporal unit, each showing one frame.
                 let mut record = TemporalUnits::default();
-                let checked = if pts == index as u64 {
-                    record.push_all(payload, payload_offset)
-                } else {
-                    Err(format!("has pts {pts}"))
-                };
-                checked
+                times
+                    .push(index as u64, pts)
+                    .and_then(|()| record.push_all(payload, payload_offset))
                     .and_then(|()| match record.count {
                         1 => {
                             units.count += 1;
@@ -169,6 +168,38 @@ fn framing(
         )));
     }
     Ok(Ok(()))
+}
+
+/// The timestamps of the IVF records. Each one is the display index of a frame.
+struct Timestamps {
+    frames: u64,
+    /// With implicit output the records are in coding order: the timestamps
+    /// found. Without it, record N has timestamp N.
+    coding_order: Option<HashSet<u64>>,
+}
+
+impl Timestamps {
+    fn new(expected: Expected<'_>) -> Self {
+        let resolved = expected.config.resolve();
+        Self {
+            frames: expected.frames,
+            coding_order: resolved
+                .is_ok_and(|config| config.normal.params.implicit_output)
+                .then(HashSet::new),
+        }
+    }
+
+    /// Accepts each timestamp below the frame count one time. The count of the
+    /// records then shows that none is missing.
+    fn push(&mut self, index: u64, pts: u64) -> Result<(), String> {
+        let accepted = match &mut self.coding_order {
+            Some(found) => pts < self.frames && found.insert(pts),
+            None => pts == index,
+        };
+        accepted
+            .then_some(())
+            .ok_or_else(|| format!("has pts {pts}"))
+    }
 }
 
 /// Counts temporal units in a run of OBUs, which must open with a temporal
@@ -335,5 +366,34 @@ impl Read for Cancellable<'_> {
 fn failed(detail: impl Into<String>) -> CheckOutcome {
     CheckOutcome::Failed {
         detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_are_display_indices_and_only_implicit_output_can_reorder_them() {
+        let mut config = Config::new(64, 32);
+        let accepts = |config: &Config, pts: &[u64]| {
+            let mut times = Timestamps::new(Expected {
+                config,
+                kind: OutputKind::Ivf,
+                frames: 5,
+            });
+            (0..)
+                .zip(pts)
+                .all(|(index, &pts)| times.push(index, pts).is_ok())
+        };
+        assert!(accepts(&config, &[0, 1, 2, 3, 4]));
+        assert!(!accepts(&config, &[0, 4, 2, 1, 3]));
+        for (name, value) in [("mini_gop_size", "4"), ("implicit_output", "true")] {
+            config.preset_overrides.push((name.into(), value.into()));
+        }
+        assert!(accepts(&config, &[0, 4, 2, 1, 3]));
+        assert!(!accepts(&config, &[0, 4, 2, 2]), "repeated");
+        // A missing timestamp makes another one unknown or repeated.
+        assert!(!accepts(&config, &[0, 5]), "unknown");
     }
 }

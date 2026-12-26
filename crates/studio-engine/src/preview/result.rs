@@ -48,6 +48,12 @@ struct Unit {
     /// The IVF timestamp; unused for Annex B.
     pts: u64,
     random_access: bool,
+    /// The display order hint of the picture that the unit outputs, when its
+    /// sequence can output pictures in another order than it codes them.
+    order_hint: Option<u32>,
+    /// A closed loop key or a restricted switch frame: no order hint before it
+    /// counts for the units from here.
+    restarts_order: bool,
 }
 
 /// A decoder positioned in the file.
@@ -75,6 +81,8 @@ pub struct ResultPictures {
     selection: LayerDecodeSelection,
     file: File,
     units: Vec<Unit>,
+    /// The unit that gives each picture, in display order.
+    shown: Vec<usize>,
     /// Why the index stopped early.
     damaged: Option<Damage>,
     count: Option<u64>,
@@ -213,7 +221,7 @@ impl ResultPictures {
             .try_clone()
             .map_err(|e| unreadable(format!("Cannot read the preview file. {e}")))?;
         let id = FileId::of_file(&file, &path).map_err(inspect_error)?;
-        let (indexed, document, verified_bytes) = if let Some((_, digest)) = document {
+        let (index, document, verified_bytes) = if let Some((_, digest)) = document {
             if digest.bytes > fingerprint.len {
                 return Err(changed());
             }
@@ -244,7 +252,8 @@ impl ResultPictures {
         } else {
             (index(reader), None, fingerprint.len)
         };
-        let (units, damaged, ivf_time_base, selection) = indexed;
+        let (units, damaged, ivf_time_base, selection) = index;
+        let shown = display_order(&units);
         let (matrix, source_rate) = reference.map_or((None, None), facts_of);
         Ok(Self {
             path,
@@ -256,6 +265,7 @@ impl ResultPictures {
             selection,
             file,
             units,
+            shown,
             damaged,
             count: None,
             ivf_time_base,
@@ -370,11 +380,13 @@ impl ResultPictures {
 
     pub fn time(&self, index: u64) -> Option<MediaTime> {
         if let Some((num, den)) = self.ivf_time_base {
-            let unit = usize::try_from(index).ok().and_then(|i| self.units.get(i));
+            let shown = |i: &usize| self.units.get(*i);
+            let at = usize::try_from(index).ok();
+            let unit = at.and_then(|i| self.shown.get(i)).and_then(shown);
             // Past the last unit, timing continues one tick per frame.
             let pts = unit.map_or_else(
                 || {
-                    let last = self.units.last().map_or(0, |u| u.pts);
+                    let last = self.shown.last().and_then(shown).map_or(0, |u| u.pts);
                     last.saturating_add(
                         index
                             .saturating_add(1)
@@ -502,6 +514,7 @@ impl ResultPictures {
                 None => super::out_of_range(index, self.frame_count()),
             });
         }
+        // No unit moves across a closed loop key in display order.
         self.units[..=at]
             .iter()
             .rposition(|unit| unit.random_access)
@@ -571,13 +584,20 @@ impl ResultPictures {
                 decode_failure(document, session.next_out, DecodePosition::Output, &e)
             })? {
                 let index = session.next_out;
-                if !document && picture.props().user_data != index {
-                    return Err(unreadable(format!(
-                        "the decoder returned frame {} where frame {} was due; the \
-                         stream does not show one frame per temporal unit",
-                        number(picture.props().user_data),
-                        number(index)
-                    )));
+                if !document {
+                    let unit = usize::try_from(index)
+                        .ok()
+                        .and_then(|i| self.shown.get(i))
+                        .map(|&unit| unit as u64);
+                    let found = picture.props().user_data;
+                    if unit != Some(found) {
+                        return Err(unreadable(format!(
+                            "the decoder returned the picture of temporal unit {} where frame \
+                             {} was due; the stream does not show one frame per temporal unit",
+                            number(found),
+                            number(index)
+                        )));
+                    }
                 }
                 session.next_out += 1;
                 return Ok(Some((index, picture)));
@@ -784,18 +804,53 @@ impl<R: Read> Read for ScanReader<'_, R> {
     }
 }
 
-/// Whether a decoder that starts at `unit` gives all the pictures from there. An
-/// open loop key has leading pictures that need earlier frames.
-fn starts_decoding(parser: &mut Parser, unit: &splot_parser::Unit<'_>) -> bool {
+/// Parses `unit`. A decoder that starts at its `random_access` gives all the
+/// pictures from there. An open loop key has leading pictures that need
+/// earlier frames.
+fn indexed(parser: &mut Parser, unit: &splot_parser::Unit<'_>) -> Unit {
+    let mut switched = false;
     // The reader accepts only units whose OBUs all parse.
-    parser.obus(unit.bytes, unit.offset).for_each(drop);
-    parser
+    let output = parser
+        .obus(unit.bytes, unit.offset)
+        .flatten()
+        .filter_map(|(obu, facts)| {
+            let frame = facts.frame.filter(|frame| frame.output == Some(true))?;
+            let core = frame.core()?;
+            switched |= core.restricted_prediction_switch == Some(true);
+            Some((obu.header.extended_layer_id, core.display_order_hint()?))
+        })
+        .last();
+    let order_hint = output.and_then(|(layer, hint)| {
+        let general = &parser.active_sequence(layer)?.header.general;
+        (!general.monotonic_output_order_flag).then_some(hint)
+    });
+    let random_access = parser
         .end_temporal_unit()
         .random_access
         .iter()
         .any(|access| {
             access.kind == RandomAccessKind::ClosedLoopKey && access.is_sufficient() == Some(true)
-        })
+        });
+    Unit {
+        offset: unit.offset.get(),
+        len: unit.bytes.len(),
+        pts: unit.record.map_or(0, |record| record.pts),
+        random_access,
+        order_hint,
+        restarts_order: random_access || switched,
+    }
+}
+
+/// The indices of `units` in display order. The units of one count of the order
+/// hints stay in file order when one of them has no order hint.
+fn display_order(units: &[Unit]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    for group in order.chunk_by_mut(|_, &next| !units[next].restarts_order) {
+        if group.iter().all(|&i| units[i].order_hint.is_some()) {
+            group.sort_by_key(|&i| units[i].order_hint);
+        }
+    }
+    order
 }
 
 /// Reads the file's framing: the temporal units, why reading stopped early
@@ -834,12 +889,7 @@ fn index(file: impl Read) -> Index {
         for obu in unit.obus().flatten() {
             highest = highest.max(obu.header.embedded_layer_id.get());
         }
-        units.push(Unit {
-            offset: unit.offset.get(),
-            len: unit.bytes.len(),
-            pts: unit.record.map_or(0, |record| record.pts),
-            random_access: starts_decoding(&mut parser, &unit),
-        });
+        units.push(indexed(&mut parser, &unit));
     };
     let time_base = reader
         .ivf_header()
