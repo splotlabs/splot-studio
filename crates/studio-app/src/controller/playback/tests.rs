@@ -26,6 +26,10 @@ fn a_picture_waits_for_the_draw_of_the_picture_before_it() {
     assert_eq!(pace.ready(3, false), Some(3), "the window drew 2");
     // Playback ended, and a covered window does not draw.
     assert_eq!(pace.ready(4, true), Some(4));
+    assert_eq!(pace.ready(5, false), None);
+    assert_eq!(pace.release(), Some(5), "a control message shows it");
+    assert_eq!(pace.release(), None);
+    assert_eq!(pace.ready(6, false), None, "the window did not draw 5");
 }
 
 #[test]
