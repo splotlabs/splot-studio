@@ -198,7 +198,7 @@ Each capture retains up to 131,072 calls and 4,096 detail rows. Check the captur
 3. In **Tasks**, check the coverage. Studio lists up to ten groups from the first recorded pass in order of inclusive time. Totals include all retained calls in that pass. Select **Analyze** to verify the report and source again and select the coded OBU. A task can serve more than one output.
 4. Use **Back to Jobs** or press Escape to return to the list. Stopping a report check leaves the job and files intact.
 
-Benchmark jobs require queue version 34. Stage measurements require version 35. A completed benchmark with a report digest requires version 36. Older jobs retain their summary and folder link. Repeat those jobs to enable **Results…**. Before you return to an older build, finish or cancel unsupported jobs. Clear their temporary files and remove their rows. Wait for a successful queue save. Older builds cannot restore a queue with a newer version.
+Benchmark jobs require queue version 34. Stage measurements require version 35. A completed benchmark with a report digest requires version 36. A saved view or comparison of one embedded layer requires version 37. Older jobs retain their summary and folder link. Repeat those jobs to enable **Results…**. Before you return to an older build, finish or cancel unsupported jobs. Clear their temporary files and remove their rows. Wait for a successful queue save. Older builds cannot restore a queue with a newer version.
 
 ### Preview and export a range for one output
 
