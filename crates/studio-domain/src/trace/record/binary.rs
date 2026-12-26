@@ -583,7 +583,10 @@ impl TraceEvent {
                 for plane in trial.planes {
                     put.flag(plane);
                 }
-                put.flag(trial.stage == TraceStage::Full);
+                put.u8(TraceStage::ALL
+                    .iter()
+                    .position(|stage| *stage == trial.stage)
+                    .and_then(|at| u8::try_from(at).ok()));
                 put.cost(trial.cost);
                 // Zero is a trial without a recorded outcome.
                 put.u8(trial.outcome.map_or(Some(0), |outcome| {
@@ -661,11 +664,9 @@ impl TraceEvent {
             4 => {
                 let block = get.block()?;
                 let planes = [get.flag()?, get.flag()?, get.flag()?];
-                let stage = if get.flag()? {
-                    TraceStage::Full
-                } else {
-                    TraceStage::Deadzone
-                };
+                let stage = *TraceStage::ALL
+                    .get(usize::from(get.u8()?))
+                    .ok_or(InvalidRecord)?;
                 let cost = get.cost()?;
                 let outcome = match get.u8()? {
                     0 => None,

@@ -453,7 +453,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
             .starts_with("traced.ivf.splot-trace · ")
     );
     assert!(rig.fact("Output").contains(&summary.output.sha256));
-    assert!(rig.fact("Identity").ends_with("Trace schema 2"));
+    assert!(rig.fact("Identity").ends_with("Trace schema 3"));
     assert!(summary.record_digest.is_some());
     // The selected job shows its own capture, and it cannot be edited.
     assert!(global.get_enabled() && global.get_locked());

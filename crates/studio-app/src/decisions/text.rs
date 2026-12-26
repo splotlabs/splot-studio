@@ -173,11 +173,11 @@ const fn mode_outcome(outcome: Option<TraceModeOutcome>) -> (&'static str, &'sta
         }
         Some(TraceModeOutcome::Advanced) => (
             "Advanced",
-            "The deadzone trial ranked inside the preset's full_trials.",
+            "The candidate went to the next stage of the search.",
         ),
         Some(TraceModeOutcome::Pruned) => (
             "Pruned",
-            "The deadzone trial ranked outside the preset's full_trials. It had no full trial.",
+            "The candidate did not go to the next stage of the search.",
         ),
         None => (
             "Not recorded",
@@ -190,6 +190,7 @@ const fn stage(stage: TraceStage) -> &'static str {
     match stage {
         TraceStage::Deadzone => "deadzone",
         TraceStage::Full => "full",
+        TraceStage::Estimated => "estimated",
     }
 }
 
@@ -367,7 +368,7 @@ fn costs(facts: &mut Vec<Fact>, cost: &TraceCost, lambda_q16: Option<u64>) {
     facts.push((
         "Distortion",
         format!(
-            "{}: the sum of squared sample errors. With the preset's psy_rd it also has the AC energy loss of luma.",
+            "{}: the sum of squared sample errors, or its estimate at the estimated stage. With the preset's psy_rd it also has the AC energy loss of luma.",
             count(cost.distortion)
         ),
     ));
@@ -522,6 +523,9 @@ fn mode_facts(trial: &TraceModeTrial, lambda_q16: Option<u64>) -> Vec<Fact> {
             "Deadzone: a DCT_DCT trial with the deadzone quantizer. The cost is approximate."
         }
         TraceStage::Full => "Full: a trial with the preset's transform and quantizer search.",
+        TraceStage::Estimated => {
+            "Estimated: a score of the prediction without a transform or entropy coding. The rate, the distortion and the cost are estimates."
+        }
     };
     let mut facts = vec![
         (
@@ -538,12 +542,13 @@ fn mode_facts(trial: &TraceModeTrial, lambda_q16: Option<u64>) -> Vec<Fact> {
     facts.push((
         "Compare with",
         format!(
-            "Mode trials of this leaf with the {} stage and planes {} only. A {} cost is not comparable.",
+            "Mode trials of this leaf with the {} stage and planes {} only. {} costs are not comparable.",
             stage(trial.stage),
             planes(trial.planes),
             match trial.stage {
-                TraceStage::Deadzone => "full-stage",
-                TraceStage::Full => "deadzone-stage",
+                TraceStage::Deadzone => "Full-stage and estimated",
+                TraceStage::Full => "Deadzone-stage and estimated",
+                TraceStage::Estimated => "Deadzone-stage and full-stage",
             }
         ),
     ));

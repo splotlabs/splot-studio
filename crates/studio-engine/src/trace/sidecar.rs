@@ -24,9 +24,8 @@ use studio_domain::trace::record::{
     EVENT_BYTES, FRAME_ENTRY_BYTES, FrameEntry, SUPERBLOCK_ENTRY_BYTES, SuperblockEntry, TraceEvent,
 };
 use studio_domain::trace::{
-    DIGEST_BYTES, FileDigest, HEADER_BYTES, LEGACY_TRACE_SCHEMA, SidecarHeader,
-    TRACE_SCHEMA_VERSION, TraceAssociation, TraceCounts, TraceEvidence, TraceManifest,
-    TraceRefusal, TraceSummary,
+    DIGEST_BYTES, FileDigest, HEADER_BYTES, LEGACY_TRACE_SCHEMA, SidecarHeader, TRACE_SCHEMAS,
+    TraceAssociation, TraceCounts, TraceEvidence, TraceManifest, TraceRefusal, TraceSummary,
 };
 
 use super::decisions::{Decisions, output_units};
@@ -332,14 +331,14 @@ impl Sidecar {
 
         let not_json = |_| TraceRefusal::corrupt("The manifest of the trace is not valid.");
         let schema: Schema = serde_json::from_slice(&manifest).map_err(not_json)?;
-        if !matches!(schema.schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
+        if !TRACE_SCHEMAS.contains(&schema.schema) {
             return Err(TraceRefusal::UnknownSchema {
                 found: schema.schema,
             });
         }
         let manifest: TraceManifest = serde_json::from_slice(&manifest).map_err(not_json)?;
         if manifest.schema != header.schema
-            || manifest.pairing.is_some() != (header.schema == TRACE_SCHEMA_VERSION)
+            || manifest.pairing.is_some() != (header.schema != LEGACY_TRACE_SCHEMA)
             || !manifest.request.is_valid()
             || manifest.counts.events() != header.events
             || manifest.counts.frames != header.frames

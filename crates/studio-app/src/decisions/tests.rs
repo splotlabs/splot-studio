@@ -547,12 +547,26 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
         value(&deadzone, "Rate").starts_with("2.25 bits, estimated by the search. Not measured.")
     );
     assert!(value(&deadzone, "Cost").contains("λ is 3.5000 (Q16 229,376)"));
-    assert!(
-        value(&deadzone, "Compare with")
-            .contains("deadzone stage and planes Y only. A full-stage cost is not comparable.")
-    );
+    assert!(value(&deadzone, "Compare with").contains(
+        "deadzone stage and planes Y only. Full-stage and estimated costs are not comparable."
+    ));
     let full = facts(&mode(Some(TraceModeOutcome::Pruned), TraceStage::Full));
-    assert!(value(&full, "Compare with").contains("A deadzone-stage cost is not comparable."));
+    assert!(
+        value(&full, "Compare with")
+            .contains("Deadzone-stage and estimated costs are not comparable.")
+    );
+    let estimated = mode(Some(TraceModeOutcome::Advanced), TraceStage::Estimated);
+    assert!(
+        text::event_row(&estimated)
+            .detail
+            .starts_with("Advanced · estimated Y")
+    );
+    let estimated = facts(&estimated);
+    assert!(value(&estimated, "Stage").contains("without a transform"));
+    assert!(
+        value(&estimated, "Compare with")
+            .contains("Deadzone-stage and full-stage costs are not comparable.")
+    );
     let pruned = facts(&TraceEvent::Partition(TracePartitionTrial {
         block: node(0),
         partition: TracePartition::Horz,

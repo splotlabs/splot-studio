@@ -33,6 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -49,8 +50,12 @@ pub mod record;
 
 /// Original trace with metadata-only source identity.
 pub const LEGACY_TRACE_SCHEMA: u32 = 1;
-/// Adds a source digest and a declared cost domain to the manifest.
-pub const TRACE_SCHEMA_VERSION: u32 = 2;
+/// The schema that this build writes. Schema 2 added a source digest and a
+/// declared cost domain to the manifest. Schema 3 added
+/// [`record::TraceStage::Estimated`].
+pub const TRACE_SCHEMA_VERSION: u32 = 3;
+/// The schemas that this build reads.
+pub const TRACE_SCHEMAS: RangeInclusive<u32> = LEGACY_TRACE_SCHEMA..=TRACE_SCHEMA_VERSION;
 /// The extension that [`sidecar_path`] adds to the output file name.
 pub const TRACE_EXTENSION: &str = "splot-trace";
 /// The first bytes of a sidecar.
@@ -466,7 +471,7 @@ impl TraceManifest {
     pub fn attaches_to(&self, evidence: &TraceEvidence<'_>) -> Result<(), TraceRefusal> {
         let identity = &self.identity;
         let job = evidence.job;
-        if !matches!(self.schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
+        if !TRACE_SCHEMAS.contains(&self.schema) {
             return Err(TraceRefusal::UnknownSchema { found: self.schema });
         }
         if identity.output != *evidence.output {
@@ -543,7 +548,7 @@ impl SidecarHeader {
             superblocks: long(16),
             events: long(24),
         };
-        if !matches!(schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
+        if !TRACE_SCHEMAS.contains(&schema) {
             return Err(TraceRefusal::UnknownSchema { found: schema });
         }
         if header.manifest_bytes == 0

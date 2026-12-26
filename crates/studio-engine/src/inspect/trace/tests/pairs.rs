@@ -67,6 +67,13 @@ fn legacy_traces_still_open_alone_and_an_incompatible_pair_never_attaches() -> T
         assert!(slot.is_none());
         fs::write(&path, &valid)?;
     }
+    // A capture from before the estimated stage still pairs.
+    request.id.b = rewrite(&right, |m| m.schema = 2)?;
+    assert!(matches!(
+        pair(&request, &mut slot, &|| false),
+        Event::TracePaired { .. }
+    ));
+    fs::write(&path, &valid)?;
     request.id.b = rewrite(&right, |m| {
         m.schema = LEGACY_TRACE_SCHEMA;
         m.pairing = None;

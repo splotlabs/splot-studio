@@ -122,6 +122,7 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             };
         }
         "threads" => config.threads = threads(&Record::new(key, value)?)?,
+        "sections" => config.sections = nonzero(key, NonZeroU32::new(integer(key, value)?))?,
         "content" => {
             let record = Record::new(key, value)?;
             record.check_record()?;
@@ -340,6 +341,7 @@ fn rate_control(record: &Record<'_>) -> Result<RateControlMode, FieldError> {
 
 fn tiles(record: &Record<'_>) -> Result<TileLayout, FieldError> {
     match record.mode()? {
+        "auto" => Ok(TileLayout::Auto),
         "uniform" => Ok(TileLayout::Uniform {
             cols_log2: record.integer("cols_log2")?,
             rows_log2: record.integer("rows_log2")?,
@@ -457,6 +459,7 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         "rate_control" => rate_control_value(config.rate_control)?,
         "tiles" => tile_value(&config.tiles),
         "tile_groups" => number(config.tile_groups.get()),
+        "sections" => number(config.sections.get()),
         "keyint" => number(config.keyint.get()),
         "resize_denominator" => config.resize_denominator.map_or(OptionValue::None, number),
         "crop" => config.crop.map_or(OptionValue::None, |crop| {
@@ -656,6 +659,7 @@ fn frame_metadata_value(metadata: &FrameMetadata) -> OptionValue {
 fn tile_value(layout: &TileLayout) -> OptionValue {
     let list = |items: &[u32]| OptionValue::List(items.iter().copied().map(number).collect());
     match layout {
+        TileLayout::Auto => record([("mode", choice("auto"))]),
         TileLayout::Uniform {
             cols_log2,
             rows_log2,

@@ -183,14 +183,16 @@ fn events() -> Vec<TraceEvent> {
         }),
     ];
     for candidate in candidates() {
-        events.push(TraceEvent::Mode(TraceModeTrial {
-            block: block(48),
-            candidate,
-            planes: [true, false, true],
-            stage: TraceStage::Full,
-            cost: cost(),
-            outcome: Some(TraceModeOutcome::Pruned),
-        }));
+        for stage in [TraceStage::Full, TraceStage::Estimated] {
+            events.push(TraceEvent::Mode(TraceModeTrial {
+                block: block(48),
+                candidate,
+                planes: [true, false, true],
+                stage,
+                cost: cost(),
+                outcome: Some(TraceModeOutcome::Pruned),
+            }));
+        }
         events.push(TraceEvent::Committed(TraceCommitted {
             block: block(48),
             data: TraceCommittedData::Block(candidate),
@@ -316,10 +318,11 @@ fn the_header_bounds_each_count_before_a_reader_allocates() {
         Err(TraceRefusal::Corrupt { .. })
     ));
     let mut version = bytes;
-    version[8] = 3;
+    let found = TRACE_SCHEMA_VERSION + 1;
+    version[8..12].copy_from_slice(&found.to_le_bytes());
     assert_eq!(
         SidecarHeader::decode(&version),
-        Err(TraceRefusal::UnknownSchema { found: 3 })
+        Err(TraceRefusal::UnknownSchema { found })
     );
 
     // Manifest counts are untrusted: their sum saturates and does not panic.

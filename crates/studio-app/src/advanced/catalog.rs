@@ -85,6 +85,7 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
             Class::named(FILTERS, "In-loop filters at tile edges", true)
         }
         "threads" => Class::named(PARALLEL, "Worker threads", false),
+        "sections" => Class::named(PARALLEL, "Parallel key-frame sections", true),
         "tiles" => Class::named(PARALLEL, "Tile layout", false),
         "tile_groups" => Class::named(OUTPUT, "Tile groups", true),
         "crop" => Class::named(OUTPUT, "Crop window", false),
@@ -123,7 +124,8 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "ref_intra_margin", "ref_intra_refresh", "sb256_min_height", "sdp", "sdp_chroma_search",
     ]),
     ("intra", &[
-        "cfl_filter", "cfl_zero_alpha", "dip", "dip_trials", "intra_modes", "mhccp", "mrl_trials",
+        "cfl_filter", "cfl_rdo", "cfl_zero_alpha", "dip", "dip_trials", "intra_modes",
+        "intra_rate_rank", "mhccp", "mrl_modes", "mrl_trials",
     ]),
     ("transform", &[
         "cctx", "cctx_candidates", "chroma_dct_only", "chroma_lambda_pct", "full_trials",
@@ -149,16 +151,17 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "tip_refinemv", "warp", "warp_interintra",
     ]),
     ("filters", &[
-        "ccso_bo_band_log2", "ccso_candidates", "ccso_reuse", "ccso_unit_sb", "cdef_damping_search",
-        "cdef_on_skip", "cdef_on_skip_mode", "cdef_pairs", "cdef_strengths", "deblock_luma_split",
+        "ccso_bo_all_scales", "ccso_bo_band_log2", "ccso_candidates", "ccso_reuse", "ccso_unit_sb",
+        "cdef_damping_search", "cdef_on_skip", "cdef_on_skip_mode", "cdef_pairs", "cdef_refine",
+        "cdef_strengths", "deblock_luma_split",
         "deblock_offset_bits", "df_sub_pu", "fast_filter_search", "gdf_candidates", "gdf_unit_sb",
         "loop_filter_search", "lr_chroma_unit_sizes", "lr_tools_disable", "lr_unit_sizes",
-        "wiener_ns", "wiener_ns_chroma", "wiener_ns_classes",
+        "wiener_ns", "wiener_ns_all_refs", "wiener_ns_chroma", "wiener_ns_classes",
     ]),
     ("screen_content", &[
         "fsc", "idtx_intra", "integer_mv", "intrabc", "intrabc_drl", "intrabc_inter",
         "intrabc_local", "intrabc_morph", "intrabc_small", "intrabc_subpel", "palette",
-        "screen_detect",
+        "palette_rdo", "screen_detect",
     ]),
     ("lossless", &[
         "lossless_dpcm", "lossless_fsc", "lossless_inter_tx", "lossless_intrabc",
@@ -173,7 +176,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "fast_md", "light_leaf", "mds0_budgets", "psy_rd", "skip_early_breakout",
     ]),
     ("threading", &[
-        "wavefront",
+        "auto_tiles", "wavefront",
     ]),
 ];
 
