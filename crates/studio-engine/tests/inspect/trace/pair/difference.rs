@@ -15,26 +15,26 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
     for (tag, mode_a, mode_b, rate, distortion, total, lambda, bits, prune, unchanged) in [
         (
             "420",
-            404,
-            423,
-            55_866,
-            41_274,
-            1_877_859_697_079,
-            72_247_607,
-            23_808,
-            (847, 888),
-            (298, 312),
+            100,
+            101,
+            59_125,
+            39_649,
+            1_618_350_797_484,
+            50_573_325,
+            22_720,
+            (461, 455),
+            (52, 51),
         ),
         (
             "420p10",
             39,
             40,
             536,
-            19_839,
-            3_959_819_642_614,
-            1_155_961_710,
-            7240,
-            (236, 195),
+            19_887,
+            2_872_532_012_665,
+            809_173_197,
+            7344,
+            (237, 197),
             (35, 36),
         ),
     ] {
@@ -54,9 +54,9 @@ fn recorded_differences_keep_the_trial_order_and_cost_units() -> TestResult {
         );
         assert_eq!(page.psy_rd, [Some(0); 2]);
         let winners = if tag == "420" {
-            [Some(882), Some(923)]
+            [Some(893), Some(892)]
         } else {
-            [Some(1548), Some(1229)]
+            [Some(1541), Some(1307)]
         };
         assert_eq!(hit.leaves.map(|leaf| leaf.map(|r| r.index)), winners);
         for row in hit.leaves.into_iter().flatten() {

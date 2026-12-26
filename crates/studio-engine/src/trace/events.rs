@@ -90,6 +90,7 @@ pub(super) fn event(event: &DecisionEvent) -> Option<TraceEvent> {
             stage: match trial.stage {
                 ModeStage::Deadzone => TraceStage::Deadzone,
                 ModeStage::Full => TraceStage::Full,
+                ModeStage::Estimated => TraceStage::Estimated,
                 _ => return None,
             },
             cost: cost(trial.cost),

@@ -13,8 +13,8 @@ use studio_domain::blocks::BlockRect;
 use studio_domain::job::SourceFingerprint;
 use studio_domain::protocol::Event;
 use studio_domain::trace::{
-    LEGACY_TRACE_SCHEMA, MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION, TraceOutcome,
-    TraceRefusal, TraceRequest, TraceStatus, TraceStop, TraceSummary,
+    LEGACY_TRACE_SCHEMA, MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION, TRACE_SCHEMAS,
+    TraceOutcome, TraceRefusal, TraceRequest, TraceStatus, TraceStop, TraceSummary,
 };
 
 use crate::present::{bytes_exact, count, number};
@@ -404,11 +404,11 @@ fn events(summary: &TraceSummary) -> String {
 /// The schema identity shown for a current, legacy or unsupported capture.
 #[must_use]
 pub fn schema_label(schema: u32) -> String {
-    if matches!(schema, LEGACY_TRACE_SCHEMA | TRACE_SCHEMA_VERSION) {
+    if TRACE_SCHEMAS.contains(&schema) {
         format!("Trace schema {schema}")
     } else {
         format!(
-            "Trace schema {schema}. Studio reads schemas {LEGACY_TRACE_SCHEMA} and {TRACE_SCHEMA_VERSION}."
+            "Trace schema {schema}. Studio reads schemas {LEGACY_TRACE_SCHEMA} to {TRACE_SCHEMA_VERSION}."
         )
     }
 }
@@ -471,7 +471,7 @@ pub fn refusal_text(refusal: &TraceRefusal) -> String {
         | TraceRefusal::Incompatible { message }
         | TraceRefusal::Corrupt { message } => message.clone(),
         TraceRefusal::UnknownSchema { found } => format!(
-            "The trace file has schema {found}. Studio reads schemas {LEGACY_TRACE_SCHEMA} and {TRACE_SCHEMA_VERSION}."
+            "The trace file has schema {found}. Studio reads schemas {LEGACY_TRACE_SCHEMA} to {TRACE_SCHEMA_VERSION}."
         ),
         TraceRefusal::WrongOutput => {
             "The trace file names an output with other bytes than this file.".into()

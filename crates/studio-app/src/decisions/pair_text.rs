@@ -64,6 +64,7 @@ fn estimates(page: &MatchPage, facts: &mut Vec<Fact>) {
         let stage = match m.stage {
             TraceStage::Deadzone => "Approximate deadzone",
             TraceStage::Full => "Full search",
+            TraceStage::Estimated => "Estimate without a transform",
         };
         let planes = ["Y", "U", "V"]
             .into_iter()

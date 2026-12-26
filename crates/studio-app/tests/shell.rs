@@ -1499,7 +1499,7 @@ fn decisions_panel_compact_layout_and_cmd_c_copy(
         .set_color_scheme(slint::language::ColorScheme::Light);
 
     let decisions = window.global::<studio_app::EncoderDecisions>();
-    let explanation = "Trace schema 2\nOutput: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT";
+    let explanation = "Trace schema 3\nOutput: clip.ivf · Frame 0 · SB (0,0) · Partition SPLIT";
     populate_sample_decisions(&decisions);
 
     let footer_hits = Rc::new(RefCell::new(Vec::new()));

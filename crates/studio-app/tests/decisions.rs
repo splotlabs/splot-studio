@@ -530,7 +530,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     let event = rig.global().get_event_facts();
     assert!(Rig::fact(&event, "Event").starts_with("Mode trial"));
     assert!(Rig::fact(&event, "Rate").contains("estimated by the search. Not measured."));
-    assert!(Rig::fact(&event, "Compare with").contains("is not comparable."));
+    assert!(Rig::fact(&event, "Compare with").contains("costs are not comparable."));
     assert!(Rig::fact(&event, "Cost").contains("distortion × 2^24 + λ × rate"));
     rig.global()
         .invoke_set_kind("partition_trials".into(), true);
@@ -761,6 +761,10 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     check_header_close_icon_and_focus_restoration(&mut rig);
     let _ = rig.session.shutdown();
     drop(rig);
+    let mut fast = Rig::open(&platform, &window, &scratch, engine());
+    explain_estimated_trials(&mut fast, &scratch);
+    let _ = fast.session.shutdown();
+    drop(fast);
     for depth in [8, 10] {
         let mut rig = Rig::open(&platform, &window, &scratch, engine());
         pair::paired_decisions(&mut rig, &scratch, depth);
@@ -839,6 +843,44 @@ fn copy_and_export(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>
         "{names:?}"
     );
     fs::remove_file(&target).unwrap_or_else(|e| unreachable!("{e}"));
+}
+
+/// The fast search of the preset scores candidates without a transform.
+fn explain_estimated_trials(rig: &mut Rig, scratch: &Scratch) {
+    rig.dispatch(Intent::PresetEdited(10));
+    let source = scratch.media("fast.y4m");
+    write_y4m(&source, 1);
+    rig.convert(&source, whole_frames(1));
+    assert!(matches!(
+        rig.verify("the fast search"),
+        Verdict::Attached(_)
+    ));
+    rig.global().invoke_open();
+    rig.global()
+        .invoke_set_kind("partition_trials".into(), false);
+    rig.global().invoke_set_kind("committed".into(), false);
+    rig.settle("the estimated trials", |s| {
+        s.decisions().events.total.is_some_and(|total| total > 0)
+    });
+    let row = rig.global().get_events().rows.row_data(0);
+    assert!(
+        row.as_ref()
+            .is_some_and(|row| row.detail.contains("· estimated Y")),
+        "{row:?}"
+    );
+    let event = rig.global().get_event_facts();
+    assert!(Rig::fact(&event, "Stage").starts_with("Estimated:"));
+    assert!(Rig::fact(&event, "Compare with").contains("costs are not comparable."));
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "decisions-estimated-dark.ppm",
+    );
+    rig.global()
+        .invoke_set_kind("partition_trials".into(), true);
+    rig.global().invoke_set_kind("committed".into(), true);
+    rig.global().invoke_close();
+    rig.settle("the closed inspector", |s| !s.decisions().is_open());
 }
 
 /// A 10-bit trace explains a decoded block as an 8-bit trace does.

@@ -23,8 +23,9 @@ use studio_domain::trace::record::{
     TraceModeOutcome, TracePartitionOutcome,
 };
 use studio_domain::trace::{
-    DIGEST_BYTES, MAX_TRACE_BYTES, MAX_TRACE_EVENTS, SidecarHeader, TraceAssociation, TraceOutcome,
-    TraceRefusal, TraceRequest, TraceStatus, TraceStop, TraceSummary, sidecar_path,
+    DIGEST_BYTES, MAX_TRACE_BYTES, MAX_TRACE_EVENTS, SidecarHeader, TRACE_SCHEMA_VERSION,
+    TraceAssociation, TraceOutcome, TraceRefusal, TraceRequest, TraceStatus, TraceStop,
+    TraceSummary, sidecar_path,
 };
 
 use super::super::Cancellation;
@@ -67,7 +68,7 @@ fn clip(path: &Path, depth: u8, frames: usize) -> TestResult {
 
 fn spec(source: &Path, destination: &Path, output: OutputKind) -> TestResult<JobSpec> {
     let facts = crate::source::probe(source, None)?;
-    // Keep the search from the trace guide explicit. The fast search records no mode trials.
+    // Keep the search from the trace guide explicit. The fast search records mostly estimated mode trials.
     let mut settings: OptionRequest = EncoderSettings {
         output,
         preset: SpeedPreset::new(8)?,
@@ -604,8 +605,9 @@ fn a_sidecar_attaches_only_to_its_own_encode() -> TestResult {
     assert!(SidecarHeader::decode(huge[..40].try_into()?).is_err());
 
     let mut version = good.clone();
-    version[8] = 3;
-    assert_eq!(corrupt(&version)?, TraceRefusal::UnknownSchema { found: 3 });
+    let found = TRACE_SCHEMA_VERSION + 1;
+    version[8..12].copy_from_slice(&found.to_le_bytes());
+    assert_eq!(corrupt(&version)?, TraceRefusal::UnknownSchema { found });
     let schema = good[manifest.clone()]
         .windows(10)
         .position(|window| window == br#"{"schema":"#)

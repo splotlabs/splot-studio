@@ -228,7 +228,8 @@ pub struct TraceSuperblock {
 pub struct TraceCost {
     /// The estimated rate in units of 1/256 bit.
     pub rate: u64,
-    /// The sum of squared sample errors. With the preset's `psy_rd` it also
+    /// The sum of squared sample errors, or its estimate for
+    /// [`TraceStage::Estimated`]. With the preset's `psy_rd` it also
     /// has the AC energy loss of luma.
     pub distortion: u64,
     /// `distortion * 2^24 + lambda_q16 * rate`, with the multiplier of the
@@ -303,7 +304,7 @@ pub struct TracePartitionTrial {
     pub outcome: TracePartitionOutcome,
 }
 
-/// How a mode trial quantized its residual.
+/// How a mode trial scored its candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TraceStage {
@@ -311,6 +312,14 @@ pub enum TraceStage {
     Deadzone,
     /// A trial with the preset's transform and quantizer search.
     Full,
+    /// The estimate of the fast mode search, without a transform or entropy
+    /// coding.
+    Estimated,
+}
+
+impl TraceStage {
+    // The records hold the index. Add a stage at the end.
+    const ALL: [Self; 3] = [Self::Deadzone, Self::Full, Self::Estimated];
 }
 
 /// What a comparison of mode trials did with one of them.
@@ -322,9 +331,9 @@ pub enum TraceModeOutcome {
     Selected,
     /// Another trial of the comparison cost less.
     Rejected,
-    /// The deadzone trial ranked inside the preset's `full_trials`.
+    /// The candidate advanced to a finer stage.
     Advanced,
-    /// The deadzone trial ranked outside the preset's `full_trials`.
+    /// The candidate did not advance to the next stage.
     Pruned,
 }
 

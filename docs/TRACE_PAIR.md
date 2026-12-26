@@ -1,6 +1,6 @@
 # Pair encoder traces
 
-**Capture encoder decisions** writes a schema 2 `.splot-trace` file next to the
+**Capture encoder decisions** writes a schema 3 `.splot-trace` file next to the
 encoded output. The option is off by default. A capture requires a SHA-256
 digest of the full input file. This adds one source read. A final pass reuses
 the digest it already verified. Tracing does not change the encoded bytes.
@@ -8,8 +8,10 @@ On Windows, a program with write or delete access can prevent a verified
 capture. If the file still permits ordinary reading, Studio finishes the
 encode without a trace and reports the sharing conflict.
 
-Older versions of Studio that read only schema 1 cannot open a schema 2
-trace. Studio still opens schema 1 files for single-trace inspection.
+Schema 3 adds the estimated stage of mode trials. Older versions of Studio
+cannot open a schema 3 trace. A trace opens only with the codec revision that
+wrote it. After a codec update, Studio still reads the older schemas, but it
+refuses these traces and names the codec. Encode again to get a new trace.
 The single-trace source check uses size and modification time when available.
 Verified pairing requires native Y4M. This reader decodes the same open file
 that Studio hashes. FFmpeg opens a path independently. Its captures remain
@@ -18,10 +20,14 @@ available for individual inspection.
 To compare runs, capture both with the same build. A digest calculated later
 cannot establish the contents of the original source at encode time.
 
-A search can select a mode without comparing several candidates. For
-natural content, presets 6 to 10 record no mode trials. The trace contains
-only the trials that the encoder recorded. Check the event counts before you
-compare costs.
+A search can select a mode without comparing several candidates. The trace
+contains only the trials that the encoder recorded. Check the event counts
+before you compare costs. The fast search, for example at presets 5 to 10,
+scores most candidates without a transform. The trace records them as
+estimated trials.
+Presets 9 and 10 can record no other mode trials. A detailed 1920×1080 key
+frame can have more events than the default limit of 16,384. Increase the
+event limit or select a region if the trace stops.
 
 ## Compare two jobs or trials
 
@@ -125,7 +131,8 @@ A frame match has no spatial rectangle and returns `overlap` as `None`.
   Keep the original outcome for the reason. A missing outcome is unknown.
 - Read the estimated rate in 1/256 bit, distortion in squared sample units,
   lambda in Q16 squared sample units per bit and total cost in Q24 squared
-  sample units. A deadzone estimate is approximate. The count of incompatible
+  sample units. A deadzone estimate is approximate. An estimated trial has no
+  transform or entropy coding, so its distortion is an estimate too. The count of incompatible
   modes excludes other stages and plane sets from the matches.
   Different or uncertain `preset.psy_rd` percentages prevent cost and
   lambda comparisons. If a cost is absent, its change is unavailable.
@@ -145,8 +152,8 @@ to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect
-process reads two IVF encodes. With Splot v0.17.0
-(`9fc0bb127c3c8840ee2779c77d1b93afef2e6b31`), use preset 9 and the
+process reads two IVF encodes. With Splot v0.18.0
+(`33ba3f63bf5647f961c60a6f3826157b6dc776bf`), use preset 9 and the
 [still frame settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-still.json).
 These settings make the search compare and record several candidates.
 Only CRF changes from 22 to 44. Capture every kind on frame 0, with a
@@ -170,11 +177,11 @@ events for this revision. They are never keys across runs.
 
 | Depth | Luma region | CRF 22 → 44 | Expected decision |
 | --- | --- | --- | --- |
-| 8 | (0, 0) 32×32 | 879 → 920 | D67 → DC |
-| 8 | (0, 32) 32×32 | 882 → 923 | Same candidate |
-| 10 | (56, 0) 8×8 | 1569 → 1237 | Vertical → DC |
-| 10 | (48, 0) 8×8 | 1566 → 1236 | Same candidate |
-| 10 | (0, 0) 16×32 | 1548 and 1555 → 1229 | 16×16 at y = 0 and y = 16 → 16×32 |
+| 8 | (0, 0) 32×32 | 893 → 892 | D67 → DC |
+| 8 | (0, 32) 32×32 | 896 → 895 | Same candidate |
+| 10 | (24, 16) 8×16 | 1553 → 1317 | Vertical → smooth vertical |
+| 10 | (24, 0) 8×8 | 1545 → 1305 | Same candidate |
+| 10 | (56, 0) 8×16 | 1572 and 1573 → 1329 | 8×8 at y = 0 and y = 8 → 8×16 |
 
 The individual traces also give these luma deadzone observations.
 The D67 trial changes from selected to rejected. The columns give the
@@ -182,13 +189,13 @@ differences from CRF 22 to CRF 44. Both energy penalties are zero.
 
 | Depth | Region | Events | Rate | Distortion | Lambda Q16 | Total Q24 | Measured frame bits |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 8 | (24, 32) 8×8 | 404 → 423 | −55866 | +41274 | +72247607 | +1877859697079 | −23808 |
-| 10 | (0, 8) 8×8 | 39 → 40 | −536 | +19839 | +1155961710 | +3959819642614 | −7240 |
+| 8 | (8, 16) 8×8 | 100 → 101 | −59125 | +39649 | +50573325 | +1618350797484 | −22720 |
+| 10 | (0, 8) 8×8 | 39 → 40 | −536 | +19887 | +809173197 | +2872532012665 | −7344 |
 
-Both searches reject D67 at (48, 16) 8×16 for 8-bit input (298 → 312)
+Both searches reject D67 at (16, 0) 16×16 for 8-bit input (52 → 51)
 and vertical prediction at (0, 8) 16×8 for 10-bit input (35 → 36).
-For a vertical partition of the 16×64 node at (48, 0) in 8-bit (847 → 888)
-and the 16×32 node at (16, 0) in 10-bit (236 → 195), the first search stops at
+For a vertical partition of the 16×16 node at (0, 48) in 8-bit (461 → 455)
+and the 16×32 node at (16, 0) in 10-bit (237 → 197), the first search stops at
 the bound. The second skips the shape because of early exit.
 
 The `clip` generator in `crates/studio-engine/src/inspect/trace/tests.rs`
@@ -201,8 +208,8 @@ capture. Only the last attempt has output bytes.
 
 | Depth | Source SHA-256 | Quantizer index and measured bits in attempt order |
 | --- | --- | --- |
-| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (167, 3032), (190, 552) |
-| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (217, 2896), (238, 560) |
+| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (177, 2344), (192, 1072) |
+| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (220, 2680), (243, 616) |
 
 With one frame from this generator, change only `preset.psy_rd` from
 0 to 37. The matching modes retain their outcomes and report incompatible
