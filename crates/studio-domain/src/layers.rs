@@ -34,6 +34,12 @@ pub enum LayerDecodeSelection {
         /// Index within the set.
         point: u8,
     },
+    /// Output only one embedded layer. The decoder also decodes the layers
+    /// that it depends on.
+    EmbeddedLayer {
+        /// Embedded-layer ID.
+        id: u8,
+    },
 }
 
 /// Status of actual playback for the current selection generation.

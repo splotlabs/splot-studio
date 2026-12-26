@@ -160,12 +160,12 @@ fn typed_rate_modes_execute_with_the_requested_codec_settings() -> TestResult {
     Ok(())
 }
 
-/// Each option keeps one picture of the source size per frame, so the job
-/// verifies and publishes its output at both depths.
+/// The job verifies and publishes the output of each option at both depths
+/// and in both formats.
 #[test]
 fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
     let cbr = r#"{"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300}"#;
-    let cases: [(&str, &[(&str, &str)]); 9] = [
+    let cases: [(&str, &[(&str, &str)]); 12] = [
         ("denoise", &[("denoise_noise_level", "10")]),
         (
             "grain_block",
@@ -192,14 +192,25 @@ fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
         ("atlas", &[("atlas", "true")]),
         ("bru", &[("preset.mini_gop_size", "1"), ("bru", "true")]),
         ("layer_records", &[("preset.layer_records", "2")]),
+        ("resize_schedule", &[("resize_schedule", "[8,12,16]")]),
+        (
+            "bridge_frames",
+            &[("resize_schedule", "[8,16]"), ("bridge_frames", "true")],
+        ),
+        ("embedded_layers", &[("embedded_layers", "2")]),
     ];
     let dir = tempfile::tempdir()?;
     for format in ["420", "420p10"] {
         let input = dir.path().join(format!("{format}.y4m"));
         Clip::new(64, 32, format, 6).write(&input)?;
-        for (name, values) in cases {
-            let output = dir.path().join(format!("{name}-{format}.ivf"));
-            let mut job = spec(&input, &output, OutputKind::Ivf);
+        for ((name, values), kind) in cases
+            .into_iter()
+            .flat_map(|case| OutputKind::ALL.map(|kind| (case, kind)))
+        {
+            let output = dir
+                .path()
+                .join(format!("{name}-{format}.{}", kind.extension()));
+            let mut job = spec(&input, &output, kind);
             job.identity = Some(job::options_identity());
             for (key, value) in values {
                 job.settings
@@ -209,7 +220,7 @@ fn grain_layer_and_reference_options_complete_verified_jobs() -> TestResult {
             let (_, end, _) = run_announced(job, |_, _| {});
             assert!(
                 matches!(end, Event::Completed { .. }),
-                "{name} {format}: {end:?}"
+                "{name} {format} {kind:?}: {end:?}"
             );
         }
     }

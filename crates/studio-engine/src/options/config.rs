@@ -105,6 +105,16 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
                 _ => Some(integer(key, value)?),
             };
         }
+        "resize_schedule" => {
+            let OptionValue::List(values) = value else {
+                return Err(FieldError::new(key, "Use a list of integers."));
+            };
+            config.resize_schedule = values
+                .iter()
+                .map(|value| integer(key, value))
+                .collect::<Result<_, _>>()?;
+        }
+        "bridge_frames" => config.bridge_frames = boolean(key, value)?,
         "crop" => {
             config.crop = match value {
                 OptionValue::None => None,
@@ -136,6 +146,7 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
         "film_grain_update" => config.film_grain_update = boolean(key, value)?,
         "decoder_model" => config.decoder_model = boolean(key, value)?,
         "extended_layer" => config.extended_layer = integer(key, value)?,
+        "embedded_layers" => config.embedded_layers = integer(key, value)?,
         "atlas" => config.atlas = boolean(key, value)?,
         "bru" => config.bru = boolean(key, value)?,
         "cbr_padding" => config.cbr_padding = boolean(key, value)?,
@@ -170,8 +181,7 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             };
         }
         "width" | "height" | "bit_depth" | "chroma" | "frame_rate" | "first_pass"
-        | "preset_overrides" | "preset" | "output" | "resize_schedule" | "bridge_frames"
-        | "embedded_layers" => {
+        | "preset_overrides" | "preset" | "output" => {
             return Err(FieldError::new(key, "This option is read-only here."));
         }
         _ => return Err(FieldError::new(key, "The encoder option is unknown.")),
@@ -701,6 +711,10 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
         }
         Error::UnsupportedChroma { .. } => "chroma".into(),
         Error::InvalidResize { .. } => "resize_denominator".into(),
+        Error::InvalidResizeSchedule { .. } | Error::ResizeScheduleWith { .. } => {
+            "resize_schedule".into()
+        }
+        Error::BridgeFramesWith { .. } => "bridge_frames".into(),
         Error::InvalidCrop { .. } => "crop".into(),
         Error::InvalidFrameRate { .. } => "frame_rate".into(),
         Error::InvalidQp { .. } => "rate_control.qp".into(),
@@ -715,11 +729,21 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
         Error::InvalidInitialBuffer { .. } => "rate_control.initial_ms".into(),
         Error::LosslessWith { what } if what == "film grain" => "film_grain".into(),
         Error::LosslessWith { what } if what == "resize" => "resize_denominator".into(),
-        Error::LosslessWith { what } if what == "denoise_noise_level" => what.clone(),
+        Error::LosslessWith { what }
+            if matches!(
+                what.as_str(),
+                "denoise_noise_level" | "resize_schedule" | "bridge_frames"
+            ) =>
+        {
+            what.clone()
+        }
         Error::InvalidDenoiseNoiseLevel { .. } => "denoise_noise_level".into(),
         Error::FilmGrainOptionWithoutFilmGrain { what } => (*what).into(),
         Error::DecoderModelWith { .. } => "decoder_model".into(),
         Error::InvalidExtendedLayer { .. } => "extended_layer".into(),
+        Error::InvalidEmbeddedLayers { .. } | Error::EmbeddedLayersWith { .. } => {
+            "embedded_layers".into()
+        }
         Error::AtlasWith { .. } => "atlas".into(),
         Error::BruWith { .. } => "bru".into(),
         Error::LosslessWith { what } => format!("preset.{what}"),
@@ -852,6 +876,9 @@ mod tests {
             ("film_grain_block_size", choice("32")),
             ("denoise_noise_level", number(51)),
             ("extended_layer", number(31)),
+            ("resize_schedule", OptionValue::List(vec![number(7)])),
+            ("bridge_frames", OptionValue::Bool(true)),
+            ("embedded_layers", number(3)),
             ("bru", OptionValue::Bool(true)),
         ];
         for (key, request) in cases {

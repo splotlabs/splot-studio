@@ -6,6 +6,7 @@
 mod common;
 
 use std::fs;
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use splot_encode::{BitDepth, Config, CroppingWindow, Encoder, Preset, SourceFrame, ThreadCount};
@@ -28,6 +29,77 @@ fn verifies_resized_and_cropped_ivf_and_obu() -> TestResult {
     })?
     .join()
     .map_err(|_| "Output verification panicked.")??;
+    Ok(())
+}
+
+/// Verification compares each picture, so it refuses a stream whose pictures
+/// have another order of sizes or another number of layers.
+#[test]
+fn refuses_other_sizes_and_layers_than_the_job_asked_for() -> TestResult {
+    studio_engine::job::spawn(|| -> Result<(), String> {
+        for (depth, chroma) in [(BitDepth::Eight, "420"), (BitDepth::Ten, "420p10")] {
+            check_refusals(depth, chroma).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })?
+    .join()
+    .map_err(|_| "Output verification panicked.")??;
+    Ok(())
+}
+
+fn check_refusals(depth: BitDepth, chroma: &'static str) -> TestResult {
+    let clip = Clip::new(67, 49, chroma, 4);
+    let mut plain = Config::new(67, 49);
+    plain.bit_depth = depth;
+    plain.preset = Preset::new(10)?;
+    plain.threads = ThreadCount::from(1_usize);
+    let mut resized = plain.clone();
+    resized.resize_schedule = vec![8, 16];
+    let mut reversed = plain.clone();
+    reversed.resize_schedule = vec![16, 8];
+    let mut layered = plain.clone();
+    layered.embedded_layers = 2;
+    for (coded, other) in [
+        (&resized, &reversed),
+        (&layered, &plain),
+        (&plain, &layered),
+    ] {
+        let mut encoder = Encoder::new(coded.clone())?;
+        let mut sink = PacketSink::new(OutputKind::Ivf, Vec::new(), coded)?;
+        for index in 0..=clip.frames {
+            if index < clip.frames {
+                let samples = clip
+                    .samples(index)
+                    .try_into()
+                    .map_err(|_| "The fixture must contain three planes.")?;
+                encoder.send_frame(SourceFrame::new(coded, index as u64, samples)?)?;
+            } else {
+                encoder.flush()?;
+            }
+            while let Some(packet) = encoder.receive_packet()? {
+                sink.write(&packet)?;
+            }
+        }
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&sink.finish()?)?;
+        let outcomes = |config| -> Result<Vec<CheckOutcome>, Box<dyn std::error::Error>> {
+            let expected = Expected {
+                config,
+                kind: OutputKind::Ivf,
+                frames: clip.frames as u64,
+            };
+            let checks = run(&file, expected, &AtomicBool::new(false))?;
+            Ok(checks.into_iter().map(|check| check.outcome).collect())
+        };
+        let passed = CheckOutcome::Passed;
+        assert_eq!(outcomes(coded)?, [passed.clone(), passed.clone()]);
+        let refused = outcomes(other)?;
+        assert_eq!(refused[0], passed, "the framing is the same");
+        assert!(
+            matches!(refused[1], CheckOutcome::Failed { .. }),
+            "{refused:?}"
+        );
+    }
     Ok(())
 }
 

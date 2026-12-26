@@ -35,7 +35,7 @@ mod stages;
 
 use super::Cancellation;
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
-use crate::stream::{operating_point_selection, preview_decoder_settings};
+use crate::stream::selected_settings;
 
 // The byte budget of a query must hold all records of the largest frame.
 const _: () = assert!(size_of::<BlockEvidenceRecord>() <= MAX_BLOCK_RECORD_BYTES as usize);
@@ -92,10 +92,8 @@ fn replay_frame(
     cancellation: Cancellation,
     chroma_sequence: Option<u64>,
 ) -> Result<BlockEvidence, Refusal> {
-    let selection =
-        operating_point_selection(query.selection).map_err(|error| decode_failed(&error))?;
-    let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip)
-        .with_operating_point_selection(selection);
+    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, query.selection)
+        .map_err(|error| decode_failed(&error))?;
     let stage_scope = match query.kind {
         BlockEvidenceKind::Stages(scope) | BlockEvidenceKind::Explain(scope, _) => Some(scope),
         _ => None,
@@ -654,7 +652,8 @@ mod tests {
         // Keep only the delimiter, sequence header and dependent inter frame.
         let ivf = include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
         let unit = [&ivf[44..69], &ivf[100..]].concat();
-        let settings = preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip);
+        let settings =
+            crate::stream::preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip);
         let request = BlockEvidenceRequest::new(|_| true, None, 1, 2048);
         let (mut decoder, capture) = Decoder::new_with_block_evidence(settings, request)
             .map_err(|error| error.to_string())?;

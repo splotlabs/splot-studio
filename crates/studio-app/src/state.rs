@@ -86,7 +86,7 @@ fn published(item: &Item) -> Option<StreamInput> {
     let encode = EncodeProvenance::of(&attempt.job, report, &attempt.policy)?;
     Some(StreamInput {
         path: report.destination.clone(),
-        selection: studio_domain::layers::LayerDecodeSelection::Default,
+        selection: encode.selection(),
         encode: Some(Box::new(encode)),
     })
 }

@@ -11,6 +11,7 @@
 //! the time of the picture. Coded frames that present no picture add
 //! nothing. The pass keeps counters only.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufReader, Read};
 use std::time::Instant;
 
@@ -36,9 +37,7 @@ use crate::options::config::chroma_position;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
 use crate::source::{self, Source};
-use crate::stream::{
-    MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
-};
+use crate::stream::{MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, selected_settings};
 
 /// Answers one describe request. `progress` receives the bytes read and
 /// the file size, at most once per [`PROGRESS_INTERVAL`].
@@ -279,7 +278,7 @@ fn describe_stream(
     if cancelled() {
         return Err(cancelled_read());
     }
-    let pass = decoded?;
+    let mut pass = decoded?;
     after.map_err(|e| io("Cannot inspect the file", e))?;
     // The demuxer stops at the end of the file, so every byte is hashed.
     if digest.bytes != fingerprint.len {
@@ -290,6 +289,12 @@ fn describe_stream(
             AnalysisFailure::Unsupported,
             "The stream presents no picture.",
         ));
+    }
+    if pass.embedded_layers.len() > 1 {
+        let layers = pass.embedded_layers.into_iter();
+        pass.operating_points
+            .extend(layers.map(|id| LayerDecodeSelection::EmbeddedLayer { id }));
+        pass.operating_points.truncate(MAX_OPERATING_POINTS);
     }
     Ok(SideFacts {
         y4m_header_proof: None,
@@ -343,6 +348,8 @@ struct Pass {
     clock: Option<ClockBuilder>,
     /// The declared operating points, whatever the selection decodes.
     operating_points: Vec<LayerDecodeSelection>,
+    /// The embedded layers of the OBUs.
+    embedded_layers: BTreeSet<u8>,
 }
 
 impl Pass {
@@ -362,10 +369,10 @@ impl Pass {
             };
             Refusal::new(code, format!("Cannot decode the stream. {error}"))
         };
-        let selection = operating_point_selection(selection).map_err(|e| decode_failed(&e))?;
         // Timing and format do not depend on film grain synthesis.
-        let settings = preview_decoder_settings(PREVIEW_DECODE_THREADS, limits, GrainPolicy::Skip)
-            .with_operating_point_selection(selection);
+        let settings =
+            selected_settings(PREVIEW_DECODE_THREADS, limits, GrainPolicy::Skip, selection)
+                .map_err(|e| decode_failed(&e))?;
         let mut decoder = Decoder::new(settings)
             .map_err(|error| unsupported(format!("Cannot start the decoder. {error}")))?;
         let mut reader = UnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
@@ -422,6 +429,8 @@ impl Pass {
             if cancelled() {
                 break;
             }
+            self.embedded_layers
+                .insert(obu.header.embedded_layer_id.get());
             for point in declared_points(&obu) {
                 if self.operating_points.len() < MAX_OPERATING_POINTS
                     && !self.operating_points.contains(&point)
@@ -1073,6 +1082,35 @@ mod tests {
             "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
         ))?;
         assert_eq!(single.operating_points, []);
+        Ok(())
+    }
+
+    /// The default selection gives each embedded layer of a frame. The list
+    /// lets the user choose one of them.
+    #[test]
+    fn embedded_layers_are_listed_and_give_one_picture_for_each_frame() -> TestResult {
+        let (_directory, path) = fixture(include_bytes!(
+            "../../tests/preview/fixtures/syn-mlayer2-crossref-10bit.obu"
+        ))?;
+        let layer = |id| LayerDecodeSelection::EmbeddedLayer { id };
+        let read = |selection| {
+            describe_stream(
+                &WirePath::from_path(&path),
+                selection,
+                DecodeLimits::DEFAULT,
+                &|| false,
+                &mut |_, _| {},
+            )
+            .map_err(|e| e.message)
+        };
+        let all = read(LayerDecodeSelection::Default)?;
+        assert_eq!(all.operating_points, [layer(0), layer(1)]);
+        let highest = read(layer(1))?;
+        assert_eq!(highest.operating_points, all.operating_points);
+        let lowest = read(layer(0))?;
+        let count = |facts: &SideFacts| facts.outputs.unwrap_or_default();
+        assert!(count(&highest) > 0 && count(&lowest) > 0);
+        assert_eq!(count(&highest) + count(&lowest), count(&all));
         Ok(())
     }
 

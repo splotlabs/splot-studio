@@ -27,9 +27,7 @@ use studio_domain::timeline::TimelineQuantizer;
 
 use super::document::{Checked, HashReader, Refusal};
 use crate::preview::filmstrip;
-use crate::stream::{
-    MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
-};
+use crate::stream::{MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, selected_settings};
 
 const RECORD_BYTES: usize = 32;
 const MAX_INDEX_BYTES: u64 = 128 << 20;
@@ -364,10 +362,13 @@ impl IdentityIndex {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let observed = self.clone();
-        let selection = operating_point_selection(selection).map_err(|error| error.to_string())?;
-        let settings =
-            preview_decoder_settings(PREVIEW_DECODE_THREADS, DecodeLimits::DEFAULT, grain)
-                .with_operating_point_selection(selection);
+        let settings = selected_settings(
+            PREVIEW_DECODE_THREADS,
+            DecodeLimits::DEFAULT,
+            grain,
+            selection,
+        )
+        .map_err(|error| error.to_string())?;
         let mut decoder = Decoder::new_with_coded_frame_observer(settings, move |event| {
             observed.observe(event);
         })

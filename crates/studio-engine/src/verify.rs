@@ -9,15 +9,16 @@
 //! validation (`splot-validate`), and a full reference decode (`splot-decode`).
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use splot_core::annexb::AnnexBObuCursor;
 use splot_core::span::ByteOffset;
 use splot_core::stream_reader::{ReaderError, StreamUnit, TemporalUnitReader};
 use splot_core::types::ObuType;
-use splot_decode::{DecodeContext, DecodeOptions, DecodeRuntimeConfig, ThreadCount};
-use splot_encode::{BitDepth, Config};
+use splot_decode::{DataProps, Decoder, DecoderSettings, Picture, SendStatus};
+use splot_encode::Config;
+use splot_parser::UnitReader;
 use splot_validate::Validator;
 use studio_domain::job::{Check, CheckKind, CheckOutcome};
 use studio_domain::settings::OutputKind;
@@ -196,67 +197,110 @@ impl TemporalUnits {
     }
 }
 
-/// A full decode with `splot-decode`, counting the displayed frames by
-/// their raw size. The samples are discarded.
+/// A full decode with `splot-decode`. Each frame must give one picture for
+/// each embedded layer, with the coded size of that frame. The samples are
+/// discarded.
 fn splot_decode(
     file: &File,
     expected: Expected<'_>,
     cancel: &AtomicBool,
 ) -> Result<CheckOutcome, Stop> {
-    let Some(frame_bytes) = raw_frame_bytes(expected.config) else {
-        return Ok(failed("The expected visible frame size is invalid."));
-    };
-    let context = match DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Auto)) {
-        Ok(context) => context,
-        Err(e) => return Ok(failed(format!("cannot start the decoder: {e}"))),
-    };
-    let mut sink = Discard { bytes: 0, cancel };
-    let result =
-        context.decode_raw_reader(reader(file, cancel)?, DecodeOptions::default(), &mut sink);
+    let decoded = decode_pictures(reader(file, cancel)?, expected.config, cancel);
     if cancel.load(Ordering::Relaxed) {
         return Err(Stop::Cancelled);
     }
-    if let Err(e) = result {
-        return Ok(failed(format!("decoding failed: {e}")));
-    }
-    let frames = sink.bytes / frame_bytes;
-    if !sink.bytes.is_multiple_of(frame_bytes) || frames != expected.frames {
-        return Ok(failed(format!(
-            "decoded {} bytes, not {} frames of {frame_bytes} bytes",
-            sink.bytes, expected.frames
-        )));
-    }
-    Ok(CheckOutcome::Passed)
+    let layers = u64::from(expected.config.embedded_layers.max(1));
+    Ok(match decoded {
+        Err(detail) => failed(detail),
+        Ok(pictures) if pictures != expected.frames.saturating_mul(layers) => failed(format!(
+            "decoded {pictures} pictures for {} frames of {layers} embedded layer(s)",
+            expected.frames
+        )),
+        Ok(_) => CheckOutcome::Passed,
+    })
 }
 
-/// Bytes of one frame in `splot-decode`'s raw output: the visible planes,
-/// one byte per 8-bit sample and two per 10-bit sample.
-fn raw_frame_bytes(config: &Config) -> Option<u64> {
-    let mut coded = config.coded();
-    if let Some(crop) = coded.crop {
-        coded.width = coded
-            .width
-            .checked_sub(crop.left)?
-            .checked_sub(crop.right)?;
-        coded.height = coded
-            .height
-            .checked_sub(crop.top)?
-            .checked_sub(crop.bottom)?;
+/// The number of pictures, when each one is the picture that `config` codes there.
+fn decode_pictures(reader: impl Read, config: &Config, cancel: &AtomicBool) -> Result<u64, String> {
+    let failed = |e| format!("decoding failed: {e}");
+    let mut decoder = Decoder::new(DecoderSettings::default())
+        .map_err(|e| format!("cannot start the decoder: {e}"))?;
+    let mut units = UnitReader::new(reader);
+    let mut pictures = 0;
+    while let Some(unit) = units
+        .next_unit()
+        .map_err(|e| format!("the stream does not parse: {e}"))?
+    {
+        let props = DataProps::default().with_user_data(unit.index as u64);
+        while decoder.send_data(unit.bytes, props).map_err(failed)? == SendStatus::Full {
+            if let Some(picture) = decoder.get_picture().map_err(failed)? {
+                check_picture(&picture, config, pictures)?;
+                pictures += 1;
+            }
+        }
     }
-    let samples = coded
-        .plane_sizes()
-        .ok()?
-        .iter()
-        .try_fold(0_u64, |sum, plane| {
-            let count = (plane.width() as u64).checked_mul(plane.height() as u64)?;
-            sum.checked_add(count)
-        })?;
-    let per_sample = if coded.bit_depth == BitDepth::Eight {
-        1
-    } else {
-        2
+    decoder.drain();
+    while !cancel.load(Ordering::Relaxed)
+        && let Some(picture) = decoder.get_picture().map_err(failed)?
+    {
+        check_picture(&picture, config, pictures)?;
+        pictures += 1;
+    }
+    Ok(pictures)
+}
+
+/// Checks the picture at `index` in output order: its temporal unit, layer,
+/// visible size and sample format.
+fn check_picture(picture: &Picture, config: &Config, index: u64) -> Result<(), String> {
+    let layers = u64::from(config.embedded_layers.max(1));
+    let (frame, layer) = (index / layers, index % layers);
+    let (width, height) =
+        visible_size(config, frame).ok_or("The expected visible frame size is invalid.")?;
+    let found = (
+        picture.props().user_data,
+        u64::from(picture.embedded_layer_id().get()),
+        (picture.width() as u64, picture.height() as u64),
+        (picture.bit_depth(), picture.pixel_format()),
+    );
+    let wanted = (
+        frame,
+        layer,
+        (u64::from(width), u64::from(height)),
+        (config.bit_depth, config.chroma),
+    );
+    if found == wanted {
+        return Ok(());
+    }
+    Err(format!(
+        "picture {}: (temporal unit, layer, size, format) {found:?} differs from the expected {wanted:?}",
+        index + 1
+    ))
+}
+
+/// The visible luma size of display frame `frame`: the coded size after
+/// resize, without the cropped edges.
+fn visible_size(config: &Config, frame: u64) -> Option<(u32, u32)> {
+    let mut coded = config.coded();
+    if !config.resize_schedule.is_empty() {
+        let at = usize::try_from(frame % config.resize_schedule.len() as u64).ok()?;
+        let denominator = u32::from(*config.resize_schedule.get(at)?);
+        // The encoder scales each side by 8 / denominator, rounded.
+        let scale =
+            |side: u32| Some(((side * 8 + denominator / 2).checked_div(denominator)?).max(1));
+        (coded.width, coded.height) = (scale(coded.width)?, scale(coded.height)?);
+    }
+    let Some(crop) = coded.crop else {
+        return Some((coded.width, coded.height));
     };
-    samples.checked_mul(per_sample)
+    let width = coded
+        .width
+        .checked_sub(crop.left)?
+        .checked_sub(crop.right)?;
+    let height = coded
+        .height
+        .checked_sub(crop.top)?
+        .checked_sub(crop.bottom)?;
+    Some((width, height))
 }
 
 /// `file` from its start, buffered, failing reads once `cancel` is set.
@@ -283,26 +327,6 @@ impl Read for Cancellable<'_> {
             return Err(io::Error::other("cancelled"));
         }
         self.inner.read(buf)
-    }
-}
-
-/// Counts decoded bytes and stops the decode once `cancel` is set.
-struct Discard<'a> {
-    bytes: u64,
-    cancel: &'a AtomicBool,
-}
-
-impl Write for Discard<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::other("cancelled"));
-        }
-        self.bytes += buf.len() as u64;
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

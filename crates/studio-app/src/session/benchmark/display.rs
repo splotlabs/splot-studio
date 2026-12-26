@@ -90,6 +90,7 @@ fn environment(record: &Record) -> String {
             };
             format!("{scope} set {set} point {point}")
         }
+        LayerDecodeSelection::EmbeddedLayer { id } => format!("Embedded layer {id} only"),
     };
     let threads = host
         .available_threads

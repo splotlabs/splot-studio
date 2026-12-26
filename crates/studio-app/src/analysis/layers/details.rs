@@ -517,6 +517,7 @@ pub(crate) fn selection_name(selection: LayerDecodeSelection) -> String {
         LayerDecodeSelection::OperatingPoint { scope, set, point } => {
             format!("{} · Set {set}, point {point}", scope_name(scope))
         }
+        LayerDecodeSelection::EmbeddedLayer { id } => format!("Embedded layer {id} only"),
     }
 }
 
