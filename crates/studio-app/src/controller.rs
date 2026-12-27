@@ -374,7 +374,6 @@ impl Controller {
             move || with(&ctl, |ctl| ctl.dispatch(intent()))
         };
         window.on_open_requested(on(|| Intent::AddRequested));
-        window.on_change_requested(on(|| Intent::ReplaceRequested));
         window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
         window.on_encode_requested(on(|| Intent::ConvertRequested));
         window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));

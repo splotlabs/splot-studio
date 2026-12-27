@@ -290,7 +290,7 @@ export component AppWindow inherits Window {
     in property <int> selected-row: -1;
     in property <string> list-title;
     in property <bool> can-add: true;
-    in property <bool> card-replaces: true;
+    in property <bool> can-remove;
     in property <[Notice]> notices;
 
     // Video track picker
@@ -443,7 +443,6 @@ export component AppWindow inherits Window {
     callback job-generate-pass();
     callback job-related-approve();
     callback job-related-decline();
-    callback change-requested();
     callback row-selected(int);
     callback row-action(int);
     callback remove-requested(int);
@@ -1102,7 +1101,7 @@ export component AppWindow inherits Window {
                 selected-row: root.selected-row;
                 list-title: root.list-title;
                 can-add: root.can-add;
-                card-replaces: root.card-replaces;
+                can-remove: root.can-remove;
                 sheet-open: root.sheet-open;
                 notices: root.notices;
                 has-track-picker: root.has-track-picker;
@@ -1191,7 +1190,6 @@ export component AppWindow inherits Window {
                 compact-advanced: root.compact-advanced;
                 file-drag-active: root.file-drag-active;
                 open-requested => { root.open-requested(); }
-                change-requested => { root.change-requested(); }
                 row-selected(i) => { root.row-selected(i); }
                 row-action(i) => { root.row-action(i); }
                 remove-requested(i) => { root.remove-requested(i); }

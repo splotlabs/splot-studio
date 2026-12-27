@@ -139,8 +139,11 @@ component FileRow inherits Rectangle {
     in property <int> index;
     in property <int> count;
     in property <bool> actions-enabled;
+    // The action of these rows is Retry or Show in Folder.
+    property <bool> ended: root.file.state == RowState.done || root.file.state == RowState.failed || root.file.state == RowState.cancelled || root.file.state == RowState.interrupted;
     callback select(length, length, bool);
     callback act();
+    callback remove();
 
     background: root.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
     animate background { duration: Tokens.motion-short; easing: ease-out; }
@@ -247,6 +250,16 @@ component FileRow inherits Rectangle {
                 root.act();
             }
         }
+
+        if root.ended: LinkButton {
+            text: "Remove";
+            quiet: true;
+            highlighted: root.selected;
+            description: "Remove this file from the list. The file itself stays. (" + root.file.name + ")";
+            enabled: root.actions-enabled;
+            focus-on-tab-navigation: false;
+            clicked => { root.remove(); }
+        }
     }
 
     if root.file.state == RowState.converting: Rectangle {
@@ -324,7 +337,7 @@ component FileList inherits PressFocus {
     height: min(root.count, root.visible-rows) * root.row-height;
     accessible-role: list;
     accessible-label: "Files";
-    accessible-description: "Up and Down choose a file. Enter: " + (root.selected >= 0 && root.selected < root.count ? root.rows[root.selected].action : "") + ". Delete removes a file that has not converted.";
+    accessible-description: "Up and Down choose a file. Enter: " + (root.selected >= 0 && root.selected < root.count ? root.rows[root.selected].action : "") + ". Delete removes a file that is not converting.";
 
     function reveal(i: int) {
         if i * root.row-height < -scroll.content-y {
@@ -412,6 +425,7 @@ component FileList inherits PressFocus {
             act => {
                 root.row-action(i);
             }
+            remove => { root.remove-requested(i); }
         }
     }
 }
@@ -434,14 +448,13 @@ component SourcePane inherits VerticalLayout {
     in property <int> selected-row;
     in property <string> list-title;
     in property <bool> can-add;
-    in property <bool> card-replaces;
+    in property <bool> can-remove;
     in property <bool> sheet-open;
     in property <bool> file-drag-active: false;
     in property <length> stage-height;
     in property <int> list-visible-rows: 3;
 
     callback open-requested();
-    callback change-requested();
     callback row-selected(int);
     callback row-action(int);
     callback remove-requested(int);
@@ -631,18 +644,12 @@ component SourcePane inherits VerticalLayout {
                     }
                 }
 
-                ActionButton {
-                    compact: true;
-                    text: root.card-replaces ? "Change…" : "Add…";
+                if root.can-remove: LinkButton {
+                    text: "Remove";
+                    quiet: true;
                     enabled: root.can-add;
-                    description: root.card-replaces ? "Choose another video" : "Add videos to convert after this one (" + root.open-shortcut + ")";
-                    clicked => {
-                        if root.card-replaces {
-                            root.change-requested();
-                        } else {
-                            root.open-requested();
-                        }
-                    }
+                    description: "Remove this video from Encode. The file stays on the disk.";
+                    clicked => { root.remove-requested(0); }
                 }
             }
 
@@ -662,6 +669,20 @@ component SourcePane inherits VerticalLayout {
                 text: root.omission-summary;
                 color: Tokens.text;
             }
+        }
+    }
+
+    if root.view-mode == ViewMode.single: HorizontalLayout {
+        alignment: start;
+
+        ActionButton {
+            compact: true;
+            icon: Icons.plus;
+            icon-stroked: true;
+            text: "Add Video…";
+            enabled: root.can-add;
+            description: "Add videos to convert after this one (" + root.open-shortcut + ")";
+            clicked => { root.open-requested(); }
         }
     }
 
@@ -686,7 +707,9 @@ component SourcePane inherits VerticalLayout {
 
                 ActionButton {
                     compact: true;
-                    text: "Add…";
+                    icon: Icons.plus;
+                    icon-stroked: true;
+                    text: "Add Video…";
                     enabled: root.can-add;
                     description: "Add videos to the list (" + root.open-shortcut + ")";
                     clicked => {
@@ -1548,7 +1571,7 @@ export component EncodeView inherits Rectangle {
     in property <int> selected-row;
     in property <string> list-title;
     in property <bool> can-add;
-    in property <bool> card-replaces;
+    in property <bool> can-remove;
     in property <bool> sheet-open;
     in property <[Notice]> notices;
 
@@ -1646,7 +1669,6 @@ export component EncodeView inherits Rectangle {
     in property <bool> file-drag-active: false;
 
     callback open-requested();
-    callback change-requested();
     callback row-selected(int);
     callback row-action(int);
     callback remove-requested(int);
@@ -1695,7 +1717,10 @@ export component EncodeView inherits Rectangle {
     out property <length> stage-width: root.has-source && Playback.state != StageState.none
         ? (root.wide-layout ? max(360px, (root.width - 3 * Tokens.space-4) * 0.52) : max(280px, root.width - 2 * Tokens.space-4))
         : 440px;
-    out property <length> stage-height: min(360px, root.stage-width * 9 / 16);
+    // Beside the settings, the player controls, the file card with two lines
+    // of notes and Add Video… need 256px. They stay in view in a low window.
+    property <length> stage-limit: root.wide-layout ? max(180px, root.height - 256px) : 360px;
+    out property <length> stage-height: min(360px, root.stage-width * 9 / 16, root.stage-limit);
 
     background: Tokens.background;
     accessible-role: main;
@@ -1744,12 +1769,11 @@ export component EncodeView inherits Rectangle {
                         selected-row: root.selected-row;
                         list-title: root.list-title;
                         can-add: root.can-add;
-                        card-replaces: root.card-replaces;
+                        can-remove: root.can-remove;
                         sheet-open: root.sheet-open;
                         file-drag-active: root.file-drag-active;
                         stage-height: root.stage-height;
                         open-requested => { root.open-requested(); }
-                        change-requested => { root.change-requested(); }
                         row-selected(i) => { root.row-selected(i); }
                         row-action(i) => { root.row-action(i); }
                         remove-requested(i) => { root.remove-requested(i); }
@@ -1853,13 +1877,12 @@ export component EncodeView inherits Rectangle {
                 selected-row: root.selected-row;
                 list-title: root.list-title;
                 can-add: root.can-add;
-                card-replaces: root.card-replaces;
+                can-remove: root.can-remove;
                 sheet-open: root.sheet-open;
                 file-drag-active: root.file-drag-active;
                 stage-height: root.stage-height;
                 list-visible-rows: 6;
                 open-requested => { root.open-requested(); }
-                change-requested => { root.change-requested(); }
                 row-selected(i) => { root.row-selected(i); }
                 row-action(i) => { root.row-action(i); }
                 remove-requested(i) => { root.remove-requested(i); }
@@ -2038,13 +2061,12 @@ export component EncodeView inherits Rectangle {
                 selected-row: root.selected-row;
                 list-title: root.list-title;
                 can-add: root.can-add;
-                card-replaces: root.card-replaces;
+                can-remove: root.can-remove;
                 sheet-open: root.sheet-open;
                 file-drag-active: root.file-drag-active;
                 stage-height: root.stage-height;
                 list-visible-rows: 3;
                 open-requested => { root.open-requested(); }
-                change-requested => { root.change-requested(); }
                 row-selected(i) => { root.row-selected(i); }
                 row-action(i) => { root.row-action(i); }
                 remove-requested(i) => { root.remove-requested(i); }

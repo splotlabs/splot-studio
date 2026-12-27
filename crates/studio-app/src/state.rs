@@ -133,8 +133,6 @@ pub enum Intent {
     /// Open the native file dialog to add files to convert (Open…, Add…);
     /// shows Encode.
     AddRequested,
-    /// Open the native file dialog to replace the one file (Change…).
-    ReplaceRequested,
     /// The file dialog closed; empty means it was cancelled.
     PickFinished(Vec<PathBuf>),
     /// Files named on the command line: added, as if picked.
@@ -471,8 +469,6 @@ pub struct Restored {
 enum Dialog {
     /// Open, adding the picked files.
     Add,
-    /// Open, replacing the one file.
-    Replace,
     /// Save, for this item.
     Save(ItemId),
 }
@@ -685,21 +681,13 @@ impl AppState {
         // The confirmation is modal: nothing new is opened behind it.
         let modal = self.confirmation.is_some();
         match intent {
-            Intent::AddRequested
-            | Intent::ReplaceRequested
-            | Intent::ChooseDestinationRequested
+            Intent::AddRequested | Intent::ChooseDestinationRequested
                 if self.dialog.is_some() || modal => {}
             Intent::AddRequested => {
                 // Opening to convert shows where the files will be.
                 self.workspace = Workspace::Encode;
                 self.dialog = Some(Dialog::Add);
                 update.effects.push(Effect::ShowOpenDialog);
-            }
-            Intent::ReplaceRequested => {
-                if self.items.len() == 1 && !self.items[0].state.is_active() {
-                    self.dialog = Some(Dialog::Replace);
-                    update.effects.push(Effect::ShowOpenDialog);
-                }
             }
             Intent::PickFinished(paths) => self.pick_finished(paths),
             Intent::FilesOpened(paths) => self.add(paths),

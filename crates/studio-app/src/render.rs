@@ -107,7 +107,7 @@ pub fn render(window: &AppWindow, state: &AppState, now: Instant) {
     render_settings(window, state);
     render_notices(window, state);
     window.set_can_add(state.confirmation().is_none());
-    window.set_card_replaces(state.active().is_none());
+    window.set_can_remove(state.active().is_none());
     window.set_list_title(text::files(state.items().len()).into());
     window.set_rows(model(state.items().iter().map(row).collect()));
     window.set_selected_row(

@@ -328,22 +328,12 @@ fn picking_probes_and_sets_a_default_destination() {
 }
 
 #[test]
-fn change_replaces_the_one_file_and_add_adds() {
+fn the_one_file_can_be_removed_and_add_adds() {
     let mut app = App::new();
     app.add(&["/m/a.y4m"], ready);
-    assert_eq!(
-        app.apply(Intent::ReplaceRequested).effects,
-        [Effect::ShowOpenDialog]
-    );
-    let update = app.apply(Intent::PickFinished(vec![abs("/m/b.y4m")]));
-    app.answer(update, ready);
-    let sources: Vec<_> = app
-        .state
-        .items()
-        .iter()
-        .map(|i| i.source().to_path_buf())
-        .collect();
-    assert_eq!(sources, [abs("/m/b.y4m")]);
+    app.apply(Intent::RemoveRequested(0));
+    assert_eq!(app.state.mode(), Mode::Empty);
+    app.add(&["/m/b.y4m"], ready);
     app.apply(Intent::AddRequested);
     let update = app.apply(Intent::PickFinished(vec![abs("/m/c.y4m"), abs("/m/d.y4m")]));
     app.answer(update, ready);
@@ -515,7 +505,6 @@ fn convert_builds_the_job_from_the_probe_and_the_current_settings() {
         Intent::ReplaceOptions(replacement),
         Intent::UndoOptions,
         Intent::RedoOptions,
-        Intent::ReplaceRequested,
         Intent::VideoTrackSelected(1),
         Intent::ChooseDestinationRequested,
         Intent::OutputSelected(1),
