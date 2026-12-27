@@ -27,11 +27,17 @@ struct DocumentReader {
     offset: u64,
     serial: Arc<AtomicU64>,
     request: Cell<u64>,
+    /// The offset at which the read of the current unit started.
+    unit: Cell<u64>,
 }
 
 impl Read for DocumentReader {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        if self.serial.load(Ordering::SeqCst) != self.request.get() {
+        // A read that stops midway through a unit costs the decoder session,
+        // so only a long one stops.
+        if self.offset.saturating_sub(self.unit.get()) >= READ_CHUNK_BYTES as u64
+            && self.serial.load(Ordering::SeqCst) != self.request.get()
+        {
             return Err(io::Error::other("Preview request ended."));
         }
         let remaining = self.end.saturating_sub(self.offset);
@@ -80,6 +86,7 @@ impl DocumentInput {
             offset: 0,
             serial: Arc::clone(&context.shared.serial),
             request: Cell::new(context.serial),
+            unit: Cell::new(0),
         };
         Ok(Self {
             reader: TemporalUnitReader::with_max_unit_bytes(
@@ -98,7 +105,9 @@ impl DocumentInput {
 
     /// Returns false when the cursor reaches EOF or finds a framing error.
     pub(super) fn feed(&mut self, decoder: &mut Decoder, context: &Context<'_>) -> Outcome<bool> {
-        self.reader.get_ref().get_ref().request.set(context.serial);
+        let input = self.reader.get_ref().get_ref();
+        input.request.set(context.serial);
+        input.unit.set(input.offset);
         let damage = match self.reader.next_temporal_unit() {
             Ok(Some(unit)) => {
                 let offset = unit.offset.get();
@@ -124,7 +133,6 @@ impl DocumentInput {
                         .with_user_data(offset)
                         .with_pts(pts)
                         .with_duration(duration);
-                    context.check()?;
                     let position = unit.position();
                     let status = decoder.send_data(unit.bytes, props).map_err(|e| {
                         decode_failure(true, unit.index as u64, DecodePosition::Unit, &e)

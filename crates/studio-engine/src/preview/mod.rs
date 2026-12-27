@@ -14,15 +14,19 @@
 //! through a one-picture slot that a newer picture replaces, so a slow
 //! reader gets fewer pictures and never a backlog. Before an event is
 //! queued, a picture waiting in the slot is queued ahead of it, so a
-//! `PlaybackEnded` never overtakes the pictures it ends.
+//! `PlaybackEnded` never overtakes the pictures it ends. While a document
+//! plays, a fourth thread decodes ahead, because a decoder gives pictures in
+//! bursts. Its queue has at most [`READ_AHEAD_PICTURES`] pictures and
+//! [`READ_AHEAD_BYTES`] bytes, and the thread holds one more picture.
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
-//! `ffmpeg` child, or a Splot decoder with up to sixteen workers for a document
+//! `ffmpeg` child, or a Splot decoder with two thirds of the processors, at
+//! most sixteen, for a document
 //! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
 //! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
-//! [`cache::CACHE_BYTES`]. A request's own memory is one decoded frame and
+//! [`cache::CACHE_BYTES`]. Another request's own memory is one decoded frame and
 //! one picture of at most [`studio_domain::preview::MAX_PICTURE_BYTES`].
 //! Idle, nothing runs: every thread waits on a condition variable or a
 //! pipe. The process ends at the end of its input.
@@ -48,7 +52,7 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use studio_domain::number;
@@ -100,6 +104,18 @@ const THUMBNAIL_BACKLOG: usize = 8;
 
 /// The document playback interval when the stream provides no usable timing.
 const ASSUMED_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+
+/// How late a document picture can be before the playback time moves.
+const MAX_PLAYBACK_DELAY: Duration = Duration::from_millis(33);
+
+/// The most pictures that playback decodes before their time: a period of 16
+/// pictures between the slow ones of a stream.
+const READ_AHEAD_PICTURES: usize = 16;
+
+/// The most bytes of the pictures that wait for their time. The decode thread
+/// holds one more. The decoder session keeps twice as many bytes, so that
+/// a stop finds the shown picture without a new decode.
+const READ_AHEAD_BYTES: usize = document::HISTORY_BYTES / 2;
 
 /// Serves the preview protocol on `input` and `output` until the input
 /// ends. Every frame gets one reply except `Picture` and `Play` (answered
@@ -1122,6 +1138,14 @@ impl Decoded {
             Self::Document(picture) => crate::stream::frame(&picture.picture),
         }
     }
+
+    /// The bytes of a document picture, for the read-ahead limit.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Document(picture) => picture.bytes(),
+            Self::Planes { .. } | Self::Picture(_) => 0,
+        }
+    }
 }
 
 /// An open file pictures are taken from.
@@ -1943,11 +1967,21 @@ impl Previews {
         {
             return Err(out_of_range(from, open.frame_count()));
         }
-        let mut clock = if open.origin() == PictureOrigin::Document {
-            PlayClock::Document(DocumentClock::default())
-        } else if let Some(start) = open.time(from) {
-            PlayClock::Indexed(start)
-        } else {
+        if let Target::Result(result) = open
+            && result.is_document()
+        {
+            result.seek(context, from, grain)?;
+            return play_document(
+                (&mut self.recent, &mut self.filmstrip),
+                context,
+                (target, result),
+                from,
+                display,
+                last,
+                show,
+            );
+        }
+        let Some(clock) = open.time(from) else {
             let message = match target {
                 PictureTarget::Reference { .. } => {
                     "The reference has no declared playback timing. You can still inspect individual frames."
@@ -1957,10 +1991,6 @@ impl Previews {
             return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
-        let thumbnails = match &*open {
-            Target::Result(result) => result.thumbnails.clone(),
-            _ => None,
-        };
         let mut started = None;
         let mut shown = Instant::now();
         // The newest frame that was skipped as late. Playback must still end
@@ -1973,7 +2003,6 @@ impl Previews {
                     let (header, pixels) =
                         render(open, index, &decoded, display, context.generation, None)?;
                     open.check_document()?;
-                    self.recent.keep(target, grain, &decoded);
                     show(header, pixels);
                     *last = Some(index);
                 }
@@ -1983,26 +2012,14 @@ impl Previews {
                 }
                 return Ok(());
             };
-            if let Decoded::Document(picture) = &decoded {
-                open.check_document()?;
-                self.filmstrip
-                    .offer(thumbnails.as_ref(), display.options, picture);
-            }
-            let (offset, next_offset) = clock.offsets(open, index, &decoded);
+            let offset = elapsed(clock, open.time(index));
+            let next_offset = elapsed(clock, open.time(index + 1));
             let now = Instant::now();
             // Opening the decoder and obtaining the first output are startup time.
             let start = *started.get_or_insert(now);
             let due = start.checked_add(offset).unwrap_or(now);
             let next_due = start.checked_add(next_offset).unwrap_or(due);
-            // Indexed sources know the next deadline. For a document we only
-            // have a lateness estimate. Keep showing decoded frames as fast as
-            // the writer can take them instead of throttling a slow decoder.
-            if last.is_some()
-                && now >= next_due
-                && now < shown + MIN_PLAYBACK_INTERVAL
-                && (matches!(clock, PlayClock::Indexed(_))
-                    || context.shared.lock().picture.is_some())
-            {
+            if last.is_some() && now >= next_due && now < shown + MIN_PLAYBACK_INTERVAL {
                 skipped = Some((index, decoded));
                 continue;
             }
@@ -2013,11 +2030,6 @@ impl Previews {
                 return Err(Stopped::Superseded);
             }
             open.check_document()?;
-            self.recent.keep(target, grain, &decoded);
-            // The wait gave the thumbnail of this picture time to finish.
-            for (header, pixels) in self.filmstrip.ready(context.generation) {
-                context.thumbnail(header, pixels);
-            }
             show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
@@ -2025,30 +2037,126 @@ impl Previews {
     }
 }
 
-enum PlayClock {
-    Indexed(MediaTime),
-    Document(DocumentClock),
+/// Plays `result`, which is at output `from`. A second thread decodes ahead,
+/// because a decoder gives pictures in bursts.
+fn play_document(
+    (recent, filmstrip): (&mut Recent, &mut filmstrip::Writer),
+    context: &Context<'_>,
+    (target, result): (&PictureTarget, &mut result::ResultPictures),
+    from: u64,
+    display: Display,
+    last: &mut Option<u64>,
+    show: &mut dyn FnMut(PictureHeader, Vec<u8>),
+) -> Outcome<()> {
+    let grain = display.options.grain;
+    let thumbnails = result.thumbnails.clone();
+    let unchanged = result.document_check()?;
+    let first = result.next(context)?;
+    unchanged()?;
+    let Some((index, decoded)) = first else {
+        return Err(out_of_range(from, result.frame_count()));
+    };
+    let shown_bytes = decoded.bytes();
+    let first = (index, decoded, result.frame_count());
+    let (sender, pictures) = mpsc::sync_channel(READ_AHEAD_PICTURES);
+    let (taken, freed) = mpsc::channel();
+    let decoding = Context {
+        next_progress: Cell::default(),
+        ..*context
+    };
+    thread::scope(|scope| {
+        // Each return drops these ends. A full queue would otherwise keep the
+        // decode thread, and the scope would wait for it.
+        let (pictures, taken) = (pictures, taken);
+        thread::Builder::new()
+            .name("studio-decode-ahead".to_owned())
+            .stack_size(JOB_STACK_BYTES)
+            .spawn_scoped(scope, move || {
+                crate::job::run_or_exit(|| {
+                    let mut queued = shown_bytes;
+                    while let Some(next) = result.next(&decoding).transpose() {
+                        let next =
+                            next.map(|(index, picture)| (index, picture, result.frame_count()));
+                        let failed = next.is_err();
+                        let bytes = next.as_ref().map_or(0, |(_, picture, _)| picture.bytes());
+                        if !wait_for_room(&mut queued, bytes, &freed) {
+                            break;
+                        }
+                        if sender.send(next).is_err() || failed {
+                            break;
+                        }
+                    }
+                });
+            })
+            .map_err(|e| {
+                Stopped::unavailable(
+                    PictureFailure::Unreadable,
+                    format!("Cannot start the playback thread. {e}"),
+                )
+            })?;
+        let mut clock = DocumentClock::default();
+        let mut start: Option<Instant> = None;
+        let mut next = Some(Ok(first));
+        while let Some(item) = next {
+            context.check()?;
+            let (index, decoded, count) = item?;
+            let Decoded::Document(picture) = &decoded else {
+                break;
+            };
+            unchanged()?;
+            filmstrip.offer(thumbnails.as_ref(), display.options, picture);
+            let offset = clock.advance(
+                picture.output.unit_offset,
+                picture.time,
+                picture.output.interval,
+            );
+            let (header, pixels) = render_frame(
+                FrameSource::Document(picture),
+                count,
+                display,
+                context.generation,
+                None,
+            )?;
+            // After a long delay the time continues near the late picture. To
+            // catch up would send the next pictures faster than the window can
+            // draw them. A short delay, such as a late timer, must not add up.
+            let now = Instant::now();
+            let begin = start.map_or(now, |start| {
+                now.checked_sub(offset.saturating_add(MAX_PLAYBACK_DELAY))
+                    .map_or(start, |earliest| earliest.max(start))
+            });
+            start = Some(begin);
+            let due = begin.checked_add(offset).unwrap_or(now);
+            if !context.wait_until(due) {
+                return Err(Stopped::Superseded);
+            }
+            unchanged()?;
+            recent.keep(target, grain, &decoded);
+            // The wait gave the thumbnail of this picture time to finish.
+            for (header, pixels) in filmstrip.ready(context.generation) {
+                context.thumbnail(header, pixels);
+            }
+            show(header, pixels);
+            *last = Some(index);
+            // The decode thread can have ended.
+            let _ = taken.send(decoded.bytes());
+            next = pictures.recv().ok();
+        }
+        unchanged()
+    })
 }
 
-impl PlayClock {
-    fn offsets(&mut self, target: &Target, index: u64, decoded: &Decoded) -> (Duration, Duration) {
-        match (self, decoded) {
-            (Self::Indexed(start), _) => (
-                elapsed(*start, target.time(index)),
-                elapsed(*start, target.time(index + 1)),
-            ),
-            (Self::Document(clock), Decoded::Document(picture)) => {
-                let due = clock.advance(
-                    picture.output.unit_offset,
-                    picture.time,
-                    picture.output.interval,
-                );
-                // The next PTS is unknown until the decoder emits the next picture.
-                (due, due.saturating_add(MIN_PLAYBACK_INTERVAL))
-            }
-            _ => (Duration::ZERO, Duration::ZERO),
-        }
+/// Waits until `bytes` more fit in the read-ahead. A larger picture waits
+/// until it is the only one. Returns false when the player stopped.
+fn wait_for_room(queued: &mut usize, bytes: usize, freed: &mpsc::Receiver<usize>) -> bool {
+    while *queued > 0 && *queued + bytes > READ_AHEAD_BYTES {
+        let Ok(taken) = freed.recv() else {
+            return false;
+        };
+        *queued -= taken;
     }
+    *queued += bytes;
+    true
 }
 
 #[derive(Default)]

@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod document_playback;
+
 /// A status that is gone after a few milliseconds is a flash.
 #[test]
 fn short_work_reports_no_progress() {
@@ -95,13 +97,21 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
 fn three_frame_document(
     dir: &std::path::Path,
 ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    document(
+        dir,
+        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"),
+    )
+}
+
+fn document(
+    dir: &std::path::Path,
+    bytes: &[u8],
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
     use sha2::{Digest as _, Sha256};
     use studio_domain::analysis::SourceDigest;
     use studio_domain::job::{SourceFingerprint, WirePath};
     use studio_domain::layers::LayerDecodeSelection;
 
-    let bytes =
-        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
     let path = dir.join("document.ivf");
     std::fs::write(&path, bytes)?;
     Ok(PictureTarget::Document {
@@ -114,42 +124,6 @@ fn three_frame_document(
         }),
         selection: LayerDecodeSelection::Default,
     })
-}
-
-#[test]
-fn late_document_playback_keeps_feeding_a_ready_writer() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempfile::tempdir()?;
-    let target = three_frame_document(dir.path())?;
-    let shared = Shared::default();
-    let context = Context {
-        shared: &shared,
-        serial: 0,
-        request_id: 1,
-        generation: 1,
-        next_progress: Cell::default(),
-    };
-    let mut shown = Vec::new();
-    let result = Previews::default().playback(
-        &context,
-        &target,
-        0,
-        Display {
-            planar: false,
-            view: PictureView::Fit,
-            size: PictureBox::clamped(64, 64),
-            options: PictureOptions::default(),
-        },
-        &mut None,
-        &mut |header, _| {
-            if header.frame == 0 {
-                std::thread::sleep(MIN_PLAYBACK_INTERVAL * 2);
-            }
-            shown.push(header.frame);
-        },
-    );
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(shown, [0, 1, 2]);
-    Ok(())
 }
 
 #[test]

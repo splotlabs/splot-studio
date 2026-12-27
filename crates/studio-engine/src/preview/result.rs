@@ -362,6 +362,28 @@ impl ResultPictures {
         }
     }
 
+    /// The check of a document that another thread decodes.
+    pub(super) fn document_check(&self) -> Outcome<impl Fn() -> Outcome<()> + use<>> {
+        let file = self
+            .file
+            .try_clone()
+            .map_err(|e| unreadable(format!("Cannot read the preview file. {e}")))?;
+        let (path, id) = (self.path.clone(), self.id.clone());
+        let (fingerprint, stamp) = (self.fingerprint, self.document);
+        Ok(move || {
+            stamp.map_or(Ok(()), |stamp| {
+                source::still_verified(&path, &id, fingerprint, &file, stamp)
+                    .map_err(Stopped::from_stop)
+            })
+        })
+    }
+
+    /// The outputs that the decoder session gave.
+    #[cfg(test)]
+    pub fn decoded(&self) -> Option<u64> {
+        self.session.as_ref().map(|session| session.next_out)
+    }
+
     pub const fn is_document(&self) -> bool {
         self.document.is_some()
     }
@@ -457,11 +479,11 @@ impl ResultPictures {
                 session.decoder
             } else {
                 let decoder = if document {
-                    // Keep the decoder fed while the previous output is converted to RGB.
+                    // Playback also sends, converts and draws each picture. A
+                    // decoder on all processors delays that work.
                     // Limit read-ahead separately so larger pools do not pin more pictures.
-                    let threads = std::thread::available_parallelism()
-                        .map_or(1, usize::from)
-                        .min(16);
+                    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+                    let threads = (processors * 2 / 3).clamp(1, 16);
                     let delay = FrameDelay::from_count_or_auto(threads.min(8));
                     stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
                         .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))
