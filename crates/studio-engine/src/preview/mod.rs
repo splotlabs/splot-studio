@@ -14,7 +14,10 @@
 //! through a one-picture slot that a newer picture replaces, so a slow
 //! reader gets fewer pictures and never a backlog. Before an event is
 //! queued, a picture waiting in the slot is queued ahead of it, so a
-//! `PlaybackEnded` never overtakes the pictures it ends.
+//! `PlaybackEnded` never overtakes the pictures it ends. While a document
+//! plays, a fourth thread decodes ahead, because a decoder gives pictures in
+//! bursts. Its queue has at most [`READ_AHEAD_PICTURES`] pictures and
+//! [`READ_AHEAD_BYTES`] bytes.
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
@@ -22,7 +25,7 @@
 //! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
 //! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
-//! [`cache::CACHE_BYTES`]. A request's own memory is one decoded frame and
+//! [`cache::CACHE_BYTES`]. Another request's own memory is one decoded frame and
 //! one picture of at most [`studio_domain::preview::MAX_PICTURE_BYTES`].
 //! Idle, nothing runs: every thread waits on a condition variable or a
 //! pipe. The process ends at the end of its input.
@@ -100,6 +103,9 @@ const THUMBNAIL_BACKLOG: usize = 8;
 
 /// The document playback interval when the stream provides no usable timing.
 const ASSUMED_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+
+/// How late a document picture can be before the playback time moves.
+const MAX_PLAYBACK_DELAY: Duration = Duration::from_millis(33);
 
 /// The most pictures that playback decodes before their time: a period of 16
 /// pictures between the slow ones of a stream.
@@ -2108,13 +2114,16 @@ fn play_document(
                 context.generation,
                 None,
             )?;
-            // The time continues from a late picture. To catch up would send
-            // the next pictures faster than the window can draw them.
+            // After a long delay the time continues near the late picture. To
+            // catch up would send the next pictures faster than the window can
+            // draw them. A short delay, such as a late timer, must not add up.
             let now = Instant::now();
-            let due = start
-                .and_then(|start| start.checked_add(offset))
-                .map_or(now, |due| due.max(now));
-            start = due.checked_sub(offset).or(start);
+            let begin = start.map_or(now, |start| {
+                now.checked_sub(offset.saturating_add(MAX_PLAYBACK_DELAY))
+                    .map_or(start, |earliest| earliest.max(start))
+            });
+            start = Some(begin);
+            let due = begin.checked_add(offset).unwrap_or(now);
             if !context.wait_until(due) {
                 return Err(Stopped::Superseded);
             }

@@ -127,22 +127,28 @@ fn document(
 #[test]
 fn document_playback_continues_at_its_rate_after_a_late_picture()
 -> Result<(), Box<dyn std::error::Error>> {
+    let interval = Duration::from_millis(200);
+    let mut bytes =
+        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf")
+            .to_vec();
+    // Five pictures per second.
+    bytes[16..20].copy_from_slice(&5_u32.to_le_bytes());
     let dir = tempfile::tempdir()?;
-    let target = three_frame_document(dir.path())?;
+    let target = document(dir.path(), &bytes)?;
     let shared = Shared::default();
     let mut shown = Vec::new();
     let result = play_native(&shared, &target, &mut |header| {
         shown.push((header.frame, Instant::now()));
         if header.frame == 0 {
-            std::thread::sleep(ASSUMED_INTERVAL * 3);
+            std::thread::sleep(interval * 2);
         }
     });
     assert!(result.is_ok(), "{result:?}");
-    let [(0, _), (1, late), (2, next)] = shown[..] else {
+    let [(0, first), (1, _), (2, last)] = shown[..] else {
         panic!("{shown:?}");
     };
-    // The document has 30 pictures per second.
-    assert!(next - late >= ASSUMED_INTERVAL, "{:?}", next - late);
+    let least = interval * 3 - MAX_PLAYBACK_DELAY;
+    assert!(last - first >= least, "{:?}", last - first);
     Ok(())
 }
 
