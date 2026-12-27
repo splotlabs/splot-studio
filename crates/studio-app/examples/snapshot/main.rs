@@ -2097,13 +2097,19 @@ fn populate_pair(window: &studio_app::AppWindow) {
         ("Basis", "B minus A · Same frame, node, stage and planes"),
         ("Decision", "Selected → Rejected · Same recorded choice"),
         ("Stage", "Approximate deadzone · Y"),
-        ("Rate change", "−70400 × 1/256 bit · estimate"),
-        ("Distortion", "+50962 squared sample units · estimate"),
+        (
+            "Rate change",
+            "−275.00 (−70400 in units of 2^-8) bits, estimated",
+        ),
+        ("Distortion", "+50962 squared sample errors, estimated"),
         (
             "Total cost",
-            "+2177634133842 Q24 squared sample units · estimate",
+            "+129797.10 (+2177634133842 in units of 2^-24), estimated",
         ),
-        ("Lambda", "+72247607 Q16 squared sample units per bit"),
+        (
+            "Lambda",
+            "+1102.41 (+72247607 in units of 2^-16) squared sample errors per bit",
+        ),
         ("A", "Event 59 · D67_PRED · 8 × 8 at x 16, y 0"),
         ("B", "Event 60 · D67_PRED · 8 × 8 at x 16, y 0"),
         ("Final A", "Event 1065 · D67_PRED · 32 × 32 at x 0, y 0"),

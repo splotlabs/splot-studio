@@ -88,7 +88,7 @@ fn each_inspect_tab_answers_in_plain_words(rig: &mut Rig, scratch: &Scratch) {
             }
             InspectDetail::Stages => {
                 let ui = window.global::<StageInspector>();
-                (ui.get_title(), ui.get_summary())
+                (ui.get_name(), ui.get_about())
             }
             _ => {
                 let ui = window.global::<EntropyView>();
@@ -109,7 +109,7 @@ fn each_inspect_tab_answers_in_plain_words(rig: &mut Rig, scratch: &Scratch) {
             "One picture layer",
             "Uses no other picture",
             "60 coding blocks",
-            "How this area was decoded",
+            "Reconstruction",
             "19 symbols, about 22 bits",
         ]
     );
@@ -204,20 +204,14 @@ fn zero_click_open_and_filmstrip(
     }
     // The timeline marks the picture on the stage before any step.
     let timeline = rig.window.global::<TimelineUi>();
-    assert_eq!(timeline.get_selected_index(), "1");
+    assert_eq!(timeline.get_selected_row(), 0);
     assert!(
         timeline
-            .get_bars()
+            .get_chart()
+            .bars
             .iter()
             .next()
             .is_some_and(|bar| bar.selected)
-    );
-    assert!(
-        timeline
-            .get_rows()
-            .iter()
-            .next()
-            .is_some_and(|row| row.selected)
     );
 
     // Picking output 2 from the filmstrip synchronizes preview and timeline selection.
@@ -237,7 +231,7 @@ fn zero_click_open_and_filmstrip(
             .row_data(2)
             .is_some_and(|item| item.committed && !item.pending)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "3");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 2);
 }
 
 fn explicit_selection_wins_over_auto(rig: &mut Rig, scratch: &Scratch) {

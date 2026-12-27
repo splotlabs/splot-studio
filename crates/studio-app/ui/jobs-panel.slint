@@ -187,18 +187,17 @@ export component JobList inherits VerticalLayout {
                         }
 
                         if job.can-trace: LinkButton {
-                            text: EncoderDecisions.trace-anchor == job.key ? "Trace A" : "Set trace A";
+                            text: EncoderDecisions.trace-anchor == job.key ? "Decisions A" : "Use Decisions as A";
                             quiet: true;
-                            description: "Use the trace of " + job.name + " as the first capture.";
+                            description: "Compare the encoder decisions of " + job.name + " with those of another job. This job is A.";
                             focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
                             clicked => { EncoderDecisions.job-trace(job.key, false); }
                         }
 
-                        if job.can-trace: LinkButton {
-                            text: "Compare as B";
+                        if job.can-trace && EncoderDecisions.trace-anchor != "" && EncoderDecisions.trace-anchor != job.key: LinkButton {
+                            text: "Compare Decisions with A";
                             quiet: true;
-                            enabled: EncoderDecisions.trace-anchor != "" && EncoderDecisions.trace-anchor != job.key;
-                            description: "Verify and compare the trace of " + job.name + " with trace A.";
+                            description: "Compare the encoder decisions of " + job.name + " with those of job A.";
                             focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
                             clicked => { root.compare-trace(job.key); }
                         }
@@ -327,7 +326,7 @@ export component JobsPanel inherits Rectangle {
             badge-text: root.total == 0
                 ? "Idle"
                 : root.total == 1 ? "1 job" : root.total + " jobs";
-            subtitle: root.results ? "Local report · Times in nanoseconds" : root.jobs.length == 0
+            subtitle: root.results ? "Local report" : root.jobs.length == 0
                 ? "Encodes, stream reads, validations and exports appear here."
                 : "Jobs run while the window is open.";
             focus-close-on-init: true;

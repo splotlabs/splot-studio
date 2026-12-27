@@ -383,6 +383,7 @@ enum EvidenceTask {
     },
     Blocks {
         file: File,
+        start: u64,
         query: BlockQuery,
         tile: Option<Box<StageTile>>,
         limit: u64,
@@ -410,6 +411,7 @@ impl EvidenceTask {
         let (file, limit) = doc.prepare_replay(query.coded_offset)?;
         Ok(Self::Blocks {
             file,
+            start: doc.start_before(query.coded_offset),
             query,
             tile,
             limit,
@@ -430,14 +432,15 @@ impl EvidenceTask {
             }
             Self::Blocks {
                 file,
+                start,
                 query,
                 tile,
                 limit,
                 partial,
             } => EvidenceResult::Blocks(
                 match tile {
-                    Some(tile) => blocks::replay_tile(file, partial, &tile, cancellation),
-                    None => blocks::replay(file, limit, partial, query, cancellation),
+                    Some(tile) => blocks::replay_tile(file, start, partial, &tile, cancellation),
+                    None => blocks::replay(file, start, limit, partial, query, cancellation),
                 }
                 .map(Box::new),
             ),

@@ -1,568 +1,664 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Disclosure, Fact, FactGroup, NumericText, PanelHeadline, ScrollContainer, SelectField, TextField } from "controls.slint";
+import { ActionButton, Caption, CheckField, Disclosure, Fact, FactGroup, FactRow, InlineNotice, Label, LinkButton, ListRow, MicroText, NumericText, PanelHeadline, PositionField, RowList, ScrollContainer, SectionTitle, Segmented, SelectField, ToggleChip } from "controls.slint";
 import { DecodeExport } from "export-setup.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
-import { Stage, StageState, ToggleChip } from "stage.slint";
+import { PixelMarker } from "stage.slint";
 import { Tokens } from "tokens.slint";
+import { Tone } from "controls.slint";
+
+// One step of the decoder: the value of the pixel after it.
+export struct StageStep {
+    name: string,
+    value: string,
+    change: string,
+    // The decoder used this step here.
+    used: bool,
+    result: bool,
+}
+
+// The area around the pixel, and the place of the pixel in it.
+export struct StagePicture {
+    name: string,
+    // The text in place of the picture.
+    message: string,
+    available: bool,
+    source: image,
+    columns: int,
+    rows: int,
+    column: int,
+    row: int,
+}
+
+// A number that the calculation used. `pixel`: it is a pixel of this picture.
+export struct StageRead {
+    label: string,
+    value: string,
+    pixel: bool,
+}
 
 export global StageInspector {
-    // The answer in plain words, above the exact evidence.
-    in property <string> title;
-    in property <string> summary;
-    in-out property <bool> setup-open;
-    in-out property <bool> details-open;
-    in property <string> status;
-    in property <bool> can-capture;
-    in property <bool> can-use-block;
-    in property <bool> busy;
-    in property <bool> stopping;
-    in property <bool> has-evidence;
-    in property <bool> browsing;
-    in property <bool> can-export-a;
-    in property <bool> can-export-b;
-    in property <bool> choosing-file;
-    callback export-stage(bool);
-    in property <string> origin-x;
-    in property <string> origin-y;
-    in-out property <int> plane;
-    in property <bool> include-grain;
-    in-out property <int> stage-a;
-    in-out property <int> stage-b;
-    in-out property <int> mode;
-    in-out property <int> zoom;
-    in-out property <int> gain;
-    in property <[string]> choices;
-    in property <image> image-a;
-    in property <image> image-b;
-    // The stage of each picture. The labels add its state, units and place.
-    in property <string> name-a;
-    in property <string> name-b;
-    in property <string> label-a;
-    in property <string> label-b;
-    in property <bool> visual-a;
-    in property <bool> visual-b;
-    in property <string> sample-x;
-    in property <string> sample-y;
-    in property <string> sample-text;
-    in property <string> sample-heading;
-    in property <[Fact]> sample-values;
-    in property <bool> can-copy;
-    in property <bool> can-explain;
-    in property <string> operation-label;
-    in property <string> operation-description;
-    in property <string> arithmetic;
-    in property <[string]> dct-rows;
-    in-out property <int> selected-row;
-    callback dct-row(int);
-    in property <string> explanation;
-    in property <[Fact]> operands;
-    in property <string> provenance;
-    callback explain();
     callback explain-sample();
-    callback step(bool);
-    callback follow(int);
-    in property <[string]> links;
-    in-out property <int> link-index;
-    in property <bool> can-back;
-    in property <bool> can-forward;
-    in property <string> comparison;
-    callback use-block();
-    callback capture(int, string, string, bool);
-    callback browse(string, string, string, string);
-    callback choose-grain(bool);
+    // A coded picture is selected.
+    in property <bool> available;
+
+    in property <[string]> planes: ["Y", "U", "V"];
+    in property <int> plane;
+    in property <string> x;
+    in property <string> y;
+    in property <string> hint;
+    in property <bool> invalid;
+    callback choose-plane(int);
+    callback choose-pixel(string, string);
+
+    in property <bool> busy;
+    in property <bool> can-stop;
+    // The values are of the last pixel.
+    in property <bool> dim;
+    in property <string> failure;
     callback stop();
+    callback retry();
+
+    in property <[StageStep]> steps;
+    in property <int> step;
+    callback choose-step(int);
+    callback move-step(int);
+
+    in property <string> name;
+    in property <string> about;
+    in property <StagePicture> before;
+    in property <StagePicture> after;
+    in property <bool> difference;
+    in property <bool> can-difference;
+    callback show-difference(bool);
+    // A column and a row of a picture. True: a picture of the comparison.
+    callback pick(bool, int, int);
+
+    in property <bool> can-calculate;
+    in-out property <bool> calculation-open;
+    in property <bool> calculating;
+    in property <string> calculation-problem;
+    in property <string> formula;
+    in property <string> formula-note;
+    in property <string> inputs-heading;
+    in property <[StageRead]> inputs;
+    in property <int> input-row;
+    in property <[Fact]> coefficients;
+    in property <[Fact]> facts;
+    callback show-calculation(bool);
+    callback choose-input(int);
+    callback move-input(int);
+    callback follow-input(int);
+
+    in-out property <bool> advanced-open;
+    in property <[string]> choices;
+    in-out property <int> first;
+    in-out property <int> second;
+    in-out property <int> mode;
+    in-out property <int> gain;
+    in-out property <int> zoom;
+    in property <StagePicture> picture-a;
+    in property <StagePicture> picture-b;
+    in property <[Fact]> values;
+    in property <string> copy-text;
+    in property <bool> include-grain;
+    in property <string> region-x;
+    in property <string> region-y;
+    in property <string> region-width;
+    in property <string> region-height;
+    in property <string> export-name;
+    in property <string> export-note;
+    in property <bool> can-export;
+    in property <bool> choosing-file;
+    in property <[Fact]> technical;
+    callback show-advanced(bool);
     callback choose(bool, int);
     callback choose-mode(int);
-    callback choose-zoom(int);
     callback choose-gain(int);
-    callback choose-plane(int);
-    callback pan(int, int);
-    callback sample(string, string);
-    callback pick(bool, int, int, int, int);
+    callback choose-zoom(int);
+    callback choose-grain(bool);
+    callback choose-region(string, string, string, string);
+    callback choose-whole-plane();
+    callback export-stage();
 }
 
-component Coordinate inherits TextField {
-    in property <string> coordinate;
-    compact: true;
-    horizontal-stretch: 1;
-    min-width: 0px;
-    text: root.coordinate;
-    changed coordinate => { root.text = root.coordinate; }
-}
-
-component StageImage inherits Stage {
-    in property <bool> right;
-    in property <string> label;
-    in property <bool> available;
-    horizontal-stretch: 1;
-    height: StageInspector.browsing ? 116px : 142px;
-    state: root.available ? StageState.picture : StageState.unavailable;
-    precise: true;
-    pixelated: true;
-    use-block-overlay: false;
-    linked-pan: StageInspector.browsing || StageInspector.zoom > 0;
-    can-sample: root.available;
-    accessible-text: root.label;
-    message: root.label;
-    pan(dx, dy) => {
-        StageInspector.pan(dx == 0px ? 0 : dx < 0px ? -1 : 1,
-            dy == 0px ? 0 : dy < 0px ? -1 : 1);
-    }
-    pick-sample(x, y, width, height) => { StageInspector.pick(root.right, x, y, width, height); }
-}
-
-component StagePictures inherits VerticalLayout {
+// A square with one cell for each pixel. A click chooses the pixel.
+component PixelPicture inherits VerticalLayout {
+    in property <StagePicture> picture;
+    in property <length> side;
+    in property <string> title: root.picture.name;
+    callback picked(int, int);
+    property <length> cell: root.side / max(1, max(root.picture.columns, root.picture.rows));
+    width: root.side;
     spacing: Tokens.space-1;
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        Caption {
-            horizontal-stretch: 1;
-            preferred-width: 0px;
-            text: StageInspector.visual-a && !StageInspector.browsing ? StageInspector.name-a : StageInspector.label-a;
-            wrap: word-wrap;
-        }
-        Caption {
-            horizontal-stretch: 1;
-            preferred-width: 0px;
-            text: StageInspector.visual-b && !StageInspector.browsing ? StageInspector.name-b : StageInspector.label-b;
-            wrap: word-wrap;
-        }
+
+    MicroText {
+        text: root.title;
+        wrap: no-wrap;
+        overflow: elide;
+        accessible-role: none;
     }
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        left := StageImage {
-            picture: StageInspector.image-a;
-            label: StageInspector.label-a;
-            available: StageInspector.visual-a;
+
+    Rectangle {
+        height: root.side;
+        accessible-role: image;
+        accessible-label: root.title + (root.picture.available ? "" : ". " + root.picture.message);
+
+        Rectangle {
+            border-radius: Tokens.radius-small;
+            background: root.picture.available ? Tokens.stage : Tokens.track;
+            clip: true;
+
+            if root.picture.available: Image {
+                width: root.cell * root.picture.columns;
+                height: root.cell * root.picture.rows;
+                source: root.picture.source;
+                image-fit: fill;
+                image-rendering: pixelated;
+                accessible-role: none;
+            }
+            if !root.picture.available: Caption {
+                x: Tokens.space-2;
+                width: parent.width - 2 * Tokens.space-2;
+                height: parent.height;
+                text: root.picture.message;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
         }
-        right := StageImage {
-            right: true;
-            picture: StageInspector.image-b;
-            label: StageInspector.label-b;
-            available: StageInspector.visual-b;
+        // The ring of a pixel at the edge needs room outside the picture.
+        if root.picture.available: Rectangle {
+            width: root.cell * root.picture.columns;
+            height: root.cell * root.picture.rows;
+
+            PixelMarker {
+                property <length> room: Tokens.space-2;
+                x: -self.room;
+                y: -self.room;
+                width: parent.width + 2 * self.room;
+                height: parent.height + 2 * self.room;
+                pixel-x: self.room + root.cell * root.picture.column;
+                pixel-y: self.room + root.cell * root.picture.row;
+                pixel-width: root.cell;
+                pixel-height: root.cell;
+            }
+            TouchArea {
+                mouse-cursor: crosshair;
+                clicked => { root.picked(floor(self.mouse-x / root.cell), floor(self.mouse-y / root.cell)); }
+            }
         }
     }
 }
 
-component StageSetup inherits VerticalLayout {
-    spacing: Tokens.space-1 + 2px;
+component StepList inherits RowList {
+    count: StageInspector.steps.length;
+    selected: StageInspector.step;
+    min-rows: 10;
+    vertical-stretch: 0;
+    accessible-label: "Steps of the decoder";
+    move(by) => { StageInspector.move-step(by); }
+    picked(row) => { StageInspector.choose-step(row); }
+    for slot in root.slots: row := ListRow {
+        property <StageStep> step: StageInspector.steps[self.index];
+        state: root.state;
+        slot: slot;
+        label: self.step.name + ", " + (self.step.value == "" ? self.step.change
+            : self.step.value + (self.step.change == "" ? "" : ", " + self.step.change));
+        picked => { StageInspector.choose-step(self.index); }
+
+        if row.step.result: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: 1px;
+            background: Tokens.border;
+        }
+        HorizontalLayout {
+            padding-left: Tokens.space-2 + 2px;
+            spacing: Tokens.space-2;
+            Text {
+                horizontal-stretch: 1;
+                text: row.step.name;
+                color: row.step.used ? Tokens.text : Tokens.text-secondary;
+                font-size: Tokens.type-caption * 1rem;
+                font-weight: row.step.result ? Tokens.weight-semibold : Tokens.weight-regular;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            NumericText {
+                width: 48px;
+                text: row.step.value;
+                font-weight: row.step.result ? Tokens.weight-semibold : Tokens.weight-regular;
+                horizontal-alignment: right;
+                accessible-role: none;
+            }
+            Text {
+                width: 80px;
+                text: row.step.change;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-caption * 1rem;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+component InputList inherits RowList {
+    count: StageInspector.inputs.length;
+    selected: StageInspector.input-row;
+    min-rows: 8;
+    vertical-stretch: 0;
+    accessible-label: StageInspector.inputs-heading;
+    function use(row: int) {
+        if StageInspector.inputs[row].pixel {
+            StageInspector.follow-input(row);
+        } else {
+            StageInspector.choose-input(row);
+        }
+    }
+    move(by) => { StageInspector.move-input(by); }
+    picked(row) => { root.use(row); }
+    other-key(event) => {
+        if event.text == Key.Return {
+            root.use(root.selected);
+            return accept;
+        }
+        reject
+    }
+    for slot in root.slots: row := ListRow {
+        property <StageRead> read: StageInspector.inputs[self.index];
+        state: root.state;
+        slot: slot;
+        label: self.read.label + ", " + self.read.value;
+        accessible-description: self.read.pixel ? "Press Return to choose this pixel." : "";
+        picked => { root.use(self.index); }
+        HorizontalLayout {
+            padding-left: Tokens.space-2 + 2px;
+            spacing: Tokens.space-2;
+            Text {
+                horizontal-stretch: 1;
+                text: row.read.label;
+                color: row.read.pixel ? Tokens.accent : Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            NumericText {
+                text: row.read.value;
+                horizontal-alignment: right;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+component Calculation inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    if StageInspector.calculating: Caption {
+        text: "Reading the numbers…";
+        accessible-live-region: polite;
+    }
+    if StageInspector.calculation-problem != "": Caption {
+        text: StageInspector.calculation-problem;
+        accessible-live-region: polite;
+    }
+    if StageInspector.formula != "": NumericText {
+        text: StageInspector.formula;
+        font-size: Tokens.type-subtitle * 1rem;
+        font-weight: Tokens.weight-semibold;
+        wrap: word-wrap;
+        accessible-live-region: polite;
+    }
+    if StageInspector.formula-note != "": Caption { text: StageInspector.formula-note; }
+    if StageInspector.inputs.length > 0: SectionTitle { text: StageInspector.inputs-heading; }
+    if StageInspector.inputs.length > 0: InputList { }
+    if StageInspector.coefficients.length > 0: SectionTitle {
+        text: "Coefficients of row " + StageInspector.input-row + ": level → value × weight";
+    }
+    if StageInspector.coefficients.length > 0: FactGroup {
+        label: "Coefficients of the selected row";
+        facts: StageInspector.coefficients;
+    }
+    if StageInspector.facts.length > 0: FactGroup {
+        label: "Details of the calculation";
+        label-width: 112px;
+        facts: StageInspector.facts;
+    }
+}
+
+component StepChoice inherits HorizontalLayout {
+    in property <string> side;
+    in-out property <int> index <=> choice.current-index;
+    callback selected();
+    spacing: Tokens.space-2;
+    Caption {
+        width: 12px;
+        text: root.side;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    choice := SelectField {
+        compact: true;
+        horizontal-stretch: 1;
+        model: StageInspector.choices;
+        label: "Step " + root.side;
+        selected => { root.selected(); }
+    }
+}
+
+component Compare inherits VerticalLayout {
+    in property <length> side;
+    callback copy(string);
+    spacing: Tokens.space-2;
+
+    SectionTitle { text: "Compare two steps"; }
+    StepChoice {
+        side: "A";
+        index <=> StageInspector.first;
+        selected => { StageInspector.choose(false, self.index); }
+    }
+    StepChoice {
+        side: "B";
+        index <=> StageInspector.second;
+        selected => { StageInspector.choose(true, self.index); }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-2;
+        PixelPicture {
+            side: root.side;
+            picture: StageInspector.picture-a;
+            title: "A";
+            picked(x, y) => { StageInspector.pick(true, x, y); }
+        }
+        PixelPicture {
+            side: root.side;
+            picture: StageInspector.picture-b;
+            title: StageInspector.mode == 0 ? "B" : StageInspector.mode == 1 ? "B − A, 0 is gray" : "|B − A|, 0 is black";
+            picked(x, y) => { StageInspector.pick(true, x, y); }
+        }
+    }
+    Segmented {
+        compact: true;
+        label: "Second picture";
+        options: ["B", "B − A", "|B − A|"];
+        selected: StageInspector.mode;
+        chosen(index) => { StageInspector.choose-mode(index); }
+    }
     HorizontalLayout {
         spacing: Tokens.space-2;
         SelectField {
             compact: true;
-            width: 106px;
-            model: ["Y luma", "U chroma", "V chroma"];
-            current-index <=> StageInspector.plane;
-            label: "Capture plane";
-            selected => { StageInspector.choose-plane(self.current-index); }
-            enabled: !StageInspector.busy;
+            horizontal-stretch: 1;
+            model: ["Zoom 1×", "Zoom 2×", "Zoom 4×", "Zoom 8×"];
+            current-index <=> StageInspector.zoom;
+            label: "Zoom of both pictures";
+            selected => { StageInspector.choose-zoom(self.current-index); }
         }
-        Caption { text: "X"; vertical-alignment: center; }
-        capture-x := Coordinate {
-            coordinate: StageInspector.origin-x;
-            placeholder: "Column";
-            label: "Capture column";
-            enabled: !StageInspector.busy;
-            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
-        }
-        Caption { text: "Y"; vertical-alignment: center; }
-        capture-y := Coordinate {
-            coordinate: StageInspector.origin-y;
-            placeholder: "Row";
-            label: "Capture row";
-            enabled: !StageInspector.busy;
-            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
+        SelectField {
+            compact: true;
+            horizontal-stretch: 1;
+            enabled: StageInspector.mode != 0;
+            model: ["Gain 1×", "Gain 4×", "Gain 16×"];
+            current-index <=> StageInspector.gain;
+            label: "Gain of the difference";
+            description: "The gain changes the picture only.";
+            selected => { StageInspector.choose-gain(self.current-index); }
         }
     }
-
+    FactGroup {
+        label: "Values of the two steps";
+        label-width: 160px;
+        facts: StageInspector.values;
+    }
     HorizontalLayout {
+        alignment: start;
+        ActionButton {
+            compact: true;
+            text: "Copy Values";
+            description: "Copy the value of this pixel after each step and the comparison.";
+            enabled: StageInspector.copy-text != "";
+            clicked => { root.copy(StageInspector.copy-text); }
+        }
+    }
+}
+
+component ExportStep inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    function choose() {
+        StageInspector.choose-region(left.text, top.text, wide.text, high.text);
+    }
+
+    SectionTitle { text: "Export"; }
+    Caption { text: "The samples of " + StageInspector.export-name + " in this region:"; }
+    HorizontalLayout {
+        spacing: Tokens.space-1;
+        MicroText { text: "X"; vertical-alignment: center; accessible-role: none; }
+        left := PositionField {
+            selected: StageInspector.region-x;
+            label: "First column to export";
+            commit => { root.choose(); }
+        }
+        MicroText { text: "Y"; vertical-alignment: center; accessible-role: none; }
+        top := PositionField {
+            selected: StageInspector.region-y;
+            label: "First row to export";
+            commit => { root.choose(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Tokens.space-1;
+        MicroText { text: "W"; vertical-alignment: center; accessible-role: none; }
+        wide := PositionField {
+            selected: StageInspector.region-width;
+            label: "Columns to export";
+            commit => { root.choose(); }
+        }
+        MicroText { text: "H"; vertical-alignment: center; accessible-role: none; }
+        high := PositionField {
+            selected: StageInspector.region-height;
+            label: "Rows to export";
+            commit => { root.choose(); }
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
         spacing: Tokens.space-2;
         ActionButton {
             compact: true;
-            text: "Use Block Origin";
-            description: "Use the selected block's column and row on the luma plane.";
-            enabled: StageInspector.can-use-block && !StageInspector.busy;
-            clicked => {
-                StageInspector.use-block();
-                capture-x.text = StageInspector.origin-x;
-                capture-y.text = StageInspector.origin-y;
-            }
+            text: "Export…";
+            description: "Save the native samples of this step.";
+            enabled: StageInspector.can-export && !DecodeExport.active && !StageInspector.choosing-file;
+            clicked => { StageInspector.export-stage(); }
         }
         ActionButton {
             compact: true;
-            primary: !StageInspector.busy;
-            busy: StageInspector.busy && StageInspector.stopping;
-            text: StageInspector.busy ? "Stop" : "Capture";
-            description: StageInspector.busy
-                ? "Stop the stage replay."
-                : "Decode the selected frame and capture up to 32 by 32 samples.";
-            enabled: StageInspector.busy || StageInspector.can-capture;
-            clicked => {
-                if StageInspector.busy {
-                    StageInspector.stop();
-                } else {
-                    StageInspector.capture(StageInspector.plane, capture-x.text, capture-y.text, StageInspector.include-grain);
-                }
-            }
+            text: "Full Plane";
+            description: "Set the region to the full plane.";
+            clicked => { StageInspector.choose-whole-plane(); }
         }
     }
-
-    ToggleChip {
-        text: "Capture Film Grain";
-        label: "Capture film grain";
-        description: "Synthesize grain for the direct display of the selected coded frame.";
-        checked: StageInspector.include-grain;
-        enabled: !StageInspector.busy;
-        toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
-    }
-
-    if StageInspector.has-evidence: VerticalLayout {
-        spacing: Tokens.space-1 + 2px;
-        Caption {
-            text: "Leave both sizes blank for the full plane. For a region, use X and Y above.";
-            wrap: word-wrap;
-        }
-        HorizontalLayout {
-            spacing: Tokens.space-1;
-            region-width := Coordinate {
-                placeholder: "Width";
-                label: "Region width in plane samples";
-                enabled: !StageInspector.busy;
-                accepted(text) => { if StageInspector.can-capture { StageInspector.browse(capture-x.text, capture-y.text, text, region-height.text); } }
-            }
-            region-height := Coordinate {
-                placeholder: "Height";
-                label: "Region height in plane samples";
-                enabled: !StageInspector.busy;
-                accepted(text) => { if StageInspector.can-capture { StageInspector.browse(capture-x.text, capture-y.text, region-width.text, text); } }
-            }
-            ActionButton {
-                compact: true;
-                text: region-width.text == "" && region-height.text == "" ? "View Plane" : "View Region";
-                enabled: StageInspector.can-capture;
-                description: "Read visible tiles. Use W, A, S or D on either image to pan.";
-                clicked => { StageInspector.browse(capture-x.text, capture-y.text, region-width.text, region-height.text); }
-            }
-        }
-    }
+    Caption { text: StageInspector.export-note; }
 }
 
-component OperationDetails inherits VerticalLayout {
-    spacing: Tokens.space-2;
-    Caption {
-        text: StageInspector.explanation;
-        wrap: word-wrap;
-        color: Tokens.text;
-        accessible-live-region: polite;
-    }
-    if StageInspector.operands.length > 0: VerticalLayout {
-        accessible-role: list;
-        accessible-label: StageInspector.dct-rows.length > 0 ? "Coefficients and inverse transform terms" : "Sample inputs in decoder order";
-        for row[index] in StageInspector.operands: VerticalLayout {
-            if StageInspector.dct-rows.length > 0 && (index == 0 || index == StageInspector.operands.length - StageInspector.dct-rows.length): HorizontalLayout {
-                padding: Tokens.space-1;
-                Caption { text: index == 0 ? "Scan · (x, y)" : "Row"; horizontal-stretch: 1; }
-                Caption { text: index == 0 ? "Level → D · H" : "Result × V"; }
-            }
-            Rectangle {
-                background: Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
-                accessible-role: list-item;
-                accessible-label: row.label + " " + row.value;
-                accessible-item-index: index;
-                accessible-item-count: StageInspector.operands.length;
-                HorizontalLayout {
-                    padding: Tokens.space-1;
-                    spacing: Tokens.space-2;
-                    NumericText { text: row.label; horizontal-stretch: 1; color: Tokens.text-secondary; wrap: word-wrap; accessible-role: none; }
-                    NumericText { text: row.value; wrap: word-wrap; accessible-role: none; }
-                }
-            }
-        }
-    }
-    if StageInspector.arithmetic != "": Caption { text: StageInspector.arithmetic; color: Tokens.text; wrap: word-wrap; }
-    if StageInspector.comparison != "": Caption { text: StageInspector.comparison; wrap: word-wrap; color: Tokens.text; }
-    Caption { text: StageInspector.provenance; wrap: char-wrap; }
-}
-
+// How the decoder made one pixel. Everything is on this one page: the pixel,
+// its value after each step, and the selected step.
 export component StageControls inherits ScrollContainer {
-    private property <bool> editing;
-    private property <bool> explaining: StageInspector.explanation != "";
-    changed explaining => { root.content-y = 0px; }
-    private property <bool> loading: StageInspector.browsing && StageInspector.busy;
-    changed loading => { if root.loading { root.editing = false; } }
-
     callback copy(string);
+    private property <length> side: min(200px, floor((root.visible-width - root.pad-left - root.pad-right - Tokens.space-2) / 2px) * 1px);
     min-height: 120px;
     horizontal-scrollbar-policy: always-off;
-    pad-top: 0px;
-    pad-left: 0px;
-    pad-right: 0px;
-    pad-bottom: 0px;
-    content-spacing: 0px;
+    content-spacing: Tokens.space-3;
 
-    body := VerticalLayout {
-        width: root.visible-width;
-        height: self.preferred-height;
-        padding-top: Tokens.space-1;
-        padding-left: Tokens.space-1;
-        padding-right: Tokens.space-3;
-        padding-bottom: Tokens.space-4;
-        spacing: Tokens.space-1 + 2px;
+    if !StageInspector.available: PanelHeadline {
+        title: "No picture selected";
+        detail: "Select a picture to see how the decoder made it.";
+    }
 
-        if !root.explaining: PanelHeadline {
-            title: StageInspector.title;
-            detail: StageInspector.summary;
+    if StageInspector.available: VerticalLayout {
+        spacing: Tokens.space-2;
+        PanelHeadline { title: "How this pixel was decoded"; }
+        HorizontalLayout {
+            spacing: Tokens.space-1;
+            Segmented {
+                compact: true;
+                horizontal-stretch: 0;
+                width: 34px * StageInspector.planes.length;
+                label: "Plane";
+                options: StageInspector.planes;
+                selected: StageInspector.plane;
+                chosen(index) => { StageInspector.choose-plane(index); }
+            }
+            Rectangle { width: Tokens.space-1; }
+            MicroText { text: "X"; vertical-alignment: center; accessible-role: none; }
+            column := PositionField {
+                selected: StageInspector.x;
+                invalid: StageInspector.invalid;
+                label: "Column of the pixel";
+                description: "Press Return to choose this pixel.";
+                commit => { StageInspector.choose-pixel(self.text, row.text); }
+            }
+            MicroText { text: "Y"; vertical-alignment: center; accessible-role: none; }
+            row := PositionField {
+                selected: StageInspector.y;
+                invalid: StageInspector.invalid;
+                label: "Row of the pixel";
+                description: "Press Return to choose this pixel.";
+                commit => { StageInspector.choose-pixel(column.text, self.text); }
+            }
         }
-
-        if !root.explaining && StageInspector.browsing: Caption {
-            text: StageInspector.status;
-            wrap: word-wrap;
+        if StageInspector.hint != "": Caption {
+            text: StageInspector.hint;
+            color: StageInspector.invalid ? Tokens.error : Tokens.text-secondary;
             accessible-live-region: polite;
         }
-
-        if StageInspector.browsing && !root.editing: HorizontalLayout {
-            spacing: Tokens.space-2;
-            if !root.explaining: ActionButton {
-                compact: true;
-                text: StageInspector.busy ? "Stop" : "Change Region";
-                description: StageInspector.busy ? "Stop reading tiles." : "Choose the plane, grain policy or region.";
-                busy: StageInspector.stopping;
-                clicked => {
-                    if StageInspector.busy {
-                        StageInspector.stop();
-                    } else {
-                        root.editing = true;
-                    }
-                }
-            }
-            if root.explaining || StageInspector.can-explain: ActionButton {
-                compact: true;
-                text: root.explaining ? (StageInspector.busy ? "Stop" : "Back to Samples")
-                    : "Explain " + StageInspector.operation-label;
-                description: root.explaining
-                    ? (StageInspector.busy ? "Stop reading sample operands." : "Show the stage images again.")
-                    : StageInspector.operation-description;
-                busy: root.explaining && StageInspector.stopping;
-                clicked => {
-                    if StageInspector.busy { StageInspector.stop(); }
-                    else { StageInspector.explain(); }
-                }
-            }
-            if !root.explaining && !StageInspector.can-explain: Caption {
-                horizontal-stretch: 1;
-                text: "Pan with W, A, S or D.";
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
+        if StageInspector.failure != "": InlineNotice {
+            text: StageInspector.failure;
+            tone: Tone.warning;
         }
-        if root.explaining && (StageInspector.can-back || StageInspector.can-forward): HorizontalLayout {
-            spacing: Tokens.space-2;
-            for direction in ["Back", "Forward"]: ActionButton {
-                compact: true;
-                text: direction;
-                accessible-label: direction + " in sample history";
-                enabled: direction == "Back" ? StageInspector.can-back : StageInspector.can-forward;
-                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
-                clicked => { StageInspector.step(direction == "Forward"); }
-            }
-        }
-        if root.explaining && StageInspector.links.length > 0: HorizontalLayout {
-            spacing: Tokens.space-2;
-            destination := SelectField {
-                compact: true;
-                horizontal-stretch: 1;
-                min-width: 0px;
-                label: "Sample destination";
-                model: StageInspector.links;
-                current-index <=> StageInspector.link-index;
-                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
-            }
+        if StageInspector.failure != "": HorizontalLayout {
+            alignment: start;
             ActionButton {
                 compact: true;
-                text: "Follow";
-                description: "Follow the selected read or inspect the same coordinate at another stage.";
-                changed has-focus => { if self.has-focus { root.content-y = 0px; } }
-                clicked => { StageInspector.follow(destination.current-index); }
+                text: "Try Again";
+                clicked => { StageInspector.retry(); }
             }
         }
-        if root.explaining && StageInspector.dct-rows.length > 0: SelectField {
-            compact: true;
-            changed has-focus => { if self.has-focus { root.content-y = 0px; } }
-            model: StageInspector.dct-rows;
-            current-index <=> StageInspector.selected-row;
-            label: "Coefficient row";
-            selected => { StageInspector.dct-row(self.current-index); }
-        }
-        if root.explaining: details := KeyboardFocus {
-            height: readout.preferred-height;
-            focus-on-tab-navigation: root.content-height > root.visible-height;
-            accessible-role: groupbox;
-            accessible-label: StageInspector.operation-label + " details";
-            accessible-description: "Use the arrow keys or Page Up and Page Down to scroll.";
-            key-pressed(event) => {
-                let step = event.text == Key.UpArrow ? Tokens.dense-row-height
-                    : event.text == Key.DownArrow ? -Tokens.dense-row-height
-                    : event.text == Key.PageUp ? root.visible-height
-                    : event.text == Key.PageDown ? -root.visible-height
-                    : event.text == Key.Home ? root.content-height
-                    : event.text == Key.End ? -root.content-height : 0px;
-                if step == 0px { return reject; }
-                self.keyboard-used();
-                root.content-y = clamp(root.content-y + step, min(0px, root.visible-height - root.content-height), 0px);
-                accept
+    }
+
+    if StageInspector.available: VerticalLayout {
+        spacing: Tokens.space-1;
+        HorizontalLayout {
+            height: 20px;
+            spacing: Tokens.space-1;
+            SectionTitle {
+                horizontal-stretch: 1;
+                text: "Steps";
+                vertical-alignment: center;
             }
-            readout := OperationDetails { width: parent.width; }
-            FocusRing {
-                shown: details.ring;
-                x: -3px;
-                width: parent.width + 6px;
-                y: max(-3px, Tokens.space-1 - root.content-y - details.y);
-                height: min(parent.height + 3px - self.y, root.visible-height - root.content-y - details.y - self.y - Tokens.space-1);
-                radius: Tokens.radius-small;
-            }
-        }
-        if StageInspector.has-evidence && !StageInspector.browsing: Disclosure {
-            text: "Choose another area";
-            open <=> StageInspector.setup-open;
-        }
-        StageSetup {
-            visible: StageInspector.browsing ? root.editing
-                : !StageInspector.has-evidence || StageInspector.setup-open || StageInspector.busy;
-            height: self.visible ? self.preferred-height : 0px;
-        }
-        if StageInspector.has-evidence && !root.explaining: VerticalLayout {
-            spacing: Tokens.space-2;
-            StagePictures { }
-            // One row for each side, so that the names of the stages fit.
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-                Caption { text: "A"; vertical-alignment: center; }
-                SelectField {
-                    compact: true;
-                    horizontal-stretch: 1;
-                    model: StageInspector.choices;
-                    current-index <=> StageInspector.stage-a;
-                    label: "Stage A";
-                    selected => { StageInspector.choose(false, self.current-index); }
-                }
-            }
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-                Caption { text: "B"; vertical-alignment: center; }
-                SelectField {
-                    compact: true;
-                    horizontal-stretch: 1;
-                    model: StageInspector.choices;
-                    current-index <=> StageInspector.stage-b;
-                    label: "Stage B";
-                    selected => { StageInspector.choose(true, self.current-index); }
-                }
-            }
-            if StageInspector.browsing && !root.editing: Caption {
-                text: "Choose a private folder. Temporary files contain native samples.";
-            }
-            if StageInspector.browsing && !root.editing: HorizontalLayout {
-                spacing: Tokens.space-1;
-                ActionButton {
-                    compact: true;
-                    horizontal-stretch: 1;
-                    text: "Export A…";
-                    description: "Save native stage A samples for the entire selected region in a private folder. Display gain has no effect.";
-                    enabled: StageInspector.can-export-a && !DecodeExport.active && !StageInspector.choosing-file;
-                    clicked => { StageInspector.export-stage(false); }
-                }
-                ActionButton {
-                    compact: true;
-                    horizontal-stretch: 1;
-                    text: "Export B…";
-                    description: "Save native stage B samples for the entire selected region in a private folder. Difference and gain settings have no effect.";
-                    enabled: StageInspector.can-export-b && !DecodeExport.active && !StageInspector.choosing-file;
-                    clicked => { StageInspector.export-stage(true); }
-                }
-            }
-            HorizontalLayout {
-                spacing: Tokens.space-1;
-                SelectField {
-                    compact: true;
-                    min-width: 96px;
-                    preferred-width: 122px;
-                    model: ["A and B", "Signed B − A", "Absolute |B − A|"];
-                    current-index <=> StageInspector.mode;
-                    label: "Comparison mode";
-                    selected => { StageInspector.choose-mode(self.current-index); }
-                }
-                SelectField {
-                    compact: true;
-                    min-width: 58px;
-                    preferred-width: 68px;
-                    max-width: 80px;
-                    model: StageInspector.browsing ? ["1×", "2×", "4×", "8×"] : ["Fit", "2×", "4×", "8×"];
-                    current-index <=> StageInspector.zoom;
-                    label: "Linked zoom";
-                    selected => { StageInspector.choose-zoom(self.current-index); }
-                }
-                SelectField {
-                    compact: true;
-                    min-width: 82px;
-                    preferred-width: 86px;
-                    max-width: 96px;
-                    model: ["Gain 1×", "Gain 4×", "Gain 16×"];
-                    current-index <=> StageInspector.gain;
-                    label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
-                    description: "Display gain changes the image only.";
-                    selected => { StageInspector.choose-gain(self.current-index); }
-                }
-            }
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-                Caption { text: "X"; vertical-alignment: center; }
-                read-x := Coordinate {
-                    coordinate: StageInspector.sample-x;
-                    placeholder: "Column";
-                    label: "Sample column";
-                    accepted(text) => { StageInspector.sample(text, read-y.text); }
-                }
-                Caption { text: "Y"; vertical-alignment: center; }
-                read-y := Coordinate {
-                    coordinate: StageInspector.sample-y;
-                    placeholder: "Row";
-                    label: "Sample row";
-                    accepted(text) => { StageInspector.sample(read-x.text, text); }
-                }
-                ActionButton {
-                    compact: true;
-                    text: "Read";
-                    description: "Read the exact sample values at these coordinates.";
-                    clicked => { StageInspector.sample(read-x.text, read-y.text); }
-                }
-            }
-            Caption {
-                text: StageInspector.sample-heading;
-                wrap: word-wrap;
+            if StageInspector.busy: Caption {
+                text: "Decoding…";
+                vertical-alignment: center;
                 accessible-live-region: polite;
             }
-            if StageInspector.sample-values.length > 0: FactGroup {
-                label: "Exact sample values";
-                facts: StageInspector.sample-values;
-            }
-            if StageInspector.can-copy: ActionButton {
+            if StageInspector.can-stop: LinkButton {
                 compact: true;
-                text: "Copy Samples";
-                description: "Copy the coordinates, exact values and difference.";
-                clicked => { root.copy(StageInspector.sample-text); }
+                quiet: true;
+                highlighted: true;
+                text: "Stop";
+                description: "Stop the decoder.";
+                clicked => { StageInspector.stop(); }
             }
-            if !StageInspector.browsing: Disclosure {
-                text: "Technical details";
-                open <=> StageInspector.details-open;
+        }
+        StepList {
+            opacity: StageInspector.dim ? 0.5 : 1;
+            animate opacity { duration: Tokens.motion-short; }
+        }
+    }
+
+    if StageInspector.available: VerticalLayout {
+        spacing: Tokens.space-2;
+        HorizontalLayout {
+            min-height: 30px;
+            spacing: Tokens.space-2;
+            Label {
+                horizontal-stretch: 1;
+                text: StageInspector.name;
+                vertical-alignment: center;
             }
-            if !StageInspector.browsing && StageInspector.details-open: VerticalLayout {
-                padding-left: Tokens.space-3 + Tokens.space-1;
+            if StageInspector.can-difference: ToggleChip {
+                text: "Difference";
+                label: "Show the difference";
+                description: "Show what this step changed in place of its result.";
+                checked: StageInspector.difference;
+                toggled => { StageInspector.show-difference(!StageInspector.difference); }
+            }
+        }
+        Caption {
+            text: StageInspector.about;
+            accessible-live-region: polite;
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+            opacity: StageInspector.dim ? 0.5 : 1;
+            for picture[index] in [StageInspector.before, StageInspector.after]: PixelPicture {
+                side: root.side;
+                picture: picture;
+                picked(x, y) => { StageInspector.pick(false, x, y); }
+            }
+        }
+    }
+
+    if StageInspector.available: VerticalLayout {
+        spacing: Tokens.space-1;
+        if StageInspector.can-calculate: Disclosure {
+            text: "Calculation";
+            summary: self.open ? "" : StageInspector.formula;
+            open <=> StageInspector.calculation-open;
+            changed open => { StageInspector.show-calculation(self.open); }
+        }
+        if StageInspector.can-calculate && StageInspector.calculation-open: HorizontalLayout {
+            padding-left: Tokens.space-4;
+            padding-bottom: Tokens.space-3;
+            Calculation { }
+        }
+        Disclosure {
+            text: "Advanced";
+            summary: self.open ? "" : "Compare, export, details";
+            open <=> StageInspector.advanced-open;
+            changed open => { StageInspector.show-advanced(self.open); }
+        }
+        if StageInspector.advanced-open: VerticalLayout {
+            spacing: Tokens.space-4;
+            Compare {
+                side: root.side;
+                copy(text) => { root.copy(text); }
+            }
+            VerticalLayout {
                 spacing: Tokens.space-1;
-                for line in [StageInspector.status, StageInspector.label-a, StageInspector.label-b]: Caption {
-                    text: line;
-                    wrap: word-wrap;
+                SectionTitle { text: "Film grain"; }
+                CheckField {
+                    compact: true;
+                    text: "Include the film grain";
+                    description: "The decoder adds it only when the file has film grain.";
+                    checked: StageInspector.include-grain;
+                    toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
+                }
+            }
+            ExportStep { }
+            VerticalLayout {
+                spacing: Tokens.space-2;
+                SectionTitle { text: "Technical details"; }
+                FactGroup {
+                    label: "Technical details";
+                    exact: true;
+                    facts: StageInspector.technical;
                 }
             }
         }

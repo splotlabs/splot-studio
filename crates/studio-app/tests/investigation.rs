@@ -1065,8 +1065,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
         timeline: true,
         timeline_table: true,
     };
-    rig.session
-        .analysis_input(analysis::Input::TimelineLayout(layout));
+    rig.session.analysis_input(analysis::Input::ChooseTask(2));
     rig.settle("the block still selected", ANSWER_TIMEOUT, |s| {
         s.analysis().selected_block() == picked && !s.analysis().waiting()
     });
@@ -1093,8 +1092,8 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     rig.session
         .preview_input(PreviewInput::Grain(GrainPolicy::Apply));
     picture_view(rig, PictureSurface::Rgb, 0);
-    rig.session
-        .analysis_input(analysis::Input::TimelineLayout(Layout::default()));
+    rig.session.analysis_input(analysis::Input::ChooseTask(0));
+    assert_eq!(rig.session.analysis().layout(), Layout::default());
     rig.analyze(analysis::Input::EvidenceView(0), "the details tab");
     assert_eq!(rig.session.analysis().selected_block(), None);
     ok(rig.open_file(&file));
@@ -1105,8 +1104,8 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
         Some((5, GrainPolicy::Skip, (PictureSurface::Y, 2)))
     );
     assert_eq!(rig.session.analysis().layout(), layout);
-    let timeline = rig.window.global::<studio_app::TimelineUi>();
-    assert!(timeline.get_expanded() && timeline.get_show_table());
+    let analyze = rig.window.global::<studio_app::Analysis>();
+    assert_eq!(analyze.get_task(), 2);
     rig.global()
         .invoke_go(i32::try_from(marks - 1).unwrap_or(0));
     rig.settle("the bookmarked block", ANSWER_TIMEOUT, |s| {

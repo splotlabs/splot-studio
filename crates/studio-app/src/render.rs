@@ -69,6 +69,7 @@ pub(crate) use investigation::{show_bookmark, show_report_line, show_result_sour
 pub use metrics::render_metrics;
 pub use picture::render_picture;
 pub(crate) use scopes::bind_drawing as bind_scope_drawing;
+pub use timeline::report as frame_report;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".

@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+// The coding tools of the blocks: the matching blocks as a list, and the
+// counts of the frames as facts.
 
-import { ActionButton, Bar, Caption, Icons, Label, LinkButton, PanelCard, ScrollContainer, SegmentedStepper, SelectField } from "controls.slint";
+import { ActionButton, Bar, Caption, Fact, FactGroup, Icons, Label, ListRow, MicroText, PanelCard, RowList, ScrollContainer, SelectField } from "controls.slint";
+import { TableCell } from "timeline.slint";
 import { Tokens } from "tokens.slint";
 
+// One matching block.
 export struct HitRow {
-    index: int,
-    label: string,
+    number: string,
+    frame: string,
+    output: string,
+    size: string,
+    position: string,
+    planes: string,
+    quantizer: string,
+    cost: string,
     detail: string,
 }
 
+export struct StatisticsGroup {
+    title: string,
+    note: string,
+    facts: [Fact],
+}
+
 export global StatisticsUi {
-    in property <bool> shown;
     in property <bool> busy;
     in property <bool> can-cancel;
     // The query stopped or failed, or reads the selected frame.
@@ -29,29 +44,218 @@ export global StatisticsUi {
     in-out property <int> frames-choice;
     in property <string> status;
     in property <string> result;
-    in property <string> bytes;
-    in property <string> usage;
-    in property <string> costs;
+    in property <[StatisticsGroup]> groups;
     in property <string> matches;
+    // The selected match in words, or nothing while it is read.
     in property <string> frame;
     in property <int> selected;
     in property <int> retained;
+    // The matches near the rows in view, and the number of the first one.
     in property <[HitRow]> hits;
+    in property <int> hits-first;
     in property <string> report-id;
     in-out property <bool> exporting;
     in-out property <string> export-status;
-    callback toggle();
     callback configure(int, int, int);
     callback resume();
     callback cancel();
     callback select-hit(int);
+    // The list shows these rows.
+    callback view(int, int);
     callback timeline();
     callback inspect();
     callback symbols();
     callback save();
 }
 
+component HitColumns inherits HorizontalLayout {
+    in property <HitRow> cells;
+    in property <bool> title;
+    in property <bool> strong;
+    in property <bool> narrow;
+    padding-left: Tokens.space-3;
+    padding-right: Tokens.space-3;
+    spacing: Tokens.space-3;
+
+    TableCell { share: 0.7; text: root.cells.number; horizontal-alignment: left; title: root.title; strong: root.strong; }
+    TableCell { text: root.cells.frame; title: root.title; strong: root.strong; }
+    if !root.narrow: TableCell { text: root.cells.output; title: root.title; strong: root.strong; }
+    TableCell { text: root.cells.size; title: root.title; strong: root.strong; }
+    TableCell { text: root.cells.position; title: root.title; strong: root.strong; }
+    if !root.narrow: TableCell { share: 0.8; text: root.cells.planes; title: root.title; strong: root.strong; }
+    TableCell { share: 0.8; text: root.cells.quantizer; title: root.title; strong: root.strong; }
+    if !root.narrow: TableCell { share: 1.3; text: root.cells.cost; title: root.title; strong: root.strong; }
+}
+
+// The ways to see the selected block.
+component HitActions inherits HorizontalLayout {
+    // The match was not read, for example because the engine was busy.
+    property <bool> retry: !StatisticsUi.busy && StatisticsUi.frame == "";
+    alignment: start;
+    spacing: Tokens.space-2;
+
+    if root.retry: ActionButton {
+        compact: true;
+        text: "Retry";
+        description: "Read the matching blocks again.";
+        clicked => { StatisticsUi.select-hit(StatisticsUi.selected); }
+    }
+
+    ActionButton {
+        compact: true;
+        text: "Show Frame";
+        enabled: StatisticsUi.frame != "";
+        description: "Select the frame of this block in Frames.";
+        clicked => { StatisticsUi.timeline(); }
+    }
+
+    ActionButton {
+        compact: true;
+        text: "Show Block";
+        enabled: StatisticsUi.picture;
+        description: "Show this block on its picture.";
+        clicked => { StatisticsUi.inspect(); }
+    }
+
+    ActionButton {
+        compact: true;
+        text: "Show Symbols";
+        enabled: StatisticsUi.picture;
+        description: "Show the entropy decoder at this block.";
+        clicked => { StatisticsUi.symbols(); }
+    }
+}
+
+// The matching blocks, one Tab stop.
+component HitPane inherits VerticalLayout {
+    in property <bool> narrow;
+    spacing: Tokens.space-2;
+
+    HorizontalLayout {
+        vertical-stretch: 0;
+        spacing: Tokens.space-2;
+
+        Label {
+            text: "Matching blocks";
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+        }
+
+        Caption {
+            text: StatisticsUi.matches;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            accessible-live-region: polite;
+        }
+
+        if !root.narrow && StatisticsUi.retained > 0: HitActions { }
+    }
+
+    if root.narrow && StatisticsUi.retained > 0: HitActions { vertical-stretch: 0; }
+
+    VerticalLayout {
+        vertical-stretch: 1000;
+
+        if StatisticsUi.retained > 0: Rectangle {
+            vertical-stretch: 0;
+            height: Tokens.dense-row-height;
+
+            HitColumns {
+                x: 0px;
+                width: parent.width - hits.gutter;
+                narrow: root.narrow;
+                title: true;
+                cells: {
+                    number: "Match",
+                    frame: root.narrow ? "Frame" : "Coded frame",
+                    output: "Display frame",
+                    size: "Size (px)",
+                    position: "Position (px)",
+                    planes: "Planes",
+                    quantizer: "Quantizer",
+                    cost: "Estimated cost",
+                };
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: Tokens.border;
+            }
+        }
+
+        hits := RowList {
+            count: StatisticsUi.retained;
+            selected: StatisticsUi.frame == "" ? -1 : StatisticsUi.selected;
+            min-rows: root.narrow ? 3 : 5;
+            accessible-label: "Matching blocks";
+            accessible-description: "Up and Down select a block.";
+            view(first, rows) => { StatisticsUi.view(first, rows); }
+            move(step) => {
+                StatisticsUi.select-hit(clamp(StatisticsUi.selected + step, 0, StatisticsUi.retained - 1));
+            }
+            picked(row) => { StatisticsUi.select-hit(row); }
+
+            for slot in hits.slots: item := ListRow {
+                property <HitRow> hit: StatisticsUi.hits[self.index - StatisticsUi.hits-first];
+                state: hits.state;
+                slot: slot;
+                label: "Match " + (self.index + 1) + ". " + self.hit.detail;
+                picked => { StatisticsUi.select-hit(self.index); }
+
+                HitColumns {
+                    narrow: root.narrow;
+                    cells: item.hit;
+                    strong: item.selected;
+                }
+            }
+        }
+
+        // The list is only as high as its rows.
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// The counts of the frames that were read.
+component GroupPane inherits ScrollContainer {
+    min-height: 2 * Tokens.dense-row-height;
+    horizontal-scrollbar-policy: always-off;
+    pad-top: 0px;
+    pad-left: 0px;
+    pad-right: 0px;
+    pad-bottom: 0px;
+    content-spacing: 0px;
+
+    VerticalLayout {
+        width: root.visible-width;
+        height: self.preferred-height;
+        spacing: Tokens.space-1;
+        padding-right: Tokens.space-4;
+
+        for group in StatisticsUi.groups: VerticalLayout {
+            spacing: Tokens.space-1;
+            padding-bottom: Tokens.space-3;
+
+            Label { text: group.title; }
+
+            FactGroup {
+                label: group.title;
+                label-width: 108px;
+                facts: group.facts;
+            }
+
+            if group.note != "": MicroText {
+                text: group.note;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
 export component StatisticsPane inherits PanelCard {
+    property <bool> narrow: root.width < 840px;
+
     function run() {
         StatisticsUi.configure(StatisticsUi.tool, StatisticsUi.costs-choice, StatisticsUi.frames-choice);
     }
@@ -116,7 +320,7 @@ export component StatisticsPane inherits PanelCard {
                 icon-stroked: true;
                 text: "Save JSON…";
                 enabled: !StatisticsUi.exporting && StatisticsUi.can-save;
-                description: "Save these frames, their coverage and the current page of matches.";
+                description: "Save the counts of these frames and the matches near the selected one.";
                 clicked => { StatisticsUi.save(); }
             }
             if StatisticsUi.can-cancel: ActionButton {
@@ -138,99 +342,17 @@ export component StatisticsPane inherits PanelCard {
             text: StatisticsUi.export-status;
             accessible-live-region: polite;
         }
-        if StatisticsUi.retained > 0: FlexboxLayout {
-            alignment: start;
-            cross-axis-alignment: center;
-            spacing-horizontal: Tokens.space-2;
-            spacing-vertical: Tokens.space-1;
 
-            SegmentedStepper {
-                label: "Matching block navigation";
-                prev-label: "Previous";
-                next-label: "Next";
-                prev-description: "Select the previous matching block.";
-                next-description: "Select the next matching block.";
-                prev-enabled: !StatisticsUi.busy && StatisticsUi.selected > 0;
-                next-enabled: !StatisticsUi.busy && StatisticsUi.selected + 1 < StatisticsUi.retained;
-                prev => { StatisticsUi.select-hit(StatisticsUi.selected - 1); }
-                next => { StatisticsUi.select-hit(StatisticsUi.selected + 1); }
-            }
-            ActionButton {
-                compact: true;
-                private property <bool> retry: !StatisticsUi.busy && StatisticsUi.frame == "";
-                text: self.retry ? "Retry" : "Timeline";
-                enabled: !StatisticsUi.busy;
-                description: self.retry ? "Read the matching blocks again." : "Select the exact coded frame in the graph and table.";
-                clicked => {
-                    if self.retry { StatisticsUi.select-hit(StatisticsUi.selected); }
-                    else { StatisticsUi.timeline(); }
-                }
-            }
-            LinkButton {
-                compact: true;
-                text: "Block";
-                enabled: StatisticsUi.picture;
-                description: "Show this block on its first output picture.";
-                clicked => { StatisticsUi.inspect(); }
-            }
-            LinkButton {
-                compact: true;
-                text: "Symbols";
-                enabled: StatisticsUi.picture;
-                description: "Open the symbol inspector for this block.";
-                clicked => { StatisticsUi.symbols(); }
-            }
-        }
-        if StatisticsUi.frame != "": Caption {
-            text: StatisticsUi.frame;
-            accessible-live-region: polite;
-        }
-        stats-scroll := ScrollContainer {
+        if !root.narrow: HorizontalLayout {
             vertical-stretch: 1;
-            min-height: 2 * Tokens.dense-row-height;
-            horizontal-scrollbar-policy: always-off;
-            pad-top: 0px;
-            pad-left: 0px;
-            pad-right: 0px;
-            pad-bottom: 0px;
-            content-spacing: 0px;
-
-            rows := VerticalLayout {
-                width: stats-scroll.visible-width;
-                height: self.preferred-height;
-                spacing: Tokens.space-2;
-                padding: Tokens.space-1;
-                padding-right: Tokens.space-4;
-                if StatisticsUi.bytes != "": Label { text: "File bytes"; }
-                if StatisticsUi.bytes != "": Caption { text: StatisticsUi.bytes; }
-                if StatisticsUi.usage != "": Label { text: "Observed coding decisions"; }
-                if StatisticsUi.usage != "": Caption { text: StatisticsUi.usage; }
-                if StatisticsUi.costs != "": Label { text: "Estimated block costs"; }
-                if StatisticsUi.costs != "": Caption { text: StatisticsUi.costs; }
-                if StatisticsUi.matches != "": Label { text: "Matching blocks"; }
-                if StatisticsUi.matches != "": Caption { text: StatisticsUi.matches; }
-                for hit in StatisticsUi.hits: HorizontalLayout {
-                    spacing: Tokens.space-2;
-                    VerticalLayout {
-                        alignment: center;
-                        horizontal-stretch: 0;
-                        ActionButton {
-                            compact: true;
-                            text: hit.label;
-                            description: hit.detail;
-                            active: hit.index == StatisticsUi.selected;
-                            enabled: !StatisticsUi.busy;
-                            clicked => { StatisticsUi.select-hit(hit.index); }
-                        }
-                    }
-                    Caption {
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        text: hit.detail;
-                    }
-                }
-            }
+            spacing: Tokens.space-4;
+            HitPane { horizontal-stretch: 1; }
+            GroupPane { width: 320px; }
         }
+        if root.narrow: HitPane {
+            vertical-stretch: 1;
+            narrow: true;
+        }
+        if root.narrow: GroupPane { vertical-stretch: 1; }
     }
 }

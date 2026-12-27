@@ -406,11 +406,23 @@ fn check_results(
     rig.session.borrow().render_benchmark(window);
     assert!(view.get_ready(), "{}", view.get_message());
     let capture = &report["stage_profile"]["on"]["captures"][0];
-    for key in ["inclusive_ns", "covered_ns", "calls"] {
-        assert!(
-            view.get_totals()
-                .contains(&capture["recorded"][key].to_string())
-        );
+    let recorded = &capture["recorded"];
+    let time = |value: &serde_json::Value| value.as_u64().map(studio_app::present::jobs::time_text);
+    let value = |facts: slint::ModelRc<studio_app::Fact>, label: &str| {
+        facts
+            .iter()
+            .find(|fact| fact.label == label)
+            .map(|fact| fact.value.to_string())
+    };
+    assert_eq!(
+        value(view.get_totals(), "Calls"),
+        recorded["calls"].as_u64().map(studio_app::present::count)
+    );
+    for (label, key) in [
+        ("All calls", "inclusive_ns"),
+        ("Without overlaps", "covered_ns"),
+    ] {
+        assert_eq!(value(view.get_totals(), label), time(&recorded[key]));
     }
     let top = capture["rows"]
         .as_array()
@@ -422,11 +434,15 @@ fn check_results(
     assert!(
         displayed
             .detail
-            .contains(&top["time"]["inclusive_ns"].to_string())
+            .contains(&time(&top["time"]["inclusive_ns"]).ok_or("No time")?)
     );
+    let added = report["stage_profile"]["median_delta_ns"]
+        .as_i64()
+        .ok_or("No added time")?;
     assert!(
-        view.get_observer()
-            .contains(&report["stage_profile"]["median_delta_ns"].to_string())
+        value(view.get_observer(), "Added time").is_some_and(
+            |text| text.contains(&studio_app::present::jobs::time_text(added.unsigned_abs()))
+        )
     );
     compare_repeat(scratch, window, rig, report)?;
     change_during_visit(window, rig, Change::Locating)?;
@@ -452,7 +468,7 @@ fn check_results(
     assert!(
         displayed
             .location
-            .ends_with(&format!("Unit {unit} + {relative} B")),
+            .ends_with(&format!("unit {unit}, byte {relative}")),
         "{} vs {unit} + {relative}",
         displayed.location
     );
@@ -1148,7 +1164,7 @@ fn compare_repeat(
     rig.session.borrow().render_benchmark(window);
     if report["host"]["cpu"].is_string() && report["host"]["available_threads"].is_number() {
         assert!(
-            view.get_times().contains("Matched settings"),
+            view.get_times().iter().any(|fact| fact.label == "Change"),
             "{}",
             view.get_message()
         );

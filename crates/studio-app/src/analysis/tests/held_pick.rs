@@ -161,7 +161,7 @@ fn captures(effects: &[Effect]) -> Vec<(u64, BlockQuery)> {
 }
 
 /// An open document with the digest that a mismatch pick needs.
-fn verified() -> Analysis {
+pub(super) fn verified() -> Analysis {
     let (mut analysis, _) = opened(6);
     if let Phase::Open(summary) = &mut analysis.documents[0].phase {
         summary.digest = Some(Box::new(SourceDigest {
@@ -573,20 +573,21 @@ fn the_next_picture_keeps_the_settings_of_the_stages() {
     let _ = analysis.sync_shown_picture(Some(picture(&analysis, 1, 64)));
     let _ = analysis.input(Input::ChooseInspectDetail(InspectDetail::Stages.as_index()));
     let stages = &mut analysis.documents[0].stages;
-    (stages.plane, stages.origin, stages.selections) = (1, (8, 16), [2, 5]);
+    (stages.plane, stages.pixel, stages.compared) = (SamplePlane::U, (8, 16), [2, 5]);
+    stages.chosen = true;
     stages.include_grain = true;
     let _ = analysis.sync_shown_picture(Some(picture(&analysis, 2, 64)));
     let stages = &doc(&analysis).stages;
     assert_eq!(
-        (stages.plane, stages.origin, stages.selections),
-        (1, (8, 16), [2, 5])
+        (stages.plane, stages.pixel, stages.compared),
+        (SamplePlane::U, (8, 16), [2, 5])
     );
     assert!(stages.include_grain);
-    assert!(stages.evidence.is_none());
+    assert!(doc(&analysis).stage_area().is_none());
     // The timeline and the list go through the same path for a new element.
     let before = doc(&analysis).coded_offset();
     let _ = analysis.input(Input::RowClicked(3));
     assert_ne!(doc(&analysis).coded_offset(), before);
     let stages = &doc(&analysis).stages;
-    assert_eq!((stages.plane, stages.selections), (1, [2, 5]));
+    assert_eq!((stages.plane, stages.compared), (SamplePlane::U, [2, 5]));
 }

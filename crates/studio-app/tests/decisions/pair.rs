@@ -121,7 +121,7 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     let report = rig.global().get_explanation().to_string();
     for value in [
         "Selected → Rejected",
-        "1/256 bit",
+        "in units of 2^-8) bits, estimated",
         "Approximate deadzone",
         "CRF 22",
         "CRF 44",

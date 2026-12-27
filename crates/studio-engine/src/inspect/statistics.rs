@@ -319,16 +319,20 @@ impl Task {
         if cancel.is_set() {
             return Ok(());
         }
-        let offsets = self
+        let offsets: Vec<_> = self
             .frames
             .iter()
             .map(|(_, frame, _)| frame.coded_offset)
             .collect();
+        let start = offsets
+            .first()
+            .map_or(0, |&offset| self.identities.start_before(offset));
         let mut reducer = collect::Reducer::new(&mut self.reading, cancel, &mut update);
         let mut frames = self.frames.iter().copied();
         let structure = &self.structure;
         blocks::walk(
             &self.input,
+            start,
             &self.query.key,
             offsets,
             cancel,

@@ -249,7 +249,9 @@ fn benchmark_results_keys(platform: &MinimalSoftwareWindow, window: &AppWindow) 
             detail: "1 call".into(),
         },
     ])));
-    view.set_observer("Partial".into());
+    view.set_observer(slint::ModelRc::new(slint::VecModel::from(vec![
+        studio_app::Fact::default(),
+    ])));
     view.set_ready(true);
     view.set_active(true);
     animate(platform, window);

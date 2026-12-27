@@ -43,7 +43,7 @@ impl Controller {
         });
         window.global::<StageInspector>().on_export_stage({
             let ctl = Rc::downgrade(self);
-            move |right| with(&ctl, |ctl| ctl.choose_stage_destination(right))
+            move || with(&ctl, Controller::choose_stage_destination)
         });
         let export = window.global::<DecodeExport>();
         export.on_open({
@@ -183,7 +183,7 @@ impl Controller {
         window.invoke_show_extract(summary.into());
     }
 
-    fn choose_stage_destination(self: &Rc<Self>, right: bool) {
+    fn choose_stage_destination(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -199,7 +199,7 @@ impl Controller {
             .borrow()
             .analysis()
             .shown()
-            .and_then(|doc| doc.stage_export(right))
+            .and_then(crate::analysis::Document::stage_export)
         else {
             return;
         };
@@ -212,7 +212,7 @@ impl Controller {
             ))
             .add_filter("Native stage samples", &["stage"]);
         self.pick_export(&window, dialog, move |session, path| {
-            session.export_stage(right, capture, path)
+            session.export_stage(capture, path)
         });
     }
 

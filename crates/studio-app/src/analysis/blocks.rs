@@ -183,12 +183,10 @@ impl Analysis {
         self.documents[at].blocks = Blocks::default();
     }
 
-    /// Drops what was read of the last frame. The same area of the next frame
-    /// shows with the same stage settings.
+    /// Drops what was read of the last frame. The Stages panel keeps its
+    /// values on screen until it has the same pixel of the next frame.
     pub(super) fn clear_frame_evidence(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let settings = self.documents[at].stages.settings();
-        self.cancel_stages(at, out);
-        self.documents[at].stages = settings;
+        self.leave_stages(at, out);
         self.cancel_references(at, out);
         self.cancel_blocks(at, out);
     }

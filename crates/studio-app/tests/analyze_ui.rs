@@ -325,7 +325,7 @@ fn check_playback_keeps_the_layout(platform: &MinimalSoftwareWindow, window: &Ap
         "Document",
         "Contextual inspector",
         "Picture surface",
-        "Timeline order",
+        "Frame order",
     ];
     let panes = labels.map(|label| {
         let item = find(&root, label).unwrap_or_else(|| unreachable!("no {label}"));

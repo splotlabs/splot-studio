@@ -80,23 +80,35 @@ pub(super) fn bind(ctl: &Rc<Controller>, window: &AppWindow) {
         );
     });
 
+    let controller = Rc::downgrade(ctl);
+    let frames_report = move || {
+        let ctl = controller.upgrade()?;
+        let session = ctl.session.borrow();
+        crate::render::timeline::report(session.analysis().shown()?)
+    };
+    let report = frames_report.clone();
+    window
+        .global::<TimelineUi>()
+        .on_report(move || report().unwrap_or_default().into());
     let timeline_writers = Rc::downgrade(writers);
     let weak = window.as_weak();
     window.global::<TimelineUi>().on_save_statistics(move || {
         let Some(window) = weak.upgrade() else { return };
         let timeline = window.global::<TimelineUi>();
-        let snapshot = timeline.get_exact_statistics().to_string();
-        if window.get_update_transition() || snapshot.is_empty() || timeline.get_exporting() {
+        if window.get_update_transition() || timeline.get_exporting() {
             return;
         }
+        let Some(snapshot) = frames_report() else {
+            return;
+        };
         timeline.set_exporting(true);
         timeline.set_export_status("".into());
         save_report(
             &window,
             timeline_writers.clone(),
             move || Ok(snapshot.into_bytes()),
-            "Save Timeline Statistics",
-            "timeline-statistics.txt",
+            "Save Frame Statistics",
+            "frame-statistics.txt",
             ("Text report", "txt"),
             |window, status| {
                 let view = window.global::<TimelineUi>();

@@ -91,6 +91,7 @@ fn read_until(mut task: Box<Task>, stop: u64) -> Result<Outcome, Refusal> {
     let mut frames = task.frames.iter().copied();
     let result = blocks::walk(
         &task.input,
+        0,
         &task.query.key,
         task.frames.iter().map(|(_, f, _)| f.coded_offset).collect(),
         &cancel,

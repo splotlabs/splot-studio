@@ -381,7 +381,7 @@ impl Analysis {
         }
         let Some(scan) = doc.timeline.scan_for(scope.selection) else {
             doc.references.preview = Some(PreviewLookup::Unavailable(
-                "Index the timeline for this operating point to preview the reference.".to_owned(),
+                "Read all frames in Statistics to preview the reference.".to_owned(),
             ));
             return;
         };
@@ -420,16 +420,16 @@ impl Analysis {
             || selection.coded_offset != query.frame.coded_offset
         {
             doc.references.preview = Some(PreviewLookup::Unavailable(
-                "The timeline result does not match the selected reference.".to_owned(),
+                "The frame that Studio found does not match the selected reference.".to_owned(),
             ));
             return;
         }
         doc.references.preview = Some(selection.output_ordinal.map_or_else(
             || {
                 let message = if doc.timeline.has_verified_index(query.scope.selection) {
-                    "The timeline records no output for this reference."
+                    "The stream has no output picture for this reference."
                 } else {
-                    "The indexed range has no output for this reference yet."
+                    "The frames read so far have no output picture for this reference."
                 };
                 PreviewLookup::Unavailable(message.to_owned())
             },

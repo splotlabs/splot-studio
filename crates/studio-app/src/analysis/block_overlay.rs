@@ -746,7 +746,11 @@ impl Analysis {
     ) {
         if mode != Mode::Off {
             self.workbench.task = super::AnalyzeTask::Inspect;
-            if self.workbench.inspect_detail != super::InspectDetail::Entropy {
+            // These panels follow the selected block or pixel too.
+            if !matches!(
+                self.workbench.inspect_detail,
+                super::InspectDetail::Entropy | super::InspectDetail::Stages
+            ) {
                 self.workbench.inspect_detail = super::InspectDetail::Summary;
             }
             self.workbench.inspector_open = true;

@@ -54,11 +54,9 @@
 //! `analyze-entropy` reads the selected coding block. Add `long` to show the last symbol.
 //! `analyze-entropy-state` selects the first adaptive Y coefficient read.
 //! Add `long` to compare a trace with one altered Q15 cutoff.
-//! `analyze-stage-region` shows a signed residual at a chroma tile seam.
-//! `analyze-reconstruction` and `analyze-ccso` show native sample calculations.
-//! `analyze-residual` shows a signed luma DCT sample at a padded edge.
-//! `analyze-read` follows the first horizontal reference operand.
-//! `analyze-prediction` shows the horizontal filter reads for a 10-bit U sample.
+//! `analyze-prediction`, `analyze-residual`, `analyze-reconstruction` and
+//! `analyze-ccso` show how one pixel was decoded, with the calculation of a step.
+//! `analyze-stages-advanced` shows the comparison and the export of two steps.
 //! `analyze-buffer` shows the first removal in the coded-data buffer.
 //! `analyze-coding-tools` shows the 10-bit adaptive MVD match and its costs
 //! (and with `long` a stopped read and long wrapping match rows).
@@ -249,8 +247,8 @@ impl Scenario {
                 .set_back_to_pair(true);
         }
         if name == "analyze-long-timeline" && long {
+            window.global::<studio_app::TimelineUi>().set_view(1);
             let ui = window.global::<studio_app::StatisticsUi>();
-            ui.set_shown(true);
             ui.set_busy(true);
             ui.set_can_cancel(true);
             ui.set_costs_choice(1);
@@ -266,24 +264,23 @@ impl Scenario {
             );
             ui.set_retained(2);
             ui.set_selected(0);
-            ui.set_bytes(slint::SharedString::new());
-            ui.set_usage(slint::SharedString::new());
-            ui.set_costs(slint::SharedString::new());
             ui.set_hits(
                 std::rc::Rc::new(slint::VecModel::from(vec![
                     studio_app::HitRow {
-                        index: 0,
-                        label: "Hit 1".into(),
-                        detail: "Coded 1 · output 1 · byte 207 · Shared 64×16 at 0, 0 · Q 198 · about 444 bits across extended coding-tool replay".into(),
+                        number: "1".into(),
+                        frame: "1,048,576".into(),
+                        output: "1,048,576".into(),
+                        size: "256 × 256".into(),
+                        position: "16,128, 16,128".into(),
+                        planes: "Chroma".into(),
+                        quantizer: "255".into(),
+                        cost: "about 1,048,576 bits".into(),
+                        detail: "Coded 1048576".into(),
                     },
                     studio_app::HitRow {
-                        index: 1,
-                        label: "Hit 2".into(),
-                        detail: format!(
-                            "Coded 1 · output 1 · identifier_{}",
-                            "0123456789abcdef".repeat(4)
-                        )
-                        .into(),
+                        number: "2".into(),
+                        cost: "0123456789abcdef".repeat(4).into(),
+                        ..studio_app::HitRow::default()
                     },
                 ]))
                 .into(),
@@ -315,10 +312,10 @@ impl Scenario {
                 return Err(format!("Missing adaptive MVD match. {}", ui.get_status()).into());
             }
         }
-        if name == "analyze-long-timeline" {
+        if name == "analyze-long-timeline" || name == "analyze-buffer" {
             studio_app::bind_analysis(window, |_| {});
             // No event loop runs here, so the graph cannot report its room.
-            let room = window.window().size().width.saturating_sub(64) / 4;
+            let room = window.window().size().width.saturating_sub(124) / 4;
             self.input(Input::TimelineBars(i32::try_from(room)?));
             self.settle()?;
         }
@@ -366,7 +363,7 @@ impl Scenario {
                 }
             }
             if stages {
-                stage_region(self, window, name)?;
+                stage_pixel(self, window, name)?;
             }
             if name == "analyze-playback" {
                 // Exercise the same existing model that receives playback updates.
@@ -1316,31 +1313,30 @@ fn playback_scenario(name: &str) -> bool {
 fn stage_scenario(name: &str) -> bool {
     matches!(
         name,
-        "analyze-stage-region"
+        "analyze-stages-advanced"
             | "analyze-prediction"
-            | "analyze-read"
             | "analyze-ccso"
             | "analyze-reconstruction"
             | "analyze-residual"
     )
 }
 
-fn stage_region(
+/// Selects a pixel and one step, and opens its calculation or the tools.
+fn stage_pixel(
     scenario: &mut Scenario,
     window: &studio_app::AppWindow,
     name: &str,
 ) -> Result<(), String> {
     use studio_app::analysis::StageInput;
-    let (plane, stage, x, y, expected) = match name {
-        "analyze-residual" => (0, 1, "65", "58", "signed residual = 3"),
+    let (plane, step, x, y, expected) = match name {
+        "analyze-residual" => (0, 1, "65", "58", "≈ 3"),
         "analyze-reconstruction" => (0, 2, "65", "56", "659 − 658 = 1"),
-        "analyze-ccso" => (0, 5, "127", "50", "CCSO = 895"),
-        "analyze-read" => (1, 0, "0", "64", "425 × -2"),
-        "analyze-prediction" => (1, 0, "0", "64", "prediction = 455"),
-        _ => (1, 1, "32", "32", "A -184"),
+        "analyze-ccso" => (0, 5, "127", "50", "916 − 21 = 895"),
+        "analyze-prediction" => (1, 0, "0", "64", "≈ 455"),
+        _ => (1, 1, "32", "32", ""),
     };
     let residual = name == "analyze-residual";
-    let explain = name != "analyze-stage-region";
+    let advanced = name == "analyze-stages-advanced";
     if !residual {
         scenario.session.preview_input(preview::Input::Seek(1));
         scenario.wait_until(|s| {
@@ -1353,53 +1349,41 @@ fn stage_region(
     scenario.input(Input::GoTo(if residual { "62" } else { "7835" }.into()));
     scenario.settle()?;
     scenario.input(Input::EvidenceView(6));
-    scenario.input(Input::Stage(StageInput::Capture(
-        plane,
-        "0".into(),
-        "0".into(),
-        false,
-    )));
+    scenario.input(Input::Stage(StageInput::Plane(plane)));
+    scenario.input(Input::Stage(StageInput::Pixel(x.into(), y.into())));
     scenario.settle()?;
-    scenario.input(Input::Stage(StageInput::Choose(false, stage)));
-    scenario.input(Input::Stage(StageInput::Browse(Default::default())));
-    scenario.input(Input::Stage(StageInput::Sample(x.into(), y.into())));
+    scenario.input(Input::Stage(StageInput::Step(step)));
+    scenario.input(Input::Stage(if advanced {
+        StageInput::Advanced(true)
+    } else {
+        StageInput::Calculation(true)
+    }));
     scenario.settle()?;
-    if explain {
-        scenario.input(Input::Stage(StageInput::Explain));
-        scenario.settle()?;
-        if name == "analyze-read" {
-            scenario.input(Input::Stage(StageInput::Follow(0)));
-            scenario.settle()?;
-        }
-    }
     scenario.bind(window);
     studio_app::render_analysis(window, scenario.session.analysis());
     let ui = window.global::<studio_app::StageInspector>();
-    if !ui.get_visual_a()
-        || !ui.get_visual_b()
-        || !ui.get_can_export_a()
-        || !ui.get_can_export_b()
-        || !(if explain {
-            ui.get_explanation()
-        } else {
-            ui.get_sample_text()
-        })
-        .contains(expected)
-    {
+    let ready = if advanced {
+        ui.get_can_export() && ui.get_picture_a().available
+    } else {
+        ui.get_formula().contains(expected)
+    };
+    if ui.get_dim() || !ui.get_after().available || !ready {
         return Err(format!(
-            "Missing stage observation. {} {}",
-            ui.get_status(),
-            ui.get_sample_text()
+            "The steps are not on screen. {} {} {}",
+            ui.get_failure(),
+            ui.get_formula(),
+            ui.get_calculation_problem()
         ));
     }
     show_inspector(window);
-    // Reveal the native export controls below the pictures in shorter windows.
-    if !explain {
-        match window.window().size().width {
-            460 => scroll_inspector(window, 220., 300., 195.),
-            760 => scroll_inspector(window, 650., 210., 195.),
-            _ => {}
-        }
+    // The other scenarios show what is below the pictures.
+    let below = if advanced { 700. } else { 420. };
+    match window.window().size().width {
+        _ if name == "analyze-reconstruction" => {}
+        460 => scroll_inspector(window, 220., 300., below),
+        760 => scroll_inspector(window, 650., 210., below),
+        1320 => scroll_inspector(window, 1180., 300., below),
+        _ => scroll_inspector(window, 1700., 300., below),
     }
     Ok(())
 }
@@ -1458,8 +1442,6 @@ fn coding_tools(scenario: &mut Scenario) -> Result<(), String> {
 }
 
 fn long_timeline(scenario: &mut Scenario) -> Result<(), String> {
-    use studio_domain::timeline::TimelineView;
-
     let clip = include_bytes!(
         "../../../studio-engine/tests/inspect/fixtures/syn-2frame-sameref-compound-64x32-10bit-q150.ivf"
     );
@@ -1471,11 +1453,7 @@ fn long_timeline(scenario: &mut Scenario) -> Result<(), String> {
     scenario.settle()?;
     scenario.input(Input::ChooseTask(2));
     scenario.settle()?;
-    scenario.input(Input::TimelineRange {
-        view: TimelineView::Coded,
-        first: 0,
-        limit: 300,
-    });
+    scenario.input(Input::TimelinePick(120));
     scenario.settle()
 }
 

@@ -285,7 +285,7 @@ fn a_place_names_the_selection_by_content_and_leads_back_to_it() {
     assert!(
         doc(&analysis)
             .notice()
-            .is_some_and(|n| n.contains("output 6") && n.contains("Build the timeline")),
+            .is_some_and(|n| n.contains("output 6") && n.contains("Read all frames")),
         "{:?}",
         doc(&analysis).notice()
     );
@@ -1085,7 +1085,10 @@ fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
     };
 
     let explicit = TimelineTarget::Output { index: 1 };
-    for input in [Input::TimelineSelect(explicit), Input::TimelineStep(1)] {
+    for input in [
+        Input::TimelineSelect(explicit),
+        Input::TimelineStep(i32::MAX),
+    ] {
         let (mut analysis, engine) = opened(40);
         let build = analysis.open_output(
             Path::new("/media/clip.obu"),
@@ -1096,11 +1099,7 @@ fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
             unreachable!("Expected the index build, got {build:?}");
         };
         let scan = build.request_id;
-        let range = analysis.input(Input::TimelineRange {
-            view: TimelineView::Output,
-            first: 1,
-            limit: 16,
-        });
+        let range = analysis.input(Input::TimelineOrder(TimelineView::Output));
         let _ = analysis.event(
             range[0].request_id,
             Event::AnalysisTimeline {
@@ -1109,7 +1108,7 @@ fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
                 page: Box::new(TimelinePage {
                     decode_selection: studio_domain::layers::LayerDecodeSelection::Default,
                     view: TimelineView::Output,
-                    first: 1,
+                    first: 0,
                     total: 2,
                     outputs: 2,
                     complete: false,

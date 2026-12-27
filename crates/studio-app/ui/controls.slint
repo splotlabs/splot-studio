@@ -1673,6 +1673,38 @@ export component TextField inherits Rectangle {
     }
 }
 
+// One coordinate of the selected pixel. Enter reads the position. So does a
+// move to another control, but not on a canvas, where a read can leave the view.
+export component PositionField inherits TextField {
+    in property <string> selected;
+    // A change that the user leaves without Enter is a choice too.
+    in property <bool> reads-on-leave: true;
+    // The text of the latest read.
+    property <string> settled: "0";
+    callback commit();
+    compact: true;
+    horizontal-stretch: 1;
+    min-width: 48px;
+    init => { root.show-selected(); }
+    changed selected => { root.show-selected(); }
+    function show-selected() {
+        if root.selected != "" {
+            root.settled = root.selected;
+        }
+        root.text = root.settled;
+    }
+    function read() {
+        root.settled = root.text;
+        root.commit();
+    }
+    accepted => { root.read(); }
+    changed has-focus => {
+        if !self.has-focus && self.enabled && root.reads-on-leave && self.text != root.settled {
+            root.read();
+        }
+    }
+}
+
 // Accessible Splot checkbox supporting unchecked, checked, invalid, compact,
 // and disabled states with a single focus stop and unified FocusRing.
 export component CheckField inherits KeyboardFocus {
@@ -1897,6 +1929,8 @@ export component FactGroup inherits Rectangle {
     in property <[Fact]> facts;
     in property <string> label;
     in property <length> label-width: 92px;
+    // For long values without spaces, such as a digest.
+    in property <bool> exact: false;
     vertical-stretch: 0;
     border-radius: Tokens.radius-medium;
     background: Tokens.raised;
@@ -1911,6 +1945,7 @@ export component FactGroup inherits Rectangle {
         for fact[index] in root.facts: FactRow {
             label: fact.label;
             value: fact.value;
+            exact: root.exact;
             label-width: root.label-width;
             divided: index + 1 < root.facts.length;
             padded: true;

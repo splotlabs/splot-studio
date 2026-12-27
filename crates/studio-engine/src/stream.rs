@@ -178,6 +178,18 @@ pub(crate) fn selected_settings(
         .with_embedded_layer_selection(embedded))
 }
 
+/// The settings of a replay up to one coded frame that the reader waits for:
+/// all processors, and some frames at the same time.
+pub(crate) fn replay_settings(
+    selection: LayerDecodeSelection,
+) -> splot_decode::Result<DecoderSettings> {
+    // Four frames at a time limit the memory of 5K streams. More give at most 10%.
+    Ok(
+        selected_settings(0, DecodeLimits::DEFAULT, GrainPolicy::Skip, selection)?
+            .with_frame_delay(FrameDelay::from(4)),
+    )
+}
+
 pub(crate) fn preview_decoder_settings(
     threads: usize,
     limits: DecodeLimits,

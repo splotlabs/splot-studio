@@ -70,8 +70,11 @@ pub use stages::{SavedOperation, StageInput};
 pub(crate) mod buffer;
 pub use buffer::{BufferInput, BufferLink};
 mod bytes;
+mod chart;
+pub use chart::{ChartInput, ChartView};
 pub(crate) mod coefficients;
 mod document;
+mod frames;
 mod memory;
 pub(crate) mod statistics;
 pub use statistics::{CodingReport, FrameRange, StatisticsInput};
@@ -79,7 +82,7 @@ mod timeline_links;
 mod workbench;
 
 use timeline_links::Request as TimelineRequest;
-pub use timeline_links::{Timeline, TimelineRange};
+pub use timeline_links::Timeline;
 pub use workbench::{AnalyzeTask, InspectDetail, Layout, WorkbenchLayout};
 pub(crate) mod entropy;
 pub(crate) mod evidence;
@@ -316,29 +319,28 @@ pub enum Input {
     Validate,
     /// Stop validation of the current source.
     CancelValidation,
+    /// Choose a view of Statistics: the frames, the coding tools or the buffer.
+    StatisticsView(i32),
     /// Query the coding decisions of the current timeline.
     Statistics(StatisticsInput),
     /// Analyze the coded-data buffer of the current source.
     Buffer(BufferInput),
-    /// Show or hide the timeline panel and its table.
-    TimelineLayout(Layout),
     /// Build decoded timeline facts for the shown document.
     TimelineBuild,
     /// Stop collecting timeline facts.
     TimelineCancel,
     /// Refresh indexed rows during an active timeline scan.
     TimelineRefresh,
-    /// Request a range in the selected order.
-    TimelineRange {
-        /// The timeline order.
-        view: TimelineView,
-        /// The first zero-based ordinal.
-        first: u64,
-        /// The number of rows to include.
-        limit: u64,
-    },
-    /// The timeline graph has room for this many bars.
+    /// Show the frames in this order.
+    TimelineOrder(TimelineView),
+    /// The frame size chart has room for this many bars.
     TimelineBars(i32),
+    /// Scroll or zoom the frame size chart.
+    Chart(ChartInput),
+    /// Select the frame at this zero-based place in the order on screen.
+    TimelinePick(i32),
+    /// Select the frame with this number, or the frame at this time.
+    TimelineGoTo(String),
     /// Select an exact target in the current timeline.
     TimelineSelect(TimelineTarget),
     /// Synchronize timeline and navigator selection from a preview/filmstrip output step
@@ -437,9 +439,8 @@ pub struct Analysis {
     stopped: HashMap<u64, u64>,
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
-    /// Bars that fit in the timeline graph; zero until it reports them.
+    /// Bars that fit in the frame size chart; zero until it reports them.
     timeline_bars: u32,
-    layout: Layout,
     /// Rows that fit in the navigator; zero until the view reports it.
     fitting_rows: u64,
     /// The whole lines that the byte view shows; zero until it reports them.
@@ -486,10 +487,11 @@ impl Analysis {
             self.shown = 0;
             self.close(&mut out);
         }
+        let statistics = view.layout.timeline;
         self.set_documents(view, "the investigation");
         // Investigation files store the timeline layout but no workbench.
         // Session journals restore the active task independently.
-        if self.layout.timeline {
+        if statistics {
             self.workbench.task = AnalyzeTask::Statistics;
             self.workbench.focus_viewer = false;
         }
@@ -502,10 +504,8 @@ impl Analysis {
             shown,
             mut dropped,
             unreadable,
-            layout,
             ..
         } = view;
-        self.layout = layout;
         let wanted = saved.get(shown).map(|s| (s.path.clone(), s.origin.clone()));
         let mut documents: Vec<Document> = Vec::new();
         for saved in saved {
@@ -543,10 +543,24 @@ impl Analysis {
         self.dirty = true;
     }
 
-    /// The panels that are shown.
+    /// Bars that fit in the frame size chart. The first frame is drawn before
+    /// the chart can report its size.
+    pub(crate) fn chart_room(&self) -> u32 {
+        if self.timeline_bars == 0 {
+            100
+        } else {
+            self.timeline_bars
+        }
+    }
+
+    /// What a saved investigation keeps about the panels.
     #[must_use]
-    pub const fn layout(&self) -> Layout {
-        self.layout
+    pub fn layout(&self) -> Layout {
+        let statistics = self.workbench.task == AnalyzeTask::Statistics;
+        Layout {
+            timeline: statistics,
+            timeline_table: statistics,
+        }
     }
 
     /// The Analyze workbench task and pane layout.
@@ -1009,6 +1023,11 @@ impl Analysis {
                 bytes.shown = !bytes.shown;
                 self.fetch_bytes(at, out);
             }
+            Input::StatisticsView(index) => {
+                let timeline = &mut self.documents[at].timeline;
+                timeline.statistics.visible = index == 1;
+                timeline.buffer.visible = index == 2;
+            }
             Input::Buffer(action) => self.buffer_input(at, action, view, out),
             Input::Statistics(action) => self.statistics_input(at, action, view, out),
             Input::Back => self.travel(at, false, out),
@@ -1041,7 +1060,10 @@ impl Analysis {
             Input::TimelineBuild
             | Input::TimelineCancel
             | Input::TimelineRefresh
-            | Input::TimelineRange { .. }
+            | Input::TimelineOrder(_)
+            | Input::Chart(_)
+            | Input::TimelinePick(_)
+            | Input::TimelineGoTo(_)
             | Input::TimelineSelect(_)
             | Input::SyncTimelineOutput(_)
             | Input::TimelineStep(_)
@@ -1053,7 +1075,6 @@ impl Analysis {
             | Input::OpenResult(_)
             | Input::Show(_)
             | Input::Close
-            | Input::TimelineLayout(_)
             | Input::ChooseTask(_)
             | Input::ChooseInspectDetail(_)
             | Input::SetNavigatorOpen(_)
@@ -1607,7 +1628,6 @@ impl Analysis {
         match (asked, list) {
             (Asked::Blocks(query), BlockList::Frame(map)) => {
                 self.documents[at].accept_block_map(request_id, query, map);
-                self.next_stage_tile(at, &mut out);
             }
             (Asked::Overlay(query), BlockList::Frame(map)) => {
                 self.accept_frame(request_id, query, map, &mut out);
@@ -1665,7 +1685,7 @@ impl Analysis {
                 let codec = capabilities
                     .analysis_evidence
                     .map(|identity| identity.codec_revision);
-                self.stage_identity(at, request_id, codec, &mut out);
+                self.stage_identity(at, request_id, codec);
             }
             (asked, event) => self.event_for_document(at, request_id, asked, event, &mut out),
         }
@@ -1740,7 +1760,6 @@ impl Analysis {
             }
             (Asked::Blocks(query), Event::AnalysisBlocksReady { evidence, .. }) => {
                 self.documents[at].accept_block_query(request_id, query, evidence);
-                self.next_stage_tile(at, out);
             }
             (Asked::Overlay(query), Event::AnalysisBlocksReady { evidence, .. }) => {
                 self.accept_coefficients(request_id, query, evidence);

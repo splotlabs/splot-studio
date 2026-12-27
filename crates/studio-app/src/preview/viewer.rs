@@ -1567,7 +1567,7 @@ fn valid_info(info: &DocumentPictureInfo) -> bool {
         && info.v == Some(chroma)
 }
 
-const fn subsampling(chroma: ChromaLayout) -> (u32, u32) {
+pub(crate) const fn subsampling(chroma: ChromaLayout) -> (u32, u32) {
     match chroma {
         ChromaLayout::Yuv420 => (2, 2),
         ChromaLayout::Yuv422 => (2, 1),

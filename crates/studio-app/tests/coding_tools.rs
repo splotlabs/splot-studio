@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Keyboard navigation, compact `460×540` layout bounds, long match detail
-//! wrapping, and accessible descriptions in the compiled Coding Tools pane.
+//! Keyboard navigation, compact `460×540` layout bounds and accessible
+//! descriptions in the compiled Coding Tools pane.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -15,7 +15,7 @@ use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel, VecModel};
 use studio_app::analysis::{Input, InspectDetail, StatisticsInput};
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, HitRow, StatisticsUi, TimelineBar, TimelineRow, TimelineUi};
+use studio_app::{AppWindow, ChartBar, ChartData, FrameRow, HitRow, StatisticsUi, TimelineUi};
 
 mod window;
 use window::press;
@@ -77,9 +77,7 @@ fn ring_right_edge_unclipped(
 
 struct ControlInfo {
     x0: f32,
-    y0: f32,
     x1: f32,
-    y1: f32,
     description: String,
 }
 
@@ -102,9 +100,7 @@ fn find_control(window: &AppWindow, label: &str) -> Option<ControlInfo> {
                     .map_or_else(String::new, |s| s.to_string());
                 return Some(ControlInfo {
                     x0: start.x,
-                    y0: start.y,
                     x1: end.x,
-                    y1: end.y,
                     description,
                 });
             }
@@ -151,9 +147,6 @@ fn check_compact_busy_cancel_state(
     ui.set_status("Read 1,250 of 5,000 coded frames".into());
     ui.set_retained(0);
     ui.set_frame("".into());
-    ui.set_bytes("".into());
-    ui.set_usage("".into());
-    ui.set_costs("".into());
     ui.set_matches("".into());
     ui.set_hits(Rc::new(VecModel::<HitRow>::default()).into());
     let _ = render_pixels(platform, window);
@@ -199,10 +192,8 @@ fn check_compact_busy_cancel_state(
     );
 }
 
-fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+fn check_compact_results(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let ui = window.global::<StatisticsUi>();
-    let long_spaced = "Coded 31 · output 31 · byte 12345678 · Shared 128×128 at 1920, 1080 · Q 214 · about 987,654,321 bits across an extended coding-tool replay of the complete stream".to_owned();
-    let long_unspaced = format!("Coded 32 · token_{}", "0123456789abcdef".repeat(6));
     ui.set_busy(false);
     ui.set_can_cancel(false);
     ui.set_can_run(true);
@@ -219,14 +210,13 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
     ui.set_hits(
         Rc::new(VecModel::from(vec![
             HitRow {
-                index: 5,
-                label: "Hit 1".into(),
-                detail: long_spaced.clone().into(),
+                detail: "Coded 31".into(),
+                ..HitRow::default()
             },
             HitRow {
-                index: 1,
-                label: "Hit 2".into(),
-                detail: long_unspaced.clone().into(),
+                position: "0123456789abcdef".repeat(6).into(),
+                detail: "Coded 32".into(),
+                ..HitRow::default()
             },
         ]))
         .into(),
@@ -241,40 +231,19 @@ fn check_compact_results_and_wrapping(platform: &MinimalSoftwareWindow, window: 
         "Continue",
         "Run Again",
         "Save JSON…",
-        "Previous",
-        "Next",
-        "Timeline",
-        "Block",
-        "Symbols",
-        "Hit 1",
-        "Hit 2",
+        "Show Frame",
+        "Show Block",
+        "Show Symbols",
+        "Match 1. Coded 31",
+        "Match 2. Coded 32",
     ] {
         let info = assert_within_compact(window, label);
-        if !matches!(label, "Match coding tool" | "Coded frames" | "Block costs") {
+        if !label.starts_with("Match") && !matches!(label, "Coded frames" | "Block costs") {
             assert!(
                 !info.description.trim().is_empty(),
                 "button {label:?} must expose a non-empty accessible description"
             );
         }
-    }
-
-    for detail in [&long_spaced, &long_unspaced] {
-        let info = assert_within_compact(window, detail);
-        let height = info.y1 - info.y0;
-        assert!(
-            height > 28.0,
-            "long hit.detail should wrap onto multiple lines at 460x540 (height={height}px, x=[{}, {}])",
-            info.x0,
-            info.x1
-        );
-    }
-    for hit_btn in ["Hit 1", "Hit 2"] {
-        let info = assert_within_compact(window, hit_btn);
-        let height = info.y1 - info.y0;
-        assert!(
-            height <= 34.0,
-            "{hit_btn} button should keep compact height beside wrapped detail, got {height}px"
-        );
     }
 
     ui.set_frame("".into());
@@ -298,17 +267,15 @@ fn check_compact_keyboard_reachability(
     actions.borrow_mut().clear();
     *saves.borrow_mut() = 0;
 
-    let mut reached = [false; 9];
+    let mut reached = [false; 7];
     let names = [
         "Continue",
         "Run Again",
         "Save JSON…",
-        "Previous",
-        "Next",
-        "Timeline",
-        "Block",
-        "Symbols",
-        "Hit 1",
+        "Show Frame",
+        "Show Block",
+        "Show Symbols",
+        "Matching blocks",
     ];
 
     for _ in 0..56 {
@@ -317,18 +284,20 @@ fn check_compact_keyboard_reachability(
         let before_actions = actions.borrow().len();
         let before_saves = *saves.borrow();
         press(window, Key::Return);
+        if actions.borrow().len() == before_actions && *saves.borrow() == before_saves {
+            // The list has the arrow keys, and the second match is selected.
+            press(window, Key::DownArrow);
+        }
         let slot = if *saves.borrow() > before_saves {
             Some(2)
         } else if actions.borrow().len() > before_actions {
             match actions.borrow().last().copied() {
                 Some(StatisticsInput::Continue) => Some(0),
                 Some(StatisticsInput::Configure(..)) => Some(1),
-                Some(StatisticsInput::Select(0)) => Some(3),
-                Some(StatisticsInput::Select(2)) => Some(4),
-                Some(StatisticsInput::Timeline) => Some(5),
-                Some(StatisticsInput::Inspect(InspectDetail::Summary)) => Some(6),
-                Some(StatisticsInput::Inspect(InspectDetail::Entropy)) => Some(7),
-                Some(StatisticsInput::Select(5)) => Some(8),
+                Some(StatisticsInput::Timeline) => Some(3),
+                Some(StatisticsInput::Inspect(InspectDetail::Summary)) => Some(4),
+                Some(StatisticsInput::Inspect(InspectDetail::Entropy)) => Some(5),
+                Some(StatisticsInput::Select(2)) => Some(6),
                 _ => None,
             }
         } else {
@@ -361,7 +330,7 @@ fn check_compact_layout_wrapping_keyboard_and_descriptions(
     saves: &Rc<RefCell<usize>>,
 ) {
     check_compact_busy_cancel_state(platform, window, actions);
-    check_compact_results_and_wrapping(platform, window);
+    check_compact_results(platform, window);
     check_compact_keyboard_reachability(platform, window, actions, saves);
 }
 
@@ -370,7 +339,7 @@ fn rows_made(window: &AppWindow) -> Vec<i32> {
     fn visit(item: &ItemRc, rows: &mut Vec<i32>) {
         let label = item.accessible_string_property(AccessibleStringProperty::Label);
         let index = label.as_deref().and_then(|label| {
-            let (index, _) = label.strip_prefix("Picture ")?.split_once('.')?;
+            let (index, _) = label.strip_prefix("Frame ")?.split_once('.')?;
             index.parse::<i32>().ok()
         });
         rows.extend(index);
@@ -386,7 +355,7 @@ fn rows_made(window: &AppWindow) -> Vec<i32> {
     rows
 }
 
-/// The graph asks for a bar for each picture that fits, and the table makes
+/// The chart asks for as many bars as it has room for, and the table makes
 /// only the rows in view.
 fn check_long_timeline(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     let room = Rc::new(Cell::new(0));
@@ -398,23 +367,26 @@ fn check_long_timeline(platform: &MinimalSoftwareWindow, window: &AppWindow) {
             }
         }
     });
-    window.global::<StatisticsUi>().set_shown(false);
     window.window().set_size(PhysicalSize::new(1600, 1000));
     let ui = window.global::<TimelineUi>();
     ui.set_built(true);
-    ui.set_show_table(true);
-    ui.set_page_id("long".into());
-    ui.set_bars(Rc::new(VecModel::from(vec![TimelineBar::default(); 300])).into());
+    ui.set_view(0);
+    ui.set_chart(ChartData {
+        bars: Rc::new(VecModel::from(vec![ChartBar::default(); 300])).into(),
+        bar_share: 0.01,
+        view_size: 1.0,
+        ..ChartData::default()
+    });
     ui.set_rows(
-        Rc::new(VecModel::from_iter((0..5_000).map(|index| TimelineRow {
-            label: format!("Picture {index}").into(),
-            ..TimelineRow::default()
+        Rc::new(VecModel::from_iter((0..5_000).map(|index| FrameRow {
+            number: format!("{index}").into(),
+            ..FrameRow::default()
         })))
         .into(),
     );
     let _ = render_pixels(platform, window);
     let _ = render_pixels(platform, window);
-    assert!(room.get() > 300, "the graph has room for {}", room.get());
+    assert!(room.get() > 300, "the chart has room for {}", room.get());
 
     let rows = rows_made(window);
     assert!(rows.starts_with(&[0, 1]) && rows.len() < 100, "{rows:?}");
@@ -444,7 +416,9 @@ fn coding_tools_accept_keyboard_cancellation() {
     studio_app::bind_analysis(&window, {
         let actions = actions.clone();
         move |input| {
-            if let Input::Statistics(action) = input {
+            if let Input::Statistics(action) = input
+                && !matches!(action, StatisticsInput::View { .. })
+            {
                 actions.borrow_mut().push(action);
             }
         }
@@ -461,7 +435,7 @@ fn coding_tools_accept_keyboard_cancellation() {
         .global::<studio_app::TimelineUi>()
         .set_available(true);
     let ui = window.global::<StatisticsUi>();
-    ui.set_shown(true);
+    window.global::<TimelineUi>().set_view(1);
     ui.set_busy(true);
     ui.set_can_cancel(true);
     ui.set_status("Read 1 of 5,000 coded frames".into());
@@ -472,10 +446,7 @@ fn coding_tools_accept_keyboard_cancellation() {
             break;
         }
     }
-    assert_eq!(
-        actions.borrow().as_slice(),
-        [StatisticsInput::Toggle, StatisticsInput::Cancel]
-    );
+    assert_eq!(actions.borrow().as_slice(), [StatisticsInput::Cancel]);
     let frame = render_pixels(&platform, &window);
     assert!(frame.contains(&RING));
     ui.set_can_cancel(false);

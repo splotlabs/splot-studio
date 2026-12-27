@@ -80,7 +80,7 @@ pub(super) fn render_document(view: &Blocks<'_>, document: Option<&Document>) {
     } else if ready {
         String::new()
     } else {
-        "Select an indexed coded frame in the timeline or OBU list.".to_owned()
+        "Select a frame in the chart or in the OBU list.".to_owned()
     };
     let shown = view.get_rows();
     let unchanged = match (shown.as_any().downcast_ref::<Rows>(), map) {

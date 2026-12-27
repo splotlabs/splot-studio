@@ -102,17 +102,16 @@ component TraceActions inherits HorizontalLayout {
 
     ActionButton {
         compact: true;
-        text: Experiment.trace-a ? "Trace A" : "Set trace A";
-        description: "Use the selected trial as the first trace.";
+        text: Experiment.trace-a ? "Decisions A" : "Use Decisions as A";
+        description: "Compare the encoder decisions of this trial with those of another trial. This trial is A.";
         enabled: !Experiment.trace-a;
         clicked => { Experiment.pick-trace-a(); }
     }
 
-    ActionButton {
+    if Experiment.can-pair: ActionButton {
         compact: true;
-        text: "Compare as B";
-        description: "Check both traces and compare their encoder decisions.";
-        enabled: Experiment.can-pair;
+        text: "Compare Decisions with A";
+        description: "Compare the encoder decisions of this trial with those of trial A.";
         clicked => { Experiment.pair-trace-b(); }
     }
 }

@@ -91,21 +91,22 @@ use crate::state::{AppState, JournalProblem, Startup};
 
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
-    render, render_analysis, render_canvases, render_compare, render_compare_actions,
+    frame_report, render, render_analysis, render_canvases, render_compare, render_compare_actions,
     render_compare_pictures, render_counters, render_decisions, render_experiment,
     render_filmstrip, render_first_difference, render_investigation, render_jobs, render_metrics,
     render_picture, render_preview, render_trace,
 };
 pub use studio_ui::{
-    Activity, Advanced, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance,
-    BenchmarkResults, BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow,
-    CoefficientView, CommonRow, CompareArrangement, ComparePictures, CompareState, Comparison,
-    DecisionTraces, DecodeExport, EntropyTableRow, EntropyView, EvidenceRow, ExportForm,
-    ExportPurpose, ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi,
-    HitRow, HotRow, JobAction, JobRow, JobView, Motion, NavStep, Notice, NoticeWindow, Palette,
-    PictureFacts, PixelReading, Playback, Property, QueueRow, ReferenceLinkRow, References,
-    RowState, Scopes, SourceView, StageInspector, StageState, StatisticsUi, TimelineBar,
-    TimelineRow, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
+    Activity, Advanced, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BarTone,
+    BenchmarkResults, BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, ChartBar,
+    ChartData, ChartMove, CheckRow, CoefficientView, CommonRow, CompareArrangement,
+    ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyTableRow,
+    EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow,
+    FilmstripCellState, FilmstripItem, FilmstripUi, FrameRow, HitRow, HotRow, JobAction, JobRow,
+    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, PixelReading, Playback,
+    Property, QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
+    StageState, StatisticsGroup, StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode,
+    ViewerKeys, WorkspaceView,
 };
 pub use studio_ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, DecisionRows,

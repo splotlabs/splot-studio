@@ -1492,6 +1492,7 @@ mod layers;
 mod lifecycle;
 mod limits;
 mod results;
+mod stages_pixel;
 mod stopped;
 
 #[test]
@@ -1987,6 +1988,19 @@ fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
 }
 
 #[test]
+fn a_chart_without_a_layout_does_not_group_all_frames_in_one_bar() {
+    let mut analysis = Analysis::default();
+    let mut room = |bars| {
+        analysis.input(Input::TimelineBars(bars));
+        analysis.chart_room()
+    };
+    assert_eq!(
+        [room(1), room(290), room(1), room(134)],
+        [100, 290, 290, 134]
+    );
+}
+
+#[test]
 fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
     use studio_domain::timeline::TimelineTarget;
     let (mut analysis, _) = opened(40);
@@ -2187,11 +2201,7 @@ fn explicit_timeline_select_clears_pending_sync_output() {
     let (mut analysis, _engine) = opened(6);
     let build = analysis.input(Input::TimelineBuild);
     let scan = build[0].request_id;
-    let range = analysis.input(Input::TimelineRange {
-        view: TimelineView::Output,
-        first: 0,
-        limit: 16,
-    });
+    let range = analysis.input(Input::TimelineOrder(TimelineView::Output));
     let page_req = range[0].request_id;
     let _ = analysis.event(
         page_req,

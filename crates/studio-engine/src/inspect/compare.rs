@@ -37,7 +37,7 @@ use crate::options::config::chroma_position;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
 use crate::source::{self, Source};
-use crate::stream::{MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, selected_settings};
+use crate::stream::{MAX_UNIT_BYTES, selected_settings};
 
 /// Answers one describe request. `progress` receives the bytes read and
 /// the file size, at most once per [`PROGRESS_INTERVAL`].
@@ -369,10 +369,10 @@ impl Pass {
             };
             Refusal::new(code, format!("Cannot decode the stream. {error}"))
         };
-        // Timing and format do not depend on film grain synthesis.
-        let settings =
-            selected_settings(PREVIEW_DECODE_THREADS, limits, GrainPolicy::Skip, selection)
-                .map_err(|e| decode_failed(&e))?;
+        // The reader waits for this pass, so it uses all processors. Timing and
+        // format do not depend on film grain synthesis.
+        let settings = selected_settings(0, limits, GrainPolicy::Skip, selection)
+            .map_err(|e| decode_failed(&e))?;
         let mut decoder = Decoder::new(settings)
             .map_err(|error| unsupported(format!("Cannot start the decoder. {error}")))?;
         let mut reader = UnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);

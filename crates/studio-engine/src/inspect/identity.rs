@@ -14,7 +14,7 @@ use splot_decode::{
     BaseQuantizer, BaseQuantizerOrigin, CodedFrameEvent, DataProps, DecodeLimits, Decoder,
     ObuLocation, Picture, SendStatus,
 };
-use splot_parser::{Parser, Unit, UnitReader};
+use splot_parser::{Parser, RandomAccessKind, Unit, UnitReader};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::identity::{
     DecodeLayers, IDENTITY_SCHEMA, IdentityCompletion, IdentityKind, IdentityPage, IdentityRow,
@@ -27,7 +27,7 @@ use studio_domain::timeline::TimelineQuantizer;
 
 use super::document::{Checked, HashReader, Refusal};
 use crate::preview::filmstrip;
-use crate::stream::{MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, selected_settings};
+use crate::stream::{MAX_UNIT_BYTES, selected_settings};
 
 const RECORD_BYTES: usize = 32;
 const MAX_INDEX_BYTES: u64 = 128 << 20;
@@ -133,6 +133,11 @@ struct State {
     continuation: Table,
     output: Table,
     timeline: TimelineIndex,
+    /// The first frame of each unit that starts with a closed loop key: no
+    /// frame from there refers to an earlier frame of its extended layer.
+    starts: Vec<u64>,
+    /// The extended layers that have frames, as a bit mask.
+    layers: u32,
     prefix_bytes: u64,
     header_bytes: u64,
     fingerprint: SourceFingerprint,
@@ -209,6 +214,8 @@ impl IdentityIndex {
             coded: Table::new().map_err(|error| storage(&error))?,
             continuation: Table::new().map_err(|error| storage(&error))?,
             output: Table::new().map_err(|error| storage(&error))?,
+            starts: Vec::new(),
+            layers: 0,
             prefix_bytes: 0,
             header_bytes: 0,
             timeline: TimelineIndex::new().map_err(|error| storage(&error))?,
@@ -229,6 +236,18 @@ impl IdentityIndex {
 
     pub(super) fn summary(&self) -> IdentitySummary {
         self.state().summary()
+    }
+
+    /// An offset in the last temporal unit from which a decoder can decode the
+    /// coded frame, or 0 for the start of the stream.
+    pub(super) fn start_before(&self, coded_offset: u64) -> u64 {
+        let state = self.state();
+        // A key frame of one extended layer does not restart the other layers.
+        if state.layers.count_ones() != 1 {
+            return 0;
+        }
+        let after = state.starts.partition_point(|&start| start <= coded_offset);
+        after.checked_sub(1).map_or(0, |last| state.starts[last])
     }
 
     pub(super) fn obu_overhead(&self) -> (u64, u64) {
@@ -362,13 +381,9 @@ impl IdentityIndex {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         let observed = self.clone();
-        let settings = selected_settings(
-            PREVIEW_DECODE_THREADS,
-            DecodeLimits::DEFAULT,
-            grain,
-            selection,
-        )
-        .map_err(|error| error.to_string())?;
+        // The reader waits for this scan, so it uses all processors.
+        let settings = selected_settings(0, DecodeLimits::DEFAULT, grain, selection)
+            .map_err(|error| error.to_string())?;
         let mut decoder = Decoder::new_with_coded_frame_observer(settings, move |event| {
             observed.observe(event);
         })
@@ -441,6 +456,9 @@ impl IdentityIndex {
                 first_frame.get_or_insert((offset, obu.header.extended_layer_id));
             }
             let mut state = self.state();
+            if facts.frame.is_some() {
+                state.layers |= 1 << obu.header.extended_layer_id.get();
+            }
             if obu.header.obu_type == ObuType::TemporalDelimiter {
                 state.append(IdentityKind::Temporal, [offset, 0, 0, 0]);
             }
@@ -453,11 +471,14 @@ impl IdentityIndex {
         }
         let access = parser.end_temporal_unit().random_access;
         if let Some((offset, layer)) = first_frame
-            && access
+            && let Some(access) = access
                 .iter()
-                .any(|access| access.layer == layer && access.is_sufficient() == Some(true))
+                .find(|access| access.layer == layer && access.is_sufficient() == Some(true))
         {
             let mut state = self.state();
+            if access.kind == RandomAccessKind::ClosedLoopKey {
+                state.starts.push(offset);
+            }
             let result = state.timeline.random_access(offset);
             state.timeline_result(result);
         }
@@ -998,6 +1019,25 @@ mod tests {
             let entry = page.buckets[0].entry.ok_or("Missing first frame.")?;
             assert_eq!(entry.random_access, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_replay_starts_at_the_last_closed_loop_key_of_the_only_extended_layer() -> TestResult {
+        let pair = include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+        let repeat = pair.len() as u64 - 32;
+        let index = scanned(&[&pair[..], &pair[32..]].concat())?;
+        for (coded, start) in [
+            (69, 0),
+            (70, 70),
+            (101, 70),
+            (70 + repeat, 70 + repeat),
+            (101 + repeat, 70 + repeat),
+        ] {
+            assert_eq!(index.start_before(coded), start, "{coded}");
+        }
+        index.state().layers |= 2;
+        assert_eq!(index.start_before(101 + repeat), 0);
         Ok(())
     }
 

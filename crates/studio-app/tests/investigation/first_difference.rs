@@ -863,6 +863,8 @@ fn changed_in_analyze(
 /// Jumps to Analyze again after Back. The overlay mode is still set and the
 /// block evidence is cached, and the jump still selects the owning block.
 fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    use studio_app::analysis::StageInput;
+
     let view = rig.session.compare_pictures().saved_view();
     analyze_owning_block(rig, inputs, vector);
     let request = Rc::new(Cell::new(false));
@@ -877,38 +879,44 @@ fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     assert!(request.take());
     rig.session
         .analysis_input(studio_app::analysis::Input::Stage(
-            studio_app::analysis::StageInput::ExplainSample,
+            StageInput::ExplainSample,
         ));
     rig.settle("reconstruction of first mismatch", ANSWER_TIMEOUT, |s| {
         !s.analysis().waiting()
     });
+    for input in [StageInput::Step(2), StageInput::Calculation(true)] {
+        rig.session
+            .analysis_input(studio_app::analysis::Input::Stage(input));
+    }
+    rig.settle("calculation of first mismatch", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
     let stage = rig.window.global::<studio_app::StageInspector>();
+    assert_eq!(
+        (stage.get_plane(), stage.get_x(), stage.get_y()),
+        (0, "17".into(), "9".into())
+    );
     let report = ok(rig.session.offline_report());
     if vector.depth == 8 {
-        assert!(stage.get_status().contains("Coded byte 380"));
-        assert!(
-            stage
-                .get_explanation()
-                .contains("did not capture all inputs")
-        );
-        assert!(
-            report
-                .text()
-                .contains("Incomplete capture. No operation link.")
-        );
+        assert!(report.text().contains("Coded byte: 380"));
+        assert!(!report.text().contains("reconstruction/380"));
     } else {
-        assert!(stage.get_explanation().contains("288 + 9 = 297"));
+        assert_eq!(stage.get_formula(), "288 + 9 = 297");
         assert!(report.text().contains("reconstruction/924/Y/17/9/add"));
     }
-    assert!(stage.get_comparison().starts_with("Selected Y (17, 9)"));
+    assert!(report.text().contains("Y (17, 9)"));
     assert!(
-        stage
-            .get_comparison()
-            .contains(&format!("Reference reconstruction · {}", vector.a + 1)),
+        report
+            .text()
+            .contains(&format!("Final picture: {}\n", vector.a + 1)),
         "{}",
-        stage.get_comparison()
+        report.text()
     );
-    assert!(report.text().contains(&format!("{}-bit", vector.depth)));
+    assert!(
+        report
+            .text()
+            .contains(&format!("Bit depth: {}\n", vector.depth))
+    );
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     assert_eq!(rig.session.compare_pictures().saved_view(), view);

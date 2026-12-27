@@ -1,98 +1,64 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Presents exact stage values and an independently scaled display image.
+//! How the decoder made one pixel: its value after each step, the picture
+//! before and after a step, and the calculation of that step.
 
-mod operation;
-pub(crate) use operation::report_selection;
-
-use std::fmt::Write;
+mod calculation;
+mod report;
+pub(crate) use report::report_selection;
 
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer, SharedString};
-use studio_domain::blocks::{BlockCoverage, BlockEvidence, BlockEvidenceKind};
-use studio_domain::preview::SampleRect;
-use studio_domain::stages::{DecodeStage, StageSamples, StageStatus};
+use studio_domain::blocks::BlockEvidence;
+use studio_domain::preview::{SamplePlane, SampleRect};
+use studio_domain::stages::{DecodeStage, StageSamples};
 
 use super::model;
 use super::picture::fact;
-use crate::analysis::stages::{Stages, TAB};
+use crate::analysis::stages::{Change, Step, TAB, after, before, plane_index};
 use crate::analysis::{Analysis, Document, Input, StageInput};
-use studio_ui::{AppWindow, Fact, StageInspector};
+use studio_ui::{AppWindow, Fact, StageInspector, StagePicture, StageStep};
 
 pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
     let view = window.global::<StageInspector>();
     let submit = move |input| send(Input::Stage(input));
-    view.on_dct_row({
-        let submit = submit.clone();
-        move |i| submit(StageInput::DctRow(i))
-    });
-    view.on_follow({
-        let submit = submit.clone();
-        move |i| submit(StageInput::Follow(i))
-    });
-    view.on_step({
-        let submit = submit.clone();
-        move |forward| submit(StageInput::Step(forward))
-    });
-    view.on_explain_sample({
-        let submit = submit.clone();
-        move || submit(StageInput::ExplainSample)
-    });
-    view.on_explain({
-        let submit = submit.clone();
-        move || submit(StageInput::Explain)
-    });
-    view.on_capture({
-        let submit = submit.clone();
-        move |plane, x, y, grain| submit(StageInput::Capture(plane, x.into(), y.into(), grain))
-    });
-    view.on_browse({
-        let submit = submit.clone();
-        move |x, y, w, h| submit(StageInput::Browse([x.into(), y.into(), w.into(), h.into()]))
-    });
-    view.on_choose_grain({
-        let submit = submit.clone();
-        move |include| submit(StageInput::Grain(include))
-    });
-    view.on_choose_plane({
-        let submit = submit.clone();
-        move |index| submit(StageInput::Plane(index))
-    });
-    view.on_choose_gain({
-        let submit = submit.clone();
-        move |index| submit(StageInput::Gain(index))
-    });
-    view.on_use_block({
-        let submit = submit.clone();
-        move || submit(StageInput::UseBlock)
-    });
-    view.on_stop({
-        let submit = submit.clone();
-        move || submit(StageInput::Cancel)
-    });
-    view.on_choose({
-        let submit = submit.clone();
-        move |right, index| submit(StageInput::Choose(right, index))
-    });
-    view.on_choose_mode({
-        let submit = submit.clone();
-        move |index| submit(StageInput::Mode(index))
-    });
-    view.on_choose_zoom({
-        let submit = submit.clone();
-        move |index| submit(StageInput::Zoom(index))
-    });
-    view.on_pan({
-        let submit = submit.clone();
-        move |x, y| submit(StageInput::Pan(x, y))
-    });
-    view.on_sample({
-        let submit = submit.clone();
-        move |x, y| submit(StageInput::Sample(x.into(), y.into()))
-    });
-    view.on_pick(move |right, x, y, width, height| {
-        submit(StageInput::Pick(right, x, y, width, height));
-    });
+    macro_rules! wire {
+        ($on:ident, ($($arg:ident),*) => $input:expr) => {
+            view.$on({
+                let submit = submit.clone();
+                move |$($arg),*| submit($input)
+            });
+        };
+    }
+    wire!(on_explain_sample, () => StageInput::ExplainSample);
+    wire!(on_choose_plane, (index) => StageInput::Plane(index));
+    wire!(on_choose_pixel, (x, y) => StageInput::Pixel(
+        x.into(),
+        y.into()
+    ));
+    wire!(on_pick, (zoomed, x, y) => StageInput::Pick(zoomed, x, y));
+    wire!(on_choose_step, (row) => StageInput::Step(row));
+    wire!(on_move_step, (by) => StageInput::MoveStep(by));
+    wire!(on_show_difference, (on) => StageInput::Difference(on));
+    wire!(on_show_calculation, (open) => StageInput::Calculation(open));
+    wire!(on_choose_input, (row) => StageInput::Row(row));
+    wire!(on_move_input, (by) => StageInput::MoveRow(by));
+    wire!(on_follow_input, (row) => StageInput::Read(row));
+    wire!(on_show_advanced, (open) => StageInput::Advanced(open));
+    wire!(on_choose, (second, index) => StageInput::Choose(second, index));
+    wire!(on_choose_mode, (index) => StageInput::Mode(index));
+    wire!(on_choose_zoom, (index) => StageInput::Zoom(index));
+    wire!(on_choose_gain, (index) => StageInput::Gain(index));
+    wire!(on_choose_grain, (on) => StageInput::Grain(on));
+    wire!(on_choose_region, (x, y, w, h) => StageInput::Region([
+        x.into(),
+        y.into(),
+        w.into(),
+        h.into()
+    ]));
+    wire!(on_choose_whole_plane, () => StageInput::WholePlane);
+    wire!(on_stop, () => StageInput::Cancel);
+    wire!(on_retry, () => StageInput::Retry);
 }
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
@@ -101,428 +67,352 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
         .shown()
         .filter(|doc| doc.evidence.tab == TAB && !doc.layers.shown)
     else {
-        view.set_has_evidence(false);
-        clear_evidence(&view);
+        view.set_available(false);
+        view.set_can_export(false);
         return;
     };
     let stages = &doc.stages;
-    let busy = stages.busy();
-    let ready = doc.block_query_ready();
-    view.set_can_capture(ready && !busy);
-    view.set_can_use_block(analysis.stage_block_origin(doc).is_some() && ready);
-    view.set_busy(busy);
-    view.set_browsing(stages.browser.is_some());
-    view.set_can_export_a(doc.stage_export(false).is_some());
-    view.set_can_export_b(doc.stage_export(true).is_some());
-    view.set_stopping(stages.stopping);
-    let status = status(doc);
-    let (title, summary) = headline(doc, &status);
-    view.set_title(title.into());
-    view.set_summary(summary.into());
-    view.set_status(status.into());
-    view.set_origin_x(stages.origin.0.to_string().into());
-    view.set_origin_y(stages.origin.1.to_string().into());
-    view.set_plane(stages.plane);
-    view.set_include_grain(stages.include_grain);
-    view.set_has_evidence(stages.evidence.as_ref().is_some_and(|e| e.frame.is_some()));
-    view.set_stage_a(i32::try_from(stages.selections[0]).unwrap_or_default());
-    view.set_stage_b(i32::try_from(stages.selections[1]).unwrap_or_default());
-    view.set_mode(stages.mode);
-    view.set_gain(stages.gain);
-    view.set_zoom(stages.zoom);
-    let Some(evidence) = stages.evidence.as_ref() else {
-        clear_evidence(&view);
-        return;
-    };
-    render_evidence(&view, stages, evidence);
-    operation::render(&view, doc);
-}
-
-fn clear_evidence(view: &StageInspector<'_>) {
-    view.set_can_explain(false);
-    view.set_explanation("".into());
-    view.set_arithmetic("".into());
-    view.set_dct_rows(model(Vec::new()));
-    view.set_operands(model(Vec::new()));
-    view.set_provenance("".into());
-    view.set_browsing(false);
-    view.set_can_export_a(false);
-    view.set_can_export_b(false);
-    view.set_visual_a(false);
-    view.set_visual_b(false);
-    view.set_image_a(Image::default());
-    view.set_image_b(Image::default());
-    view.set_label_a("".into());
-    view.set_label_b("".into());
-    view.set_sample_heading("".into());
-    view.set_sample_text("".into());
-    view.set_sample_values(model(Vec::new()));
-    view.set_can_copy(false);
-}
-
-fn render_evidence(view: &StageInspector<'_>, stages: &Stages, evidence: &BlockEvidence) {
-    let BlockEvidenceKind::Stages(scope) = evidence.query.kind else {
-        return;
-    };
-    view.set_choices(model(
-        DecodeStage::ALL
-            .into_iter()
-            .map(|kind| {
-                if stages.browser.is_some() {
-                    return SharedString::from(label(kind));
-                }
-                let status = evidence
-                    .stages
-                    .iter()
-                    .find(|stage| stage.stage == kind)
-                    .map_or(StageStatus::Uncaptured, |stage| stage.status);
-                SharedString::from(format!("{} · {}", label(kind), availability(status)))
-            })
-            .collect(),
-    ));
-    let [left, right] = stages
-        .selected()
-        .map(|kind| stages.browser.as_ref()?.assemble(kind));
-    let [a, b] = if stages.browser.is_some() {
-        [left.as_ref(), right.as_ref()]
-    } else {
-        [stages.stage(false), stages.stage(true)]
-    };
-    let plane = match scope.plane {
-        studio_domain::preview::SamplePlane::Y => "Y",
-        studio_domain::preview::SamplePlane::U => "U",
-        studio_domain::preview::SamplePlane::V => "V",
-    };
-    let label_a = caption(stages, false, a, plane);
-    let a_image = a.and_then(|a| image(stages, a, None));
-    let (b_image, label_b) = if stages.mode != 0 {
-        if let Some((a, b)) = a.zip(b).filter(|(a, b)| a.can_compare(b)) {
-            let operator = if stages.mode == 1 {
-                "Signed B − A · Zero is mid-gray."
-            } else {
-                "Absolute |B − A| · Zero is black."
-            };
-            (
-                image(stages, b, Some(a)),
-                format!("{} · {}", operator, caption(stages, true, Some(b), plane)),
-            )
-        } else if stages.browser.is_some() && (a.is_none() || b.is_none()) {
-            (
-                None,
-                format!(
-                    "Difference needs both views. {}",
-                    caption(stages, true, b, plane)
-                ),
-            )
-        } else {
-            (
-                None,
-                "Difference unavailable. The stages must share sample units and geometry."
-                    .to_owned(),
-            )
-        }
-    } else {
-        (
-            b.and_then(|b| image(stages, b, None)),
-            caption(stages, true, b, plane),
-        )
-    };
-    view.set_visual_a(a_image.is_some());
-    view.set_visual_b(b_image.is_some());
-    view.set_image_a(a_image.unwrap_or_default());
-    view.set_image_b(b_image.unwrap_or_default());
-    let name = |right: bool| label(DecodeStage::ALL[stages.selections[usize::from(right)]]);
-    view.set_name_a(format!("A · {}", name(false)).into());
-    view.set_name_b(match stages.mode {
-        0 => format!("B · {}", name(true)).into(),
-        1 => "B − A · Zero is mid-gray".into(),
-        _ => "|B − A| · Zero is black".into(),
+    let settling = doc.selection_pending() || doc.timeline().resolving();
+    let values = doc.stage_values();
+    view.set_available(doc.block_query_ready() || settling);
+    view.set_busy(stages.busy() || settling);
+    view.set_can_stop(stages.busy() && !stages.stopping);
+    view.set_dim(!values.is_some_and(|(_, _, current)| current));
+    view.set_failure(doc.stage_failure().unwrap_or_default().into());
+    let has_chroma = stages.info.is_none_or(|info| info.u.is_some());
+    let planes: &[&str] = if has_chroma { &["Y", "U", "V"] } else { &["Y"] };
+    view.set_planes(model(planes.iter().map(|name| (*name).into()).collect()));
+    view.set_plane(plane_index(stages.plane));
+    view.set_x(stages.pixel.0.to_string().into());
+    view.set_y(stages.pixel.1.to_string().into());
+    view.set_invalid(stages.input_error.is_some());
+    view.set_hint(match &stages.input_error {
+        Some(error) => error.into(),
+        None if stages.chosen => SharedString::default(),
+        None => "Click the picture to choose a pixel.".into(),
     });
-    view.set_label_a(label_a.into());
-    view.set_label_b(label_b.into());
 
-    let (x, y) = stages.sample.map_or_else(
-        || (SharedString::default(), SharedString::default()),
-        |(x, y)| (x.to_string().into(), y.to_string().into()),
-    );
-    view.set_sample_x(x);
-    view.set_sample_y(y);
-    if let Some(browser) = &stages.browser {
-        let [a, b] = stages
-            .selected()
-            .map(|stage| browser.at(stage, stages.sample?));
-        render_readout(view, stages.sample, a, b, plane);
+    let (steps, selected) = doc.stage_steps();
+    let row = steps.iter().position(|step| step.stage == selected);
+    view.set_step(row.and_then(|row| i32::try_from(row).ok()).unwrap_or(-1));
+    view.set_name(label(selected).into());
+    view.set_about(about(selected).into());
+    view.set_steps(model(steps.iter().map(step_row).collect()));
+    view.set_difference(stages.difference);
+    view.set_can_difference(!matches!(
+        selected,
+        DecodeStage::Prediction | DecodeStage::Residual
+    ));
+    let [left, right] = values.map_or_else(Default::default, |(area, pixel, _)| {
+        pictures(doc, area, pixel, selected)
+    });
+    view.set_before(left);
+    view.set_after(right);
+    calculation::render(&view, doc, selected);
+    view.set_include_grain(stages.include_grain);
+    view.set_advanced_open(stages.advanced);
+    if stages.advanced {
+        advanced(&view, doc, selected);
     } else {
-        render_readout(view, stages.sample, a, b, plane);
+        view.set_can_export(false);
     }
 }
 
-/// The answer in plain words. Problems replace it with their own text.
-fn headline(doc: &Document, status: &str) -> (String, String) {
-    let stages = &doc.stages;
-    let problem = stages.input_error.is_some() || stages.failure.is_some() || stages.stopping;
-    if stages.browser.is_some() {
-        return ("How this plane was decoded".to_owned(), String::new());
-    }
-    let evidence = stages
-        .evidence
-        .as_ref()
-        .filter(|evidence| evidence.frame.is_some());
-    let Some((evidence, BlockEvidenceKind::Stages(scope))) =
-        evidence.map(|evidence| (evidence, evidence.query.kind))
-    else {
-        let title = if stages.busy() || doc.timeline().resolving() {
-            "Decoding this area…"
-        } else if doc.block_query_ready() {
-            "See each decoding step"
-        } else {
-            "No picture selected"
-        };
-        return (title.to_owned(), status.to_owned());
+fn step_row(step: &Step) -> StageStep {
+    let value = match step.value {
+        Some(value) if step.stage.is_residual() => signed(value.into()),
+        Some(value) => number(value.into()),
+        None => String::new(),
     };
-    let title = "How this area was decoded".to_owned();
-    if problem || evidence.coverage != BlockCoverage::Complete {
-        return (title, status.to_owned());
-    }
-    let plane = super::block_overlay::plane_name(scope.plane);
-    let region = scope.region;
-    let named = |wanted: StageStatus| {
-        evidence
-            .stages
-            .iter()
-            .filter(|stage| stage.status == wanted)
-            .map(|stage| label(stage.stage))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut summary = format!(
-        "{} × {} {plane} samples at ({}, {}).",
-        region.width, region.height, region.x, region.y
-    );
-    for (name, stages) in [
-        ("Applied", named(StageStatus::Applied)),
-        ("Skipped", named(StageStatus::Skipped)),
-    ] {
-        if !stages.is_empty() {
-            let _ = write!(summary, "\n{name}: {stages}.");
+    StageStep {
+        name: label(step.stage).into(),
+        value: value.into(),
+        change: match step.change {
+            // The last filter already gave this value.
+            Change::By(0) if step.stage == DecodeStage::Reference => String::new(),
+            other => change(other),
         }
+        .into(),
+        used: !matches!(step.change, Change::NotUsed | Change::Missing),
+        result: step.stage == DecodeStage::Reference,
     }
-    (title, summary)
 }
 
-fn status(doc: &Document) -> String {
-    let stages = &doc.stages;
-    if let Some(message) = stages.input_error.or(stages.failure.as_deref()) {
-        return message.to_owned();
+fn change(change: Change) -> String {
+    match change {
+        Change::None => String::new(),
+        Change::By(0) => "No change".into(),
+        Change::By(by) => signed(by.into()),
+        Change::NotUsed => "Not used".into(),
+        Change::Missing => "Not recorded".into(),
     }
-    if stages.stopping {
-        return "Stopping stage capture. The current decode unit must finish.".to_owned();
-    }
-    if let Some(browser) = &stages.browser {
-        let r = browser.scope.region;
-        let w = browser.window;
-        let progress = if stages.busy() {
-            "Reading tiles… "
-        } else {
-            ""
-        };
-        let scope = &browser.scope;
-        if let Err(error) = scope.export_replay_limit() {
-            return error.to_string();
-        }
-        if doc
-            .summary()
-            .is_some_and(|s| s.fingerprint.len != scope.digest.bytes)
-        {
-            return "Read the complete source before you export a stage.".into();
-        }
-        let grain = if scope.include_grain { "on" } else { "off" };
-        let region = if r == scope.extent {
-            "Full plane".to_owned()
-        } else {
-            format!("Region ({}, {}) · {} × {}", r.x, r.y, r.width, r.height)
-        };
-        return format!(
-            "{progress}Coded byte {} · {}-bit · Grain {grain}. {region}. View ({}, {}) · {} × {}. Display 0–255 · Signed zero 128.",
-            scope.frame.coded_offset, scope.bit_depth, w.x, w.y, w.width, w.height
-        );
-    }
-    if stages.busy() {
-        return "Decoding the selected frame and its prerequisites…".to_owned();
-    }
-    if let Some(evidence) = &stages.evidence {
-        let coverage = match evidence.coverage {
-            BlockCoverage::Complete => "Replay complete.",
-            BlockCoverage::Truncated => "A capture limit stopped the replay.",
-            BlockCoverage::Cancelled => "Stage capture stopped.",
-            BlockCoverage::FrameNotFound => super::NO_CODED_PICTURE,
-            BlockCoverage::Unavailable => "The decoder could not capture stages for this frame.",
-            BlockCoverage::DecodeFailed => "Decode failed during stage capture.",
-            BlockCoverage::AllocationFailed => {
-                "The decoder could not allocate space for stage capture."
-            }
-        };
-        return format!(
-            "{coverage} Coded byte {}. Replay read {} bytes.",
-            evidence.query.coded_offset, evidence.replayed_through
-        );
-    }
-    if doc.block_query_ready() {
-        "Capture up to 32 × 32 samples. Then view a region or the full plane.".to_owned()
+}
+
+/// A number with a minus sign that has the width of a digit.
+fn number(value: i64) -> String {
+    if value < 0 {
+        format!("−{}", value.unsigned_abs())
     } else {
-        "Select an indexed coded frame in the timeline or OBU list.".to_owned()
+        value.to_string()
+    }
+}
+
+fn signed(value: i64) -> String {
+    if value > 0 {
+        format!("+{value}")
+    } else {
+        number(value)
+    }
+}
+
+const fn plane_letter(plane: SamplePlane) -> &'static str {
+    match plane {
+        SamplePlane::Y => "Y",
+        SamplePlane::U => "U",
+        SamplePlane::V => "V",
     }
 }
 
 const fn label(stage: DecodeStage) -> &'static str {
     match stage {
         DecodeStage::Prediction => "Prediction",
-        DecodeStage::Residual => "Decoded residual",
-        DecodeStage::Reconstruction => "Pre-filter reconstruction",
-        DecodeStage::Deblock => "Deblock",
+        DecodeStage::Residual => "Residual (added)",
+        DecodeStage::Reconstruction => "Reconstruction",
+        DecodeStage::Deblock => "Deblocking",
         DecodeStage::Cdef => "CDEF",
         DecodeStage::Ccso => "CCSO",
         DecodeStage::Restoration => "Loop restoration",
-        DecodeStage::Gdf => "Guided detail filter",
-        DecodeStage::Reference => "Reference reconstruction",
-        DecodeStage::Grain => "Grain presentation",
+        DecodeStage::Gdf => "Detail filter (GDF)",
+        DecodeStage::Reference => "Final picture",
+        DecodeStage::Grain => "Film grain",
     }
 }
 
-const fn availability(status: StageStatus) -> &'static str {
-    match status {
-        StageStatus::Applied => "Applied",
-        StageStatus::Skipped => "Skipped",
-        StageStatus::Unsupported => "Unsupported",
-        StageStatus::Uncaptured => "Uncaptured",
-    }
-}
-
-fn caption(stages: &Stages, right: bool, stage: Option<&StageSamples>, plane: &str) -> String {
-    let name = label(DecodeStage::ALL[stages.selections[usize::from(right)]]);
-    let side = if right { "B" } else { "A" };
-    if let Some(browser) = &stages.browser {
-        let kind = stages.selected()[usize::from(right)];
-        let coverage = browser.coverage(kind);
-        let domain = if kind.is_residual() {
-            "signed"
-        } else {
-            "unsigned"
-        };
-        let value = stages
-            .sample
-            .and_then(|(x, y)| browser.at(kind, (x, y))?.sample(x, y));
-        let reading = value.map_or_else(String::new, |v| format!(" {v}"));
-        return format!("{side}{reading} · {name} · {plane} {domain} · {coverage}");
-    }
-    let Some(stage) = stage else {
-        return format!("{side} · {name} · Uncaptured");
-    };
-    let Some(region) = stage.region else {
-        return format!("{side} · {name} · {}", availability(stage.status));
-    };
-    let SampleRect {
-        x,
-        y,
-        width,
-        height,
-    } = stages.crop(region);
-    format!(
-        "{side} · {name} · {}. {}. {plane} · Plane depth {} bits · ({x}, {y}) · {width} × {height}",
-        availability(stage.status),
-        units(stage.stage),
-        stage.bit_depth
-    )
-}
-
-const fn units(stage: DecodeStage) -> &'static str {
+const fn about(stage: DecodeStage) -> &'static str {
     match stage {
-        DecodeStage::Residual => "Signed decoded residual after transform rounding",
-        DecodeStage::Prediction => "Prediction samples before clipped addition",
-        DecodeStage::Grain => "Grain on direct display output",
-        _ => "Unsigned reconstruction samples",
+        DecodeStage::Prediction => {
+            "The decoder guesses this block from pixels near by or from an earlier picture."
+        }
+        DecodeStage::Residual => {
+            "The file stores how the source differs from the prediction. This is that difference."
+        }
+        DecodeStage::Reconstruction => "The decoder adds the residual to the prediction.",
+        DecodeStage::Deblock => "This filter makes the edges between blocks smooth.",
+        DecodeStage::Cdef => {
+            "This filter removes ringing near edges. It follows the direction of each edge."
+        }
+        DecodeStage::Ccso => {
+            "This filter adds a small offset. The luma pixels around this one select it."
+        }
+        DecodeStage::Restoration => {
+            "This filter brings the picture closer to the source. The file stores its weights."
+        }
+        DecodeStage::Gdf => "This filter corrects small errors in areas with much detail.",
+        DecodeStage::Reference => {
+            "This is the decoded picture. Later pictures can predict from it."
+        }
+        DecodeStage::Grain => {
+            "The decoder adds grain only for the display. Later pictures do not use it."
+        }
     }
 }
 
-fn image(stages: &Stages, stage: &StageSamples, subtract: Option<&StageSamples>) -> Option<Image> {
-    let r = stages.crop(stage.region?);
-    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(r.width, r.height);
-    let mut pixels = buffer.make_mut_slice().iter_mut();
-    let max = (1_i64 << stage.bit_depth) - 1;
-    let gain = if stages.mode == 0 || subtract.is_some() {
-        1_i64 << (2 * stages.gain)
-    } else {
-        1
+/// What the picture of a step shows.
+#[derive(Clone, Copy)]
+enum Shade<'a> {
+    Plain,
+    /// The change from another step, with a gain. `None` fits the largest one.
+    Signed(&'a StageSamples, Option<i64>),
+    Absolute(&'a StageSamples, i64),
+}
+
+/// The picture before and after a step.
+fn pictures(
+    doc: &Document,
+    area: &BlockEvidence,
+    pixel: (u32, u32),
+    stage: DecodeStage,
+) -> [StagePicture; 2] {
+    let paint = |samples: Option<&StageSamples>, shade: Shade<'_>, name: &str, none: &str| {
+        picture(doc, samples, pixel, false, shade).map_or_else(
+            || StagePicture {
+                name: name.into(),
+                message: none.into(),
+                ..StagePicture::default()
+            },
+            |picture| StagePicture {
+                name: name.into(),
+                ..picture
+            },
+        )
     };
-    for y in r.y..r.y + r.height {
-        for x in r.x..r.x + r.width {
-            let mut value = i64::from(stage.sample(x, y)?);
-            if let Some(a) = subtract {
-                value -= i64::from(a.sample(x, y)?);
-            }
-            value *= gain;
-            let display = match (subtract, stages.mode, stage.stage.is_residual()) {
-                (Some(_), 2, _) => value.abs() * 255 / max,
-                (Some(_), _, _) | (None, _, true) => 128 + value * 127 / max,
-                _ => value * 255 / max,
-            };
-            let gray = u8::try_from(display.clamp(0, 255)).ok()?;
-            *pixels.next()? = Rgb8Pixel {
-                r: gray,
-                g: gray,
-                b: gray,
-            };
+    let first = before(area, stage, pixel);
+    let read = after(area, stage, pixel);
+    if stage.is_residual() {
+        return [
+            paint(first, Shade::Plain, "Prediction", "Not recorded"),
+            paint(read, Shade::Plain, "Residual, 0 is gray", "No residual"),
+        ];
+    }
+    let difference = first
+        .filter(|_| doc.stages.difference)
+        .filter(|first| read.is_some_and(|read| read.can_compare(first)));
+    let result = if let Some(first) = difference {
+        paint(
+            read,
+            Shade::Signed(first, None),
+            "Difference, 0 is gray",
+            "",
+        )
+    } else {
+        paint(read, Shade::Plain, "After", "Not recorded")
+    };
+    let none = if stage == DecodeStage::Prediction {
+        "This is the first step"
+    } else {
+        "Not recorded"
+    };
+    [paint(first, Shade::Plain, "Before", none), result]
+}
+
+fn picture(
+    doc: &Document,
+    samples: Option<&StageSamples>,
+    pixel: (u32, u32),
+    zoomed: bool,
+    shade: Shade<'_>,
+) -> Option<StagePicture> {
+    let samples = samples?;
+    let crop = doc.stages.crop(samples.region?, pixel, zoomed);
+    let int = |value: u32| i32::try_from(value).unwrap_or_default();
+    Some(StagePicture {
+        available: true,
+        source: image(samples, crop, shade)?,
+        columns: int(crop.width),
+        rows: int(crop.height),
+        column: int(pixel.0.checked_sub(crop.x)?),
+        row: int(pixel.1.checked_sub(crop.y)?),
+        ..StagePicture::default()
+    })
+}
+
+fn image(samples: &StageSamples, crop: SampleRect, shade: Shade<'_>) -> Option<Image> {
+    let mut values = Vec::with_capacity((crop.width * crop.height) as usize);
+    for y in crop.y..crop.y + crop.height {
+        for x in crop.x..crop.x + crop.width {
+            let value = i64::from(samples.sample(x, y)?);
+            values.push(match shade {
+                Shade::Plain => value,
+                Shade::Signed(first, _) | Shade::Absolute(first, _) => {
+                    value - i64::from(first.sample(x, y)?)
+                }
+            });
         }
+    }
+    let full = (1_i64 << samples.bit_depth) - 1;
+    let largest = values.iter().map(|value| value.abs()).max()?.max(1);
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(crop.width, crop.height);
+    for (pixel, value) in buffer.make_mut_slice().iter_mut().zip(values) {
+        let shown = match shade {
+            Shade::Plain if samples.stage.is_residual() => 128 + value * 127 / largest,
+            Shade::Plain => value * 255 / full,
+            Shade::Signed(_, None) => 128 + value * 127 / largest,
+            Shade::Signed(_, Some(gain)) => 128 + value * gain * 127 / full,
+            Shade::Absolute(_, gain) => value.abs() * gain * 255 / full,
+        };
+        let gray = u8::try_from(shown.clamp(0, 255)).ok()?;
+        *pixel = Rgb8Pixel {
+            r: gray,
+            g: gray,
+            b: gray,
+        };
     }
     Some(Image::from_rgb8(buffer))
 }
 
-fn render_readout(
-    view: &StageInspector<'_>,
-    point: Option<(u32, u32)>,
-    a: Option<&StageSamples>,
-    b: Option<&StageSamples>,
-    plane: &str,
-) {
-    let Some((x, y)) = point else {
-        let message = if view.get_browsing() {
-            "Enter a sample inside the region."
-        } else {
-            "Enter a nonnegative column and row."
-        };
-        view.set_sample_heading(message.into());
-        view.set_sample_values(model(Vec::new()));
-        view.set_sample_text("".into());
-        view.set_can_copy(false);
-        return;
+/// The comparison of two steps, the export and the technical details.
+fn advanced(view: &StageInspector<'_>, doc: &Document, selected: DecodeStage) {
+    let stages = &doc.stages;
+    let names = DecodeStage::ALL.map(|stage| SharedString::from(label(stage)));
+    view.set_choices(model(names.into()));
+    view.set_first(i32::try_from(stages.compared[0]).unwrap_or_default());
+    view.set_second(i32::try_from(stages.compared[1]).unwrap_or_default());
+    view.set_mode(stages.mode);
+    view.set_gain(stages.gain);
+    view.set_zoom(stages.zoom);
+    let [a, b] = compared(doc);
+    view.set_picture_a(a);
+    view.set_picture_b(b);
+    view.set_values(model(report::comparison(doc)));
+    view.set_copy_text(report::values_text(doc).unwrap_or_default().into());
+
+    let capture = doc.stage_selection();
+    let region = capture.as_ref().map(|capture| capture.region);
+    let text = |part: fn(SampleRect) -> u32| {
+        region.map_or_else(SharedString::default, |r| part(r).to_string().into())
     };
-    let left = a.and_then(|a| a.sample(x, y));
-    let right = b.and_then(|b| b.sample(x, y));
-    let row = |label: &str, value: Option<i64>| {
-        fact(
-            label,
-            value.map_or_else(|| "Unavailable".to_owned(), |number| number.to_string()),
+    view.set_region_x(text(|r| r.x));
+    view.set_region_y(text(|r| r.y));
+    view.set_region_width(text(|r| r.width));
+    view.set_region_height(text(|r| r.height));
+    view.set_export_name(label(selected).into());
+    view.set_can_export(doc.stage_export().is_some());
+    view.set_export_note(export_note(doc, capture.as_ref()).into());
+    view.set_technical(model(report::technical(doc)));
+}
+
+fn export_note(doc: &Document, capture: Option<&studio_domain::stages::StageRegion>) -> String {
+    let Some(capture) = capture else {
+        return "This step has no samples to export.".into();
+    };
+    if let Err(error) = capture.export_replay_limit() {
+        return error.to_string();
+    }
+    if doc
+        .summary()
+        .is_some_and(|summary| summary.fingerprint.len != capture.digest.bytes)
+    {
+        return "Read the complete file before you export a step.".into();
+    }
+    let areas = capture.tile_count().unwrap_or(1);
+    let reads = if areas == 1 {
+        "Studio decodes the picture one time.".to_owned()
+    } else {
+        format!(
+            "Studio decodes the picture {} times, one time for each 32 × 32 area.",
+            crate::present::count(areas)
         )
     };
-    let mut values = vec![
-        row("A", left.map(i64::from)),
-        row("B", right.map(i64::from)),
-    ];
-    if let Some(((left, right), _)) = left
-        .zip(right)
-        .zip(a.zip(b).filter(|(a, b)| a.can_compare(b)))
-    {
-        let delta = i64::from(right) - i64::from(left);
-        values.push(row("B − A", Some(delta)));
-        values.push(row("|B − A|", Some(delta.abs())));
-    }
-    let heading = format!("{plane} ({x}, {y})");
-    let mut text = heading.clone();
-    for value in &values {
-        let _ = write!(text, "\n{} {}", value.label, value.value);
-    }
-    view.set_sample_heading(heading.into());
-    view.set_sample_values(model(values));
-    view.set_sample_text(text.into());
-    view.set_can_copy(left.is_some() || right.is_some());
+    format!("{reads} Choose a private folder, because the temporary files contain samples.")
+}
+
+fn compared(doc: &Document) -> [StagePicture; 2] {
+    let Some((area, pixel, _)) = doc.stage_values() else {
+        return Default::default();
+    };
+    let stages = &doc.stages;
+    let gain = 1_i64 << (2 * stages.gain);
+    let [a, b] = stages
+        .compared
+        .map(|at| after(area, DecodeStage::ALL[at], pixel));
+    let shade = match (a, stages.mode) {
+        (Some(a), 1) => Shade::Signed(a, Some(gain)),
+        (Some(a), 2) => Shade::Absolute(a, gain),
+        _ => Shade::Plain,
+    };
+    let comparable = stages.mode == 0 || a.zip(b).is_some_and(|(a, b)| a.can_compare(b));
+    let none = |message: &str| StagePicture {
+        message: message.into(),
+        ..StagePicture::default()
+    };
+    [
+        picture(doc, a, pixel, true, Shade::Plain).unwrap_or_else(|| none("No picture")),
+        picture(doc, b.filter(|_| comparable), pixel, true, shade).unwrap_or_else(|| {
+            none(if comparable {
+                "No picture"
+            } else {
+                "These steps have different units"
+            })
+        }),
+    ]
 }

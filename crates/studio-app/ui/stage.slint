@@ -263,7 +263,7 @@ export component ZoomBox inherits Rectangle {
 
 // A ring around the selected pixel. It stays outside the pixel and has a dark
 // and a light line, so it shows on every picture and never changes a color.
-component PixelMarker inherits Rectangle {
+export component PixelMarker inherits Rectangle {
     in property <length> pixel-x;
     in property <length> pixel-y;
     in property <length> pixel-width;

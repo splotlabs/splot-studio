@@ -5,12 +5,41 @@
 
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
-    GrainPolicy, OutputEvent, PictureHeader, PictureTarget, PictureView, SamplePlane, SamplePoint,
-    SampleRect,
+    DocumentPictureInfo, GrainPolicy, OutputEvent, PictureHeader, PictureTarget, PictureView,
+    SamplePlane, SamplePoint, SampleRect,
 };
 
 use super::{Preview, plane, plane_rect, position_from_paint, subsampling};
-use crate::preview::Shown;
+use crate::preview::{Effect, Input, Shown};
+
+/// What the Stages panel takes from the paused picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownPixel {
+    pub(crate) document: u64,
+    pub(crate) info: DocumentPictureInfo,
+    /// The plane that the viewer shows.
+    pub(crate) plane: SamplePlane,
+    pub(crate) grain: bool,
+    /// The selected pixel in coded luma samples.
+    pub(crate) point: Option<(u32, u32)>,
+}
+
+impl ShownPixel {
+    /// The selected pixel as a sample of the plane that the viewer shows.
+    pub(crate) fn sample(&self) -> Option<SamplePoint> {
+        let (x, y) = self.point?;
+        let (sx, sy) = if self.plane == SamplePlane::Y {
+            (1, 1)
+        } else {
+            subsampling(self.info.chroma)
+        };
+        Some(SamplePoint {
+            plane: self.plane,
+            x: x / sx,
+            y: y / sy,
+        })
+    }
+}
 
 /// The displayed output and the view into its coded frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +124,49 @@ impl Preview {
     ) -> Option<(u32, u32)> {
         let (header, _, _) = self.document_picture(self.outlined()?)?;
         BlockViewport::from_header(header)?.point(header, x, y, width, height)
+    }
+
+    /// The pixel that the user selected on the paused picture. It does not
+    /// wait for the read of its value.
+    pub(crate) fn shown_pixel(&self) -> Option<ShownPixel> {
+        let shown = self.shown.as_ref().filter(|_| self.can_inspect_stage())?;
+        let (header, document, _) = self.document_picture(shown)?;
+        let viewport = BlockViewport::from_header(header)?;
+        let sample = self.viewer.sample.as_ref();
+        Some(ShownPixel {
+            document,
+            info: *header.document_info.as_deref()?,
+            plane: viewport.plane(),
+            grain: header.options.grain == GrainPolicy::Apply,
+            point: sample.and_then(|sample| viewport.native_point(sample.point)),
+        })
+    }
+
+    /// Selects the pixel at `point` of `wanted`, in coded samples. `None`
+    /// when the picture on screen cannot show it.
+    pub(crate) fn mark_pixel(
+        &mut self,
+        wanted: SamplePlane,
+        point: (u32, u32),
+    ) -> Option<Vec<Effect>> {
+        let shown = self.shown_pixel()?;
+        let (x, y) = if shown.plane == wanted {
+            point
+        } else if shown.plane == SamplePlane::Y {
+            let (sx, sy) = subsampling(shown.info.chroma);
+            let (x, y) = (point.0.checked_mul(sx)?, point.1.checked_mul(sy)?);
+            (x.max(shown.info.y.x), y.max(shown.info.y.y))
+        } else {
+            return None;
+        };
+        let rect = plane_rect(shown.info, shown.plane)?;
+        let (x, y) = (x.checked_sub(rect.x)?, y.checked_sub(rect.y)?);
+        (x < rect.width && y < rect.height).then(|| {
+            self.input(Input::ReadSample {
+                x: Some(x),
+                y: Some(y),
+            })
+        })
     }
 
     fn document_picture<'a>(

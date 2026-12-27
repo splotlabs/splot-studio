@@ -2575,14 +2575,11 @@ fn analyze_task_survives_restart() {
         let studio = open_headless_studio(&dir.0);
         let window = studio.window();
         window.invoke_workspace_chosen(1);
-        window
-            .global::<studio_app::TimelineUi>()
-            .invoke_layout(true, true);
         let analysis = window.global::<studio_app::Analysis>();
+        analysis.invoke_choose_task(Statistics.as_index());
         assert_eq!(analysis.get_task(), Statistics.as_index());
         analysis.invoke_choose_task(Inspect.as_index());
     }
-    // The timeline stays expanded even when Inspect omits its default preferences.
     for (expected, next) in [
         (Inspect, Statistics),
         (Statistics, Bitstream),
@@ -2592,7 +2589,6 @@ fn analyze_task_survives_restart() {
         let studio = open_headless_studio(&dir.0);
         let window = studio.window();
         assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
-        assert!(window.global::<studio_app::TimelineUi>().get_expanded());
         let analysis = window.global::<studio_app::Analysis>();
         assert_eq!(analysis.get_task(), expected.as_index());
         analysis.invoke_choose_task(next.as_index());

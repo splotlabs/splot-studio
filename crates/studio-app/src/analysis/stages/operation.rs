@@ -1,143 +1,196 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Keep one operation tied to the current native sample.
+//! The inputs of one step for one pixel.
 
-use studio_domain::blocks::{BlockCoverage, BlockEvidence};
+use studio_domain::blocks::{
+    BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockQuery, CcsoBranch, ResidualInput,
+    SampleOperation, operation_budget,
+};
 use studio_domain::preview::SampleRect;
-use studio_domain::protocol::Command;
-use studio_domain::stages::{DecodeStage, StageRegion, StageTile, TileError};
+use studio_domain::stages::{
+    DecodeStage, StageRegion, StageScope, StageStatus, StageTile, TileError,
+};
 
-use super::{Analysis, Asked, Document, Effect, Stages};
+use super::{Document, Stages, steps::samples};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Explanation {
     Loading,
+    /// The inputs, and the selected row of their list.
     Ready(Box<BlockEvidence>, usize),
     Failed(String),
 }
 
-impl Stages {
-    pub(crate) fn operation_stage(&self) -> Option<DecodeStage> {
-        let browser = self.browser.as_ref()?;
-        let (x, y) = self.sample?;
-        if let Some(stage) = self.trail.stage {
-            return (studio_domain::blocks::operation_budget(stage, browser.scope.plane) != 0)
-                .then_some(stage);
-        }
-        self.selected().into_iter().find(|&stage| {
-            studio_domain::blocks::operation_budget(stage, browser.scope.plane) != 0
-                && browser
-                    .at(stage, (x, y))
-                    .and_then(|s| s.sample(x, y))
-                    .is_some()
-        })
+/// The rows of the list of inputs: the reads, or the terms of a transform.
+pub(crate) fn rows(evidence: &BlockEvidence) -> usize {
+    match evidence.operation.as_deref() {
+        Some(SampleOperation::Dct(dct)) => dct.vertical.len(),
+        Some(SampleOperation::Prediction(prediction)) => prediction.operands.len(),
+        Some(SampleOperation::Ccso {
+            branch: CcsoBranch::Applied(lookup),
+            ..
+        }) => lookup.luma.len(),
+        _ => 0,
     }
+}
 
-    fn operation_tile(&self) -> Option<(StageTile, Option<i32>)> {
-        let browser = self.browser.as_ref()?;
-        let (x, y) = self.sample?;
-        let stage = self.operation_stage()?;
-        let expected = browser.at(stage, (x, y)).and_then(|s| s.sample(x, y));
-        Some((
-            StageTile {
-                capture: StageRegion {
-                    stage,
+impl Document {
+    /// The request for the inputs of the selected step. `None` for a step
+    /// without a calculation, or while its result is not read.
+    pub(super) fn operation_query(&self) -> Option<BlockQuery> {
+        let area = self.stage_area()?;
+        let (x, y) = self.stages.pixel;
+        let stage = self.stage_steps().1;
+        let max_bytes = operation_budget(stage, self.stages.plane);
+        samples(area, stage)?.sample(x, y)?;
+        (max_bytes > 0).then_some(BlockQuery {
+            kind: BlockEvidenceKind::Explain(
+                StageScope {
+                    plane: self.stages.plane,
+                    include_grain: false,
                     region: SampleRect {
                         x,
                         y,
                         width: 1,
                         height: 1,
                     },
-                    include_grain: false,
-                    ..browser.scope.clone()
                 },
-                index: 0,
-                explain: true,
-            },
-            expected,
-        ))
+                stage,
+            ),
+            max_bytes,
+            ..area.query
+        })
     }
 
-    pub(super) fn accept_operation(&mut self, evidence: Box<BlockEvidence>, stopped: bool) {
-        if self.explanation != Some(Explanation::Loading) {
-            return;
+    pub(super) fn operation_tile(&self) -> Option<StageTile> {
+        let BlockEvidenceKind::Explain(scope, stage) = self.operation_query()?.kind else {
+            return None;
+        };
+        Some(StageTile {
+            capture: StageRegion {
+                region: scope.region,
+                include_grain: false,
+                ..self.stage_region(stage)?
+            },
+            index: 0,
+            explain: true,
+        })
+    }
+
+    /// The reconstruction of the pixel, from the samples on screen. It needs
+    /// no request.
+    pub(super) fn captured_sum(&self) -> Option<Box<BlockEvidence>> {
+        let stages = &self.stages;
+        if !stages.calculation
+            || stages.explanation.is_some()
+            || stages.codec.as_ref().is_none_or(String::is_empty)
+        {
+            return None;
         }
-        let Some((tile, expected)) = self.operation_tile() else {
-            self.explanation = None;
+        let tile = self.operation_tile()?;
+        if tile.capture.stage != DecodeStage::Reconstruction {
+            return None;
+        }
+        let area = self.stage_area()?;
+        let (x, y) = stages.pixel;
+        let mut result = samples(area, DecodeStage::Reconstruction)?.clone();
+        result.samples = vec![result.sample(x, y)?];
+        result.region = Some(tile.capture.region);
+        let prediction = samples(area, DecodeStage::Prediction)?.sample(x, y)?;
+        let residual = samples(area, DecodeStage::Residual)?;
+        let sum = BlockEvidence {
+            query: tile.query()?,
+            operation: Some(Box::new(SampleOperation::Reconstruction {
+                prediction: prediction.try_into().ok()?,
+                residual: if residual.status == StageStatus::Skipped {
+                    ResidualInput::Skipped
+                } else {
+                    ResidualInput::Applied {
+                        value: residual.sample(x, y)?,
+                    }
+                },
+            })),
+            stages: vec![result],
+            ..area.clone()
+        };
+        tile.samples(&sum).is_ok().then(|| Box::new(sum))
+    }
+
+    /// Whether the inputs of the operation on screen are checked.
+    pub(crate) fn stage_operation(&self) -> Option<(&BlockEvidence, usize)> {
+        match &self.stages.explanation {
+            Some(Explanation::Ready(evidence, row)) if self.stages.calculation => {
+                Some((evidence, *row))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Stages {
+    pub(super) fn choose_row(&mut self, to: impl Fn(i64) -> i64) {
+        if let Some(Explanation::Ready(evidence, row)) = &mut self.explanation {
+            let last = i64::try_from(rows(evidence)).unwrap_or_default() - 1;
+            let to = to(i64::try_from(*row).unwrap_or_default());
+            *row = usize::try_from(to.min(last)).unwrap_or_default();
+        }
+    }
+
+    pub(super) fn accept_operands(
+        &mut self,
+        query: BlockQuery,
+        evidence: Box<BlockEvidence>,
+        stopped: bool,
+    ) {
+        let BlockEvidenceKind::Explain(scope, stage) = query.kind else {
             return;
         };
+        let point = (scope.region.x, scope.region.y);
+        let expected = self
+            .areas
+            .back()
+            .and_then(|area| Some((area.frame, samples(area, stage)?.sample(point.0, point.1)?)));
         let result = if stopped {
             Err(TileError::Incomplete(BlockCoverage::Cancelled))
+        } else if evidence.coverage != BlockCoverage::Complete {
+            Err(TileError::Incomplete(evidence.coverage))
         } else {
-            tile.samples(&evidence).and_then(|stage| {
-                (expected.is_none_or(|value| stage.samples == [value])
-                    && self
-                        .trail
-                        .expected
-                        .is_none_or(|value| stage.samples == [value]))
-                .then_some(())
+            let [read] = evidence.stages.as_slice() else {
+                self.explanation = Some(Explanation::Failed(unavailable(stage).into()));
+                return;
+            };
+            expected
+                .filter(|(frame, value)| evidence.frame == *frame && read.samples == [*value])
+                .map(|_| ())
                 .ok_or(TileError::Mismatch)
-            })
         };
-        if result.is_err() {
-            self.replay = None;
-        }
         self.explanation = Some(match result {
             Ok(()) => self.verified_operation(evidence),
-            Err(error) => Explanation::Failed(match error {
-                TileError::Incomplete(BlockCoverage::Unavailable) => match tile.capture.stage {
-                    DecodeStage::Prediction => "Prediction operands unavailable. This capture supports single-edge DC and horizontal subpixel motion on one unscaled reference.",
-                    DecodeStage::Residual => "Residual operands unavailable. Select skipped luma or a primary luma DCT up to 32 × 32 without a quantization matrix or secondary transform.",
-                    DecodeStage::Reconstruction => "The decoder did not capture all inputs for luma reconstruction.",
-                    DecodeStage::Ccso => "The decoder did not capture a complete CCSO decision for this sample.",
-                    _ => "Studio cannot explain this stage.",
-                }.into(),
-                TileError::Incomplete(BlockCoverage::Truncated) => "The operation exceeded the capture budget.".into(),
-                TileError::Incomplete(BlockCoverage::Cancelled) => "Sample inspection stopped.".into(),
-                _ => format!("Sample operation unavailable. {error}"),
-            }),
-        });
-    }
-}
-
-impl Document {
-    pub(crate) fn can_explain(&self) -> bool {
-        let stages = &self.stages;
-        !stages.busy()
-            && stages.failure.is_none()
-            && !self.source_changed()
-            && self.block_query_ready()
-            && stages.operation_stage().is_some()
-            && stages.browser.as_ref().is_some_and(|browser| {
-                let s = &browser.scope;
-                self.id() == s.document
-                    && !s.codec_revision.is_empty()
-                    && self.coded_offset() == Some(s.frame.coded_offset)
-                    && self.layer_decode_selection() == s.selection
-                    && self.summary().and_then(|d| d.digest.as_deref()) == Some(&s.digest)
-            })
-    }
-}
-
-impl Analysis {
-    pub(super) fn explain(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let doc = &mut self.documents[at];
-        if doc.stages.busy() || doc.stages.explanation.take().is_some() || !doc.can_explain() {
-            return;
-        }
-        let Some((tile, _)) = doc.stages.operation_tile() else {
-            return;
-        };
-        let Some(query) = tile.query() else { return };
-        let document = doc.id();
-        let request = self.send(document, Asked::Blocks(query), out, |_| {
-            Command::AnalysisStageTile {
-                tile: Box::new(tile),
+            Err(error) => {
+                self.replay = None;
+                Explanation::Failed(match error {
+                    TileError::Incomplete(BlockCoverage::Cancelled) => super::STOPPED.into(),
+                    TileError::Incomplete(BlockCoverage::Truncated) => {
+                        "This calculation needs more memory than Studio allows.".into()
+                    }
+                    TileError::Incomplete(_) => unavailable(stage).into(),
+                    _ => "The calculation does not match the values above.".into(),
+                })
             }
         });
-        let stages = &mut self.documents[at].stages;
-        stages.explanation = Some(Explanation::Loading);
-        stages.pending = Some(request);
+    }
+}
+
+const fn unavailable(stage: DecodeStage) -> &'static str {
+    match stage {
+        DecodeStage::Prediction => {
+            "Studio cannot show this calculation. It supports the average of one edge and horizontal motion from one picture."
+        }
+        DecodeStage::Residual => {
+            "Studio cannot show this calculation. It supports DCT blocks up to 32 × 32 without a quantizer matrix or a second transform."
+        }
+        DecodeStage::Reconstruction => "The decoder did not record all inputs of this calculation.",
+        _ => "The decoder did not record this calculation.",
     }
 }

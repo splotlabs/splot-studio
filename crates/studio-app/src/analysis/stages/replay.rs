@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 use serde::{Deserialize, Serialize};
-use studio_domain::blocks::{BlockEvidence, BlockFrame, SampleOperation, operation_budget};
+use studio_domain::blocks::{BlockEvidence, BlockFrame, operation_budget};
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::preview::{SamplePlane, SamplePoint};
+use studio_domain::preview::SamplePoint;
 use studio_domain::protocol::PROTOCOL_VERSION;
 use studio_domain::stages::DecodeStage;
 
 use super::super::{LocateTarget, Purpose};
-use super::{Analysis, Document, Effect, Explanation, Stages, TAB, navigation};
+use super::{Analysis, Document, Effect, Explanation, Stages, TAB};
 
 /// A request for fresh observation. The enclosing bookmark or report binds
 /// the source digest. No sample values or worker identifiers are persisted.
@@ -28,6 +28,7 @@ pub struct SavedOperation {
     stage: DecodeStage,
     id: String,
     row: usize,
+    /// A read that an earlier version showed on its own screen.
     read: Option<usize>,
 }
 
@@ -86,50 +87,47 @@ impl SavedOperation {
 
     fn matches(&self, evidence: &BlockEvidence) -> bool {
         evidence.operation_id().as_ref() == Some(&self.id)
-            && self
-                .read
-                .is_none_or(|i| i < navigation::read_count(evidence))
-            && (self.row == 0
-                || matches!(evidence.operation.as_deref(),Some(SampleOperation::Dct(d)) if self.row<d.vertical.len()))
+            && evidence.frame == Some(self.frame)
+            && evidence.stages.iter().all(|s| s.bit_depth == self.depth)
+            && (self.row == 0 || self.row < super::rows(evidence))
     }
 
     pub(crate) fn replay(&self) -> Replay {
         Replay {
             offset: self.frame.coded_offset,
-            sequence: self.frame.sequence_offset,
             selection: self.selection,
             point: self.point,
-            depth: self.depth,
             grain: self.grain,
             saved: Some(Box::new(self.clone())),
         }
     }
 }
 
+/// A pixel to show once its coded frame is selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Replay {
     pub(crate) offset: u64,
-    pub(crate) sequence: u64,
     pub(crate) selection: LayerDecodeSelection,
+    /// In samples of the plane, as the decoder counts them.
     pub(crate) point: SamplePoint,
-    pub(crate) depth: u8,
     pub(crate) grain: bool,
     pub(crate) saved: Option<Box<SavedOperation>>,
 }
 
 impl Document {
     pub(crate) fn saved_operation(&self) -> Option<Box<SavedOperation>> {
-        if self.evidence.tab != TAB || self.layers.shown || !self.can_explain() {
+        if !self.stages_open() {
             return None;
         }
         let stages = &self.stages;
-        let Explanation::Ready(evidence, row) = stages.explanation.as_ref()? else {
+        let (evidence, row) = self.stage_operation()?;
+        let scope = self.operation_tile()?.capture;
+        if scope.codec_revision.is_empty() {
             return None;
-        };
-        let scope = &stages.browser.as_ref()?.scope;
-        let (x, y) = stages.sample?;
+        }
+        let (x, y) = stages.pixel;
         Some(Box::new(SavedOperation {
-            codec: scope.codec_revision.clone(),
+            codec: scope.codec_revision,
             protocol: PROTOCOL_VERSION,
             build: build(),
             frame: scope.frame,
@@ -140,31 +138,56 @@ impl Document {
                 x,
                 y,
             },
-            grain: scope.include_grain,
-            pair: stages.selected(),
-            stage: stages.operation_stage()?,
+            grain: stages.include_grain,
+            pair: stages.compared.map(|at| DecodeStage::ALL[at]),
+            stage: scope.stage,
             id: evidence.operation_id()?,
-            row: *row,
-            read: stages.trail.read,
+            // The other steps have reads, and no row belongs to the result.
+            row: if scope.stage == DecodeStage::Residual {
+                row
+            } else {
+                0
+            },
+            read: None,
         }))
     }
 }
 
 impl Stages {
+    fn open(&mut self, replay: Replay) {
+        let SamplePoint { plane, x, y } = replay.point;
+        self.plane = plane;
+        self.choose((x, y));
+        self.include_grain = replay.grain;
+        self.input_error = None;
+        self.failed = None;
+        self.explanation = None;
+        self.step = replay.saved.as_ref().map(|saved| saved.stage);
+        if let Some(saved) = &replay.saved {
+            self.calculation = true;
+            for (at, stage) in self.compared.iter_mut().zip(saved.pair) {
+                *at = DecodeStage::ALL
+                    .iter()
+                    .position(|s| *s == stage)
+                    .unwrap_or_default();
+            }
+            self.mark_chosen();
+        }
+        self.replay = Some(replay);
+    }
+
+    /// The inputs of an operation. A saved one has to be the same again.
     pub(super) fn verified_operation(&mut self, evidence: Box<BlockEvidence>) -> Explanation {
         let Some(saved) = self.replay.take().and_then(|r| r.saved) else {
             return Explanation::Ready(evidence, 0);
         };
-        if !saved.matches(&evidence) {
-            return Explanation::Failed(
-                "The new capture does not match the saved operation.".into(),
-            );
+        if !saved.compatible(self.codec.as_deref()) {
+            Explanation::Failed("Another version of Studio saved this calculation.".into())
+        } else if saved.matches(&evidence) {
+            Explanation::Ready(evidence, saved.row)
+        } else {
+            Explanation::Failed("The decoder gives another calculation than the saved one.".into())
         }
-        let parent = Explanation::Ready(evidence, saved.row);
-        if let Some(i) = saved.read {
-            self.trail.reopen_read(saved.stage, &parent, i);
-        }
-        parent
     }
 }
 
@@ -235,80 +258,7 @@ impl Analysis {
             doc.notice = Some("Studio could not select the coded frame for this sample.".into());
             return;
         }
-        let SamplePoint { plane, x, y } = replay.point;
-        let index = match plane {
-            SamplePlane::Y => 0,
-            SamplePlane::U => 1,
-            SamplePlane::V => 2,
-        };
-        self.capture_stages(at, index, &x.to_string(), &y.to_string(), replay.grain, out);
-        let stages = &mut self.documents[at].stages;
-        if stages.busy() {
-            stages.replay = Some(replay);
-        }
-    }
-
-    pub(super) fn prepare_operation(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let stages = &mut self.documents[at].stages;
-        let Some(replay) = stages.replay.take() else {
-            return;
-        };
-        let SamplePoint { plane, x, y } = replay.point;
-        self.browse(
-            at,
-            &[x.to_string(), y.to_string(), "1".into(), "1".into()],
-            out,
-        );
-        let stages = &mut self.documents[at].stages;
-        let Some(browser) = &stages.browser else {
-            return;
-        };
-        let scope = &browser.scope;
-        if scope.frame.coded_offset != replay.offset
-            || scope.frame.sequence_offset != replay.sequence
-            || scope.plane != plane
-            || scope.bit_depth != replay.depth
-            || replay
-                .saved
-                .as_ref()
-                .is_some_and(|s| s.frame != scope.frame)
-        {
-            self.cancel_stages(at, out);
-            self.documents[at].stages.failure =
-                Some("The frame or plane does not match the selected sample.".into());
-            return;
-        }
-        let first = if plane == SamplePlane::Y {
-            DecodeStage::Reconstruction
-        } else {
-            DecodeStage::Ccso
-        };
-        let pair = replay
-            .saved
-            .as_ref()
-            .map_or([first, DecodeStage::Reference], |s| s.pair);
-        stages.selections = pair.map(|stage| {
-            DecodeStage::ALL
-                .iter()
-                .position(|&s| s == stage)
-                .unwrap_or_default()
-        });
-        stages.trail.stage = Some(replay.saved.as_ref().map_or(first, |s| s.stage));
-        stages.replay = Some(replay);
-    }
-
-    pub(super) fn finish_operation(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let doc = &mut self.documents[at];
-        if doc.stages.replay.is_none() || doc.stages.explanation.is_some() {
-            return;
-        }
-        if doc.can_explain() {
-            self.explain(at, out);
-        } else {
-            doc.stages.replay = None;
-            doc.stages.explanation = Some(Explanation::Failed(
-                "The decoder cannot explain this sample.".into(),
-            ));
-        }
+        doc.stages.open(replay);
+        self.load_stages(at, out);
     }
 }

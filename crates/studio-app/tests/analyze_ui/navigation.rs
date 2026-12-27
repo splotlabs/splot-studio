@@ -30,8 +30,8 @@ pub(super) fn inspect(
             "chroma",
             "7835",
             1,
-            "0",
-            "64",
+            0,
+            64,
             0,
             "prediction/7835/U/0/64/horizontal",
         ),
@@ -39,137 +39,80 @@ pub(super) fn inspect(
             "transform",
             "62",
             0,
-            "65",
-            "58",
+            65,
+            58,
             1,
             "residual/62/Y/65/58/dct-dct",
         ),
-        (
-            "chroma",
-            "7835",
-            0,
-            "127",
-            "50",
-            5,
-            "ccso/7835/Y/127/50/edge",
-        ),
+        ("chroma", "7835", 0, 127, 50, 5, "ccso/7835/Y/127/50/edge"),
         (
             "chroma",
             "10422",
             0,
-            "63",
-            "50",
+            63,
+            50,
             2,
             "reconstruction/10422/Y/63/50/add",
         ),
     ] {
         viewer.session.analysis_input(AnalysisInput::Close);
         viewer.open(scratch.0.join(format!("{name}.ivf")), byte, plane);
+        ui.invoke_choose_step(stage);
         ui.invoke_choose(false, stage);
-        ui.invoke_browse(x.into(), y.into(), "1".into(), "1".into());
-        viewer.settle();
-        ui.invoke_explain();
-        viewer.settle();
-        assert!(
-            ui.get_provenance().contains(id),
-            "{} {}",
-            ui.get_status(),
-            ui.get_explanation()
-        );
-        let comparison = ui.get_comparison();
-        assert!(comparison.contains("B · Reference reconstruction"));
+        ui.invoke_show_calculation(true);
+        viewer.pixel(x, y);
         if stage == 1 {
-            assert!(comparison.contains("No compatible difference"));
-            ui.invoke_dct_row(1);
-            viewer.settle();
-        } else {
-            assert!(comparison.contains("B − A = "));
+            ui.invoke_choose_input(1);
         }
-        follow_and_return(platform, viewer, stage);
+        assert_eq!(viewer.operation().as_deref(), Some(id));
         reopen(viewer, scratch, stage, id);
-        assert_eq!(ui.get_comparison(), comparison);
-        if stage == 1 {
-            assert_eq!(ui.get_selected_row(), 1);
-            bounded_history(viewer);
-        }
-        if stage == 0 {
-            assert!(ui.get_can_back());
-            ui.invoke_step(false);
-            viewer.settle();
-            assert!(
-                ui.get_explanation()
-                    .starts_with("U (0, 64) · 10-bit prediction = 455")
-            );
-        }
-    }
-}
-
-fn bounded_history(viewer: &mut Viewer<'_>) {
-    let ui = viewer.window.global::<StageInspector>();
-    for _ in 0..18 {
-        // DCT and reconstruction each link to the other at index 1.
-        ui.invoke_follow(1);
-        viewer.settle();
-        assert!(!ui.get_provenance().is_empty(), "{}", ui.get_explanation());
-    }
-    for _ in 0..16 {
-        assert!(ui.get_can_back());
-        ui.invoke_step(false);
-        viewer.settle();
-    }
-    assert!(!ui.get_can_back() && ui.get_can_forward());
-    ui.invoke_follow(1);
-    viewer.settle();
-    assert!(ui.get_can_back() && !ui.get_can_forward());
-}
-
-fn follow_and_return(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, stage: i32) {
-    let ui = viewer.window.global::<StageInspector>();
-    let parent = ui.get_explanation();
-    render_once(platform, viewer.window);
-    if stage == 1 {
-        focus_control(platform, viewer.window, "Sample destination");
-        press(viewer.window, Key::DownArrow);
-    }
-    activate_button(platform, viewer.window, "Follow");
-    viewer.settle();
-    let followed = ui.get_explanation();
-    match stage {
-        0 => assert!(
-            followed.contains("Reference list 0 · slot 0 · U") && followed.contains("425 × -2"),
-            "{followed}"
-        ),
-        5 => assert!(
-            followed.contains("Center · Y (127, 50)") && followed.contains("935"),
-            "{followed}"
-        ),
-        1 => assert!(
-            followed.contains("reconstruction =") && followed.contains("+ 3 ="),
-            "{followed}"
-        ),
-        _ => assert!(
-            followed.contains("Prediction operands unavailable")
-                || followed.contains("prediction = 439"),
-            "{followed}"
-        ),
     }
     render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Back in sample history");
+}
+
+/// What a saved operation has to bring back.
+fn on_screen(ui: &StageInspector<'_>) -> (i32, [SharedString; 3], [i32; 4], bool) {
+    (
+        ui.get_plane(),
+        [ui.get_x(), ui.get_y(), ui.get_formula()],
+        [
+            ui.get_step(),
+            ui.get_input_row(),
+            ui.get_first(),
+            ui.get_second(),
+        ],
+        ui.get_calculation_open() && !ui.get_dim() && !ui.get_busy(),
+    )
+}
+
+/// Leaves the operation, so only a saved one can bring it back.
+fn leave(viewer: &mut Viewer<'_>) {
+    let ui = viewer.window.global::<StageInspector>();
+    ui.invoke_show_calculation(false);
+    ui.invoke_show_advanced(true);
+    ui.invoke_choose(false, 4);
+    ui.invoke_show_advanced(false);
+    ui.invoke_choose_step(7);
+    ui.invoke_choose_plane(2);
+    viewer.choose(3, 3);
     viewer.settle();
-    assert_eq!(ui.get_explanation(), parent);
-    ui.invoke_step(true);
+    viewer
+        .session
+        .analysis_input(AnalysisInput::GoTo("0".into()));
     viewer.settle();
-    assert_eq!(ui.get_explanation(), followed);
-    if stage != 0 {
-        ui.invoke_step(false);
-        viewer.settle();
-    }
+    assert!(!ui.get_calculation_open() && ui.get_formula().is_empty());
 }
 
 fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     use studio_app::investigation::{self, Input, offline::Visit};
     let ui = viewer.window.global::<StageInspector>();
-    let original = ui.get_explanation();
+    // The render of the technical details is only for the open tools.
+    ui.invoke_show_advanced(true);
+    viewer.settle();
+    ui.invoke_show_advanced(false);
+    viewer.settle();
+    let original = on_screen(&ui);
+    assert!(original.3, "{original:?}");
     viewer
         .session
         .investigation_input(Input::Add, Instant::now());
@@ -189,12 +132,8 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
         .session
         .offline_report()
         .unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(report.text().contains(id) && report.text().contains(original.as_str()));
-    assert!(report.text().contains("Partial chain"));
+    assert!(report.text().contains(id) && report.text().contains(original.1[2].as_str()));
     assert!(report.text().contains("Offline report schema 2."));
-    if studio_app::BUILD_COMMIT.is_none() {
-        assert!(report.text().contains("build identity unverified"));
-    }
     let path = scratch.0.join(format!("op-{stage}.html"));
     report
         .save(&path, None)
@@ -202,11 +141,7 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     check_journal(viewer, scratch, stage);
     viewer.session.investigation_opened(loaded, Instant::now());
     viewer.settle();
-    viewer
-        .session
-        .analysis_input(AnalysisInput::GoTo("0".into()));
-    viewer.settle();
-    assert!(ui.get_explanation().is_empty());
+    leave(viewer);
     let index = viewer.session.investigation().record().bookmarks.len() - 1;
     if stage == 0 {
         viewer
@@ -224,25 +159,21 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
             .shown()
             .unwrap_or_else(|| unreachable!());
         assert_eq!(doc.place().map(|p| p.offset), Some(0));
-        assert!(ui.get_explanation().is_empty());
+        assert!(!ui.get_calculation_open());
     }
     viewer
         .session
         .investigation_input(Input::Go(index), Instant::now());
     viewer.settle();
     assert_eq!(
-        ui.get_explanation(),
+        on_screen(&ui),
         original,
         "bookmark · {} {:?}",
-        ui.get_status(),
+        ui.get_calculation_problem(),
         viewer.session.investigation().status()
     );
-    assert!(ui.get_provenance().contains(id));
-    if stage == 1 {
-        assert_eq!(ui.get_selected_row(), 1);
-    }
-    ui.invoke_explain();
-    viewer.settle();
+    assert_eq!(viewer.operation().as_deref(), Some(id));
+    leave(viewer);
     let opened = investigation::read_open(&path).unwrap_or_else(|e| unreachable!("{e}"));
     viewer
         .session
@@ -257,13 +188,12 @@ fn reopen(viewer: &mut Viewer<'_>, scratch: &ScratchDir, stage: i32, id: &str) {
     viewer.session.visit_report(checked, Instant::now());
     viewer.settle();
     assert_eq!(
-        ui.get_explanation(),
+        on_screen(&ui),
         original,
         "report · {} {:?}",
-        ui.get_status(),
+        ui.get_calculation_problem(),
         viewer.session.investigation().status()
     );
-    assert!(ui.get_provenance().contains(id));
 }
 
 fn check_journal(viewer: &Viewer<'_>, scratch: &ScratchDir, stage: i32) {

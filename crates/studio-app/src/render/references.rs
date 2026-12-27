@@ -332,7 +332,7 @@ pub(super) fn output_text(document: &Document, coded_offset: u64) -> String {
             .has_verified_index(document.layer_decode_selection()) =>
         {
             format!(
-                "Coded frame {}. The complete timeline records no output.",
+                "Coded frame {}. The stream has no output picture for it.",
                 number(selection.coded_ordinal)
             )
         }

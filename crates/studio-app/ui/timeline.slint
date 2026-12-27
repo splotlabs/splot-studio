@@ -1,106 +1,276 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, ControlGroup, IconButton, Icons, Label, MicroText, PanelCard, SegmentedStepper, SelectField, TextField, VirtualScrollContainer } from "controls.slint";
+// The frames of a stream: a chart of their sizes and a table of their facts.
+// Rust owns the frames and the place of the chart.
+
+import { Analysis } from "analyze-state.slint";
+import { ActionButton, Caption, ControlGroup, Fact, IconButton, Icons, ListRow, MicroText, PanelCard, RowList, SelectField, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
-export struct TimelineBar {
-    first: string,
-    count: string,
-    label: string,
-    detail: string,
-    minimum: float,
-    maximum: float,
-    mean: float,
-    known: bool,
+export enum BarTone { normal, key, problem }
+
+// One bar of a chart: the largest of the items that it stands for.
+export struct ChartBar {
+    // The size as a part of the scale, or below 0 for no item.
+    height: float,
+    tone: BarTone,
     selected: bool,
-    marker: string,
+    // The place of the item in the order on screen.
+    item: int,
+    title: string,
+    detail: string,
 }
 
-// One row of the frame table: one picture, or a group after zooming out.
-export struct TimelineRow {
+// An item number below the chart, at a part of its width.
+export struct ChartTick {
     label: string,
+    at: float,
+}
+
+// What a chart shows.
+export struct ChartData {
+    // The items and the part of them that the bars show.
+    id: string,
+    bars: [ChartBar],
+    // The width of a bar as a part of the chart, and how many bars are left of it.
+    bar-share: float,
+    bar-shift: float,
+    // Nothing without items.
+    scale-top: string,
+    scale-middle: string,
+    // The place of the capacity on the scale, or 0 for no line.
+    capacity: float,
+    ticks: [ChartTick],
+    // The part of the items that the chart shows.
+    view-start: float,
+    view-size: float,
+    can-zoom-in: bool,
+}
+
+// How the user moves a chart, with a value.
+export enum ChartMove {
+    // The chart has room for this many bars.
+    fit,
+    // Move by a part of the view, or to a part of all items.
+    scroll,
+    scroll-to,
+    // Zoom in by a factor around a part of the view. -1 is the selected item.
+    zoom,
+    all,
+}
+
+// One row of the table.
+export struct FrameRow {
+    number: string,
+    keyframe: bool,
+    bytes: string,
     coded: string,
     output: string,
     time: string,
-    bytes: string,
     quantizer: string,
-    keyframe: bool,
-    selected: bool,
+    offset: string,
     detail: string,
 }
 
 export global TimelineUi {
     in property <bool> available;
-    in property <bool> expanded;
-    in property <bool> show-table;
+    // 0 the frames, 1 the coding tools, 2 the buffer.
+    in property <int> view;
     in property <bool> built;
     in property <bool> can-build;
     in property <bool> can-cancel;
     in property <bool> can-refresh;
-    in property <bool> can-pan-back;
-    in property <bool> can-pan-forward;
-    in property <bool> can-zoom-in;
-    in property <bool> can-zoom-out;
-    in property <bool> can-go-to-time;
-    in property <bool> selected;
-    in property <int> order;
+    // The frames have times, so "Go to frame" takes one.
+    in property <bool> has-times;
+    in-out property <int> order;
+    // What the user must know about the scan, or nothing.
     in property <string> status;
-    in property <string> range-label;
-    in property <string> scope;
-    in property <string> summary;
-    in property <string> selection-detail;
-    in property <string> selected-index;
-    in property <string> exact-statistics;
-    // The page and selection that the bars, the rows and the statistics show.
-    in property <string> page-id;
-    in property <string> first;
-    in property <string> count;
     in property <string> total;
-    in property <[TimelineBar]> bars;
-    in property <[TimelineRow]> rows;
-    // A row holds more than one picture.
-    in property <bool> grouped;
+    in property <int> document;
+    in property <[Fact]> facts;
+    in property <[FrameRow]> rows;
     in property <int> selected-row: -1;
+    in property <string> selection-detail;
+    // The frames that the facts show.
+    in property <string> page-id;
+    in property <ChartData> chart: { bar-share: 1, view-size: 1 };
+
+    in property <bool> has-report;
     in-out property <string> export-status;
     in-out property <bool> exporting;
 
-    // Show or hide the timeline and its table.
-    callback layout(bool, bool);
+    callback choose-view(int);
     callback build();
     callback cancel();
     callback refresh();
     callback reorder(int);
-    callback pan(int);
-    callback zoom(int);
-    // The graph has room for this many bars.
-    callback fit(int);
+    callback go-to(string);
+    // Select the frame this many rows from the selection.
     callback step(int);
     callback pick(int);
-    callback go-to(int, string);
+    callback move-chart(ChartMove, float, float);
     callback findings();
+    callback report() -> string;
     callback save-statistics();
 }
 
-export component EventGraph inherits PressFocus {
-    in property <[TimelineBar]> bars;
-    // A bar of 3 pixels and a gap of 1 pixel are the smallest that stay apart.
-    out property <int> fitting: max(1, floor((root.width - 2 * Tokens.space-2 + 1px) / 4px));
+component ChartText inherits Text {
+    color: Tokens.on-stage-secondary;
+    font-size: Tokens.type-micro * 1rem;
+    vertical-alignment: center;
+    accessible-role: none;
+}
+
+component GridLine inherits Rectangle {
+    height: 1px;
+    background: Tokens.on-stage.transparentize(0.9);
+    accessible-role: none;
+}
+
+// The facts of the bar under the pointer.
+component ChartTip inherits Rectangle {
+    in property <ChartBar> bar;
+    // One line, for a low chart.
+    in property <bool> low;
+    width: tip.preferred-width;
+    height: tip.preferred-height;
+    border-radius: Tokens.radius-small;
+    background: Tokens.raised;
+    border-width: 1px;
+    border-color: Tokens.border-strong;
+    drop-shadow-blur: 8px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: Tokens.shadow-overlay;
+    accessible-role: none;
+
+    tip := GridLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        spacing-horizontal: Tokens.space-2;
+
+        Text {
+            row: 0;
+            col: 0;
+            text: root.bar.title;
+            color: Tokens.text;
+            font-size: Tokens.type-micro * 1rem;
+            font-weight: Tokens.weight-semibold;
+            accessible-role: none;
+        }
+
+        MicroText {
+            row: root.low ? 0 : 1;
+            col: root.low ? 1 : 0;
+            text: root.bar.detail;
+            wrap: no-wrap;
+            accessible-role: none;
+        }
+    }
+}
+
+// Where the chart is in the stream; drag or click to move.
+component ChartScroll inherits Rectangle {
+    in property <float> view-start;
+    in property <float> view-size;
+    callback scroll-to(float);
+    property <length> thumb: max(24px, self.width * root.view-size);
+    property <length> room: max(1px, self.width - self.thumb);
+    property <float> rest: max(0.000001, 1 - root.view-size);
+    height: 6px;
+    border-radius: 3px;
+    background: Tokens.on-stage.transparentize(0.9);
+    accessible-role: none;
+
+    handle := Rectangle {
+        x: root.room * clamp(root.view-start / root.rest, 0, 1);
+        width: root.thumb;
+        border-radius: 3px;
+        background: Tokens.on-stage.transparentize(drag.pressed ? 0.3 : drag.has-hover ? 0.45 : 0.6);
+    }
+
+    drag := TouchArea {
+        // Where the pointer holds the handle.
+        property <length> hold;
+        y: -5px;
+        height: parent.height + 10px;
+        function move() {
+            root.scroll-to((self.mouse-x - self.hold) / root.room * root.rest);
+        }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                let on-handle = self.mouse-x >= handle.x && self.mouse-x <= handle.x + handle.width;
+                self.hold = on-handle ? self.mouse-x - handle.x : root.thumb / 2;
+                self.move();
+            }
+        }
+        moved => { self.move(); }
+    }
+}
+
+// Each item of a stream as a bar, one Tab stop. A scroll to the side or a
+// drag moves along the stream. A scroll up or down and a pinch zoom around
+// the pointer. A click selects an item and a double click opens it.
+export component TimelineGraph inherits PressFocus {
+    in property <ChartData> chart;
+    // Why there are no bars.
+    in property <string> note;
+    callback move(ChartMove, float, float);
+    // Select the item this many places from the selection.
     callback step(int);
-    callback pan(int);
     callback pick(int);
+    callback open();
+    // A low chart, as in the dock, has no scale.
+    property <bool> low: self.height < 95px;
+    property <length> plot-x: root.low ? Tokens.space-2 : 60px;
+    property <length> plot-y: root.low ? 6px : Tokens.space-3;
+    property <length> plot-width: max(1px, root.width - root.plot-x - Tokens.space-2);
+    // A stream that never needs a scroll keeps no room for the scrollbar.
+    property <length> scroll-room: root.chart.can-zoom-in || root.chart.view-size < 1 ? 14px : 6px;
+    property <length> plot-height: max(1px, root.height - root.plot-y - root.scroll-room - (root.low ? 0px : 20px));
+    property <length> slot: root.plot-width * root.chart.bar-share;
+    // A bar of 3 pixels and a gap of 1 pixel are the smallest that stay apart.
+    property <int> room: max(1, floor(root.plot-width / 4px));
+    property <int> hovered: touch.has-hover && !touch.dragged ? root.bar-at(touch.mouse-x) : -1;
     min-height: 64px;
     accessible-role: image;
+
+    changed room => { self.move(ChartMove.fit, self.room, 0); }
+    init => { self.move(ChartMove.fit, self.room, 0); }
+
+    pure function bar-at(x: length) -> int {
+        let bar = floor((x - root.plot-x) / root.slot + root.chart.bar-shift);
+        x >= root.plot-x && x <= root.plot-x + root.plot-width && bar < root.chart.bars.length
+            && root.chart.bars[bar].height >= 0 ? bar : -1
+    }
+
+    pure function part-at(x: length) -> float {
+        clamp((x - root.plot-x) / root.plot-width, 0, 1)
+    }
+
     key-pressed(event) => {
-        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-            self.keyboard-used();
-            root.step(event.text == Key.LeftArrow ? -1 : 1);
+        let step = event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1
+            : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
+        if step != 0 {
+            root.keyboard-used();
+            root.step(step);
             return accept;
         }
         if event.text == Key.PageUp || event.text == Key.PageDown {
-            self.keyboard-used();
-            root.pan(event.text == Key.PageUp ? -1 : 1);
+            root.keyboard-used();
+            root.move(ChartMove.scroll, event.text == Key.PageUp ? -0.9 : 0.9, 0);
+            return accept;
+        }
+        if event.text == "+" || event.text == "=" || event.text == "-" {
+            root.keyboard-used();
+            root.move(ChartMove.zoom, event.text == "-" ? 0.5 : 2, -1);
+            return accept;
+        }
+        if event.text == Key.Return {
+            root.open();
             return accept;
         }
         reject
@@ -112,89 +282,156 @@ export component EventGraph inherits PressFocus {
         border-width: 1px;
         border-radius: Tokens.radius-small;
 
-        // Subtle quarter gridlines behind bars (StreamEye chart look).
-        Rectangle {
-            x: Tokens.space-2;
-            y: (parent.height - 18px) * 0.25;
-            width: max(0px, parent.width - 2 * Tokens.space-2);
-            height: 1px;
-            background: Tokens.on-stage.transparentize(0.92);
-            accessible-role: none;
-        }
-        Rectangle {
-            x: Tokens.space-2;
-            y: (parent.height - 18px) * 0.5;
-            width: max(0px, parent.width - 2 * Tokens.space-2);
-            height: 1px;
-            background: Tokens.on-stage.transparentize(0.92);
-            accessible-role: none;
-        }
-        Rectangle {
-            x: Tokens.space-2;
-            y: (parent.height - 18px) * 0.75;
-            width: max(0px, parent.width - 2 * Tokens.space-2);
-            height: 1px;
-            background: Tokens.on-stage.transparentize(0.92);
-            accessible-role: none;
+        for part in [0, 0.5, 1]: GridLine {
+            x: root.plot-x;
+            y: root.plot-y + root.plot-height * part;
+            width: root.plot-width;
         }
 
-        HorizontalLayout {
-            padding: Tokens.space-2;
-            spacing: root.bars.length <= 96 ? 2px : 1px;
-            for bucket[index] in root.bars: Rectangle {
-                horizontal-stretch: 1;
-                border-radius: 2px;
-                background: bucket.selected ? Tokens.accent.transparentize(0.75) : transparent;
+        if !root.low && root.chart.scale-top != "": Rectangle {
+            for part[index] in [0, 0.5, 1]: ChartText {
+                x: 0px;
+                y: root.plot-y + root.plot-height * part - self.height / 2;
+                width: root.plot-x - Tokens.space-2;
+                height: 14px;
+                horizontal-alignment: right;
+                text: index == 0 ? root.chart.scale-top : index == 1 ? root.chart.scale-middle : "0";
+            }
 
-                Rectangle {
-                    y: parent.height - self.height - 16px;
-                    width: parent.width;
-                    height: bucket.known ? max(2px, (parent.height - 16px) * bucket.maximum) : 1px;
-                    border-radius: 1.5px;
-                    background: !bucket.known ? Tokens.on-stage.transparentize(0.75)
-                        : bucket.marker == "◆" ? Tokens.keyframe
-                        : Tokens.accent;
-                    opacity: bucket.selected ? 1.0 : 0.72;
-                }
+            for tick in root.chart.ticks: ChartText {
+                x: clamp(root.plot-x + root.plot-width * tick.at - self.width / 2, root.plot-x, max(root.plot-x, root.width - Tokens.space-2 - self.width));
+                y: root.plot-y + root.plot-height + 3px;
+                width: self.preferred-width;
+                height: 14px;
+                text: tick.label;
+            }
+        }
 
-                Rectangle {
-                    y: parent.height - 16px - (parent.height - 16px) * bucket.mean;
-                    width: parent.width;
-                    height: bucket.known ? 1px : 0px;
-                    background: Tokens.on-stage;
+        // The bars at both ends can be cut.
+        Rectangle {
+            x: root.plot-x;
+            y: root.plot-y;
+            width: root.plot-width;
+            height: root.plot-height;
+            clip: true;
+
+            for bar[index] in root.chart.bars: Rectangle {
+                property <length> gap: root.slot > 8px ? 2px : 1px;
+                x: round((index - root.chart.bar-shift) * root.slot / 1px) * 1px;
+                width: round((index + 1 - root.chart.bar-shift) * root.slot / 1px) * 1px - self.x;
+                visible: bar.height >= 0;
+
+                if bar.selected || index == root.hovered: Rectangle {
+                    width: min(parent.width, 64px);
+                    background: Tokens.on-stage.transparentize(bar.selected ? 0.8 : 0.92);
                 }
 
                 Rectangle {
-                    y: parent.height - 16px - (parent.height - 16px) * bucket.minimum;
-                    width: parent.width;
-                    height: bucket.known ? 1px : 0px;
-                    background: Tokens.on-stage.transparentize(0.45);
-                }
-
-                Text {
-                    y: parent.height - 15px;
-                    height: 15px;
-                    // A mark is wider than a thin bar.
-                    width: max(parent.width, 12px);
-                    x: (parent.width - self.width) / 2;
-                    text: bucket.marker;
-                    font-size: Tokens.type-micro * 1rem;
-                    horizontal-alignment: center;
-                    overflow: clip;
-                    color: bucket.marker == "◆" ? Tokens.keyframe : Tokens.on-stage.transparentize(0.25);
-                    accessible-role: none;
-                }
-
-                TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.pointer-used();
-                        root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                        root.pick(index);
-                    }
+                    width: clamp(parent.width - parent.gap, 1px, 48px);
+                    x: floor((parent.width - self.width) / 2 / 1px) * 1px;
+                    y: parent.height - self.height;
+                    height: max(2px, parent.height * bar.height);
+                    border-radius: min(2px, self.width / 4);
+                    background: bar.tone == BarTone.key ? Tokens.keyframe : bar.tone == BarTone.problem ? Tokens.error : Tokens.accent;
+                    opacity: bar.selected || index == root.hovered || bar.tone == BarTone.problem ? 1 : 0.8;
                 }
             }
         }
+
+        if root.chart.capacity > 0: Rectangle {
+            property <length> line: root.plot-y + root.plot-height * (1 - root.chart.capacity);
+
+            Rectangle {
+                x: root.plot-x;
+                y: parent.line;
+                width: root.plot-width;
+                height: 1px;
+                background: Tokens.on-stage-secondary;
+            }
+
+            ChartText {
+                x: root.plot-x + root.plot-width - self.width;
+                y: parent.line + 2px;
+                width: self.preferred-width;
+                height: 14px;
+                text: "Capacity";
+            }
+        }
+
+        if root.chart.scale-top == "": ChartText {
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            overflow: elide;
+            text: root.note;
+        }
+    }
+
+    ScaleRotateGestureHandler {
+        // The part of the gesture that the chart followed.
+        property <float> done: 1;
+        started => { self.done = 1; }
+        updated => {
+            root.move(ChartMove.zoom, self.scale / self.done, root.part-at(self.center.x));
+            self.done = self.scale;
+        }
+
+        touch := TouchArea {
+            property <bool> dragged;
+            property <length> last-x;
+            mouse-cursor: self.dragged ? grabbing : root.hovered >= 0 ? pointer : default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.last-x = self.mouse-x;
+                }
+                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                    self.dragged = false;
+                }
+            }
+            moved => {
+                // A hand that is not still during a click is no drag.
+                if self.pressed && root.chart.view-size < 1 && (self.dragged || abs(self.mouse-x - self.pressed-x) > 4px) {
+                    self.dragged = true;
+                    root.move(ChartMove.scroll, (self.last-x - self.mouse-x) / root.plot-width, 0);
+                    self.last-x = self.mouse-x;
+                }
+            }
+            clicked => {
+                if !self.dragged {
+                    root.pointer-used();
+                    root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    if root.hovered >= 0 {
+                        root.pick(root.chart.bars[root.hovered].item);
+                    }
+                }
+            }
+            double-clicked => {
+                if !self.dragged && root.hovered >= 0 {
+                    root.open();
+                }
+            }
+            scroll-event(event) => {
+                let zooms = event.modifiers.control || event.modifiers.meta;
+                let moves = event.modifiers.shift;
+                // Two fingers that move to the side also move up or down a little.
+                if zooms || (!moves && abs(event.delta-y) > 2 * abs(event.delta-x)) {
+                    root.move(ChartMove.zoom, pow(2, event.delta-y / 150px), root.part-at(self.mouse-x));
+                } else {
+                    let distance = moves ? event.delta-x + event.delta-y : event.delta-x;
+                    root.move(ChartMove.scroll, -distance / root.plot-width, 0);
+                }
+                accept
+            }
+        }
+    }
+
+    if root.chart.view-size < 1: ChartScroll {
+        view-start: root.chart.view-start;
+        view-size: root.chart.view-size;
+        scroll-to(part) => { root.move(ChartMove.scroll-to, part, 0); }
+        x: root.plot-x;
+        y: root.height - self.height - 5px;
+        width: root.plot-width;
     }
 
     FocusRing {
@@ -205,494 +442,425 @@ export component EventGraph inherits PressFocus {
         height: root.height + 6px;
         radius: Tokens.radius-small;
     }
+
+    if root.hovered >= 0: ChartTip {
+        property <length> middle: root.plot-x + (root.hovered + 0.5 - root.chart.bar-shift) * root.slot;
+        bar: root.chart.bars[root.hovered];
+        low: root.low;
+        x: clamp(self.middle - self.width / 2, 0px, max(0px, root.width - self.width));
+        y: -self.height - Tokens.space-1;
+    }
 }
 
-export component TimelineGraph inherits EventGraph {
-    bars: TimelineUi.bars;
-    step(delta) => { TimelineUi.step(delta); }
-    pan(delta) => { TimelineUi.pan(delta); }
-    pick(index) => { TimelineUi.pick(index); }
-    changed fitting => { TimelineUi.fit(self.fitting); }
-    init => { TimelineUi.fit(self.fitting); }
-    accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
-    accessible-description: TimelineUi.scope;
+// The zoom of the chart.
+export component ChartZoom inherits ControlGroup {
+    in property <ChartData> chart;
+    callback move(ChartMove, float, float);
+    compact: true;
+
+    IconButton {
+        compact: true;
+        grouped: true;
+        stroked: true;
+        icon: Icons.minus;
+        label: "Zoom Out";
+        description: "Show a longer part of the stream in the chart.";
+        enabled: root.chart.view-size < 1;
+        clicked => { root.move(ChartMove.zoom, 0.5, -1); }
+    }
+
+    Rectangle {
+        width: 1px;
+        background: Tokens.border;
+        accessible-role: none;
+    }
+
+    IconButton {
+        compact: true;
+        grouped: true;
+        stroked: true;
+        icon: Icons.plus;
+        label: "Zoom In";
+        description: "Show a shorter part of the stream in the chart.";
+        enabled: root.chart.can-zoom-in;
+        clicked => { root.move(ChartMove.zoom, 2, -1); }
+    }
 }
 
-component TableText inherits Text {
+// The zoom, and the way back to the full stream.
+export component ChartControls inherits HorizontalLayout {
+    in property <ChartData> chart;
+    callback move(ChartMove, float, float);
+    horizontal-stretch: 0;
+    spacing: Tokens.space-1;
+
+    ChartZoom {
+        chart: root.chart;
+        move(kind, value, at) => { root.move(kind, value, at); }
+    }
+
+    ActionButton {
+        compact: true;
+        text: "All";
+        description: "Show the full stream in the chart.";
+        enabled: root.chart.view-size < 1;
+        clicked => { root.move(ChartMove.all, 0, 0); }
+    }
+}
+
+export component LegendMark inherits HorizontalLayout {
+    in property <color> mark;
+    in property <string> text;
+    horizontal-stretch: 0;
+    spacing: 5px;
+
+    Rectangle {
+        width: 9px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 9px;
+                border-radius: 2px;
+                background: root.mark;
+            }
+        }
+    }
+
+    MicroText {
+        text: root.text;
+        vertical-alignment: center;
+        wrap: no-wrap;
+    }
+}
+
+// One fact of the summary above a table.
+export component SummaryFact inherits VerticalLayout {
+    in property <Fact> fact;
+    accessible-role: text;
+    accessible-label: root.fact.label + ": " + root.fact.value;
+
+    MicroText {
+        text: root.fact.label;
+        wrap: no-wrap;
+        accessible-role: none;
+    }
+
+    Text {
+        text: root.fact.value;
+        color: Tokens.text;
+        font-size: Tokens.type-body * 1rem;
+        font-weight: Tokens.weight-semibold;
+        accessible-role: none;
+    }
+}
+
+// One cell of a table row or the title of a column.
+export component TableCell inherits Text {
+    in property <float> share: 1;
+    in property <bool> title;
     in property <bool> strong;
-    color: Tokens.text;
-    font-size: Tokens.type-caption * 1rem;
-    font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
+    horizontal-stretch: root.share;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-alignment: right;
     vertical-alignment: center;
+    color: root.title ? Tokens.text-secondary : Tokens.text;
+    font-size: Tokens.type-caption * 1rem;
+    font-weight: root.strong || root.title ? Tokens.weight-semibold : Tokens.weight-regular;
     overflow: elide;
     accessible-role: none;
 }
 
-component TableColumns inherits HorizontalLayout {
-    in property <TimelineRow> facts;
+// The cells of a row or the titles of the columns.
+component FrameColumns inherits HorizontalLayout {
+    in property <FrameRow> cells;
+    in property <bool> title;
     in property <bool> strong;
-    // Which columns fit; the row's accessible label always has every fact.
+    // Only the main columns. The accessible label of a row has every fact.
     in property <bool> narrow;
-    padding-left: Tokens.space-2;
-    padding-right: Tokens.space-2;
-    spacing: Tokens.space-2;
+    padding-left: Tokens.space-3;
+    padding-right: Tokens.space-3;
+    spacing: Tokens.space-3;
 
-    TableText { width: 84px; text: root.facts.label; strong: root.strong; }
-    if !root.narrow: TableText { width: 84px; text: root.facts.keyframe ? "◆ Keyframe" : ""; strong: root.strong; color: Tokens.keyframe; }
-    TableText { width: 84px; horizontal-alignment: right; text: root.facts.bytes; strong: root.strong; }
-    if !root.narrow: TableText { width: 64px; horizontal-alignment: right; text: root.facts.coded; strong: root.strong; }
-    TableText { width: 64px; horizontal-alignment: right; text: root.facts.output; strong: root.strong; }
-    TableText { width: 112px; horizontal-alignment: right; text: root.facts.time; strong: root.strong; }
-    if !root.narrow: TableText { width: 112px; horizontal-alignment: right; text: root.facts.quantizer; strong: root.strong; }
-    Rectangle { horizontal-stretch: 1; min-width: 0px; }
+    TableCell { text: root.cells.number; horizontal-alignment: left; title: root.title; strong: root.strong; }
+    Rectangle {
+        horizontal-stretch: root.narrow ? 0.4 : 1.2;
+        min-width: 0px;
+        preferred-width: 0px;
+
+        if root.cells.keyframe: Rectangle {
+            x: 0px;
+            width: 9px;
+            height: 9px;
+            border-radius: 2px;
+            background: Tokens.keyframe;
+        }
+        if root.title || (root.cells.keyframe && !root.narrow): TableCell {
+            x: root.title ? 0px : 15px;
+            width: parent.width - self.x;
+            height: 100%;
+            text: root.title ? (root.narrow ? "" : "Type") : "Key frame";
+            horizontal-alignment: left;
+            title: root.title;
+            strong: root.strong;
+        }
+    }
+    TableCell { text: root.cells.bytes; title: root.title; strong: root.strong; }
+    TableCell { text: TimelineUi.order == 0 ? root.cells.output : root.cells.coded; title: root.title; strong: root.strong; }
+    TableCell { text: root.cells.time; title: root.title; strong: root.strong; }
+    if !root.narrow: TableCell { text: root.cells.quantizer; title: root.title; strong: root.strong; }
+    if !root.narrow: TableCell { share: 1.3; text: root.cells.offset; title: root.title; strong: root.strong; }
 }
 
-// The pictures of the graph as rows, one Tab stop. Up and Down select.
-component TimelineTable inherits PressFocus {
-    private property <int> selected: TimelineUi.selected-row;
-    private property <length> row-height: Tokens.dense-row-height;
-    private property <bool> narrow: root.width < 680px;
-    private property <int> first: max(0, floor(-table-scroll.content-y / root.row-height));
-    private property <int> fitting: ceil(table-scroll.visible-height / root.row-height) + 1;
-    accessible-role: list;
-    accessible-label: "Pictures in this range";
-    accessible-description: "Up and Down select a picture. Page Up and Page Down change the range.";
+// Every frame of the stream, one Tab stop.
+component FrameTable inherits VerticalLayout {
+    property <bool> narrow: root.width < 680px;
 
-    function reveal() {
-        if root.selected >= 0 && table-scroll.visible-height > 0px {
-            let top = root.selected * root.row-height;
-            if top + table-scroll.content-y < 0px {
-                table-scroll.content-y = -top;
-            } else if top + root.row-height + table-scroll.content-y > table-scroll.visible-height {
-                table-scroll.content-y = table-scroll.visible-height - top - root.row-height;
-            }
-        }
-    }
-    changed selected => { root.reveal(); }
+    Rectangle {
+        vertical-stretch: 0;
+        height: Tokens.dense-row-height;
 
-    key-pressed(event) => {
-        if event.text == Key.UpArrow || event.text == Key.DownArrow {
-            root.keyboard-used();
-            TimelineUi.step(event.text == Key.UpArrow ? -1 : 1);
-            return accept;
+        FrameColumns {
+            // The room of the scrollbar in the rows.
+            width: parent.width - frames.gutter;
+            x: 0px;
+            narrow: root.narrow;
+            title: true;
+            cells: {
+                number: "Frame",
+                bytes: "Size (bytes)",
+                coded: root.narrow ? "Coded" : "Coded frame",
+                output: root.narrow ? "Display" : "Display frame",
+                time: "Time (s)",
+                quantizer: "Quantizer",
+                offset: "File offset (bytes)",
+            };
         }
-        if event.text == Key.PageUp || event.text == Key.PageDown {
-            root.keyboard-used();
-            TimelineUi.pan(event.text == Key.PageUp ? -1 : 1);
-            return accept;
-        }
-        reject
-    }
 
-    VerticalLayout {
         Rectangle {
-            vertical-stretch: 0;
-            height: root.row-height;
-            background: Tokens.raised;
-            border-width: 1px;
-            border-color: Tokens.border-subtle;
+            y: parent.height - 1px;
+            height: 1px;
+            background: Tokens.border;
+        }
+    }
 
-            TableColumns {
-                narrow: root.narrow;
-                strong: true;
-                facts: {
-                    label: TimelineUi.grouped ? "Pictures" : "Picture",
-                    bytes: "Bytes",
-                    coded: "Coded",
-                    output: "Output",
-                    time: "Time",
-                    quantizer: "Quantizer",
-                };
+    frames := RowList {
+        count: TimelineUi.rows.length;
+        min-rows: root.narrow ? 2 : 5;
+        selected: TimelineUi.selected-row;
+        document: TimelineUi.document;
+        accessible-label: "Frames";
+        accessible-description: "Up and Down select a frame. Return opens it in Inspect.";
+        move(step) => { TimelineUi.step(step); }
+        picked(row) => { TimelineUi.pick(row); }
+        other-key(event) => {
+            if event.text == Key.Return && TimelineUi.selected-row >= 0 {
+                Analysis.choose-task(0);
+                return accept;
             }
+            reject
         }
 
-        table-scroll := VirtualScrollContainer {
-            vertical-stretch: 1;
-            min-height: 0px;
-            horizontal-scrollbar-policy: always-off;
-            content-height: TimelineUi.rows.length * root.row-height;
+        for slot in frames.slots: item := ListRow {
+            property <FrameRow> facts: TimelineUi.rows[self.index];
+            state: frames.state;
+            slot: slot;
+            label: "Frame " + self.facts.number + ". " + self.facts.detail;
+            picked => { TimelineUi.pick(self.index); }
 
-            // Only the rows in view exist, so a range can have any number.
-            Rectangle {
-                width: table-scroll.visible-width;
-                height: table-scroll.content-height;
+            FrameColumns {
+                narrow: root.narrow;
+                cells: item.facts;
+                strong: item.selected;
+            }
+        }
+    }
+}
 
-                for slot in min(root.fitting, max(0, TimelineUi.rows.length - root.first)): Rectangle {
-                    property <int> index: root.first + slot;
-                    property <TimelineRow> facts: TimelineUi.rows[self.index];
-                    y: self.index * root.row-height;
-                    width: parent.width;
-                    height: root.row-height;
-                    background: self.facts.selected ? Tokens.row-selected
-                        : hit.has-hover ? Tokens.row-hover
-                        : Math.mod(self.index, 2) == 1 ? Tokens.zebra
-                        : transparent;
-                    accessible-role: list-item;
-                    accessible-label: self.facts.label + ". " + self.facts.detail;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: self.facts.selected;
-                    accessible-item-index: self.index;
-                    accessible-item-count: TimelineUi.rows.length;
-                    accessible-action-default => { TimelineUi.pick(self.index); }
+// The size of each frame, for this pane and the dock in Inspect.
+export component FrameGraph inherits TimelineGraph {
+    chart: TimelineUi.chart;
+    note: TimelineUi.status;
+    accessible-label: "Frame sizes. Left and Right select a frame, Plus and Minus zoom. The table has the exact values.";
+    accessible-description: TimelineUi.selection-detail;
+    move(kind, value, at) => { TimelineUi.move-chart(kind, value, at); }
+    step(frames) => { TimelineUi.step(frames); }
+    pick(frame) => { TimelineUi.pick(frame); }
+    open => {
+        if TimelineUi.selected-row >= 0 {
+            Analysis.choose-task(0);
+        }
+    }
+}
 
-                    if self.facts.selected: Rectangle {
-                        x: 0;
-                        width: 3px;
-                        height: parent.height;
-                        background: Tokens.accent;
-                    }
+component FrameMenu inherits Rectangle {
+    callback copy(string);
+    horizontal-stretch: 0;
 
-                    hit := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.pointer-used();
-                            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            TimelineUi.pick(parent.index);
-                        }
-                    }
-
-                    TableColumns {
-                        narrow: root.narrow;
-                        facts: parent.facts;
-                        strong: parent.facts.selected;
-                    }
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Copy Statistics";
+                enabled: TimelineUi.has-report;
+                activated => {
+                    root.copy(TimelineUi.report());
+                    TimelineUi.export-status = "Copied.";
                 }
             }
+
+            MenuItem {
+                title: "Save Statistics…";
+                enabled: TimelineUi.has-report && !TimelineUi.exporting;
+                activated => { TimelineUi.save-statistics(); }
+            }
+
+            MenuSeparator { }
+
+            MenuItem {
+                title: "Show Findings of Selected Frame";
+                enabled: TimelineUi.selected-row >= 0;
+                activated => { TimelineUi.findings(); }
+            }
         }
     }
 
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-small;
+    HorizontalLayout {
+        ActionButton {
+            compact: true;
+            text: "More";
+            icon: Icons.chevron-down;
+            icon-stroked: true;
+            description: "Copy or save the statistics, or show the findings of the selected frame.";
+            clicked => { menu.show({ x: 0px, y: root.height + Tokens.space-1 }); }
+        }
     }
 }
 
-export component TimelinePane inherits VerticalLayout {
-    in property <bool> active;
-    in property <bool> full-view: false;
-    property <bool> compact-toolbar: root.width < 880px;
-    property <bool> ultra-compact: root.width < 580px;
-    private property <int> go-to-kind: 0;
-    private property <bool> time-available: TimelineUi.can-go-to-time;
-    changed time-available => {
-        if !self.time-available && root.go-to-kind >= 2 {
-            root.go-to-kind = 0;
-        }
-    }
-    callback copy(string);
+// The scan state and its action, while they matter.
+component ScanStatus inherits HorizontalLayout {
     spacing: Tokens.space-2;
+
+    Caption {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: TimelineUi.status != "" ? TimelineUi.status : TimelineUi.export-status;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        overflow: elide;
+        wrap: no-wrap;
+        accessible-live-region: polite;
+    }
+
+    if TimelineUi.can-build: ActionButton {
+        compact: true;
+        primary: !TimelineUi.built;
+        text: TimelineUi.built ? "Read Again" : "Read Frames";
+        description: "Read the frames and the pictures of this stream.";
+        clicked => { TimelineUi.build(); }
+    }
+
+    if TimelineUi.can-cancel: ActionButton {
+        compact: true;
+        text: "Cancel";
+        description: "Stop the scan. The frames that it found stay.";
+        clicked => { TimelineUi.cancel(); }
+    }
+}
+
+export component TimelinePane inherits PanelCard {
+    in property <bool> active;
+    property <bool> narrow: root.width < 640px;
+    callback copy(string);
 
     Timer {
         interval: 400ms;
-        running: root.active && (TimelineUi.expanded || root.full-view) && TimelineUi.can-refresh;
+        running: root.active && TimelineUi.can-refresh;
         triggered => { TimelineUi.refresh(); }
     }
 
-    PanelCard {
-        vertical-stretch: root.full-view ? 1 : 0;
-        background: Tokens.raised;
+    VerticalLayout {
+        padding: Tokens.space-3;
+        spacing: Tokens.space-3;
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Tokens.space-2;
+
+            SelectField {
+                compact: true;
+                min-width: 128px;
+                preferred-width: 144px;
+                max-width: 152px;
+                model: ["Coded order", "Display order"];
+                current-index <=> TimelineUi.order;
+                label: "Frame order";
+                selected => { TimelineUi.reorder(self.current-index); }
+            }
+
+            TextField {
+                compact: true;
+                horizontal-stretch: 0;
+                min-width: 120px;
+                preferred-width: 160px;
+                max-width: 160px;
+                placeholder: TimelineUi.has-times ? "Go to frame or time" : "Go to frame";
+                label: "Go to frame";
+                description: TimelineUi.has-times
+                    ? "Enter a frame number in this order, or a time such as 1.5 s or 0:01.5."
+                    : "Enter a frame number in this order.";
+                accepted(text) => { TimelineUi.go-to(text); }
+            }
+
+            if !root.narrow: ScanStatus { horizontal-stretch: 1; }
+            if root.narrow: Rectangle { horizontal-stretch: 1; }
+
+            FrameMenu {
+                copy(text) => { root.copy(text); }
+            }
+        }
+
+        if root.narrow && (TimelineUi.status + TimelineUi.export-status != "" || TimelineUi.can-build || TimelineUi.can-cancel): ScanStatus {
+            vertical-stretch: 0;
+        }
 
         VerticalLayout {
-            min-height: 0px;
-            padding-left: Tokens.space-3;
-            padding-right: Tokens.space-3;
-            padding-top: Tokens.space-2;
-            padding-bottom: Tokens.space-2;
-            spacing: Tokens.space-2;
+            vertical-stretch: 2;
+            spacing: Tokens.space-1;
 
             HorizontalLayout {
                 vertical-stretch: 0;
-                spacing: Tokens.space-2;
-                if !root.full-view: ActionButton {
-                    compact: true;
-                    active: TimelineUi.expanded;
-                    text: TimelineUi.expanded ? "Hide Frame Timeline" : "Show Frame Timeline";
-                    accessible-expandable: true;
-                    accessible-expanded: TimelineUi.expanded;
-                    clicked => {
-                        TimelineUi.layout(!TimelineUi.expanded, TimelineUi.show-table);
-                    }
-                }
-                Caption {
-                    horizontal-stretch: 1;
-                    text: (TimelineUi.expanded || root.full-view) ? TimelineUi.status : TimelineUi.range-label;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-live-region: polite;
-                }
-                if (TimelineUi.expanded || root.full-view) && TimelineUi.can-build: ActionButton {
-                    compact: true;
-                    primary: !TimelineUi.built;
-                    text: TimelineUi.built ? "Rebuild" : "Build Timeline";
-                    description: "Read coded and displayed picture identities from the source.";
-                    clicked => { TimelineUi.build(); }
-                }
-                if (TimelineUi.expanded || root.full-view) && TimelineUi.can-cancel: ActionButton {
-                    compact: true;
-                    text: "Cancel Scan";
-                    clicked => { TimelineUi.cancel(); }
+                spacing: Tokens.space-3;
+                LegendMark { mark: Tokens.keyframe; text: "Key frame"; }
+                LegendMark { mark: Tokens.accent; text: "Other frame"; }
+                Rectangle { horizontal-stretch: 1; }
+                ChartControls {
+                    chart: TimelineUi.chart;
+                    move(kind, value, at) => { TimelineUi.move-chart(kind, value, at); }
                 }
             }
 
-            if (TimelineUi.expanded || root.full-view) && TimelineUi.built: VerticalLayout {
-                min-height: 0px;
-                vertical-stretch: root.full-view ? 1 : 0;
-                spacing: Tokens.space-2;
-
-                if !root.compact-toolbar: HorizontalLayout {
-                    spacing: Tokens.space-1;
-                    SelectField {
-                        compact: true;
-                        min-width: 136px;
-                        preferred-width: 144px;
-                        max-width: 152px;
-                        model: ["Coded order", "Output order"];
-                        current-index: TimelineUi.order;
-                        label: "Timeline order";
-                        selected => { TimelineUi.reorder(self.current-index); }
-                    }
-                    SegmentedStepper {
-                        label: "Timeline range";
-                        prev-label: "Prev Range";
-                        next-label: "Next Range";
-                        prev-description: "Show the previous timeline range.";
-                        next-description: "Show the next timeline range.";
-                        prev-enabled: TimelineUi.can-pan-back;
-                        next-enabled: TimelineUi.can-pan-forward;
-                        prev => { TimelineUi.pan(-1); }
-                        next => { TimelineUi.pan(1); }
-                    }
-                    ControlGroup {
-                        compact: true;
-                        IconButton {
-                            compact: true;
-                            grouped: true;
-                            stroked: true;
-                            icon: Icons.minus;
-                            label: "Zoom Out";
-                            description: "Zoom out of the timeline range.";
-                            enabled: TimelineUi.can-zoom-out;
-                            clicked => { TimelineUi.zoom(-1); }
-                        }
-                        Rectangle {
-                            width: 1px;
-                            background: Tokens.border;
-                            accessible-role: none;
-                        }
-                        IconButton {
-                            compact: true;
-                            grouped: true;
-                            stroked: true;
-                            icon: Icons.plus;
-                            label: "Zoom In";
-                            description: "Zoom into the timeline range.";
-                            enabled: TimelineUi.can-zoom-in;
-                            clicked => { TimelineUi.zoom(1); }
-                        }
-                    }
-                    ActionButton {
-                        compact: true;
-                        active: TimelineUi.show-table;
-                        text: TimelineUi.show-table ? "Hide Table" : "Table";
-                        accessible-expandable: true;
-                        accessible-expanded: TimelineUi.show-table;
-                        clicked => { TimelineUi.layout(TimelineUi.expanded, !TimelineUi.show-table); }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    kind := SelectField {
-                        compact: true;
-                        min-width: 108px;
-                        preferred-width: 126px;
-                        max-width: 136px;
-                        current-index <=> root.go-to-kind;
-                        model: TimelineUi.can-go-to-time
-                            ? ["Coded frame", "Output", "Time"]
-                            : ["Coded frame", "Output"];
-                        label: "Go to timeline target";
-                    }
-                    target := TextField {
-                        compact: true;
-                        width: 118px;
-                        placeholder: root.go-to-kind == 2 ? "Sec or frac" : "From 1";
-                        label: root.go-to-kind == 2 ? "Time in seconds" : "Frame number";
-                        description: "Numbers start at 1. Enter time as seconds or a fraction in seconds.";
-                        accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
-                    }
-                    ActionButton {
-                        compact: true;
-                        text: "Go";
-                        description: "Select the requested timeline position.";
-                        clicked => { TimelineUi.go-to(root.go-to-kind, target.text); }
-                    }
-                }
-
-                // Compact 2-row timeline toolbar so every navigation control remains reachable at 460px.
-                if root.compact-toolbar: VerticalLayout {
-                    spacing: Tokens.space-1;
-
-                    HorizontalLayout {
-                        spacing: Tokens.space-1;
-                        SelectField {
-                            compact: true;
-                            min-width: 96px;
-                            preferred-width: 118px;
-                            max-width: 132px;
-                            model: ["Coded order", "Output order"];
-                            current-index: TimelineUi.order;
-                            label: "Timeline order";
-                            selected => { TimelineUi.reorder(self.current-index); }
-                        }
-                        SegmentedStepper {
-                            label: "Timeline range";
-                            prev-label: "Prev Range";
-                            next-label: "Next Range";
-                            prev-description: "Show the previous timeline range.";
-                            next-description: "Show the next timeline range.";
-                            prev-enabled: TimelineUi.can-pan-back;
-                            next-enabled: TimelineUi.can-pan-forward;
-                            prev => { TimelineUi.pan(-1); }
-                            next => { TimelineUi.pan(1); }
-                        }
-                        ControlGroup {
-                            compact: true;
-                            IconButton {
-                                compact: true;
-                                grouped: true;
-                                stroked: true;
-                                icon: Icons.minus;
-                                label: "Zoom Out";
-                                description: "Zoom out of the timeline range.";
-                                enabled: TimelineUi.can-zoom-out;
-                                clicked => { TimelineUi.zoom(-1); }
-                            }
-                            Rectangle {
-                                width: 1px;
-                                background: Tokens.border;
-                                accessible-role: none;
-                            }
-                            IconButton {
-                                compact: true;
-                                grouped: true;
-                                stroked: true;
-                                icon: Icons.plus;
-                                label: "Zoom In";
-                                description: "Zoom into the timeline range.";
-                                enabled: TimelineUi.can-zoom-in;
-                                clicked => { TimelineUi.zoom(1); }
-                            }
-                        }
-                        ActionButton {
-                            compact: true;
-                            active: TimelineUi.show-table;
-                            text: root.ultra-compact ? "Table" : (TimelineUi.show-table ? "Hide Table" : "Table");
-                            description: TimelineUi.show-table ? "Hide the timeline frame table." : "Show the timeline frame table.";
-                            accessible-expandable: true;
-                            accessible-expanded: TimelineUi.show-table;
-                            clicked => { TimelineUi.layout(TimelineUi.expanded, !TimelineUi.show-table); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: Tokens.space-1;
-                        compact-kind := SelectField {
-                            compact: true;
-                            min-width: 104px;
-                            preferred-width: 124px;
-                            max-width: 136px;
-                            current-index <=> root.go-to-kind;
-                            model: TimelineUi.can-go-to-time
-                                ? ["Coded frame", "Output", "Time"]
-                                : ["Coded frame", "Output"];
-                            label: "Go to timeline target";
-                        }
-                        compact-target := TextField {
-                            compact: true;
-                            horizontal-stretch: 1;
-                            min-width: 84px;
-                            max-width: 180px;
-                            placeholder: root.go-to-kind == 2 ? "Sec or frac" : "From 1";
-                            label: root.go-to-kind == 2 ? "Time in seconds" : "Frame number";
-                            description: "Numbers start at 1. Enter time as seconds or a fraction in seconds.";
-                            accepted(text) => { TimelineUi.go-to(root.go-to-kind, text); }
-                        }
-                        ActionButton {
-                            compact: true;
-                            text: "Go";
-                            description: "Select the requested timeline position.";
-                            clicked => { TimelineUi.go-to(root.go-to-kind, compact-target.text); }
-                        }
-                    }
-                }
-
-                if TimelineUi.bars.length > 0: TimelineGraph {
-                    vertical-stretch: 0;
-                    height: root.full-view ? 132px : 104px;
-                }
-
-                if TimelineUi.bars.length > 0 || TimelineUi.range-label != "": VerticalLayout {
-                    vertical-stretch: 0;
-                    spacing: 2px;
-
-                    MicroText {
-                        text: (TimelineUi.range-label != "" ? TimelineUi.range-label + " · " : "")
-                            + TimelineUi.scope + " ◆ Keyframe · | Seq · – Unindexed · ? Unknown size";
-                        wrap: no-wrap;
-                        overflow: elide;
-                    }
-                    if TimelineUi.summary != "": MicroText {
-                        text: TimelineUi.summary;
-                        wrap: no-wrap;
-                        overflow: elide;
-                    }
-                }
-
-                if TimelineUi.show-table && TimelineUi.rows.length > 0: TimelineTable {
-                    vertical-stretch: root.full-view ? 1 : 0;
-                    min-height: 5 * Tokens.dense-row-height;
-                    preferred-height: 5 * Tokens.dense-row-height;
-                    max-height: root.full-view ? 10000px : 5 * Tokens.dense-row-height;
-                }
-
-                if TimelineUi.selection-detail != "": Label {
-                    text: TimelineUi.selection-detail;
-                    wrap: word-wrap;
-                    accessible-live-region: polite;
-                }
-
-                if TimelineUi.exact-statistics != "": HorizontalLayout {
-                    spacing: Tokens.space-2;
-                    ActionButton {
-                        compact: true;
-                        text: "Copy Statistics";
-                        clicked => { root.copy(TimelineUi.exact-statistics); }
-                    }
-                    ActionButton {
-                        compact: true;
-                        text: "Save Statistics…";
-                        description: "Save the displayed statistics to a new text file.";
-                        enabled: !TimelineUi.exporting;
-                        clicked => { TimelineUi.save-statistics(); }
-                    }
-                    if TimelineUi.selected: ActionButton {
-                        compact: true;
-                        text: "Findings";
-                        description: "Show validation findings at the selected frame.";
-                        clicked => { TimelineUi.findings(); }
-                    }
-                    Caption {
-                        horizontal-stretch: 1;
-                        text: TimelineUi.export-status;
-                        vertical-alignment: center;
-                        accessible-live-region: polite;
-                    }
-                }
+            FrameGraph {
+                vertical-stretch: 1;
+                min-height: 64px;
+                preferred-height: 64px;
+                max-height: 280px;
             }
         }
+
+        if TimelineUi.facts.length > 0: FlexboxLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            spacing-horizontal: Tokens.space-6;
+            spacing-vertical: Tokens.space-1;
+
+            for fact in TimelineUi.facts: SummaryFact { fact: fact; }
+        }
+
+        if TimelineUi.rows.length > 0: FrameTable {
+            vertical-stretch: 3;
+            preferred-height: 120px;
+        }
+        // Takes the room that a short table leaves; else the facts grow.
+        Rectangle { vertical-stretch: TimelineUi.rows.length == 0 ? 1 : 0.001; }
     }
 }

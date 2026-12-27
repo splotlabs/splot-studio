@@ -9,19 +9,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use splot_core::headers::frame::FrameSize;
 use splot_core::stream_reader::{ReaderError, TemporalUnitReader};
 use splot_decode::{
-    DataProps, DecodeError, DecodeLimits, Decoder, ObuLocation, PictureProvenance,
-    ReferenceFrameEvent, ReferenceMappingOrigin, ReferenceSlotState as NativeSlot, SendStatus,
+    DataProps, DecodeError, Decoder, ObuLocation, PictureProvenance, ReferenceFrameEvent,
+    ReferenceMappingOrigin, ReferenceSlotState as NativeSlot, SendStatus,
 };
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::identity::DecodeLayers;
-use studio_domain::preview::GrainPolicy;
 use studio_domain::references::{
     ReferenceDependency, ReferenceEvidence, ReferenceFrame, ReferenceOrigin, ReferenceQuery,
     ReferenceSlot, ReferenceSlotState,
 };
 
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
-use crate::stream::selected_settings;
+use crate::stream::replay_settings;
 
 pub(super) fn replay(
     input: impl Read,
@@ -32,8 +31,7 @@ pub(super) fn replay(
 ) -> Result<ReferenceEvidence, Refusal> {
     let captured = Arc::new(Mutex::new(None));
     let output = Arc::clone(&captured);
-    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, query.selection)
-        .map_err(decode_failed)?;
+    let settings = replay_settings(query.selection).map_err(decode_failed)?;
     let mut decoder = Decoder::new_with_reference_observer(settings, move |event| {
         if absolute(event.frame.coded) == Some(query.coded_offset) {
             let mut captured = output.lock().unwrap_or_else(PoisonError::into_inner);
@@ -72,16 +70,26 @@ pub(super) fn replay(
             break;
         }
         let contains_target = query.coded_offset - base < unit.bytes.len() as u64;
+        // The units before the selected frame decode at the same time. Wait for
+        // them here, so that a failure always stops the replay before it.
+        while contains_target
+            && !cancelled()
+            && decoder.wait_picture().map_err(decode_failed)?.is_some()
+        {}
         let props = DataProps::default().with_user_data(base);
-        if decoder
+        while decoder
             .send_data(unit.bytes, props)
             .map_err(decode_failed)?
             != SendStatus::Accepted
         {
-            return Err(unavailable("The decoder did not accept the replay unit."));
+            decoder.wait_picture().map_err(decode_failed)?;
         }
         while !cancelled() {
-            let picture = decoder.wait_picture();
+            let picture = if contains_target {
+                decoder.wait_picture()
+            } else {
+                decoder.get_picture()
+            };
             let observed = captured
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -301,6 +309,31 @@ mod tests {
             })
         }));
         Ok(())
+    }
+
+    #[test]
+    fn a_damaged_frame_before_the_selected_frame_always_stops_the_replay() {
+        const PAIR: &[u8] =
+            include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+        // The second key frame does not need the damaged first one. Without a
+        // wait, the order of the two decodes decides the result.
+        let mut source = [PAIR, &PAIR[32..]].concat();
+        source[75..86].fill(0xff);
+        let query = ReferenceQuery {
+            coded_offset: 70 + PAIR.len() as u64 - 32,
+            selection: LayerDecodeSelection::Default,
+            generation: 1,
+        };
+        for _ in 0..50 {
+            let outcome = replay(
+                source.as_slice(),
+                source.len() as u64,
+                false,
+                query,
+                &|| false,
+            );
+            assert!(outcome.is_err());
+        }
     }
 
     #[test]

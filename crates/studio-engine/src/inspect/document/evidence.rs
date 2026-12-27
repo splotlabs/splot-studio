@@ -295,6 +295,15 @@ impl Document {
         Ok((self.open_evidence_source()?, limit))
     }
 
+    /// An offset in the last temporal unit from which a decoder can decode the
+    /// coded frame, or 0 for the start of the stream.
+    pub(in crate::inspect) fn start_before(&self, coded_offset: u64) -> u64 {
+        self.evidence
+            .identity
+            .as_ref()
+            .map_or(0, |(_, index)| index.start_before(coded_offset))
+    }
+
     pub(in crate::inspect) fn verify_replay(&self) -> Result<(), Refusal> {
         self.check()
     }

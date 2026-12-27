@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, Label, ScrollContainer, Segmented, SelectField } from "controls.slint";
+import { ActionButton, Caption, Fact, FactGroup, Label, ScrollContainer, Segmented, SelectField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct HotRow {
@@ -17,10 +17,10 @@ export global BenchmarkResults {
     in property <string> title;
     in property <string> summary;
     in-out property <int> page;
-    in property <string> times;
-    in property <string> policy;
-    in property <string> observer;
-    in property <string> totals;
+    in property <[Fact]> times;
+    in property <[Fact]> policy;
+    in property <[Fact]> observer;
+    in property <[Fact]> totals;
     in property <[HotRow]> hot;
     in property <[string]> options;
     callback open(int);
@@ -30,6 +30,7 @@ export global BenchmarkResults {
 }
 
 export component BenchmarkPanel inherits VerticalLayout {
+    private property <length> label-width: 116px;
     spacing: Tokens.space-2;
     HorizontalLayout {
         spacing: Tokens.space-3;
@@ -75,34 +76,34 @@ export component BenchmarkPanel inherits VerticalLayout {
                     BenchmarkResults.compare(value);
                 }
             }
-            Label { text: "Selected wall time"; }
-            Caption { text: BenchmarkResults.times; color: Tokens.text; wrap: char-wrap; }
+            Label { text: "Time of one run"; }
+            FactGroup { label: "Time of one run"; facts: BenchmarkResults.times; label-width: root.label-width; }
             Caption {
-                text: "P95 is the 95th percentile. MAD is the median absolute deviation. System load can change these times.";
+                text: "95% of the runs are not slower than the 95th percentile. The spread is the median absolute deviation. Other work on this computer changes these times.";
             }
-            if BenchmarkResults.observer != "": VerticalLayout {
+            if BenchmarkResults.observer.length > 0: VerticalLayout {
                 spacing: Tokens.space-2;
                 padding-top: Tokens.space-2;
-                Label { text: "Recorder overhead"; }
-                Caption { text: BenchmarkResults.observer; color: Tokens.text; wrap: char-wrap; }
-                Caption { text: "Three SHA-256 pairs measure full passes, including setup and prerequisites. Variation can give a negative change."; }
+                Label { text: "Cost of the stage recorder"; }
+                FactGroup { label: "Cost of the stage recorder"; facts: BenchmarkResults.observer; label-width: root.label-width; }
+                Caption { text: "Three pairs of full passes, with setup. Variation between passes can give a negative time."; }
             }
         }
         if report.page == 2: VerticalLayout {
             spacing: Tokens.space-2;
             Label { text: "Workload and build"; }
-            Caption { text: BenchmarkResults.policy; color: Tokens.text; wrap: char-wrap; }
-            Label { text: "Measurement policy"; }
+            FactGroup { label: "Workload and build"; facts: BenchmarkResults.policy; label-width: root.label-width; }
+            Label { text: "How Studio measures"; }
             Caption {
                 text: "One SHA-256 warmup and a final check. Each run uses a new decoder and the same memory input. Times include output work and exclude file reads and display. Parallel work can cross the range limits.";
             }
         }
-        if report.page == 1 && BenchmarkResults.observer != "": VerticalLayout {
+        if report.page == 1 && BenchmarkResults.observer.length > 0: VerticalLayout {
             spacing: Tokens.space-2;
-            Label { text: "Longest inclusive times"; }
-            Caption { text: BenchmarkResults.totals; color: Tokens.text; wrap: char-wrap; }
+            Label { text: "Slowest tasks"; }
+            FactGroup { label: "All tasks"; facts: BenchmarkResults.totals; label-width: root.label-width; }
             Caption {
-                text: "Tasks can include prerequisites and read-ahead. Inclusive time adds calls, including waits. Covered time counts overlaps once per group. Groups can overlap.";
+                text: "The total adds all calls and their waits. The time without overlaps counts calls at the same time once. A task can include work for later pictures.";
             }
             for row[i] in BenchmarkResults.hot: VerticalLayout {
                 spacing: Tokens.space-1;
@@ -120,9 +121,9 @@ export component BenchmarkPanel inherits VerticalLayout {
                 }
                 Caption { text: row.detail; }
             }
-            Caption { text: "Unit numbers start at zero. Each byte offset starts at the beginning of that temporal unit."; }
+            Caption { text: "Units start at 0. The byte is the position in the unit."; }
         }
-        if report.page == 1 && BenchmarkResults.observer == "": Caption {
+        if report.page == 1 && BenchmarkResults.observer.length == 0: Caption {
             text: "This job did not measure decoder stages.";
         }
     }

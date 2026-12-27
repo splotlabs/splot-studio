@@ -260,7 +260,7 @@ component SideCard inherits PanelCard {
                 compact: true;
                 text: root.actions.analyze-text;
                 enabled: root.actions.can-analyze;
-                description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
+                description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It reads all frames of the stream when the document has none.";
                 clicked => {
                     root.analyze();
                 }

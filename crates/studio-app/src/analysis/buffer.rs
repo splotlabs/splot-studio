@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! One buffer schedule per document, with a single page in event order.
+//! One buffer schedule per document, with every event in order. The chart and
+//! the list then scroll and zoom without a request to the engine.
+
+use std::sync::Arc;
 
 use studio_domain::analysis::ScanOutcome;
 use studio_domain::buffer::{
-    BUFFER_PAGE, BUFFER_SCHEMA, BufferKey, BufferReport, Observation, TimingSource,
+    BUFFER_SCHEMA, BufferKey, BufferPage, BufferReport, MAX_BUFFER_EVENTS, Observation,
+    TimingSource, Unavailable,
 };
 use studio_domain::protocol::{BuildIdentity, Command, Event};
 use studio_domain::timeline::TimelineTarget;
 
 use super::statistics::{History, Jump};
-use super::{Analysis, AnalyzeTask, Asked, Document, Effect, Input, InspectDetail};
+use super::{
+    Analysis, AnalyzeTask, Asked, ChartInput, ChartView, Document, Effect, Input, InspectDetail,
+};
 
 /// Source of the selected schedule event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,51 +34,106 @@ pub enum BufferLink {
     Picture,
 }
 
-/// Actions in Statistics → Coded Buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const MISMATCH: &str = "The schedule does not match this request. Run the analysis again.";
+
+/// Actions in Statistics → Buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BufferInput {
-    /// Switch between this schedule and the frame timeline.
-    Toggle,
     /// Analyze the open document.
     Read,
-    /// Change the required timing source.
-    Policy(TimingSource),
     /// Stop the pending read.
     Cancel,
     /// Select an absolute event.
     Select(u32),
+    /// Select the event this many places from the selection.
+    Step(i32),
+    /// Move the chart.
+    Chart(ChartInput),
     /// Go to the source of the selected event.
     Follow(BufferLink),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Every event of a stream.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Schedule {
+    pub(crate) events: Vec<Observation>,
+    /// The facts of each clock epoch, as pages without events. Each one starts
+    /// the time at zero.
+    pub(crate) epochs: Vec<BufferPage>,
+}
+
+impl Schedule {
+    /// The epoch of an event, and its place in `epochs`.
+    pub(crate) fn epoch(&self, event: usize) -> Option<(usize, &BufferPage)> {
+        let after = self
+            .epochs
+            .partition_point(|epoch| epoch.start as usize <= event);
+        let at = after.checked_sub(1)?;
+        Some((at, &self.epochs[at]))
+    }
+
+    /// The position of the next page.
+    fn next(&self) -> u32 {
+        u32::try_from(self.events.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Adds the page at `next`. Returns whether it continues this schedule.
+    fn append(&mut self, mut page: BufferPage) -> bool {
+        let events = std::mem::take(&mut page.events);
+        if page.start == self.next() {
+            self.epochs.push(page);
+        } else if self.epochs.last() != Some(&page) {
+            return false;
+        }
+        self.events.extend(events);
+        true
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct View {
     pub(crate) visible: bool,
-    pub(crate) external: bool,
     pub(crate) notice: String,
     pub(crate) pending: Option<u64>,
     pub(crate) selected: u32,
-    pub(crate) report: Option<Box<BufferReport>>,
+    /// All events, or why there are none.
+    pub(crate) result: Option<Result<Arc<Schedule>, Unavailable>>,
+    pub(crate) chart: ChartView,
+    /// The events of a read that is not complete.
+    loading: Schedule,
     pass: Option<u64>,
     codec: String,
-    first: u32,
 }
 
 impl View {
+    pub(crate) fn schedule(&self) -> Option<&Arc<Schedule>> {
+        self.result.as_ref()?.as_ref().ok()
+    }
+
+    /// The pass names the events: another read has another one.
+    pub(crate) const fn pass(&self) -> Option<u64> {
+        self.pass
+    }
+
     pub(crate) fn event(&self) -> Option<&Observation> {
-        let report = self.report.as_ref()?;
-        report
-            .result
-            .as_ref()
-            .ok()?
-            .events
-            .get(self.selected.checked_sub(report.first)? as usize)
+        self.schedule()?.events.get(self.selected as usize)
+    }
+
+    fn total(&self) -> u64 {
+        self.schedule().map_or(0, |all| all.events.len() as u64)
+    }
+
+    fn select(&mut self, event: u32) {
+        let total = self.total();
+        if u64::from(event) < total {
+            self.selected = event;
+            self.chart.reveal(event.into(), total);
+        }
     }
 
     pub(super) fn fail(&mut self, notice: String) {
         *self = Self {
             visible: self.visible,
-            external: self.external,
             notice,
             ..Self::default()
         };
@@ -80,12 +141,8 @@ impl View {
 }
 
 impl Document {
-    pub(crate) fn buffer_unavailable(&self) -> Option<studio_domain::buffer::Unavailable> {
-        use studio_domain::buffer::Unavailable;
+    pub(crate) fn buffer_unavailable(&self) -> Option<Unavailable> {
         use studio_domain::layers::LayerDecodeSelection;
-        if self.timeline.buffer.external {
-            return Some(Unavailable::External);
-        }
         if self.layer_decode_selection() != LayerDecodeSelection::Default {
             return Some(Unavailable::Layer);
         }
@@ -103,18 +160,13 @@ impl Document {
     }
 
     fn buffer_key(&self, codec_revision: String) -> Option<BufferKey> {
-        let view = &self.timeline.buffer;
         Some(BufferKey {
             document: self.id,
             digest: self.summary()?.digest.as_deref()?.clone(),
             codec_revision,
             schema: BUFFER_SCHEMA,
             selection: self.layer_decode_selection(),
-            timing: if view.external {
-                TimingSource::ExternalRequired
-            } else {
-                TimingSource::InBand
-            },
+            timing: TimingSource::InBand,
         })
     }
 }
@@ -123,7 +175,7 @@ impl Analysis {
     /// Runs the shown check once. A stopped or failed check waits for the user.
     pub(super) fn load_buffer(&mut self, at: usize, out: &mut Vec<Effect>) {
         let view = &self.documents[at].timeline.buffer;
-        if view.visible && view.report.is_none() && view.notice.is_empty() {
+        if view.visible && view.result.is_none() && view.notice.is_empty() {
             self.buffer_input(at, BufferInput::Read, None, out);
         }
     }
@@ -138,22 +190,7 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let view = &mut doc.timeline.buffer;
         match input {
-            BufferInput::Toggle => {
-                doc.timeline.statistics.visible = false;
-                view.visible = !view.visible;
-            }
             BufferInput::Cancel => self.stop_buffer(at, out),
-            BufferInput::Policy(policy) => {
-                let external = policy == TimingSource::ExternalRequired;
-                if view.external != external {
-                    self.stop_buffer(at, out);
-                    self.documents[at].timeline.buffer = View {
-                        visible: true,
-                        external,
-                        ..View::default()
-                    };
-                }
-            }
             _ if view.pending.is_some() => {}
             BufferInput::Read => {
                 if doc.buffer_unavailable().is_some() {
@@ -170,13 +207,20 @@ impl Analysis {
                 timeline.statistics.visible = false;
                 timeline.buffer = View {
                     visible: true,
-                    external: timeline.buffer.external,
                     pending: Some(id),
-                    notice: "Reading the decoder model…".into(),
+                    notice: "Reading the decoder timing of the stream…".into(),
                     ..View::default()
                 };
             }
-            BufferInput::Select(index) => self.select_buffer(at, index, out),
+            BufferInput::Select(event) => view.select(event),
+            BufferInput::Step(step) => {
+                let last = u32::try_from(view.total().saturating_sub(1)).unwrap_or(u32::MAX);
+                view.select(view.selected.saturating_add_signed(step).min(last));
+            }
+            BufferInput::Chart(input) => {
+                view.chart
+                    .apply(input, view.total(), Some(view.selected.into()));
+            }
             BufferInput::Follow(link) => self.follow_buffer(at, link, picture, out),
         }
     }
@@ -227,67 +271,43 @@ impl Analysis {
             Event::AnalysisBufferReady { report }
                 if let Some(pass) = view.pass
                     && let Some(key) = doc.buffer_key(view.codec.clone())
-                    && report.matches(&key, pass, view.first)
-                    && i32::try_from(report.total).is_ok()
-                    && view
-                        .report
-                        .as_ref()
-                        .is_none_or(|old| report.total == old.total)
+                    && report.matches(&key, pass, view.loading.next())
+                    && report.total <= MAX_BUFFER_EVENTS
                     && (report.result.is_err()
                         || doc
                             .summary()
                             .is_some_and(|s| matches!(s.outcome, ScanOutcome::Complete))) =>
             {
-                let view = &mut self.documents[at].timeline.buffer;
-                view.pending = None;
-                view.notice.clear();
-                view.report = Some(report);
-                if view.event().is_none() && view.report.as_ref().is_some_and(|r| r.result.is_ok())
-                {
-                    view.fail(
-                        "The page does not include this event. Run the analysis again.".into(),
-                    );
-                }
+                self.store_buffer(at, *report, out);
             }
-            _ => self.documents[at]
-                .timeline
-                .buffer
-                .fail("The schedule does not match this request. Run the analysis again.".into()),
+            _ => self.documents[at].timeline.buffer.fail(MISMATCH.into()),
         }
     }
 
-    fn select_buffer(&mut self, at: usize, index: u32, out: &mut Vec<Effect>) {
+    /// Keeps the events of one answer and asks for the next ones.
+    fn store_buffer(&mut self, at: usize, report: BufferReport, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         let view = &mut doc.timeline.buffer;
-        let Some(report) = &view.report else { return };
-        let Ok(page) = &report.result else { return };
-        if index >= report.total {
-            return;
-        }
-        view.selected = index;
-        if view.event().is_some() {
-            return;
-        }
-        // A reset has its own page boundaries. Start on the requested event
-        // when crossing a reset so no page can skip its destination.
-        let first = if (page.start..page.start + page.count).contains(&index) {
-            index - (index - page.start) % u32::try_from(BUFFER_PAGE).unwrap_or(1)
-        } else {
-            index
-        };
-        let pass = report.pass;
-        let document = doc.id;
-        let request = self.send(document, Asked::Buffer, out, |document| {
-            Command::AnalysisBufferPage {
-                document,
-                pass,
-                first,
+        let result = match report.result.map(|page| view.loading.append(page)) {
+            Ok(false) => return view.fail(MISMATCH.into()),
+            Ok(true) if view.loading.next() < report.total => {
+                let (pass, first, document) = (report.pass, view.loading.next(), doc.id);
+                let id = self.send(document, Asked::Buffer, out, |document| {
+                    Command::AnalysisBufferPage {
+                        document,
+                        pass,
+                        first,
+                    }
+                });
+                self.documents[at].timeline.buffer.pending = Some(id);
+                return;
             }
-        });
-        let view = &mut self.documents[at].timeline.buffer;
-        view.first = first;
-        view.pending = Some(request);
-        view.notice = "Reading buffer events…".into();
+            Ok(true) => Ok(Arc::new(std::mem::take(&mut view.loading))),
+            Err(why) => Err(why),
+        };
+        view.pending = None;
+        view.notice.clear();
+        view.result = Some(result);
     }
 
     pub(super) fn restore_buffer(
@@ -298,24 +318,14 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
-        if doc
-            .timeline
-            .buffer
-            .report
-            .as_ref()
-            .is_none_or(|r| r.pass != pass)
-        {
-            doc.notice = Some("This schedule expired. Run the buffer analysis again.".into());
+        let view = &mut doc.timeline.buffer;
+        if view.pass != Some(pass) || view.schedule().is_none() {
+            doc.notice = Some("This schedule expired. Open Statistics → Buffer again.".into());
             return;
         }
-        let view = &mut doc.timeline.buffer;
         view.visible = true;
-        view.notice.clear();
-        if let Some(id) = view.pending.take() {
-            self.stop_request(id);
-        }
+        view.select(selected);
         self.choose_task(AnalyzeTask::Statistics, out);
-        self.select_buffer(at, selected, out);
     }
 
     pub(super) fn buffer_syntax_destination(&self, at: usize) -> Option<u64> {

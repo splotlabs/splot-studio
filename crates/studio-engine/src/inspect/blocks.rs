@@ -13,8 +13,7 @@ use splot_decode::block_evidence::{
     BlockTransformCoefficients, BlockTransformId as NativeTransformId,
 };
 use splot_decode::{
-    DataProps, DecodeError, DecodeLimits, Decoder, ObuLocation, Picture, PlaneId, PlaneRect,
-    SendStatus,
+    DataProps, DecodeError, Decoder, ObuLocation, Picture, PlaneId, PlaneRect, SendStatus,
 };
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
@@ -24,7 +23,7 @@ use studio_domain::blocks::{
     BlockTransformDetails, BlockTransformId, BlockTree, MAX_BLOCK_RECORD_BYTES,
 };
 use studio_domain::identity::DecodeLayers;
-use studio_domain::preview::{GrainPolicy, SamplePlane};
+use studio_domain::preview::SamplePlane;
 use studio_domain::stages::{DecodeStage, StageScope, StageTile, TileError};
 
 mod entropy;
@@ -35,13 +34,14 @@ mod stages;
 
 use super::Cancellation;
 use super::document::{Checked, MAX_UNIT_BYTES, Refusal};
-use crate::stream::selected_settings;
+use crate::stream::replay_settings;
 
 // The byte budget of a query must hold all records of the largest frame.
 const _: () = assert!(size_of::<BlockEvidenceRecord>() <= MAX_BLOCK_RECORD_BYTES as usize);
 
 pub(crate) fn replay_tile(
     input: impl Read,
+    start: u64,
     partial: bool,
     tile: &StageTile,
     cancellation: Cancellation,
@@ -59,6 +59,7 @@ pub(crate) fn replay_tile(
         .then_some(tile.capture.frame.sequence_offset);
     let mut evidence = replay_frame(
         input,
+        start,
         tile.capture.digest.bytes,
         partial,
         query,
@@ -76,24 +77,25 @@ pub(crate) fn replay_tile(
 
 pub(super) fn replay(
     input: impl Read,
+    start: u64,
     limit: u64,
     partial: bool,
     query: BlockQuery,
     cancellation: Cancellation,
 ) -> Result<BlockEvidence, Refusal> {
-    replay_frame(input, limit, partial, query, cancellation, None)
+    replay_frame(input, start, limit, partial, query, cancellation, None)
 }
 
 fn replay_frame(
     input: impl Read,
+    start: u64,
     limit: u64,
     partial: bool,
     query: BlockQuery,
     cancellation: Cancellation,
     chroma_sequence: Option<u64>,
 ) -> Result<BlockEvidence, Refusal> {
-    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, query.selection)
-        .map_err(|error| decode_failed(&error))?;
+    let settings = replay_settings(query.selection).map_err(|error| decode_failed(&error))?;
     let stage_scope = match query.kind {
         BlockEvidenceKind::Stages(scope) | BlockEvidenceKind::Explain(scope, _) => Some(scope),
         _ => None,
@@ -103,6 +105,8 @@ fn replay_frame(
     let (mut decoder, capture) = Decoder::new_with_block_evidence(settings, request)
         .map_err(|error| decode_failed(&error))?;
     let mut progress = ReplayProgress {
+        start,
+        first: query.coded_offset,
         target: query.coded_offset,
         chroma_sequence,
         subsampling: None,
@@ -121,7 +125,7 @@ fn replay_frame(
         || Ok(()),
     );
     drop(decoder);
-    let report = capture.take().ok_or_else(|| {
+    let report = take(&capture).ok_or_else(|| {
         Refusal::new(
             AnalysisFailure::Io,
             "The decoder did not finish the capture.",
@@ -189,6 +193,19 @@ fn capture_request(
             request
         },
     )
+}
+
+/// The next finished capture in one fixed order: the tiles, the coding order in
+/// each tile, and then its motion in raster order. The decoder reads tiles and
+/// rebuilds rows at the same time, so the records arrive mixed.
+fn take(capture: &BlockEvidenceCapture) -> Option<BlockEvidenceReport> {
+    let mut report = capture.take()?;
+    report.records.sort_by_key(|record| {
+        let motion = matches!(record.data, BlockEvidenceData::Motion(_));
+        let place = motion.then(|| (record.id.coded.y(), record.id.coded.x()));
+        (record.id.tile, place)
+    });
+    Some(report)
 }
 
 fn metadata(report: &BlockEvidenceReport) -> Result<(Option<BlockFrame>, BlockCoverage), Refusal> {
@@ -310,6 +327,10 @@ fn assemble(
 }
 
 struct ReplayProgress {
+    /// An offset in the unit of the key frame where the decoder starts, or 0.
+    start: u64,
+    /// The first and the last coded frame of the capture.
+    first: u64,
     target: u64,
     chroma_sequence: Option<u64>,
     subsampling: Option<[bool; 2]>,
@@ -332,16 +353,19 @@ impl ReplayProgress {
             let Some(picture) = next().map_err(|error| decode_failed(&error))? else {
                 break;
             };
-            if self.capture_presentation {
-                let provenance = picture.provenance();
-                if provenance.display == provenance.coded
-                    && absolute(provenance.coded) == Some(self.target)
-                {
-                    self.presentation = Some(picture);
-                }
-            }
+            self.keep(picture);
         }
         Ok(())
+    }
+
+    fn keep(&mut self, picture: Picture) {
+        let provenance = picture.provenance();
+        if self.capture_presentation
+            && provenance.display == provenance.coded
+            && absolute(provenance.coded) == Some(self.target)
+        {
+            self.presentation = Some(picture);
+        }
     }
 }
 
@@ -391,15 +415,32 @@ fn feed(
                 break;
             }
         }
-        if decoder
+        if end <= progress.start {
+            continue;
+        }
+        // The units before the first target decode at the same time. Wait for
+        // them here, so that a failure always stops the replay before the
+        // target. The capture takes one frame at a time, so wait for each unit
+        // from there.
+        let waits = progress.first < end;
+        if waits {
+            progress.receive(&cancelled, || decoder.wait_picture())?;
+        }
+        while decoder
             .send_data(unit.bytes, DataProps::default().with_user_data(base))
             .map_err(|error| decode_failed(&error))?
             != SendStatus::Accepted
         {
-            return Err(unsupported("The decoder did not accept the replay unit."));
+            if let Some(picture) = decoder.wait_picture().map_err(|e| decode_failed(&e))? {
+                progress.keep(picture);
+            }
         }
         progress.replayed_through = end;
-        progress.receive(&cancelled, || decoder.wait_picture())?;
+        if waits {
+            progress.receive(&cancelled, || decoder.wait_picture())?;
+        } else {
+            progress.receive(&cancelled, || decoder.get_picture())?;
+        }
         collect()?;
         if progress.target < end {
             break;
@@ -653,7 +694,7 @@ mod tests {
         let ivf = include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
         let unit = [&ivf[44..69], &ivf[100..]].concat();
         let settings =
-            crate::stream::preview_decoder_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip);
+            replay_settings(LayerDecodeSelection::Default).map_err(|error| error.to_string())?;
         let request = BlockEvidenceRequest::new(|_| true, None, 1, 2048);
         let (mut decoder, capture) = Decoder::new_with_block_evidence(settings, request)
             .map_err(|error| error.to_string())?;
@@ -672,6 +713,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut progress = ReplayProgress {
+            start: 0,
+            first: 26,
             target: 26,
             limit: unit.len() as u64,
             partial: false,
@@ -688,6 +731,69 @@ mod tests {
         let report = capture.take().ok_or("Missing failure report.")?;
         assert_eq!(report.status, BlockEvidenceStatus::DecodeFailed);
         assert!(report.frame.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_replay_from_the_last_key_frame_gives_the_same_evidence() -> Result<(), Refusal> {
+        const PAIR: &[u8] =
+            include_bytes!("../../tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+        // A key frame and an inter frame, two times.
+        let mut stream = [PAIR, &PAIR[32..]].concat();
+        let repeat = PAIR.len() as u64 - 32;
+        let (key, inter) = (70 + repeat, 101 + repeat);
+        let scope = StageScope {
+            plane: SamplePlane::Y,
+            include_grain: false,
+            region: studio_domain::preview::SampleRect {
+                x: 0,
+                y: 0,
+                width: 32,
+                height: 32,
+            },
+        };
+        let evidence = |stream: &[u8], start| {
+            [
+                (
+                    BlockEvidenceKind::Structure,
+                    MAX_BLOCK_RECORDS,
+                    MAX_BLOCK_BYTES,
+                ),
+                (
+                    BlockEvidenceKind::Stages(scope),
+                    1,
+                    studio_domain::stages::MAX_STAGE_BYTES,
+                ),
+            ]
+            .into_iter()
+            .map(|(kind, max_events, max_bytes)| {
+                let query = BlockQuery {
+                    coded_offset: inter,
+                    selection: LayerDecodeSelection::Default,
+                    kind,
+                    region: None,
+                    detail: None,
+                    max_events,
+                    max_bytes,
+                };
+                let len = stream.len() as u64;
+                replay(stream, start, len, false, query, Cancellation::default())
+            })
+            .collect::<Result<Vec<_>, _>>()
+        };
+        let expected = evidence(&stream, 0)?;
+        assert!(
+            expected
+                .iter()
+                .all(|e| e.coverage == BlockCoverage::Complete)
+        );
+        assert!(!expected[0].records.is_empty() && !expected[1].stages.is_empty());
+        // The decoder never gets the units before the key frame.
+        stream[75..86].fill(0xff);
+        for _ in 0..50 {
+            assert!(evidence(&stream, 0).is_err());
+        }
+        assert_eq!(evidence(&stream, key)?, expected);
         Ok(())
     }
 
@@ -779,6 +885,7 @@ mod tests {
         };
         let evidence = replay(
             input,
+            0,
             source.len() as u64,
             false,
             query,
@@ -849,6 +956,7 @@ mod tests {
             assert!(query.is_valid());
             let evidence = replay(
                 bytes,
+                0,
                 bytes.len() as u64,
                 false,
                 query,

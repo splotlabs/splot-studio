@@ -20,12 +20,11 @@ import {
     NumericText,
     PanelCard,
     PanelHeadline,
+    PositionField,
     ScrollContainer,
     SectionTitle,
     Segmented,
-    SegmentedStepper,
     SelectField,
-    TextField,
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip, ViewerKeys } from "stage.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel } from "block-overlay.slint";
@@ -37,7 +36,7 @@ import { EntropyPane } from "entropy.slint";
 import { DecodeExport, ExportPurpose } from "export-setup.slint";
 import { EncoderDecisions } from "decisions.slint";
 import { FilmstripBar, FilmstripUi } from "filmstrip.slint";
-import { TimelineGraph, TimelineUi } from "timeline.slint";
+import { ChartZoom, FrameGraph, TimelineUi } from "timeline.slint";
 import { Analysis, ByteWindowCard, PictureFacts } from "analyze-state.slint";
 
 component ExportAction inherits ActionButton {
@@ -401,37 +400,6 @@ export component ViewerPane inherits PanelCard {
     }
 }
 
-// One coordinate of the selected pixel. Enter reads the position. So does a
-// move to another control, but not on a canvas, where a read can leave the view.
-component PositionField inherits TextField {
-    in property <string> selected;
-    // The text of the latest read.
-    property <string> settled: "0";
-    callback commit();
-    compact: true;
-    horizontal-stretch: 1;
-    min-width: 48px;
-    enabled: Playback.can-sample;
-    init => { root.show-selected(); }
-    changed selected => { root.show-selected(); }
-    function show-selected() {
-        if root.selected != "" {
-            root.settled = root.selected;
-        }
-        root.text = root.settled;
-    }
-    function read() {
-        root.settled = root.text;
-        root.commit();
-    }
-    accepted => { root.read(); }
-    changed has-focus => {
-        if !self.has-focus && self.enabled && !Playback.canvas && self.text != root.settled {
-            root.read();
-        }
-    }
-}
-
 component PixelRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> first;
@@ -621,6 +589,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             sample-x := PositionField {
                                 selected: Playback.sample-x;
+                                enabled: Playback.can-sample;
+                                reads-on-leave: !Playback.canvas;
                                 label: Playback.sample-title + " column X";
                                 description: "Press Enter to read this position. The first column is zero.";
                                 commit => { Playback.read-sample(self.text, sample-y.text); }
@@ -634,6 +604,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 
                             sample-y := PositionField {
                                 selected: Playback.sample-y;
+                                enabled: Playback.can-sample;
+                                reads-on-leave: !Playback.canvas;
                                 label: Playback.sample-title + " row Y";
                                 description: "Press Enter to read this position. The first row is zero.";
                                 commit => { Playback.read-sample(sample-x.text, self.text); }
@@ -1011,40 +983,23 @@ export component NavigationDock inherits PanelCard {
                         min-width: 144px;
                         preferred-width: 144px;
                         max-width: 144px;
-                        model: ["Coded order", "Output order"];
-                        current-index: TimelineUi.order;
-                        label: "Timeline order";
+                        model: ["Coded order", "Display order"];
+                        current-index <=> TimelineUi.order;
+                        label: "Frame order";
                         selected => { TimelineUi.reorder(self.current-index); }
                     }
 
-                    SegmentedStepper {
-                        tab-stop: false;
-                        label: "Timeline range";
-                        prev-label: "Previous range";
-                        next-label: "Next range";
-                        prev-description: "Pan timeline range earlier.";
-                        next-description: "Pan timeline range later.";
-                        prev-enabled: TimelineUi.can-pan-back;
-                        next-enabled: TimelineUi.can-pan-forward;
-                        prev => { TimelineUi.pan(-1); }
-                        next => { TimelineUi.pan(1); }
-                    }
-
-                    if TimelineUi.range-label != "": NumericText {
+                    MicroText {
                         horizontal-stretch: 1;
-                        text: TimelineUi.range-label;
-                        color: Tokens.text-secondary;
-                        font-size: Tokens.type-micro * 1rem;
-                        wrap: no-wrap;
-                        overflow: elide;
-                    }
-
-                    if TimelineUi.range-label == "": MicroText {
-                        horizontal-stretch: 1;
-                        text: TimelineUi.status;
+                        text: TimelineUi.rows.length > 0 ? TimelineUi.status : "";
                         vertical-alignment: center;
                         wrap: no-wrap;
                         overflow: elide;
+                    }
+
+                    ChartZoom {
+                        chart: TimelineUi.chart;
+                        move(kind, value, at) => { TimelineUi.move-chart(kind, value, at); }
                     }
 
                     if root.split-mode: LinkButton {
@@ -1056,7 +1011,7 @@ export component NavigationDock inherits PanelCard {
                     }
                 }
 
-                if TimelineUi.built && TimelineUi.bars.length > 0: TimelineGraph {
+                if TimelineUi.built: FrameGraph {
                     vertical-stretch: 1;
                     min-height: root.compact-dock ? 42px : 64px;
                 }
@@ -1075,13 +1030,13 @@ export component NavigationDock inherits PanelCard {
                     if TimelineUi.can-build: ActionButton {
                         compact: true;
                         primary: true;
-                        text: "Build Timeline";
+                        text: "Read Frames";
                         clicked => { TimelineUi.build(); }
                     }
 
                     if TimelineUi.can-cancel: ActionButton {
                         compact: true;
-                        text: "Cancel Scan";
+                        text: "Cancel";
                         clicked => { TimelineUi.cancel(); }
                     }
                 }

@@ -1,64 +1,117 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The Jobs drawer presents the retained measurements in their recorded units.
+//! The Jobs drawer presents the retained measurements. The report file keeps
+//! the exact nanoseconds.
 
 use super::{Record, Session};
 use crate::present::analysis::plural;
-use crate::{AppWindow, BenchmarkResults, HotRow, present, render::refill};
-use slint::{ComponentHandle, SharedString};
-use std::fmt::Write as _;
+use crate::present::jobs::time_text;
+use crate::{AppWindow, BenchmarkResults, Fact, HotRow, present, render::refill};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use studio_domain::benchmark::Profile;
 use studio_domain::export::{BenchmarkSink, BenchmarkStats, ExportFormat, ExportRange};
 use studio_domain::layers::{LayerDecodeSelection, LayerScope};
 use studio_domain::preview::GrainPolicy;
 
-fn stats(s: BenchmarkStats) -> String {
-    format!(
-        "Median {} · P95 {} · MAD {} ns",
-        s.median_ns, s.p95_ns, s.mad_ns
-    )
+fn delta(a: BenchmarkStats, b: BenchmarkStats) -> String {
+    let (before, after) = (a.median_ns, b.median_ns);
+    let sign = match after.cmp(&before) {
+        std::cmp::Ordering::Less => "−",
+        std::cmp::Ordering::Equal => return "None".to_owned(),
+        std::cmp::Ordering::Greater => "+",
+    };
+    let change = after.abs_diff(before);
+    #[expect(clippy::cast_precision_loss, reason = "a percentage with one decimal")]
+    let percent = change as f64 * 100.0 / before.max(1) as f64;
+    format!("{sign}{} ({sign}{percent:.1}%)", time_text(change))
 }
 
-fn delta(a: BenchmarkStats, b: BenchmarkStats) -> i128 {
-    i128::from(b.median_ns) - i128::from(a.median_ns)
+fn fact(label: &str, value: String) -> Fact {
+    Fact {
+        label: label.into(),
+        value: value.into(),
+    }
 }
 
-fn distribution(record: &Record) -> String {
-    let times = record
-        .data
-        .runs
-        .iter()
-        .map(u64::to_string)
-        .collect::<Vec<_>>()
-        .join(" · ");
-    format!(
-        "Job {}   {}\nRuns in ns    {times}",
-        record.id,
-        stats(record.job.result.stats)
-    )
+/// The value of this job, and of the job it is compared with when they differ.
+fn both(record: &Record, other: Option<&Record>, value: impl Fn(&Record) -> String) -> String {
+    let first = value(record);
+    match other.map(value) {
+        Some(second) if second != first => format!("{first} → {second}"),
+        _ => first,
+    }
 }
 
-fn overhead(id: u64, p: &Profile) -> String {
-    let partial = 3_u8
-        .saturating_sub(p.complete)
-        .saturating_sub(p.unavailable);
-    format!(
-        "Job {id} · {} complete · {partial} partial · {} unavailable\n{} dropped · {} calls without rows\nOff    {}\nOn    {}\nMedian change {:+} ns",
-        p.complete,
-        p.unavailable,
-        p.dropped,
-        p.omitted,
-        stats(p.off),
-        stats(p.on),
-        delta(p.off, p.on)
-    )
+fn distribution(record: &Record, other: Option<&Record>) -> Vec<Fact> {
+    let row = |label, value: fn(BenchmarkStats) -> u64| {
+        fact(
+            label,
+            both(record, other, |r| time_text(value(r.job.result.stats))),
+        )
+    };
+    let runs = |label: &str, record: &Record| {
+        let times: Vec<_> = record.data.runs.iter().map(|ns| time_text(*ns)).collect();
+        fact(label, times.join(" · "))
+    };
+    let mut facts = vec![row("Median", |s| s.median_ns)];
+    if let Some(other) = other {
+        facts.insert(
+            0,
+            fact("Jobs", format!("Job {} → Job {}", record.id, other.id)),
+        );
+        facts.push(fact(
+            "Change",
+            delta(record.job.result.stats, other.job.result.stats),
+        ));
+    }
+    facts.push(row("95th percentile", |s| s.p95_ns));
+    facts.push(row("Spread (MAD)", |s| s.mad_ns));
+    if let Some(other) = other {
+        facts.push(runs(&format!("Runs, job {}", record.id), record));
+        facts.push(runs(&format!("Runs, job {}", other.id), other));
+    } else {
+        facts.push(runs("Runs", record));
+    }
+    facts
 }
 
-fn environment(record: &Record) -> String {
+fn overhead(record: &Record, other: Option<&Record>) -> Vec<Fact> {
+    if record.data.profile.is_none() {
+        return Vec::new();
+    }
+    let row = |label, value: fn(&Profile) -> String| {
+        let value = both(record, other, |r| {
+            r.data
+                .profile
+                .as_ref()
+                .map_or_else(|| "Not measured".to_owned(), value)
+        });
+        fact(label, value)
+    };
+    vec![
+        row("Recorder off", |p| time_text(p.off.median_ns)),
+        row("Recorder on", |p| time_text(p.on.median_ns)),
+        row("Added time", |p| delta(p.off, p.on)),
+        row("Captures", |p| {
+            let partial = 3_u8
+                .saturating_sub(p.complete)
+                .saturating_sub(p.unavailable);
+            format!(
+                "{} complete, {partial} partial, {} unavailable",
+                p.complete, p.unavailable
+            )
+        }),
+        row("Lost records", |p| {
+            format!("{} dropped, {} calls without rows", p.dropped, p.omitted)
+        }),
+    ]
+}
+
+fn environment(record: &Record) -> Vec<Fact> {
     let request = &record.job.request;
     let ExportFormat::Benchmark { settings, .. } = &request.format else {
-        return String::new();
+        return Vec::new();
     };
     let host = &record.data.host;
     let build = &record.data.build;
@@ -73,13 +126,13 @@ fn environment(record: &Record) -> String {
         }
     };
     let sink = match settings.sink {
-        BenchmarkSink::Null => "Null",
-        BenchmarkSink::Sha256 => "SHA-256",
+        BenchmarkSink::Null => "Pictures discarded",
+        BenchmarkSink::Sha256 => "SHA-256 of the samples",
     };
     let grain = if request.grain == GrainPolicy::Apply {
-        "Grain on"
+        "Applied"
     } else {
-        "Grain off"
+        "Not applied"
     };
     let op = match request.selection {
         LayerDecodeSelection::Default => "Default operating point".to_owned(),
@@ -94,28 +147,45 @@ fn environment(record: &Record) -> String {
     };
     let threads = host
         .available_threads
-        .map_or_else(|| "unknown".into(), |n| n.to_string());
+        .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     let short = |value: &str| value.chars().take(12).collect::<String>();
-    format!(
-        "{range} · {} · {sink} · {grain}\n{op} · Source {}\n{} · {} {} · {}\n{} requested · {threads} available\nStudio {} · {} · opt {} · {}\n{}\nSplot {} · Engine {}",
-        plural(record.job.outputs, "output", "outputs"),
-        short(&request.source.digest.sha256),
-        host.cpu.as_deref().unwrap_or("Unknown CPU"),
-        host.os,
-        host.arch,
-        host.backend,
-        plural(settings.threads.into(), "thread", "threads"),
-        build.studio,
-        build.profile,
-        build.engine_opt_level,
-        build.target,
-        build.compiler,
-        short(&build.codec),
-        build
-            .engine_sha256
-            .as_deref()
-            .map_or_else(|| "unknown".into(), short)
-    )
+    vec![
+        fact("Range", range),
+        fact("Pictures", present::count(record.job.outputs)),
+        fact(
+            "Threads",
+            format!("{} of {threads} available", settings.threads),
+        ),
+        fact("Output", sink.to_owned()),
+        fact("Film grain", grain.to_owned()),
+        fact("Layers", op),
+        fact("Source", short(&request.source.digest.sha256)),
+        fact(
+            "Processor",
+            host.cpu.clone().unwrap_or_else(|| "Unknown".to_owned()),
+        ),
+        fact(
+            "System",
+            format!("{} {} · {}", host.os, host.arch, host.backend),
+        ),
+        fact(
+            "Studio",
+            format!(
+                "{} · {} · opt {}",
+                build.studio, build.profile, build.engine_opt_level
+            ),
+        ),
+        fact("Target", build.target.clone()),
+        fact("Compiler", build.compiler.clone()),
+        fact("Splot", short(&build.codec)),
+        fact(
+            "Engine",
+            build
+                .engine_sha256
+                .as_deref()
+                .map_or_else(|| "Unknown".to_owned(), short),
+        ),
+    ]
 }
 
 impl Session {
@@ -147,43 +217,22 @@ impl Session {
         if let Some(model) = refill(&view.get_options(), options) {
             view.set_options(model);
         }
-        let mut times = distribution(record);
-        let mut observer = record
-            .data
-            .profile
-            .as_ref()
-            .map_or_else(String::new, |p| overhead(record.id, p));
-        if let Some(other) = &state.other {
-            let diff = delta(record.job.result.stats, other.job.result.stats);
-            let _ = write!(
-                times,
-                "\n{}\nMatched settings · Median change {diff:+} ns",
-                distribution(other)
-            );
-            if let Some(p) = &other.data.profile {
-                let _ = write!(observer, "\n{}", overhead(other.id, p));
-            }
-        }
-        view.set_times(times.into());
-        view.set_policy(environment(record).into());
+        let other = state.other.as_ref();
+        let list = |facts| ModelRc::new(VecModel::from(facts));
+        view.set_times(list(distribution(record, other)));
+        view.set_observer(list(overhead(record, other)));
+        view.set_policy(list(environment(record)));
         if let ExportFormat::Benchmark { settings, .. } = &record.job.request.format {
-            let sink = if settings.sink == BenchmarkSink::Sha256 {
-                "SHA-256"
-            } else {
-                "Null"
-            };
             view.set_summary(
                 format!(
-                    "{} · {} · {} · {sink} · {} runs",
+                    "{} · {} · {} runs",
                     record.data.host.cpu.as_deref().unwrap_or("Unknown CPU"),
-                    record.data.host.backend,
                     plural(settings.threads.into(), "thread", "threads"),
                     settings.repetitions
                 )
                 .into(),
             );
         }
-        view.set_observer(observer.into());
         render_tasks(&view, record);
     }
 }
@@ -198,38 +247,30 @@ fn render_tasks(view: &BenchmarkResults<'_>, record: &Record) {
         } else {
             "Partial"
         };
-        let totals = if p.recorded.calls == 0 {
-            "No recorded calls. Task times are unavailable.".to_owned()
-        } else {
-            format!(
-                "{} · {} ns inclusive · {} ns covered",
-                plural(p.recorded.calls, "call", "calls"),
-                p.recorded.inclusive_ns,
-                p.recorded.covered_ns
-            )
-        };
-        view.set_totals(
-            format!(
-                "Capture 1 · {status} · {} of {} rows\n{totals}",
-                p.hot.len(),
-                p.rows
-            )
-            .into(),
-        );
+        let mut totals = vec![fact(
+            "Capture",
+            format!("{status} · {} of {} rows", p.hot.len(), p.rows),
+        )];
+        if p.recorded.calls > 0 {
+            totals.push(fact("Calls", present::count(p.recorded.calls)));
+            totals.push(fact("All calls", time_text(p.recorded.inclusive_ns)));
+            totals.push(fact("Without overlaps", time_text(p.recorded.covered_ns)));
+        }
+        view.set_totals(ModelRc::new(VecModel::from(totals)));
         for row in &p.hot {
             rows.push(HotRow {
                 location: format!(
-                    "{} · Unit {} + {} B",
+                    "{} · unit {}, byte {}",
                     row.stage.replace('_', " "),
                     row.unit,
                     row.obu_offset
                 )
                 .into(),
                 detail: format!(
-                    "{} · {} ns inclusive · {} ns covered",
+                    "{} · {} in total · {} without overlaps",
                     plural(row.time.calls, "call", "calls"),
-                    row.time.inclusive_ns,
-                    row.time.covered_ns
+                    time_text(row.time.inclusive_ns),
+                    time_text(row.time.covered_ns)
                 )
                 .into(),
             });

@@ -183,7 +183,7 @@ impl<'a> Source<'a> {
         let mut hashed = HashReader::new(Checked::new(file, &cancelled));
         // One extra byte distinguishes an oversized replay from an exact fit.
         let evidence =
-            blocks::replay_tile((&mut hashed).take(limit + 1), false, tile, cancellation);
+            blocks::replay_tile((&mut hashed).take(limit + 1), 0, false, tile, cancellation);
         let prefix = hashed.snapshot();
         if prefix.bytes > limit {
             self.check_at_end(control.cancelled())?;

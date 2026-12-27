@@ -326,67 +326,6 @@ impl Rig {
         }
     }
 
-    /// The focused control: Back Tab and Tab focus it again at its full
-    /// size and show all of it. The mouse wheel scrolls the page until the
-    /// page cuts the control: with `at_top`, only its lowest 60 px show
-    /// under the top edge, else only its highest 20 px above the bottom
-    /// edge. Tab (with `at_top`) or Back Tab moves the focus to a shown stop
-    /// next to it. A click 10 px into the shown part, `x` px from the left
-    /// of the control, focuses it, and `key` shows its ring. The page did
-    /// not scroll: the ring is where it was before the click. Returns the
-    /// inputs of the click and the key.
-    fn click_cut_control(&mut self, at_top: bool, x: usize, key: Key) -> Vec<Input> {
-        self.animate();
-        self.press(Key::Backtab);
-        self.press(Key::Tab);
-        self.animate();
-        // The ring is 3 px outside the control and 2 px wide.
-        let ring = self.ring();
-        let (left, top, bottom) = (ring.0 + 3, ring.1 + 3, ring.3 - 2);
-        let height = SIZE.1 as usize;
-        #[allow(clippy::cast_precision_loss)]
-        let (scroll_x, scroll_y) = (
-            (left + x) as f32,
-            usize::midpoint(top, bottom.min(height)) as f32,
-        );
-        #[allow(clippy::cast_precision_loss)]
-        let delta = if at_top {
-            60.0 - bottom as f32
-        } else {
-            (height - 20) as f32 - top as f32
-        };
-        let window = self.window.window();
-        window.dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(scroll_x, scroll_y),
-            delta_x: 0.0,
-            delta_y: delta,
-        });
-        let cut = self.ring();
-        let y = if at_top {
-            (cut.1 + 14).max(50).min(cut.3.saturating_sub(10))
-        } else {
-            (cut.1 + 13).min(height - 10)
-        };
-        self.press(if at_top { Key::Tab } else { Key::Backtab });
-        #[allow(clippy::cast_precision_loss)]
-        let position = slint::LogicalPosition::new((left + x) as f32, y as f32);
-        window.dispatch_event(WindowEvent::PointerMoved { position });
-        self.animate();
-        self.inputs.borrow_mut().clear();
-        window.dispatch_event(WindowEvent::PointerPressed {
-            position,
-            button: PointerEventButton::Left,
-        });
-        window.dispatch_event(WindowEvent::PointerReleased {
-            position,
-            button: PointerEventButton::Left,
-        });
-        self.animate();
-        self.press(key);
-        assert_eq!(self.ring(), cut, "the page scrolled");
-        self.inputs.borrow_mut().drain(..).collect()
-    }
-
     /// Tabs until `focused` says the wanted control has the keys, and
     /// returns how many Tabs that took. `probe` must be a key only that
     /// control answers.
@@ -1591,7 +1530,7 @@ fn check_bridge_links(rig: &Rig) {
         "{technical}"
     );
 
-    assert!(references.get_output().contains("records no output"));
+    assert!(references.get_output().contains("has no output picture"));
 }
 
 fn filter_to_bridge_type(rig: &mut Rig) {

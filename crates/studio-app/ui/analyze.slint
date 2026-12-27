@@ -9,8 +9,8 @@
 import { EncoderDecisions } from "decisions.slint";
 import { FirstDifference } from "difference.slint";
 import { References, ReductionActions } from "references.slint";
-import { BufferPane, BufferUi } from "buffer.slint";
-import { StatisticsPane, StatisticsUi } from "statistics.slint";
+import { BufferPane } from "buffer.slint";
+import { StatisticsPane } from "statistics.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
@@ -30,6 +30,7 @@ import {
     RowList,
     ScrollContainer,
     VirtualScrollContainer,
+    Segmented,
     SegmentedStepper,
     SelectField,
     TextField,
@@ -946,7 +947,7 @@ export component AnalyzeView inherits Rectangle {
                 drop-highlighted: root.drop-active;
                 heading: "Open an AV2 stream to analyze it";
                 text: Analysis.message != "" ? Analysis.message
-                    : "Inspect AV2 pictures, frame timeline, OBU structure, syntax fields, conformance findings, block partitions, transforms, and entropy coding.";
+                    : "Inspect AV2 pictures, frame sizes, OBU structure, syntax fields, conformance findings, block partitions, transforms, and entropy coding.";
                 action: "Open…";
                 action-description: "Choose an IVF or Annex B file (" + root.open-shortcut + ")";
                 act => {
@@ -1093,7 +1094,7 @@ export component AnalyzeView inherits Rectangle {
                             active: Analysis.dock-open;
                             icon: Icons.panel-bottom;
                             label: "Dock";
-                            description: "Show or hide the bottom filmstrip and timeline dock.";
+                            description: "Show or hide the bottom dock with the thumbnails and the frame chart.";
                             clicked => { Analysis.set-dock-open(!Analysis.dock-open); }
                         }
                     }
@@ -1178,7 +1179,7 @@ export component AnalyzeView inherits Rectangle {
                     active: Analysis.dock-open;
                     icon: Icons.panel-bottom;
                     label: "Dock";
-                    description: "Show or hide the bottom filmstrip and timeline dock.";
+                    description: "Show or hide the bottom dock with the thumbnails and the frame chart.";
                     clicked => { Analysis.set-dock-open(!Analysis.dock-open); }
                 }
             }
@@ -1731,8 +1732,8 @@ export component AnalyzeView inherits Rectangle {
         }
     }
 
-    // TASK 2: STATISTICS — Full-height frame-size graph, exact frame table,
-    // and direct link back to Inspect on the selected frame.
+    // TASK 2: STATISTICS — The frames as a chart and a table, the coding
+    // tools or the buffer, and the way back to Inspect on the selected frame.
     if Analysis.state == AnalysisState.open && Analysis.task == 2: VerticalLayout {
         vertical-stretch: 1;
         spacing: Tokens.space-2;
@@ -1741,37 +1742,34 @@ export component AnalyzeView inherits Rectangle {
             vertical-stretch: 0;
             spacing: Tokens.space-2;
 
+            Segmented {
+                compact: true;
+                horizontal-stretch: 0;
+                width: min(320px, parent.width * 64%);
+                options: root.width < 600px ? ["Frames", "Tools", "Buffer"] : ["Frames", "Coding Tools", "Buffer"];
+                selected: TimelineUi.view;
+                label: "Statistics view";
+                chosen(index) => { TimelineUi.choose-view(index); }
+            }
+
             Rectangle { }
 
             ActionButton {
                 compact: true;
-                text: StatisticsUi.shown ? "Frame Timeline" : "Coding Tools";
-                description: "Switch between the frame timeline and coding statistics.";
-                clicked => { StatisticsUi.toggle(); }
-            }
-            ActionButton {
-                compact: true;
-                text: BufferUi.shown ? "Frame Timeline" : "Coded Buffer";
-                description: "Switch between the frame timeline and coded-data buffer events.";
-                clicked => { BufferUi.toggle(); }
-            }
-            if !StatisticsUi.shown && !BufferUi.shown: ActionButton {
-                compact: true;
                 primary: true;
                 text: root.width < 600px ? "Inspect" : "Inspect Selected Frame";
-                description: "Jump back to the picture viewer on the selected frame.";
+                description: "Show the selected frame in the picture viewer.";
                 clicked => { Analysis.choose-task(0); }
             }
         }
 
-        if TimelineUi.available && StatisticsUi.shown: StatisticsPane { vertical-stretch: 1; }
-        if TimelineUi.available && BufferUi.shown: BufferPane { vertical-stretch: 1; }
-        if TimelineUi.available && !StatisticsUi.shown && !BufferUi.shown: TimelinePane {
+        if TimelineUi.available && TimelineUi.view == 0: TimelinePane {
             vertical-stretch: 1;
             active: root.visible && root.timeline-active;
-            full-view: true;
             copy(text) => { root.copy(text); }
         }
+        if TimelineUi.available && TimelineUi.view == 1: StatisticsPane { vertical-stretch: 1; }
+        if TimelineUi.available && TimelineUi.view == 2: BufferPane { vertical-stretch: 1; }
 
         if !TimelineUi.available: PanelCard {
             vertical-stretch: 1;

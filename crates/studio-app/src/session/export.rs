@@ -161,21 +161,16 @@ impl Session {
         }])
     }
 
-    /// Rechecks the selected operand when the native save dialog returns.
-    pub fn export_stage(
-        &mut self,
-        right: bool,
-        capture: StageRegion,
-        path: &std::path::Path,
-    ) -> Outcome {
+    /// Rechecks the selected step when the native save dialog returns.
+    pub fn export_stage(&mut self, capture: StageRegion, path: &std::path::Path) -> Outcome {
         let current = self
             .analysis
             .shown()
-            .filter(|doc| doc.stage_export(right).as_ref() == Some(&capture))
+            .filter(|doc| doc.stage_export().as_ref() == Some(&capture))
             .and_then(ExportSource::from_document);
         let Some(source) = current.filter(|_| !self.export_active()) else {
             self.export_notice = Some(
-                "Check the selected stage and active jobs. Then start the export again.".into(),
+                "Check the selected step and active jobs. Then start the export again.".into(),
             );
             return export_changed();
         };
