@@ -106,6 +106,7 @@ export global StageInspector {
     in property <string> region-y;
     in property <string> region-width;
     in property <string> region-height;
+    in property <bool> region-invalid;
     in property <string> export-name;
     in property <string> export-note;
     in property <bool> can-export;
@@ -441,12 +442,14 @@ component ExportStep inherits VerticalLayout {
         MicroText { text: "X"; vertical-alignment: center; accessible-role: none; }
         left := PositionField {
             selected: StageInspector.region-x;
+            invalid: StageInspector.region-invalid;
             label: "First column to export";
             commit => { root.choose(); }
         }
         MicroText { text: "Y"; vertical-alignment: center; accessible-role: none; }
         top := PositionField {
             selected: StageInspector.region-y;
+            invalid: StageInspector.region-invalid;
             label: "First row to export";
             commit => { root.choose(); }
         }
@@ -456,12 +459,14 @@ component ExportStep inherits VerticalLayout {
         MicroText { text: "W"; vertical-alignment: center; accessible-role: none; }
         wide := PositionField {
             selected: StageInspector.region-width;
+            invalid: StageInspector.region-invalid;
             label: "Columns to export";
             commit => { root.choose(); }
         }
         MicroText { text: "H"; vertical-alignment: center; accessible-role: none; }
         high := PositionField {
             selected: StageInspector.region-height;
+            invalid: StageInspector.region-invalid;
             label: "Rows to export";
             commit => { root.choose(); }
         }
@@ -483,7 +488,11 @@ component ExportStep inherits VerticalLayout {
             clicked => { StageInspector.choose-whole-plane(); }
         }
     }
-    Caption { text: StageInspector.export-note; }
+    Caption {
+        text: StageInspector.export-note;
+        color: StageInspector.region-invalid ? Tokens.error : Tokens.text-secondary;
+        accessible-live-region: polite;
+    }
 }
 
 // How the decoder made one pixel. Everything is on this one page: the pixel,

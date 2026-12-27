@@ -1938,6 +1938,14 @@ fn change_settings_loads_the_settings_of_a_job_and_queues_its_source_again() {
     app.apply(Intent::CrfEdited(50));
     assert_eq!(app.state.option_request(), &original.settings);
 
+    // The draft is different now, and the converted file is the only one again.
+    app.add(&["/m/other.y4m"], ready);
+    app.apply(Intent::RowSelected(1));
+    app.apply(keyint(9));
+    app.apply(Intent::RemoveRequested(1));
+    assert_eq!(app.states(), [ItemState::Completed]);
+    assert_ne!(app.state.option_request(), &original.settings);
+
     // One step: the settings are editable and the source is read again.
     let update = app.apply(Intent::ChangeSettings(item));
     assert_eq!(app.answer(update, ready), []);

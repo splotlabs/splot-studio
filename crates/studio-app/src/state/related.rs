@@ -118,9 +118,6 @@ impl AppState {
             return;
         };
         let source = item.source.clone();
-        // The draft is not editable while a finished file is selected.
-        self.selected = None;
-        self.edit_options(Intent::ReplaceOptions(job.settings));
         let waiting = self.items.iter().find(|item| {
             item.source == source
                 && item.video_stream() == Some(job.video_stream)
@@ -131,13 +128,15 @@ impl AppState {
         } else {
             let id = self.next_id;
             self.next_id += 1;
-            let wanted = default_destination(&source, self.draft_settings().base.output);
+            let wanted = default_destination(&source, job.settings.base.output);
             let destination = self.name(id, wanted);
             let mut item = Item::new(id, source, destination);
             item.stream = Some(job.video_stream);
             self.items.push(item);
             self.selected = Some(id);
         }
+        // The draft is editable only while a file that waits is selected.
+        self.edit_options(Intent::ReplaceOptions(job.settings));
         self.workspace = Workspace::Encode;
     }
 

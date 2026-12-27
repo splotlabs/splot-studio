@@ -6,7 +6,7 @@
 use studio_domain::blocks::{CcsoBranch, PredictionOperation, SampleOperation};
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{SamplePlane, SampleRect};
-use studio_domain::stages::DecodeStage;
+use studio_domain::stages::{DecodeStage, StageRegion};
 
 use super::super::{AnalyzeTask, InspectDetail};
 use super::{AREA_SIDE, Analysis, Document, Explanation, StageInput, Stages};
@@ -167,11 +167,11 @@ impl Document {
         }
     }
 
-    pub(super) fn choose_stage_region(&mut self, bounds: &[String; 4]) {
-        let Some(mut capture) = self.stage_selection() else {
+    pub(super) fn choose_stage_region(&mut self, bounds: [String; 4]) {
+        let Some(capture) = self.stage_selection() else {
             return;
         };
-        let [x, y, width, height] = bounds;
+        let [x, y, width, height] = &bounds;
         let typed =
             coordinates(x, y)
                 .zip(coordinates(width, height))
@@ -181,19 +181,8 @@ impl Document {
                     width,
                     height,
                 });
-        capture.region = typed.unwrap_or(SampleRect {
-            width: 0,
-            ..capture.region
-        });
-        if capture.is_valid() {
-            self.stages.region = typed;
-        } else {
-            let r = capture.extent;
-            self.stages.input_error = Some(format!(
-                "Enter a region inside the plane: {} × {} pixels from ({}, {}).",
-                r.width, r.height, r.x, r.y
-            ));
-        }
+        let valid = typed.filter(|&region| StageRegion { region, ..capture }.is_valid());
+        self.stages.region = Some(valid.ok_or(bounds));
     }
 
     /// The pixel of this picture that input `index` of the calculation read.

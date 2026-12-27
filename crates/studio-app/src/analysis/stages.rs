@@ -142,7 +142,9 @@ pub(crate) struct Stages {
     pub(crate) gain: i32,
     pub(crate) zoom: i32,
     pub(crate) include_grain: bool,
-    region: Option<SampleRect>,
+    /// The region to export, or the text of a region that is not valid. None
+    /// follows the pixel.
+    pub(crate) region: Option<Result<SampleRect, [String; 4]>>,
     /// The geometry of the picture on screen.
     pub(crate) info: Option<DocumentPictureInfo>,
     followed: pixel::Followed,
@@ -379,6 +381,8 @@ impl Document {
         let mut capture = self.stage_region(self.stage_steps().1)?;
         capture.region = stages
             .region
+            .as_ref()
+            .and_then(|region| region.as_ref().ok().copied())
             .unwrap_or_else(|| stages.crop(capture.region, stages.pixel, false));
         Some(capture)
     }
@@ -389,6 +393,7 @@ impl Document {
         let capture = self.stage_selection()?;
         (self.stages_open()
             && !self.stages.busy()
+            && !matches!(self.stages.region, Some(Err(_)))
             && self.summary()?.fingerprint.len == capture.digest.bytes
             && !capture.codec_revision.is_empty()
             && capture.is_valid())
@@ -481,10 +486,10 @@ impl Analysis {
             StageInput::Read(index) => doc.follow_read(index),
             StageInput::Row(row) => doc.stages.choose_row(|_| i64::from(row)),
             StageInput::MoveRow(by) => doc.stages.choose_row(|row| row + i64::from(by)),
-            StageInput::Region(bounds) => doc.choose_stage_region(&bounds),
+            StageInput::Region(bounds) => doc.choose_stage_region(bounds),
             StageInput::WholePlane => {
                 let extent = doc.stage_selection().map(|capture| capture.extent);
-                doc.stages.region = extent;
+                doc.stages.region = extent.map(Ok);
             }
             input => doc.stages.set(&input),
         }

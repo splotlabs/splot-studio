@@ -856,18 +856,30 @@ fn region(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
         ]
         .map(|text| text.parse::<u32>().unwrap_or_default())
     };
-    assert!(ui.get_can_export());
+    let accepted = || !ui.get_region_invalid() && ui.get_can_export();
+    assert!(accepted());
     assert_eq!(bounds(), [480, 32, 32, 32]);
     assert!(ui.get_export_note().contains("private folder"));
     ui.invoke_choose_region("0".into(), "0".into(), "513".into(), "256".into());
     viewer.flush();
-    assert!(ui.get_invalid() && ui.get_hint().contains("inside the plane"));
-    assert_eq!(bounds(), [480, 32, 32, 32]);
+    // The fields and the export never disagree: the typed region stays, and
+    // nothing exports until it is valid.
+    assert!(ui.get_region_invalid() && ui.get_export_note().contains("inside the plane"));
+    assert!(!ui.get_can_export() && !ui.get_invalid());
+    assert_eq!(bounds(), [0, 0, 513, 256]);
+    ui.invoke_choose_gain(1);
+    viewer.flush();
+    assert!(!accepted());
     ui.invoke_choose_region("0".into(), "8".into(), "33".into(), "32".into());
     viewer.flush();
+    assert!(accepted());
     assert_eq!(bounds(), [0, 8, 33, 32]);
+    ui.invoke_choose_region("".into(), "8".into(), "33".into(), "32".into());
+    viewer.flush();
+    assert!(!accepted());
     ui.invoke_choose_whole_plane();
     viewer.flush();
+    assert!(accepted());
     assert_eq!(bounds(), [0, 0, 512, 256]);
     assert!(!viewer.session.analysis().waiting());
     ui.invoke_show_advanced(false);

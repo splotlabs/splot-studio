@@ -11,7 +11,7 @@ pub(crate) use report::report_selection;
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer, SharedString};
 use studio_domain::blocks::BlockEvidence;
 use studio_domain::preview::{SamplePlane, SampleRect};
-use studio_domain::stages::{DecodeStage, StageSamples};
+use studio_domain::stages::{DecodeStage, StageRegion, StageSamples};
 
 use super::model;
 use super::picture::fact;
@@ -347,24 +347,39 @@ fn advanced(view: &StageInspector<'_>, doc: &Document, selected: DecodeStage) {
     view.set_copy_text(report::values_text(doc).unwrap_or_default().into());
 
     let capture = doc.stage_selection();
-    let region = capture.as_ref().map(|capture| capture.region);
-    let text = |part: fn(SampleRect) -> u32| {
-        region.map_or_else(SharedString::default, |r| part(r).to_string().into())
+    let refused = stages
+        .region
+        .as_ref()
+        .and_then(|region| region.as_ref().err());
+    let [x, y, width, height] = match (refused, &capture) {
+        (Some(typed), _) => typed.clone(),
+        (None, Some(StageRegion { region: r, .. })) => {
+            [r.x, r.y, r.width, r.height].map(|part| part.to_string())
+        }
+        (None, None) => Default::default(),
     };
-    view.set_region_x(text(|r| r.x));
-    view.set_region_y(text(|r| r.y));
-    view.set_region_width(text(|r| r.width));
-    view.set_region_height(text(|r| r.height));
+    view.set_region_x(x.into());
+    view.set_region_y(y.into());
+    view.set_region_width(width.into());
+    view.set_region_height(height.into());
+    view.set_region_invalid(refused.is_some());
     view.set_export_name(label(selected).into());
     view.set_can_export(doc.stage_export().is_some());
     view.set_export_note(export_note(doc, capture.as_ref()).into());
     view.set_technical(model(report::technical(doc)));
 }
 
-fn export_note(doc: &Document, capture: Option<&studio_domain::stages::StageRegion>) -> String {
+fn export_note(doc: &Document, capture: Option<&StageRegion>) -> String {
     let Some(capture) = capture else {
         return "This step has no samples to export.".into();
     };
+    if matches!(doc.stages.region, Some(Err(_))) {
+        let r = capture.extent;
+        return format!(
+            "Enter a region inside the plane: {} × {} pixels from ({}, {}).",
+            r.width, r.height, r.x, r.y
+        );
+    }
     if doc
         .summary()
         .is_some_and(|summary| summary.fingerprint.len != capture.digest.bytes)
