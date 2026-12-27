@@ -6,7 +6,7 @@
 
 import { ActionButton, Caption, MicroText, SegmentedStepper } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
-import { Scrubber } from "stage.slint";
+import { Playback, Scrubber } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
 export enum FilmstripCellState { queued, decoding, picture, unavailable }
@@ -29,6 +29,9 @@ export global FilmstripUi {
     in property <int> total;
     in property <int> first-visible;
     in property <bool> following: true;
+    // The cell of the played picture, or -1. A mark over the cells shows it,
+    // so the cells stay cached while it moves.
+    in property <int> playing-cell: -1;
     in property <string> status;
     in property <[FilmstripItem]> items;
 
@@ -80,6 +83,8 @@ export component FilmstripBar inherits VerticalLayout {
     property <int> cells-fit: max(3, floor((strip.width - 8px) / (root.compact ? 88px : 102px)));
 
     property <bool> scrollable: FilmstripUi.total > root.cells-fit;
+    property <length> cell-width: root.compact ? 84px : 98px;
+    property <length> cell-height: root.compact ? 40px : 74px;
 
     changed cells-fit => {
         FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
@@ -90,6 +95,7 @@ export component FilmstripBar inherits VerticalLayout {
     }
 
     HorizontalLayout {
+        cache-rendering-hint: Playback.playing;
         vertical-stretch: 0;
         height: Tokens.compact-control-height;
         spacing: Tokens.space-1;
@@ -197,6 +203,7 @@ export component FilmstripBar inherits VerticalLayout {
         }
 
         HorizontalLayout {
+            cache-rendering-hint: Playback.playing;
             x: 0px;
             y: 0px;
             width: 100%;
@@ -205,9 +212,9 @@ export component FilmstripBar inherits VerticalLayout {
             spacing: 4px;
             alignment: start;
 
-            for item in FilmstripUi.items: Rectangle {
-                width: root.compact ? 84px : 98px;
-                height: root.compact ? 40px : 74px;
+            for item[index] in FilmstripUi.items: Rectangle {
+                width: root.cell-width;
+                height: root.cell-height;
                 border-radius: Tokens.radius-small;
                 background: item.committed ? Tokens.row-selected
                     : cell-touch.has-hover ? Tokens.row-hover
@@ -220,7 +227,7 @@ export component FilmstripBar inherits VerticalLayout {
                 accessible-role: list-item;
                 accessible-label: item.accessible;
                 accessible-item-selectable: true;
-                accessible-item-selected: item.committed;
+                accessible-item-selected: item.committed || index == FilmstripUi.playing-cell;
                 accessible-item-index: item.ordinal;
                 accessible-item-count: max(1, FilmstripUi.total);
                 accessible-action-default => {
@@ -318,9 +325,20 @@ export component FilmstripBar inherits VerticalLayout {
                 }
             }
         }
+
+        if FilmstripUi.playing-cell >= 0: Rectangle {
+            x: 2px + FilmstripUi.playing-cell * (root.cell-width + 4px);
+            y: 2px;
+            width: root.cell-width;
+            height: root.cell-height;
+            border-radius: Tokens.radius-small;
+            border-width: 2px;
+            border-color: Tokens.accent;
+        }
     }
 
     if !root.compact: Rectangle {
+        cache-rendering-hint: Playback.playing;
         height: 18px;
         if root.scrollable: FilmstripScroll {
             width: parent.width;
