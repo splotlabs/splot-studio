@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Reopen the actual published file without the production grid or writer.
+//! Reopen the actual published file without the production writer.
 
 use std::{error::Error, fs, path::Path};
 
@@ -11,7 +11,7 @@ use studio_domain::analysis::Framing;
 use studio_domain::export::{ExportOutcome, ExportRequest, ExportSource};
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::protocol::{Command, Envelope, Event, write_message};
-use studio_domain::stages::StageRegion;
+use studio_domain::stages::{StageRegion, StageStatus};
 
 use super::{DecodeStage, Inspect, MULTI_TILE, SamplePlane, TestResult, probe};
 
@@ -73,7 +73,7 @@ fn run(
     }
 }
 
-pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, Vec<u8>)> {
+pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, StageStatus)> {
     let path = input.with_extension(format!("{:?}.stage", capture.stage));
     let outcome = run(request(input, capture, &path)?, || {
         assert!(!path.exists());
@@ -100,10 +100,10 @@ pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, V
         .position(|&b| b == b'\n')
         .ok_or("Missing layout")?
         + 1;
-    let (header, mut records) = bytes.split_at(offset);
+    let (header, records) = bytes.split_at(offset);
     assert!(offset <= 4096);
     let meta: Value = serde_json::from_slice(header)?;
-    assert_eq!(meta["schema"], "splot-stage-v1");
+    assert_eq!(meta["schema"], "splot-stage-v2");
     assert_eq!(meta["source"], json!(capture.digest));
     assert_eq!(meta["codec_revision"], env!("SPLOT_CODEC_REVISION"));
     assert_eq!(meta["selection"], json!(capture.selection));
@@ -124,89 +124,20 @@ pub(super) fn reopen(input: &Path, capture: &StageRegion) -> Answer<(Vec<i32>, V
     );
     assert_eq!(meta["storage"], "i32le");
     assert_eq!(meta["native_units_per_step"], 1);
-    assert_eq!(meta["tile_order"], "row_major");
     assert_eq!(meta["sample_order"], "row_major");
     assert_eq!(meta["padding"], 0);
-    assert_eq!(meta["tile_prefix_u8"], json!({"0":"skipped","1":"applied"}));
     assert_eq!(meta["payload_bytes"], records.len() as u64);
-    let side = usize::try_from(meta["tile_side"].as_u64().ok_or("Missing tile size")?)?;
-    assert_eq!(side, 32);
-    let width = capture.region.width as usize;
-    let height = capture.region.height as usize;
-    let mut plane = vec![None; width * height];
-    let mut status = vec![];
-    for top in (0..height).step_by(side) {
-        for left in (0..width).step_by(side) {
-            assert!(records[0] <= 1);
-            status.push(records[0]);
-            records = &records[1..];
-            for y in top..height.min(top + side) {
-                for x in left..width.min(left + side) {
-                    let sample = i32::from_le_bytes(records[..4].try_into()?);
-                    assert_eq!(plane[y * width + x].replace(sample), None);
-                    records = &records[4..];
-                }
-            }
-        }
-    }
-    assert_eq!(records, &[] as &[u8]);
-    assert_eq!(meta["tiles"], status.len() as u64);
-    assert_eq!(meta["samples"], plane.len() as u64);
-    let samples = plane
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or("Coverage gap")?;
-    Ok((samples, status))
-}
-
-pub(super) fn incomplete(input: &Path, capture: &StageRegion) -> TestResult {
-    let path = input.with_extension("incomplete.stage");
-    let outcome = run(request(input, capture, &path)?, || {
-        Err("Published incomplete samples".into())
-    })?;
-    let ExportOutcome::Failed { failure } = outcome else {
-        return Err(format!("{outcome:?}").into());
-    };
-    assert!(failure.message.contains("of 128 tiles"), "{failure:?}");
-    assert_eq!(
-        failure.message.starts_with("Captured 0 "),
-        capture.stage == DecodeStage::Prediction
-    );
-    assert!(!path.exists());
-    Ok(())
+    let (samples, rest) = records.as_chunks::<4>();
+    assert_eq!(rest, &[] as &[u8]);
+    let area = capture.region;
+    assert_eq!(samples.len(), (area.width * area.height) as usize);
+    assert_eq!(meta["samples"], samples.len() as u64);
+    let samples = samples.iter().map(|v| i32::from_le_bytes(*v)).collect();
+    Ok((samples, serde_json::from_value(meta["status"].clone())?))
 }
 
 #[test]
-fn short_offset_cannot_hide_a_unit_larger_than_the_replay_budget() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("input.ivf");
-    let out = dir.path().join("out.stage");
-    fs::write(&path, MULTI_TILE)?;
-    let mut capture = probe(&mut Inspect::spawn()?, &path, 60, SamplePlane::Y)?;
-    // A hostile request declares the maximum tile grid and a small offset.
-    // The enclosing IVF record exceeds the 128 KiB allowance for one replay.
-    let mut bytes = MULTI_TILE.to_vec();
-    bytes.resize(44 + 131_072, 0);
-    bytes[32..36].copy_from_slice(&131_072_u32.to_le_bytes());
-    fs::write(&path, &bytes)?;
-    capture.region = super::rect(0, 0, 8192, 8192);
-    capture.extent = capture.region;
-    capture.digest.sha256 = super::hex(Sha256::digest(&bytes))?;
-    capture.digest.bytes = bytes.len() as u64;
-    let export = request(&path, &capture, &out)?;
-    export.validate()?;
-    let outcome = run(export, || Err("Published an oversized replay".into()))?;
-    assert!(
-        matches!(&outcome, ExportOutcome::Failed { failure } if failure.code == studio_domain::job::FailureCode::TooLarge),
-        "{outcome:?}"
-    );
-    assert_eq!(dir.path().read_dir()?.count(), 1);
-    assert_eq!(fs::read(path)?, bytes);
-    Ok(())
-}
-
-#[test]
-fn invalid_region_identity_and_budget_cannot_start_publication() -> TestResult {
+fn invalid_region_and_identity_cannot_start_publication() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("input.ivf");
     let out = dir.path().join("out.stage");
@@ -231,20 +162,9 @@ fn invalid_region_identity_and_budget_cannot_start_publication() -> TestResult {
     too_large.region = super::rect(0, 0, 8192, 8193);
     too_large.extent = too_large.region;
     assert!(request(&path, &too_large, &out)?.validate().is_err());
-    // At 65,536 tiles each pass can read at most 128 KiB.
-    let mut late = too_large;
-    late.region.height = 8192;
-    late.extent = late.region;
-    late.digest.bytes = u64::MAX;
-    late.frame.coded_offset = 131_071;
-    assert_eq!(late.export_replay_limit()?, 131_072);
-    late.frame.coded_offset += 1;
-    assert_eq!(
-        late.export_replay_limit(),
-        Err(studio_domain::export::ExportRequestError::Replay)
-    );
-    late.frame.coded_offset = u64::MAX - 1;
-    assert!(late.export_replay_limit().is_err());
+    let mut late = capture.clone();
+    late.frame.coded_offset = late.digest.bytes;
+    assert!(request(&path, &late, &out)?.validate().is_err());
     let mut bad_digest = request(&path, &capture, &out)?;
     bad_digest.source.digest.sha256 = "0".repeat(64);
     assert!(bad_digest.validate().is_err());
@@ -287,8 +207,8 @@ fn direct_grain_and_reference_match_all_samples_of_output_two() -> TestResult {
         )?;
         assert_eq!(super::hex(Sha256::digest(&raw))?, golden);
         capture.stage = stage;
-        let (samples, states) = reopen(&path, &capture)?;
-        assert_eq!(states, [1; 4]);
+        let (samples, status) = reopen(&path, &capture)?;
+        assert_eq!(status, StageStatus::Applied);
         let y = &raw[2 * 12288..2 * 12288 + 8192];
         assert_eq!(samples.len(), 4096);
         for (sample, pair) in samples.iter().zip(y.as_chunks::<2>().0) {

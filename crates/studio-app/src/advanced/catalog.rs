@@ -75,6 +75,9 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
         "preset_overrides" => Class::named(SEARCH, "Preset overrides", true),
         "fast_decode" => Class::named(SEARCH, "Fast decoding", false),
         "keyint" => Class::named(TEMPORAL, "Keyframe interval", false),
+        "min_keyint" => Class::named(TEMPORAL, "Smallest keyframe interval", true),
+        "scene_cut" => Class::named(TEMPORAL, "Keyframes at scene cuts", false),
+        "content_class" => Class::named(SEARCH, "Type of content", false),
         "bru" => Class::named(TEMPORAL, "Backward reference update", true),
         "film_grain" => Class::named(FILTERS, "Film grain synthesis", false),
         "film_grain_block_size" => Class::named(FILTERS, "Film grain block size", true),
@@ -117,7 +120,8 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
 const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("partition", &[
         "breakout_area", "chroma_fast", "estimate_residual", "ext_four_way_margin", "ext_partitions",
-        "ext_three_way_margin", "extended_sdp", "fast_partition", "hme_depth_floor", "intra_gate",
+        "ext_three_way_margin", "extended_sdp", "fast_partition", "guide_margin", "hme_depth_floor",
+        "intra_gate",
         "leaf_refine", "leaf_reuse",
         "max_block_log2", "max_pb_aspect_ratio", "min_block_log2", "none_breakout",
         "partition_early_exit", "pd0_leaf_bits", "pd_window",
@@ -129,7 +133,7 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ]),
     ("transform", &[
         "cctx", "cctx_candidates", "chroma_dct_only", "chroma_lambda_pct", "full_trials",
-        "inter_ddt", "inter_ist", "inter_ist_rd", "inter_tx_split", "intra_ist_rd", "ist_sets",
+        "inter_ddt", "inter_ist_trials", "inter_tx_split", "intra_ist_mode_trials", "intra_ist_trials",
         "lambda_pct", "parity_hiding", "rdoq", "rdoq_every_type", "reduced_tx_part_set", "reduced_tx_set", "tcq",
         "tcq_search_trellis", "tcq_type_trellis", "tx_eob_skip", "tx_partition_search",
         "tx_type_depth", "tx_type_model_keep",
@@ -154,14 +158,14 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "ccso_bo_all_scales", "ccso_bo_band_log2", "ccso_candidates", "ccso_reuse", "ccso_unit_sb",
         "cdef_damping_search", "cdef_on_skip", "cdef_on_skip_mode", "cdef_pairs", "cdef_refine",
         "cdef_strengths", "deblock_luma_split",
-        "deblock_offset_bits", "df_sub_pu", "fast_filter_search", "gdf_candidates", "gdf_unit_sb",
+        "deblock_offset_bits", "deblock_rd", "df_sub_pu", "fast_filter_search", "gdf_candidates", "gdf_unit_sb",
         "loop_filter_search", "lr_chroma_unit_sizes", "lr_tools_disable", "lr_unit_sizes",
         "wiener_ns", "wiener_ns_all_refs", "wiener_ns_chroma", "wiener_ns_classes",
     ]),
     ("screen_content", &[
         "fsc", "idtx_intra", "integer_mv", "intrabc", "intrabc_drl", "intrabc_inter",
         "intrabc_local", "intrabc_morph", "intrabc_small", "intrabc_subpel", "palette",
-        "palette_rdo", "screen_detect",
+        "palette_rdo",
     ]),
     ("lossless", &[
         "lossless_dpcm", "lossless_fsc", "lossless_inter_tx", "lossless_intrabc",
@@ -216,7 +220,6 @@ fn preset_title(key: &str) -> String {
         "rdoq" => return "Rate-distortion optimized quantization".to_owned(),
         "psy_rd" => return "Psychovisual rate-distortion tuning".to_owned(),
         "ssim_aq" => return "SSIM adaptive quantization".to_owned(),
-        "screen_detect" => return "Screen content detection".to_owned(),
         _ => {}
     }
     let mut title = String::new();

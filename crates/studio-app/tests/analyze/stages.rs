@@ -97,7 +97,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     rig.idle("the second coded frame");
     assert!(!view(rig).get_dim(), "read without a click");
     assert_eq!(view(rig).get_y(), "5");
-    view(rig).invoke_choose_pixel("40".into(), "5".into());
+    view(rig).invoke_choose_plane(1);
     view(rig).invoke_stop();
     rig.idle("the stopped area");
     assert!(!view(rig).get_busy());

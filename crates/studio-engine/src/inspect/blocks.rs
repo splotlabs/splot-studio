@@ -24,7 +24,7 @@ use studio_domain::blocks::{
 };
 use studio_domain::identity::DecodeLayers;
 use studio_domain::preview::SamplePlane;
-use studio_domain::stages::{DecodeStage, StageScope, StageTile, TileError};
+use studio_domain::stages::{DecodeStage, StageError, StageRequest, StageScope};
 
 mod entropy;
 mod prediction;
@@ -39,11 +39,11 @@ use crate::stream::replay_settings;
 // The byte budget of a query must hold all records of the largest frame.
 const _: () = assert!(size_of::<BlockEvidenceRecord>() <= MAX_BLOCK_RECORD_BYTES as usize);
 
-pub(crate) fn replay_tile(
+pub(crate) fn replay_stage(
     input: impl Read,
     start: u64,
     partial: bool,
-    tile: &StageTile,
+    request: &StageRequest,
     cancellation: Cancellation,
 ) -> Result<BlockEvidence, Refusal> {
     let invalid = || {
@@ -52,24 +52,22 @@ pub(crate) fn replay_tile(
             "Select the current frame and native stage geometry.",
         )
     };
-    let query = tile.query().ok_or_else(invalid)?;
-    let sequence = (tile.explain
-        && tile.capture.stage == DecodeStage::Ccso
-        && tile.capture.plane != SamplePlane::Y)
-        .then_some(tile.capture.frame.sequence_offset);
+    let query = request.query().ok_or_else(invalid)?;
+    let capture = &request.capture;
+    let sequence =
+        (request.explain && capture.stage == DecodeStage::Ccso && capture.plane != SamplePlane::Y)
+            .then_some(capture.frame.sequence_offset);
     let mut evidence = replay_frame(
         input,
         start,
-        tile.capture.digest.bytes,
+        capture.digest.bytes,
         partial,
         query,
         cancellation,
         sequence,
     )?;
-    evidence
-        .stages
-        .retain(|stage| stage.stage == tile.capture.stage);
-    if tile.samples(&evidence) == Err(TileError::Mismatch) {
+    evidence.stages.retain(|stage| stage.stage == capture.stage);
+    if request.samples(&evidence) == Err(StageError::Mismatch) {
         return Err(invalid());
     }
     Ok(evidence)

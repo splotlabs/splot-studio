@@ -52,16 +52,8 @@ impl SavedOperation {
                 .id
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-'))
-            && self
-                .point
-                .x
-                .checked_add(studio_domain::stages::STAGE_SIDE)
-                .is_some()
-            && self
-                .point
-                .y
-                .checked_add(studio_domain::stages::STAGE_SIDE)
-                .is_some()
+            && self.point.x.checked_add(super::AREA_SIDE).is_some()
+            && self.point.y.checked_add(super::AREA_SIDE).is_some()
             && !self.build.is_empty()
             && self.build.len() <= 128
             && !self.build.contains(char::is_control)
@@ -121,7 +113,7 @@ impl Document {
         }
         let stages = &self.stages;
         let (evidence, row) = self.stage_operation()?;
-        let scope = self.operation_tile()?.capture;
+        let scope = self.operation_request()?.capture;
         if scope.codec_revision.is_empty() {
             return None;
         }

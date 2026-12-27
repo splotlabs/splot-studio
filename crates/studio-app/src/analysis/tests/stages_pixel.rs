@@ -13,7 +13,7 @@ use studio_domain::stages::{DecodeStage, StageSamples, StageStatus};
 
 use super::held_pick::{picture, verified};
 use super::*;
-use crate::analysis::stages::Change;
+use crate::analysis::stages::{AREA_SIDE, Change};
 use crate::analysis::{BlockOverlayInput, InspectDetail, StageInput};
 use crate::preview::ShownPixel;
 
@@ -26,18 +26,19 @@ const fn rect(x: u32, y: u32, width: u32, height: u32) -> SampleRect {
     }
 }
 
-/// The main picture, 64 × 64 in 4:2:0, with `point` selected.
+/// The main picture, 1024 × 1024 in 4:2:0, with `point` selected. Its luma has
+/// four areas and its chroma has one.
 fn shown(plane: SamplePlane, point: Option<(u32, u32)>) -> ShownPixel {
     ShownPixel {
         document: 1,
         info: DocumentPictureInfo {
             bit_depth: 8,
             chroma: ChromaLayout::Yuv420,
-            coded_width: 64,
-            coded_height: 64,
-            y: rect(0, 0, 64, 64),
-            u: Some(rect(0, 0, 32, 32)),
-            v: Some(rect(0, 0, 32, 32)),
+            coded_width: 1024,
+            coded_height: 1024,
+            y: rect(0, 0, 1024, 1024),
+            u: Some(rect(0, 0, 512, 512)),
+            v: Some(rect(0, 0, 512, 512)),
             color: None,
             chroma_position: None,
             film_grain: false,
@@ -104,9 +105,9 @@ fn answer(analysis: &mut Analysis, (id, query): (u64, BlockQuery)) -> Vec<Effect
         unreachable!("{query:?}");
     };
     let side = if scope.plane == SamplePlane::Y {
-        64
+        1024
     } else {
-        32
+        512
     };
     let stages = DecodeStage::ALL
         .into_iter()
@@ -130,7 +131,7 @@ fn answer(analysis: &mut Analysis, (id, query): (u64, BlockQuery)) -> Vec<Effect
                 region: used.then_some(scope.region),
                 plane_extent: used.then_some(rect(0, 0, side, side)),
                 samples: if used {
-                    (0..32 * 32).map(value).collect()
+                    (0..AREA_SIDE * AREA_SIDE).map(value).collect()
                 } else {
                     Vec::new()
                 },
@@ -179,10 +180,10 @@ fn seen(analysis: &Analysis) -> ((u32, u32), bool) {
 fn each_step_has_its_value_and_its_change() {
     let (mut analysis, first) = panel();
     // Nothing is selected, so the panel shows the centre of the picture.
-    assert_eq!(area(first.1), (SamplePlane::Y, 32, 32));
+    assert_eq!(area(first.1), (SamplePlane::Y, 512, 512));
     assert!(!doc(&analysis).stages.chosen);
     answer(&mut analysis, first);
-    let _ = choose(&mut analysis, 33, 40);
+    let _ = choose(&mut analysis, 513, 520);
     let (steps, selected) = doc(&analysis).stage_steps();
     let rows: Vec<_> = steps
         .iter()
@@ -204,11 +205,11 @@ fn each_step_has_its_value_and_its_change() {
     );
     // The last step that changed the pixel, until the user chooses one.
     assert_eq!(selected, DecodeStage::Cdef);
-    let _ = choose(&mut analysis, 34, 40);
+    let _ = choose(&mut analysis, 514, 520);
     assert_eq!(doc(&analysis).stage_steps().1, DecodeStage::Reconstruction);
     let _ = analysis.input(Input::Stage(StageInput::MoveStep(1)));
     assert_eq!(doc(&analysis).stage_steps().1, DecodeStage::Deblock);
-    let _ = choose(&mut analysis, 33, 40);
+    let _ = choose(&mut analysis, 513, 520);
     assert_eq!(doc(&analysis).stage_steps().1, DecodeStage::Deblock);
     let _ = analysis.input(Input::Stage(StageInput::MoveStep(i32::MAX)));
     assert_eq!(doc(&analysis).stage_steps().1, DecodeStage::Reference);
@@ -218,21 +219,35 @@ fn each_step_has_its_value_and_its_change() {
 fn only_a_pixel_outside_the_areas_in_memory_needs_the_decoder() {
     let (mut analysis, first) = panel();
     answer(&mut analysis, first);
-    for (x, y) in [(63, 63), (32, 32), (47, 40)] {
+    for (x, y) in [(1023, 1023), (512, 512), (747, 640)] {
         assert_eq!(asked(&choose(&mut analysis, x, y)), []);
         assert_eq!(seen(&analysis), ((x, y), true));
     }
-    let effects = choose(&mut analysis, 31, 40);
+    let effects = choose(&mut analysis, 511, 640);
     let [second] = asked(&effects)[..] else {
         unreachable!("{effects:?}");
     };
-    assert_eq!(area(second.1), (SamplePlane::Y, 0, 32));
+    assert_eq!(area(second.1), (SamplePlane::Y, 0, 512));
     // The new place shows at once, with the values of the last one.
-    assert_eq!(seen(&analysis), ((31, 40), false));
+    assert_eq!(seen(&analysis), ((511, 640), false));
     assert!(doc(&analysis).stage_values().is_some());
     answer(&mut analysis, second);
-    assert_eq!(asked(&choose(&mut analysis, 40, 40)), []);
-    assert_eq!(seen(&analysis), ((40, 40), true));
+    assert_eq!(asked(&choose(&mut analysis, 640, 640)), []);
+    assert_eq!(seen(&analysis), ((640, 640), true));
+}
+
+#[test]
+fn the_picture_of_a_step_stays_still_and_keeps_its_size_at_the_edge() {
+    let (mut analysis, _) = panel();
+    let stages = &mut analysis.documents[0].stages;
+    let plane = rect(0, 0, 67, 20);
+    for (x, first) in [(0, 0), (31, 0), (32, 32), (63, 32), (64, 35), (66, 35)] {
+        assert_eq!(stages.crop(plane, (x, 7), false), rect(first, 0, 32, 20));
+    }
+    stages.zoom = 2;
+    for (x, first) in [(32, 32), (45, 41), (63, 56), (66, 59)] {
+        assert_eq!(stages.crop(plane, (x, 7), true), rect(first, 3, 8, 8));
+    }
 }
 
 #[test]
@@ -250,62 +265,62 @@ fn a_series_of_clicks_reads_only_the_last_pixel() {
             .count()
     };
     assert_eq!(stops(&effects), 1);
-    let effects = choose(&mut analysis, 33, 2);
+    let effects = choose(&mut analysis, 513, 2);
     assert_eq!((asked(&effects), stops(&effects)), (Vec::new(), 0));
     let effects = answer(&mut analysis, first);
     let [last] = asked(&effects)[..] else {
         unreachable!("{effects:?}");
     };
-    assert_eq!(area(last.1), (SamplePlane::Y, 32, 0));
-    assert_eq!(seen(&analysis), ((33, 2), false));
+    assert_eq!(area(last.1), (SamplePlane::Y, 512, 0));
+    assert_eq!(seen(&analysis), ((513, 2), false));
     let effects = answer(&mut analysis, last);
     assert_eq!(asked(&effects), []);
-    assert_eq!(seen(&analysis), ((33, 2), true));
+    assert_eq!(seen(&analysis), ((513, 2), true));
     // A late second answer changes nothing.
     answer(&mut analysis, first);
-    assert_eq!(seen(&analysis), ((33, 2), true));
+    assert_eq!(seen(&analysis), ((513, 2), true));
 }
 
 #[test]
 fn the_panel_follows_the_pixel_of_the_main_picture() {
     let (mut analysis, first) = panel();
     answer(&mut analysis, first);
-    let effects = follow(&mut analysis, &shown(SamplePlane::Y, Some((50, 60))));
+    let effects = follow(&mut analysis, &shown(SamplePlane::Y, Some((800, 960))));
     assert_eq!(asked(&effects), []);
-    assert_eq!(seen(&analysis), ((50, 60), true));
+    assert_eq!(seen(&analysis), ((800, 960), true));
     // A choice in the panel stays while the main picture has the same pixel.
-    let _ = choose(&mut analysis, 40, 41);
-    let _ = follow(&mut analysis, &shown(SamplePlane::Y, Some((50, 60))));
-    assert_eq!(seen(&analysis).0, (40, 41));
-    assert_eq!(analysis.stage_mark(), Some((SamplePlane::Y, (40, 41))));
+    let _ = choose(&mut analysis, 640, 656);
+    let _ = follow(&mut analysis, &shown(SamplePlane::Y, Some((800, 960))));
+    assert_eq!(seen(&analysis).0, (640, 656));
+    assert_eq!(analysis.stage_mark(), Some((SamplePlane::Y, (640, 656))));
     analysis.stage_marked();
-    let _ = follow(&mut analysis, &shown(SamplePlane::Y, Some((40, 41))));
+    let _ = follow(&mut analysis, &shown(SamplePlane::Y, Some((640, 656))));
     assert_eq!(analysis.stage_mark(), None);
     // The plane of the panel stays, and the pixel goes to its samples.
     let _ = analysis.input(Input::Stage(StageInput::Plane(1)));
-    assert_eq!(seen(&analysis).0, (20, 20));
-    let effects = follow(&mut analysis, &shown(SamplePlane::Y, Some((62, 10))));
-    assert_eq!(seen(&analysis).0, (31, 5));
+    assert_eq!(seen(&analysis).0, (320, 328));
+    let effects = follow(&mut analysis, &shown(SamplePlane::Y, Some((992, 160))));
+    assert_eq!(seen(&analysis).0, (496, 80));
     assert_eq!(asked(&effects).len(), 0, "the plane change already asked");
     // The viewer shows V, so the panel does too.
-    let _ = follow(&mut analysis, &shown(SamplePlane::V, Some((8, 10))));
+    let _ = follow(&mut analysis, &shown(SamplePlane::V, Some((128, 160))));
     let stages = &doc(&analysis).stages;
-    assert_eq!((stages.plane, stages.pixel), (SamplePlane::V, (4, 5)));
+    assert_eq!((stages.plane, stages.pixel), (SamplePlane::V, (64, 80)));
 }
 
 #[test]
 fn a_position_outside_the_plane_changes_nothing() {
     let (mut analysis, first) = panel();
     answer(&mut analysis, first);
-    let _ = choose(&mut analysis, 40, 41);
-    for (x, y) in [("64", "0"), ("0", "64"), ("-1", "0"), ("", "3")] {
+    let _ = choose(&mut analysis, 640, 656);
+    for (x, y) in [("1024", "0"), ("0", "1024"), ("-1", "0"), ("", "3")] {
         let effects = analysis.input(Input::Stage(StageInput::Pixel(x.into(), y.into())));
         assert_eq!(asked(&effects), []);
         assert_eq!(
             doc(&analysis).stages.input_error.as_deref(),
-            Some("Enter X from 0 to 63 and Y from 0 to 63.")
+            Some("Enter X from 0 to 1023 and Y from 0 to 1023.")
         );
-        assert_eq!(seen(&analysis), ((40, 41), true));
+        assert_eq!(seen(&analysis), ((640, 656), true));
     }
 }
 

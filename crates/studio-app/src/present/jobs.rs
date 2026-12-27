@@ -242,12 +242,8 @@ fn export_state(file: &ExportJob) -> String {
                 settings.repetitions
             )
         }
-        ExportPhase::Running(ExportStage::Decoding) if let Some(capture) = region => {
-            format!(
-                "Captured {} of {} tiles.",
-                count(file.progress.as_ref().map_or(0, |p| p.decoded)),
-                count(capture.tile_count().unwrap_or_default())
-            )
+        ExportPhase::Running(ExportStage::Decoding) if region.is_some() => {
+            "Decoding the picture.".to_owned()
         }
         ExportPhase::Running(ExportStage::Decoding) => file.progress.as_ref().map_or_else(
             || "Decoding frames.".to_owned(),

@@ -158,8 +158,8 @@ pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Erro
         .position(|&b| b == b'\n')
         .ok_or("Missing layout")?
         + 1;
-    // U(32,32) starts tile five after four status bytes and one tile row plus 32 columns.
-    let at = header + 5 + 4 * (67 * 32 + 32 * 32);
+    // U(32,32) follows 32 rows of 67 samples.
+    let at = header + 4 * (67 * 32 + 32);
     assert_eq!(i32::from_le_bytes(data[at..at + 4].try_into()?), -184);
     assert_eq!(fs::read(input)?, bytes);
     rig.stop();

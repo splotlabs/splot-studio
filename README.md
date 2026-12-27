@@ -297,7 +297,7 @@ an individual operation.
 3. Select a step to see the area of 32 × 32 pixels with this pixel, before and after the step. Click a pixel in these pictures to choose it. **Difference** shows only the change.
 4. Open **Calculation** to see the numbers that the step used. Select a colored row to go to the pixel that it names.
 
-Studio decodes the picture again for each new area of 32 × 32 pixels and keeps the last eight areas. The other pixels of these areas show at once. **Stop** ends the decode and keeps the last values on screen.
+One decode reads an area of 512 × 512 pixels. Studio keeps the last eight areas, and the other pixels of these areas show at once. **Stop** ends the decode and keeps the last values on screen.
 
 **Advanced** compares any two steps, includes the film grain, copies the values, [exports a step](#export-native-stage-samples) and names the source, the frame and the decoder. Studio shows B − A only for steps with the same units.
 
@@ -324,11 +324,11 @@ A calculation explains one step only. A first difference does not identify its c
 
 Studio writes the source digest and native samples to a temporary file in that folder. Other users with access can read the data before verification, even if you cancel the export. Studio requests mode `0600` on Unix. It does not change the folder's access rules or remove inherited permissions on macOS or Windows.
 
-The export includes the entire selected region of one plane. Zoom, gain and the difference affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limits are 65,536 tiles and 8 GiB of cumulative decoder input per export, including read-ahead. For a late frame, select a smaller region if the repeated decodes exceed this limit.
+The export includes the entire selected region of one plane. Zoom, gain and the difference affect only the view. Studio decodes the frame and its dependencies one time, also for a full plane. During the export it needs about 40 bytes of memory for each sample. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and the file before it publishes the file. It refuses missing samples and existing destinations.
 
-The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v1`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. No source path is included.
+The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v2`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. `status` is `applied`, or `skipped` if the decoder did not use the stage in the region. No source path is included.
 
-Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
+The samples of the region follow from left to right, then top to bottom, without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the sample count and require exactly `payload_bytes` after the LF.
 
 Finish stage exports before you update Studio. Each queued stage job requires its original codec revision. If the codec changes, capture the stage again in **Analyze** and start a new export. Retrying the saved job keeps its original revision.
 

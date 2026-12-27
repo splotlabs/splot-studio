@@ -24,13 +24,20 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockQuery};
 use studio_domain::preview::{DocumentPictureInfo, SamplePlane, SampleRect};
 use studio_domain::protocol::{BuildIdentity, Command};
-use studio_domain::stages::{DecodeStage, MAX_STAGE_BYTES, STAGE_SIDE, StageRegion, StageScope};
+use studio_domain::stages::{DecodeStage, MAX_STAGE_BYTES, StageRegion, StageScope};
 
 use super::{Analysis, Asked, Document, Effect};
 
 pub(crate) const TAB: i32 = 6;
 
-/// Areas that stay in memory, about 40 KiB each, so a step back is immediate.
+/// The width and the height of an area that one decode reads. The decode of the
+/// picture takes almost all the time, so the pixels around cost very little.
+pub(crate) const AREA_SIDE: u32 = 512;
+
+/// The width and the height of the part that a picture shows.
+const VIEW_SIDE: u32 = 32;
+
+/// Areas that stay in memory, about 10 MiB each, so a step back is immediate.
 const AREAS: usize = 8;
 
 const STOPPED: &str = "You stopped the decoder.";
@@ -243,17 +250,23 @@ impl Stages {
         self.chosen = true;
     }
 
-    /// The part of the area around `pixel` that a picture shows.
+    /// The part of the area around `pixel` that a picture shows. It is a cell of
+    /// a fixed grid, so a click in it does not move the picture. A cell at the
+    /// edge moves inwards to keep its size.
     pub(crate) fn crop(&self, area: SampleRect, pixel: (u32, u32), zoomed: bool) -> SampleRect {
-        let side = STAGE_SIDE >> if zoomed { self.zoom } else { 0 };
-        let (width, height) = (area.width.min(side), area.height.min(side));
-        let start = |at: u32, first: u32, count: u32, shown: u32| {
-            at.saturating_sub(shown / 2)
-                .clamp(first, first + count - shown)
+        let side = VIEW_SIDE >> if zoomed { self.zoom } else { 0 };
+        let shown = |at: u32, first: u32, count: u32| {
+            let cell = count.min(VIEW_SIDE);
+            let start = (at - at % VIEW_SIDE).clamp(first, first + count - cell);
+            let shown = cell.min(side);
+            let last = start + cell - shown;
+            (at.saturating_sub(shown / 2).clamp(start, last), shown)
         };
+        let (x, width) = shown(pixel.0, area.x, area.width);
+        let (y, height) = shown(pixel.1, area.y, area.height);
         SampleRect {
-            x: start(pixel.0, area.x, area.width, width),
-            y: start(pixel.1, area.y, area.height, height),
+            x,
+            y,
             width,
             height,
         }
@@ -284,10 +297,10 @@ impl Document {
             include_grain: stages.include_grain,
             // Areas on a fixed grid, so the pixels near by need no new request.
             region: SampleRect {
-                x: x - x % STAGE_SIDE,
-                y: y - y % STAGE_SIDE,
-                width: STAGE_SIDE,
-                height: STAGE_SIDE,
+                x: x - x % AREA_SIDE,
+                y: y - y % AREA_SIDE,
+                width: AREA_SIDE,
+                height: AREA_SIDE,
             },
         };
         if !self.block_query_ready() || !scope.is_valid() {
@@ -360,10 +373,13 @@ impl Document {
         })
     }
 
-    /// The area or the typed region of the selected step.
+    /// The region on screen or the typed region of the selected step.
     pub(crate) fn stage_selection(&self) -> Option<StageRegion> {
+        let stages = &self.stages;
         let mut capture = self.stage_region(self.stage_steps().1)?;
-        capture.region = self.stages.region.unwrap_or(capture.region);
+        capture.region = stages
+            .region
+            .unwrap_or_else(|| stages.crop(capture.region, stages.pixel, false));
         Some(capture)
     }
 
@@ -375,7 +391,7 @@ impl Document {
             && !self.stages.busy()
             && self.summary()?.fingerprint.len == capture.digest.bytes
             && !capture.codec_revision.is_empty()
-            && capture.export_replay_limit().is_ok())
+            && capture.is_valid())
         .then_some(capture)
     }
 
@@ -511,13 +527,13 @@ impl Analysis {
                 })
             }
             Some(Work::Operands(query)) => {
-                let Some(tile) = doc.operation_tile() else {
+                let Some(request) = doc.operation_request() else {
                     return;
                 };
                 doc.stages.explanation = Some(Explanation::Loading);
                 self.send(document, Asked::Blocks(query), out, |_| {
-                    Command::AnalysisStageTile {
-                        tile: Box::new(tile),
+                    Command::AnalysisStage {
+                        request: Box::new(request),
                     }
                 })
             }

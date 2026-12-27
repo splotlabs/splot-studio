@@ -4,6 +4,8 @@
 //! The Stages panel on real files. Expected samples come from the separate
 //! full-plane observations in the engine tests.
 
+use std::path::Path;
+
 use slint::Model;
 
 use super::*;
@@ -15,7 +17,8 @@ use slint::private_unstable_api::re_exports::AccessibleRole;
 use studio_app::StageInspector;
 use studio_app::engine::Delivery;
 use studio_app::session::Route;
-use studio_domain::preview::PictureSurface;
+use studio_domain::blocks::BlockEvidenceKind;
+use studio_domain::preview::{PictureSurface, SamplePlane};
 use studio_domain::protocol::Event;
 
 const EIGHT: &[u8] = include_bytes!(
@@ -209,7 +212,7 @@ fn steps(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &Sc
     let ui = viewer.window.global::<StageInspector>();
     let path = scratch.0.join("seams.ivf");
     fs::write(&path, EIGHT).unwrap_or_else(|e| unreachable!("{e}"));
-    viewer.open(path, "60", 0);
+    viewer.open(path.clone(), "60", 0);
     assert!(ui.get_hint().contains("Click the picture"));
     for (x, y, prediction, last) in [
         (65, 9, 127, 65),
@@ -231,30 +234,6 @@ fn steps(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &Sc
     assert_eq!(viewer.row("Reconstruction").1, "−10");
     assert_eq!(viewer.row("Final picture").1, "");
 
-    viewer.choose(1, 1);
-    let (route, late) = viewer.hold_tile();
-    viewer.choose(40, 1);
-    viewer.choose(2, 40);
-    viewer.flush();
-    // The new place shows at once with the last values.
-    assert!(ui.get_busy() && ui.get_dim());
-    assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("2", "40"));
-    viewer.values("Prediction", "Final picture", (68, 58));
-    viewer.session.deliver(route, late, Instant::now());
-    let (route, last) = viewer.hold_tile();
-    let Delivery::Event(reply) = &last else {
-        unreachable!()
-    };
-    let Event::AnalysisBlocksReady { evidence, .. } = &reply.body else {
-        unreachable!()
-    };
-    // The area at (32, 0) was only on the way.
-    let area = evidence.stages[0].region.unwrap_or_else(|| unreachable!());
-    assert_eq!((area.x, area.y), (0, 32));
-    viewer.session.deliver(route, last, Instant::now());
-    viewer.flush();
-    assert!(!viewer.session.analysis().waiting() && !ui.get_dim() && !ui.get_busy());
-
     // A calculation of a step that the decoder did not use needs no wait.
     ui.invoke_choose_step(5);
     ui.invoke_show_calculation(true);
@@ -264,7 +243,7 @@ fn steps(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &Sc
     assert!(ui.get_formula_note().contains("off for this plane"));
     ui.invoke_show_calculation(false);
 
-    incomplete_area(platform, viewer);
+    incomplete_area(platform, viewer, &path);
     viewer.choose(65, 64);
     viewer.flush();
     assert!(ui.get_invalid() && ui.get_hint().contains("Y from 0 to 63"));
@@ -343,18 +322,24 @@ fn follows_the_main_picture(viewer: &mut Viewer<'_>) {
 }
 
 /// A stop and a failure show their text and keep the values.
-fn incomplete_area(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
+fn incomplete_area(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, path: &Path) {
     use studio_domain::blocks::BlockCoverage;
     let ui = viewer.window.global::<StageInspector>();
-    // The areas in memory are of the other grain setting.
-    ui.invoke_choose_grain(!ui.get_include_grain());
-    viewer.pixel(65, 9);
-    for (coverage, message, (x, y), last) in [
-        (BlockCoverage::Truncated, "more memory", (97, 9), 65),
-        (BlockCoverage::DecodeFailed, "found an error", (33, 41), 125),
-        (BlockCoverage::Cancelled, "stopped", (65, 41), 220),
+    for (coverage, message, (x, y), values) in [
+        (BlockCoverage::Truncated, "more memory", (65, 9), (127, 65)),
+        (
+            BlockCoverage::DecodeFailed,
+            "found an error",
+            (97, 9),
+            (127, 125),
+        ),
+        (BlockCoverage::Cancelled, "stopped", (65, 41), (68, 58)),
     ] {
-        viewer.choose(x, y);
+        viewer.session.analysis_input(AnalysisInput::Close);
+        viewer.open(path.to_owned(), "60", 0);
+        viewer.pixel(x, y);
+        // The area in memory is of the other grain setting.
+        ui.invoke_choose_grain(!ui.get_include_grain());
         let (route, delivery) = viewer.hold_tile();
         assert!(ui.get_can_stop());
         if coverage == BlockCoverage::Cancelled {
@@ -378,7 +363,7 @@ fn incomplete_area(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
         assert!(!ui.get_busy());
         assert!(ui.get_failure().contains(message), "{}", ui.get_failure());
         assert!(ui.get_dim());
-        viewer.values("Prediction", "Final picture", (127, last));
+        viewer.values("Prediction", "Final picture", values);
         render_once(platform, viewer.window);
         activate_button(platform, viewer.window, "Try Again");
         viewer.settle();
@@ -473,11 +458,46 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
         viewer.row("Detail filter (GDF)"),
         (String::new(), "Not used".into())
     );
+    only_the_last_choice(viewer);
     pictures(platform, viewer);
     prediction(platform, viewer);
 }
 
 /// The pictures of a step, and a click that chooses a pixel in them.
+/// Each plane and the grain need another decode. A quick series of choices
+/// reads the last one only.
+fn only_the_last_choice(viewer: &mut Viewer<'_>) {
+    let ui = viewer.window.global::<StageInspector>();
+    let grain = ui.get_include_grain();
+    ui.invoke_choose_plane(2);
+    let (route, late) = viewer.hold_tile();
+    ui.invoke_choose_grain(!grain);
+    ui.invoke_choose_plane(1);
+    viewer.flush();
+    // The new place shows at once with the last values.
+    assert!(ui.get_busy() && ui.get_dim());
+    assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("66", "68"));
+    viewer.values("Residual (added)", "Final picture", (0, 493));
+    viewer.session.deliver(route, late, Instant::now());
+    let (route, last) = viewer.hold_tile();
+    let Delivery::Event(reply) = &last else {
+        unreachable!()
+    };
+    let Event::AnalysisBlocksReady { evidence, .. } = &reply.body else {
+        unreachable!()
+    };
+    // The V plane with the other grain setting was only on the way.
+    let BlockEvidenceKind::Stages(scope) = evidence.query.kind else {
+        unreachable!()
+    };
+    assert_eq!((scope.plane, scope.include_grain), (SamplePlane::U, !grain));
+    viewer.session.deliver(route, last, Instant::now());
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting() && !ui.get_dim() && !ui.get_busy());
+    ui.invoke_choose_grain(grain);
+    viewer.settle();
+}
+
 fn pictures(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
     let window = viewer.window;
     let ui = window.global::<StageInspector>();
@@ -838,7 +858,7 @@ fn region(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     };
     assert!(ui.get_can_export());
     assert_eq!(bounds(), [480, 32, 32, 32]);
-    assert!(ui.get_export_note().contains("one time"));
+    assert!(ui.get_export_note().contains("private folder"));
     ui.invoke_choose_region("0".into(), "0".into(), "513".into(), "256".into());
     viewer.flush();
     assert!(ui.get_invalid() && ui.get_hint().contains("inside the plane"));
@@ -846,14 +866,13 @@ fn region(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     ui.invoke_choose_region("0".into(), "8".into(), "33".into(), "32".into());
     viewer.flush();
     assert_eq!(bounds(), [0, 8, 33, 32]);
-    assert!(ui.get_export_note().contains("2 times"));
     ui.invoke_choose_whole_plane();
     viewer.flush();
     assert_eq!(bounds(), [0, 0, 512, 256]);
     assert!(!viewer.session.analysis().waiting());
     ui.invoke_show_advanced(false);
 
-    viewer.choose(9, 122);
+    ui.invoke_choose_grain(!ui.get_include_grain());
     let (route, late) = viewer.hold_tile();
     viewer.session.analysis_input(AnalysisInput::Close);
     viewer.open(scratch.0.join("seams.ivf"), "60", 0);
@@ -878,7 +897,7 @@ fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool, explain: bool) {
         ui.invoke_choose_step(0);
         ui.invoke_show_calculation(true);
     } else {
-        viewer.choose(1, 1);
+        ui.invoke_choose_grain(!ui.get_include_grain());
     }
     let (route, pending) = if identity {
         viewer.hold(|event| matches!(event, Event::Hello { .. }))

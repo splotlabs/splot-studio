@@ -60,7 +60,7 @@ use studio_domain::protocol::{
     read_command_lists, read_frame, write_inspect_event, write_message,
 };
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
-use studio_domain::stages::StageTile;
+use studio_domain::stages::StageRequest;
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
@@ -238,7 +238,7 @@ enum EvidenceRequest {
     References(ReferenceQuery),
     Extraction(ReferenceQuery),
     Blocks(BlockQuery),
-    StageTile(Box<StageTile>),
+    Stage(Box<StageRequest>),
     Validate(ValidationSettings),
     Identity {
         grain: GrainPolicy,
@@ -260,7 +260,7 @@ impl EvidenceRequest {
                 validation: id,
             },
             Self::Identity { .. } => Pending::Identity { document, scan: id },
-            Self::Blocks(_) | Self::StageTile(_) => Pending::Blocks {
+            Self::Blocks(_) | Self::Stage(_) => Pending::Blocks {
                 document,
                 blocks: id,
             },
@@ -300,13 +300,13 @@ impl EvidenceRequest {
                 if matches!(query.kind, BlockEvidenceKind::Explain(..)) {
                     return Err(Refusal::new(
                         AnalysisFailure::InvalidRequest,
-                        "Request sample operands with a stage tile for the current source and codec.",
+                        "Request sample operands with a stage request for the current source and codec.",
                     ));
                 }
                 EvidenceTask::blocks(doc, query, None)?
             }
-            Self::StageTile(tile) => {
-                let capture = &tile.capture;
+            Self::Stage(request) => {
+                let capture = &request.capture;
                 if capture.codec_revision != env!("SPLOT_CODEC_REVISION")
                     || doc.summary().digest.as_deref() != Some(&capture.digest)
                 {
@@ -315,13 +315,13 @@ impl EvidenceRequest {
                         "Select the current source and codec for stage capture.",
                     ));
                 }
-                let query = tile.query().ok_or_else(|| {
+                let query = request.query().ok_or_else(|| {
                     Refusal::new(
                         AnalysisFailure::InvalidRequest,
-                        "Select a valid tile inside the native plane.",
+                        "Select a valid region inside the native plane.",
                     )
                 })?;
-                EvidenceTask::blocks(doc, query, Some(tile))?
+                EvidenceTask::blocks(doc, query, Some(request))?
             }
             Self::Extraction(query) => {
                 let (file, limit) = doc.prepare_replay(query.coded_offset)?;
@@ -385,7 +385,7 @@ enum EvidenceTask {
         file: File,
         start: u64,
         query: BlockQuery,
-        tile: Option<Box<StageTile>>,
+        stage: Option<Box<StageRequest>>,
         limit: u64,
         partial: bool,
     },
@@ -400,7 +400,7 @@ impl EvidenceTask {
     fn blocks(
         doc: &Document,
         query: BlockQuery,
-        tile: Option<Box<StageTile>>,
+        stage: Option<Box<StageRequest>>,
     ) -> Result<Self, Refusal> {
         if !query.is_valid() {
             return Err(Refusal::new(
@@ -413,7 +413,7 @@ impl EvidenceTask {
             file,
             start: doc.start_before(query.coded_offset),
             query,
-            tile,
+            stage,
             limit,
             partial: limit < doc.summary().fingerprint.len,
         })
@@ -434,12 +434,14 @@ impl EvidenceTask {
                 file,
                 start,
                 query,
-                tile,
+                stage,
                 limit,
                 partial,
             } => EvidenceResult::Blocks(
-                match tile {
-                    Some(tile) => blocks::replay_tile(file, start, partial, &tile, cancellation),
+                match stage {
+                    Some(request) => {
+                        blocks::replay_stage(file, start, partial, &request, cancellation)
+                    }
                     None => blocks::replay(file, start, limit, partial, query, cancellation),
                 }
                 .map(Box::new),
@@ -1041,8 +1043,8 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         } => {
             evidence(document, EvidenceRequest::Layers { element, selection });
         }
-        Command::AnalysisStageTile { tile } => {
-            evidence(tile.capture.document, EvidenceRequest::StageTile(tile));
+        Command::AnalysisStage { request } => {
+            evidence(request.capture.document, EvidenceRequest::Stage(request));
         }
         Command::AnalysisBlocks { document, query } => {
             evidence(document, EvidenceRequest::Blocks(query));

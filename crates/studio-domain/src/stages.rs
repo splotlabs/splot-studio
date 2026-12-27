@@ -3,18 +3,17 @@
 
 //! Exact native samples captured at decoder stage boundaries.
 
-mod tiles;
-pub use tiles::{StageRegion, StageStream, StageTile, TileError};
+mod region;
+pub use region::{StageError, StageRegion, StageRequest};
 
 use serde::{Deserialize, Serialize};
 
+use crate::blocks::MAX_FRAME_LUMA_SAMPLES;
 use crate::preview::{SamplePlane, SampleRect};
 
-/// Maximum width and height of one stage capture in native plane samples.
-pub const STAGE_SIDE: u32 = 32;
-
-/// Maximum capture bytes for all stage regions.
-pub const MAX_STAGE_BYTES: u32 = 40 * 1024;
+/// Maximum bytes of one capture: ten stages of `i32` samples of the largest
+/// plane.
+pub const MAX_STAGE_BYTES: u32 = 40 * MAX_FRAME_LUMA_SAMPLES;
 
 /// One region of a decoder plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +31,8 @@ impl StageScope {
     #[must_use]
     pub fn is_valid(self) -> bool {
         let r = self.region;
-        (1..=STAGE_SIDE).contains(&r.width)
-            && (1..=STAGE_SIDE).contains(&r.height)
+        let samples = u64::from(r.width) * u64::from(r.height);
+        (1..=u64::from(MAX_FRAME_LUMA_SAMPLES)).contains(&samples)
             && r.x.checked_add(r.width).is_some()
             && r.y.checked_add(r.height).is_some()
     }

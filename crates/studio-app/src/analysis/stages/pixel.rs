@@ -6,10 +6,10 @@
 use studio_domain::blocks::{CcsoBranch, PredictionOperation, SampleOperation};
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{SamplePlane, SampleRect};
-use studio_domain::stages::{DecodeStage, STAGE_SIDE};
+use studio_domain::stages::DecodeStage;
 
 use super::super::{AnalyzeTask, InspectDetail};
-use super::{Analysis, Document, Explanation, StageInput, Stages};
+use super::{AREA_SIDE, Analysis, Document, Explanation, StageInput, Stages};
 use crate::preview::{ShownPixel, plane_rect, subsampling};
 
 /// What the panel took from the main picture, so only a change there moves it.
@@ -120,8 +120,8 @@ impl Stages {
         let rect = self.info.and_then(|info| plane_rect(info, self.plane));
         match (point, rect) {
             (Some(point), None)
-                if point.0.checked_add(STAGE_SIDE).is_some()
-                    && point.1.checked_add(STAGE_SIDE).is_some() =>
+                if point.0.checked_add(AREA_SIDE).is_some()
+                    && point.1.checked_add(AREA_SIDE).is_some() =>
             {
                 self.mark(point);
             }
@@ -185,7 +185,7 @@ impl Document {
             width: 0,
             ..capture.region
         });
-        if capture.tile_count().is_some() {
+        if capture.is_valid() {
             self.stages.region = typed;
         } else {
             let r = capture.extent;

@@ -7,9 +7,9 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use splot_encode::config::options::{OPTIONS, OptionClass, OptionDescription, ValueShape};
 use splot_encode::y4m::Y4mHeader;
 use splot_encode::{
-    BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error,
-    FilmGrainBlockSize, FrameHash, FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat, Preset,
-    PresetError, ProfileIdc, RateControlMode, ThreadCount, Tier, TileLayout, Tune,
+    BitDepth, ChromaSamplePosition, Config, ContentClass, ContentDescription, CroppingWindow,
+    Error, FilmGrainBlockSize, FrameHash, FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat,
+    Preset, PresetError, ProfileIdc, RateControlMode, ThreadCount, Tier, TileLayout, Tune,
 };
 use studio_domain::job::{ChromaLayout, ChromaSiting, SourceFacts};
 use studio_domain::options::{FieldError, OptionValue};
@@ -99,6 +99,14 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
         "tiles" => config.tiles = tiles(&Record::new(key, value)?)?,
         "tile_groups" => config.tile_groups = nonzero(key, NonZeroU32::new(integer(key, value)?))?,
         "keyint" => config.keyint = nonzero(key, NonZeroU32::new(integer(key, value)?))?,
+        "min_keyint" => {
+            config.min_keyint = match value {
+                OptionValue::None => None,
+                _ => Some(nonzero(key, NonZeroU32::new(integer(key, value)?))?),
+            };
+        }
+        "scene_cut" => config.scene_cut = boolean(key, value)?,
+        "content_class" => config.content_class = content_class(key, value)?,
         "resize_denominator" => {
             config.resize_denominator = match value {
                 OptionValue::None => None,
@@ -173,14 +181,7 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             };
         }
         "single_picture" => config.single_picture = boolean(key, value)?,
-        "tune" => {
-            config.tune = match value {
-                OptionValue::Choice(choice) if choice == "psnr" => Tune::Psnr,
-                OptionValue::Choice(choice) if choice == "ssim" => Tune::Ssim,
-                OptionValue::Choice(choice) if choice == "vq" => Tune::Vq,
-                _ => return Err(FieldError::new(key, "Select psnr, ssim, or vq.")),
-            };
-        }
+        "tune" => config.tune = tune(key, value)?,
         "width" | "height" | "bit_depth" | "chroma" | "frame_rate" | "first_pass"
         | "preset_overrides" | "preset" | "output" => {
             return Err(FieldError::new(key, "This option is read-only here."));
@@ -200,6 +201,24 @@ fn profile(key: &str, value: &OptionValue) -> Result<Option<ProfileIdc>, FieldEr
     };
     bits.map(|bits| Some(ProfileIdc::from_bits(bits)))
         .ok_or_else(|| FieldError::new(key, "Select a profile from the list."))
+}
+
+fn content_class(key: &str, value: &OptionValue) -> Result<ContentClass, FieldError> {
+    match value {
+        OptionValue::Choice(choice) if choice == "auto" => Ok(ContentClass::Auto),
+        OptionValue::Choice(choice) if choice == "screen" => Ok(ContentClass::Screen),
+        OptionValue::Choice(choice) if choice == "natural" => Ok(ContentClass::Natural),
+        _ => Err(FieldError::new(key, "Select auto, screen, or natural.")),
+    }
+}
+
+fn tune(key: &str, value: &OptionValue) -> Result<Tune, FieldError> {
+    match value {
+        OptionValue::Choice(choice) if choice == "psnr" => Ok(Tune::Psnr),
+        OptionValue::Choice(choice) if choice == "ssim" => Ok(Tune::Ssim),
+        OptionValue::Choice(choice) if choice == "vq" => Ok(Tune::Vq),
+        _ => Err(FieldError::new(key, "Select psnr, ssim, or vq.")),
+    }
 }
 
 fn boolean(key: &str, value: &OptionValue) -> Result<bool, FieldError> {
@@ -461,6 +480,15 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         "tile_groups" => number(config.tile_groups.get()),
         "sections" => number(config.sections.get()),
         "keyint" => number(config.keyint.get()),
+        "min_keyint" => config
+            .min_keyint
+            .map_or(OptionValue::None, |frames| number(frames.get())),
+        "scene_cut" => Bool(config.scene_cut),
+        "content_class" => choice(match config.content_class {
+            ContentClass::Auto => "auto",
+            ContentClass::Screen => "screen",
+            ContentClass::Natural => "natural",
+        }),
         "resize_denominator" => config.resize_denominator.map_or(OptionValue::None, number),
         "crop" => config.crop.map_or(OptionValue::None, |crop| {
             record([
@@ -714,6 +742,8 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
             .into()
         }
         Error::UnsupportedChroma { .. } => "chroma".into(),
+        Error::MinKeyintWithoutSceneCut | Error::MinKeyintAboveKeyint { .. } => "min_keyint".into(),
+        Error::SinglePictureWith { what } if what == "min_keyint" => "min_keyint".into(),
         Error::InvalidResize { .. } => "resize_denominator".into(),
         Error::InvalidResizeSchedule { .. } | Error::ResizeScheduleWith { .. } => {
             "resize_schedule".into()
@@ -975,6 +1005,27 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_smallest_keyframe_interval_names_its_field() -> Result<(), FieldError> {
+        for (key, value) in [
+            ("keyint", number(8)),
+            ("scene_cut", OptionValue::Bool(false)),
+            ("single_picture", OptionValue::Bool(true)),
+        ] {
+            let mut config = Config::new(64, 64);
+            apply(&mut config, "min_keyint", &number(9))?;
+            assert!(config.validate().is_ok());
+            apply(&mut config, key, &value)?;
+            assert!(matches!(
+                config.validate(),
+                Err(cause) if error(&config, &cause).field == "min_keyint"
+            ));
+            apply(&mut config, "min_keyint", &OptionValue::None)?;
+            assert!(config.validate().is_ok());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn capped_rate_errors_identify_the_maximum_bitrate_field() -> Result<(), FieldError> {
         let mut config = Config::new(64, 64);
         apply(
@@ -1033,6 +1084,8 @@ mod tests {
                 "content.sample_aspect_ratio",
             ),
             ("keyint", number(0), "keyint"),
+            ("min_keyint", number(0), "min_keyint"),
+            ("content_class", choice("film"), "content_class"),
             ("bit_depth", number(10), "bit_depth"),
         ];
         for (key, value, field) in requests {

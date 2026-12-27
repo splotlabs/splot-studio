@@ -546,9 +546,9 @@ fn recodes(rig: &mut Rig, depth: u8) {
         .map(|c| i32::try_from(c.index).unwrap_or_else(|_| unreachable!()))
         .collect();
     let expected: &[_] = if depth == 8 {
-        &[(177, 2344), (192, 1072)]
+        &[(177, 2288), (191, 1704), (196, 520)]
     } else {
-        &[(220, 2680), (243, 616)]
+        &[(235, 1696), (251, 304)]
     };
     assert_eq!(attempts.len(), expected.len());
     for (index, coding) in attempts.into_iter().enumerate() {

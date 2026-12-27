@@ -9,7 +9,7 @@ use studio_domain::blocks::{
 };
 use studio_domain::preview::SampleRect;
 use studio_domain::stages::{
-    DecodeStage, StageRegion, StageScope, StageStatus, StageTile, TileError,
+    DecodeStage, StageError, StageRegion, StageRequest, StageSamples, StageScope, StageStatus,
 };
 
 use super::{Document, Stages, steps::samples};
@@ -63,17 +63,16 @@ impl Document {
         })
     }
 
-    pub(super) fn operation_tile(&self) -> Option<StageTile> {
+    pub(super) fn operation_request(&self) -> Option<StageRequest> {
         let BlockEvidenceKind::Explain(scope, stage) = self.operation_query()?.kind else {
             return None;
         };
-        Some(StageTile {
+        Some(StageRequest {
             capture: StageRegion {
                 region: scope.region,
                 include_grain: false,
                 ..self.stage_region(stage)?
             },
-            index: 0,
             explain: true,
         })
     }
@@ -88,19 +87,22 @@ impl Document {
         {
             return None;
         }
-        let tile = self.operation_tile()?;
-        if tile.capture.stage != DecodeStage::Reconstruction {
+        let request = self.operation_request()?;
+        if request.capture.stage != DecodeStage::Reconstruction {
             return None;
         }
         let area = self.stage_area()?;
         let (x, y) = stages.pixel;
-        let mut result = samples(area, DecodeStage::Reconstruction)?.clone();
-        result.samples = vec![result.sample(x, y)?];
-        result.region = Some(tile.capture.region);
+        let read = samples(area, DecodeStage::Reconstruction)?;
+        let result = StageSamples {
+            samples: vec![read.sample(x, y)?],
+            region: Some(request.capture.region),
+            ..*read
+        };
         let prediction = samples(area, DecodeStage::Prediction)?.sample(x, y)?;
         let residual = samples(area, DecodeStage::Residual)?;
         let sum = BlockEvidence {
-            query: tile.query()?,
+            query: request.query()?,
             operation: Some(Box::new(SampleOperation::Reconstruction {
                 prediction: prediction.try_into().ok()?,
                 residual: if residual.status == StageStatus::Skipped {
@@ -112,9 +114,14 @@ impl Document {
                 },
             })),
             stages: vec![result],
-            ..area.clone()
+            frame: area.frame,
+            coverage: area.coverage,
+            replayed_through: area.replayed_through,
+            records: Vec::new(),
+            coefficients: None,
+            entropy: None,
         };
-        tile.samples(&sum).is_ok().then(|| Box::new(sum))
+        request.samples(&sum).is_ok().then(|| Box::new(sum))
     }
 
     /// Whether the inputs of the operation on screen are checked.
@@ -152,9 +159,9 @@ impl Stages {
             .back()
             .and_then(|area| Some((area.frame, samples(area, stage)?.sample(point.0, point.1)?)));
         let result = if stopped {
-            Err(TileError::Incomplete(BlockCoverage::Cancelled))
+            Err(StageError::Incomplete(BlockCoverage::Cancelled))
         } else if evidence.coverage != BlockCoverage::Complete {
-            Err(TileError::Incomplete(evidence.coverage))
+            Err(StageError::Incomplete(evidence.coverage))
         } else {
             let [read] = evidence.stages.as_slice() else {
                 self.explanation = Some(Explanation::Failed(unavailable(stage).into()));
@@ -163,18 +170,18 @@ impl Stages {
             expected
                 .filter(|(frame, value)| evidence.frame == *frame && read.samples == [*value])
                 .map(|_| ())
-                .ok_or(TileError::Mismatch)
+                .ok_or(StageError::Mismatch)
         };
         self.explanation = Some(match result {
             Ok(()) => self.verified_operation(evidence),
             Err(error) => {
                 self.replay = None;
                 Explanation::Failed(match error {
-                    TileError::Incomplete(BlockCoverage::Cancelled) => super::STOPPED.into(),
-                    TileError::Incomplete(BlockCoverage::Truncated) => {
+                    StageError::Incomplete(BlockCoverage::Cancelled) => super::STOPPED.into(),
+                    StageError::Incomplete(BlockCoverage::Truncated) => {
                         "This calculation needs more memory than Studio allows.".into()
                     }
-                    TileError::Incomplete(_) => unavailable(stage).into(),
+                    StageError::Incomplete(_) => unavailable(stage).into(),
                     _ => "The calculation does not match the values above.".into(),
                 })
             }

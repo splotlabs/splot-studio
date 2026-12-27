@@ -897,13 +897,13 @@ fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
         (0, "17".into(), "9".into())
     );
     let report = ok(rig.session.offline_report());
-    if vector.depth == 8 {
-        assert!(report.text().contains("Coded byte: 380"));
-        assert!(!report.text().contains("reconstruction/380"));
+    let (formula, operation) = if vector.depth == 8 {
+        ("74 + 1 = 75", "reconstruction/380/Y/17/9/add")
     } else {
-        assert_eq!(stage.get_formula(), "288 + 9 = 297");
-        assert!(report.text().contains("reconstruction/924/Y/17/9/add"));
-    }
+        ("288 + 9 = 297", "reconstruction/924/Y/17/9/add")
+    };
+    assert_eq!(stage.get_formula(), formula);
+    assert!(report.text().contains(operation));
     assert!(report.text().contains("Y (17, 9)"));
     assert!(
         report

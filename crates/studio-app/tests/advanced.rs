@@ -394,7 +394,7 @@ fn change_key_interval(rig: &Rig) {
     let window = rig.window();
     for query in ["keyint", "Keyframe interval"] {
         window.invoke_advanced_search(query.into());
-        assert_eq!(keys(window), ["keyint"]);
+        assert_eq!(keys(window), ["keyint", "min_keyint"]);
     }
     window.invoke_advanced_select("keyint".into());
     rig.until("the inherited keyframe interval", || {

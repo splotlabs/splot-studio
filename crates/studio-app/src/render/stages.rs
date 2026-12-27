@@ -365,25 +365,13 @@ fn export_note(doc: &Document, capture: Option<&studio_domain::stages::StageRegi
     let Some(capture) = capture else {
         return "This step has no samples to export.".into();
     };
-    if let Err(error) = capture.export_replay_limit() {
-        return error.to_string();
-    }
     if doc
         .summary()
         .is_some_and(|summary| summary.fingerprint.len != capture.digest.bytes)
     {
         return "Read the complete file before you export a step.".into();
     }
-    let areas = capture.tile_count().unwrap_or(1);
-    let reads = if areas == 1 {
-        "Studio decodes the picture one time.".to_owned()
-    } else {
-        format!(
-            "Studio decodes the picture {} times, one time for each 32 × 32 area.",
-            crate::present::count(areas)
-        )
-    };
-    format!("{reads} Choose a private folder, because the temporary files contain samples.")
+    "Choose a private folder, because the temporary files contain samples.".into()
 }
 
 fn compared(doc: &Document) -> [StagePicture; 2] {
