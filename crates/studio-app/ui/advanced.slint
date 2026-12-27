@@ -52,6 +52,8 @@ export global Advanced {
     property <string> draft-text;
 
     callback change(string, string, string);
+    // The text of a draft is the raw value, also in the common settings.
+    callback commit-draft(string, string, string);
     callback reset(string);
 
     public function draft(option: string, field: string, text: string) {
@@ -71,7 +73,7 @@ export global Advanced {
 
     public function flush() {
         if root.draft-field != "" {
-            root.change(root.draft-option, root.draft-field, root.draft-text);
+            root.commit-draft(root.draft-option, root.draft-field, root.draft-text);
             root.draft-field = "";
         }
     }

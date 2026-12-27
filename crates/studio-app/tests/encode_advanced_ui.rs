@@ -341,10 +341,12 @@ fn check_common_settings_from_the_keyboard(platform: &MinimalSoftwareWindow, win
         .into(),
     );
     let events = Rc::new(RefCell::new(Vec::new()));
-    settings.on_change({
+    let change = {
         let events = events.clone();
         move |option, field, text| events.borrow_mut().push(format!("{option} {field} {text}"))
-    });
+    };
+    settings.on_change(change.clone());
+    settings.on_commit_draft(change);
     let log = |name: &'static str| {
         let events = events.clone();
         move || events.borrow_mut().push(name.into())

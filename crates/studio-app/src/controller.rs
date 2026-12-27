@@ -49,7 +49,7 @@ use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
-use studio_ui::{AppWindow, Appearance, JobAction, WorkspaceView};
+use studio_ui::{Advanced, AppWindow, Appearance, JobAction, WorkspaceView};
 
 /// The window's controller.
 pub struct Controller {
@@ -442,6 +442,14 @@ impl Controller {
         self.check_visible();
         if matches!(intent, Intent::ConvertRequested) && self.block_invalid_advanced() {
             return;
+        }
+        // These can remove the control of a text that no key committed yet.
+        if matches!(
+            intent,
+            Intent::QualitySelected(_) | Intent::UndoOptions | Intent::RedoOptions
+        ) && let Some(window) = self.window.upgrade()
+        {
+            window.global::<Advanced>().invoke_flush();
         }
         let outcome = self.session.borrow_mut().dispatch(intent, Instant::now());
         self.handle(outcome);

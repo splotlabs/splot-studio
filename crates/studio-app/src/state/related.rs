@@ -102,7 +102,7 @@ impl AppState {
     /// Change Settings: the requested settings of an ended job become the
     /// editable draft, and its source waits for Convert as a new, selected
     /// file. The job and its result stay. A waiting file of that source and
-    /// track is used again.
+    /// track is used again, unless it already holds the settings of a job.
     pub(super) fn change_settings(&mut self, id: ItemId) {
         if !self.related_idle() {
             return;
@@ -121,6 +121,7 @@ impl AppState {
         let waiting = self.items.iter().find(|item| {
             item.source == source
                 && item.video_stream() == Some(job.video_stream)
+                && item.submitted.is_none()
                 && matches!(item.state, ItemState::Probing | ItemState::Waiting)
         });
         if let Some(item) = waiting {

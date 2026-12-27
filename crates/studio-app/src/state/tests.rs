@@ -1972,6 +1972,41 @@ fn change_settings_loads_the_settings_of_a_job_and_queues_its_source_again() {
 }
 
 #[test]
+fn change_settings_never_takes_over_a_waiting_job() {
+    use studio_domain::protocol::OptionsIdentity;
+
+    let mut app = App::new();
+    app.apply(Intent::EngineAnswered(Ok(Capabilities {
+        options: Some(OptionsIdentity {
+            schema: 1,
+            codec_revision: "current".into(),
+        }),
+        ..capabilities(true)
+    })));
+    app.add(&["/m/a.y4m"], ready);
+    let (first, _) = convert(&mut app);
+    app.complete(first);
+    app.add(&["/m/b.y4m", "/m/a.y4m"], ready);
+    let (second, _) = convert(&mut app);
+    // The end of the run leaves the third file with the settings of its job.
+    app.apply(Intent::CancelRequested);
+    app.event(second, Event::Cancelled);
+    let [done, _, waiting] = app.state.items() else {
+        unreachable!("{:?}", app.states());
+    };
+    let (done, waiting) = (done.id(), waiting.clone());
+    assert!(waiting.state() == ItemState::Waiting && waiting.submitted.is_some());
+
+    let update = app.apply(Intent::ChangeSettings(done));
+    app.answer(update, ready);
+    app.apply(Intent::CrfEdited(50));
+    assert_eq!(app.state.items().len(), 4);
+    assert_eq!(app.state.items()[2], waiting);
+    let edited = app.state.selected().map(Item::id);
+    assert_eq!(edited, Some(app.state.items()[3].id()));
+}
+
+#[test]
 fn final_pass_uses_its_completed_artifact_and_starts_no_other_job() {
     use studio_domain::job::JobPurpose;
     use studio_domain::protocol::OptionsIdentity;

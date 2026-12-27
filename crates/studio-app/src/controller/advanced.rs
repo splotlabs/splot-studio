@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, Model, SharedString, TimerMode, VecModel};
 use studio_domain::job::SourceFacts;
-use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
+use studio_domain::options::{
+    EffectiveOption, FieldError, OptionDescriptor, OptionRequest, OptionValue,
+};
 use studio_domain::protocol::OptionsIdentity;
 
 use crate::advanced::{self, Reset, common};
@@ -53,6 +55,8 @@ pub(super) struct Editor {
 struct InvalidEdit {
     text: String,
     message: String,
+    /// The value of the option that this text was to change.
+    requested: Option<OptionValue>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -118,6 +122,14 @@ impl Controller {
                 });
             }
         });
+        common.on_commit_draft({
+            let ctl = Rc::downgrade(self);
+            move |key, id, text| {
+                with(&ctl, |ctl| {
+                    ctl.edit_advanced(key.as_str(), id.as_str(), text.as_str(), false);
+                });
+            }
+        });
         common.on_reset({
             let ctl = Rc::downgrade(self);
             move |key| with(&ctl, |ctl| ctl.reset_advanced(Reset::Field(key.as_str())))
@@ -176,6 +188,7 @@ impl Controller {
             locked,
         };
         let mut editor = self.advanced.borrow_mut();
+        editor.drop_outdated(state.option_request());
         if editor.inputs.as_ref() != Some(&inputs) {
             self.preset_files.invalidate();
             let refresh = editor.inputs.is_some() && !locked;
@@ -191,6 +204,8 @@ impl Controller {
                             });
                             let outcome = ctl.session.borrow_mut().advanced_refresh(open);
                             ctl.handle(outcome);
+                            // Settings that came back need no answer.
+                            ctl.view_advanced(|_| {});
                         });
                     });
             }
@@ -289,20 +304,26 @@ impl Controller {
             Ok((request, fields)) => {
                 let mut editor = self.advanced.borrow_mut();
                 editor.invalid.remove(&(key.into(), id.into()));
-                editor.reconcile_invalid(key, id, &fields);
+                editor.reconcile_invalid(key, id, &fields, request.values.get(key));
                 drop(editor);
                 self.dispatch(Intent::ReplaceOptions(request));
                 self.view_advanced(|_| {});
             }
-            Err(message) => self.view_advanced(|editor| {
-                editor.invalid.insert(
-                    (key.into(), id.into()),
-                    InvalidEdit {
-                        text: text.into(),
-                        message,
-                    },
-                );
-            }),
+            Err(message) => {
+                let session = self.session.borrow();
+                let requested = session.state().option_request().values.get(key).cloned();
+                drop(session);
+                self.view_advanced(|editor| {
+                    editor.invalid.insert(
+                        (key.into(), id.into()),
+                        InvalidEdit {
+                            text: text.into(),
+                            message,
+                            requested,
+                        },
+                    );
+                });
+            }
         }
     }
 
@@ -359,7 +380,10 @@ impl Controller {
             return false;
         };
         window.global::<Advanced>().invoke_flush();
-        let target = self.advanced.borrow().invalid.keys().next().cloned();
+        let mut editor = self.advanced.borrow_mut();
+        editor.drop_outdated(self.session.borrow().state().option_request());
+        let target = editor.invalid.keys().next().cloned();
+        drop(editor);
         let Some(target) = target else {
             return false;
         };
@@ -381,18 +405,27 @@ impl Controller {
 }
 
 impl Editor {
+    /// Drops each refused text whose option changed in another way since, such
+    /// as a quality step that ends a bitrate mode. Its control can be gone.
+    fn drop_outdated(&mut self, request: &OptionRequest) {
+        self.invalid
+            .retain(|(key, _), edit| edit.requested.as_ref() == request.values.get(key));
+    }
+
     fn reconcile_invalid(
         &mut self,
         key: &str,
         action: &str,
         fields: &[advanced::fields::FieldRow],
+        requested: Option<&OptionValue>,
     ) {
         self.invalid = std::mem::take(&mut self.invalid)
             .into_iter()
-            .filter_map(|((option, field), draft)| {
+            .filter_map(|((option, field), mut draft)| {
                 if option != key {
                     return Some(((option, field), draft));
                 }
+                draft.requested = requested.cloned();
                 let field = reindex_draft(field, action)?;
                 fields
                     .iter()

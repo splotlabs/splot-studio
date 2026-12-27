@@ -525,6 +525,57 @@ fn check_nested_error_focus(rig: &Rig) {
     });
 }
 
+/// Text that no key committed keeps its raw meaning, and never outlives its control.
+fn check_uncommitted_text(rig: &Rig) {
+    let window = rig.window();
+    let settings = window.global::<Advanced>();
+    let columns = |window: &AppWindow| common(window, "tiles", "value/cols_log2").field.text;
+    settings.invoke_change("tiles".into(), "value/@mode".into(), "Grid".into());
+    // The option editor shows the logarithm, and the common list the count.
+    settings.invoke_draft("tiles".into(), "value/cols_log2".into(), "2".into());
+    settings.invoke_flush();
+    assert_eq!(columns(window), "4");
+    settings.invoke_reset("tiles".into());
+
+    // A quality step and Undo take the control of the bitrate away.
+    for (text, undo) in [("abc", false), ("700", false), ("abc", true), ("700", true)] {
+        let average = "Average bitrate";
+        settings.invoke_change("rate_control".into(), "value/@mode".into(), average.into());
+        if text == "abc" {
+            settings.invoke_change(
+                "rate_control".into(),
+                "value/bitrate_kbps".into(),
+                text.into(),
+            );
+            let row = common(window, "rate_control", "value/bitrate_kbps");
+            assert!(row.field.text == text && !row.error.is_empty());
+        } else {
+            settings.invoke_draft(
+                "rate_control".into(),
+                "value/bitrate_kbps".into(),
+                text.into(),
+            );
+        }
+        if undo {
+            while common(window, "rate_control", "value/@mode").modified {
+                window.invoke_advanced_undo();
+            }
+        } else {
+            window.invoke_quality_selected(1);
+        }
+        assert!(!common(window, "rate_control", "value/@mode").modified);
+        settings.invoke_flush();
+        assert_eq!(settled_errors(rig, "the quality"), "", "{text} {undo}");
+        settings.invoke_change("rate_control".into(), "value/@mode".into(), average.into());
+        let row = common(window, "rate_control", "value/bitrate_kbps");
+        assert!(
+            row.error.is_empty() && row.field.text != "abc",
+            "{text} {undo}"
+        );
+        settings.invoke_reset("rate_control".into());
+    }
+}
+
 fn check_invalid_submission(rig: &Rig, source: &Path) {
     let window = rig.window();
     edit(window, "value", "abc");
@@ -590,6 +641,7 @@ fn advanced_edits_and_submits_the_displayed_policy() {
     check_context_edits(&rig);
     check_nested_error_focus(&rig);
     check_structural_drafts(&rig);
+    check_uncommitted_text(&rig);
 
     window.invoke_advanced_search("keyint".into());
     window.invoke_advanced_select("keyint".into());
