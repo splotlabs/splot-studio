@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Display values for the shown page of the Analyze evidence list.
+//! Display values for the rows in view of the Analyze evidence list.
 
 use std::fmt::Write as _;
 
 use studio_domain::syntax::{SyntaxEvent, SyntaxSpan, SyntaxStatus, SyntaxValue};
 use studio_domain::validation::{Finding, Severity, ValidationCompletion};
 
-use super::model;
+use super::{model, refill};
 use crate::analysis::evidence::Evidence;
 use crate::present::analysis::plural;
 use studio_ui::{Analysis, EvidenceRow};
@@ -17,7 +17,7 @@ pub(super) fn render(
     global: &Analysis<'_>,
     evidence: &Evidence,
     selection_pending: bool,
-    page_rows: usize,
+    drawn: usize,
 ) {
     global.set_evidence_tab(evidence.tab);
     global.set_evidence_query(evidence.query().into());
@@ -38,10 +38,12 @@ pub(super) fn render(
     let indices = matching.as_deref().map_or(&[][..], Vec::as_slice);
     let selected = evidence.selected_index();
     let selected_position = selected.and_then(|index| indices.binary_search(&index).ok());
-    let start = evidence.page_start(page_rows).min(indices.len());
-    let end = (start + page_rows).min(indices.len());
-    global.set_evidence_can_prev(start > 0);
-    global.set_evidence_can_next(end < indices.len());
+    let start = evidence.first.min(indices.len());
+    let end = (start + drawn).min(indices.len());
+    let number = |row: usize| i32::try_from(row).unwrap_or(i32::MAX);
+    global.set_evidence_total(number(indices.len()));
+    global.set_evidence_first(number(start));
+    global.set_evidence_selected(selected_position.map_or(-1, number));
     global.set_finding_can_prev(
         !selection_pending && evidence.tab == 2 && selected_position.is_some_and(|p| p > 0),
     );
@@ -50,40 +52,44 @@ pub(super) fn render(
             && evidence.tab == 2
             && selected_position.map_or(!indices.is_empty(), |p| p + 1 < indices.len()),
     );
-    let page = if end > start {
-        format!("{}–{} of {}", start + 1, end, indices.len())
-    } else if evidence.tab != 0 && (!evidence.events.is_empty() || !evidence.findings.is_empty()) {
-        "No matching rows.".to_owned()
-    } else {
-        String::new()
+    let all = match evidence.tab {
+        0 => 0,
+        2 => evidence.findings.len(),
+        _ => evidence.events.len(),
     };
-    global.set_evidence_page_label(page.into());
-    global.set_evidence_rows(model(
-        indices[start..end]
-            .iter()
-            .map(|&index| {
-                let (depth, label, detail) = if evidence.tab == 2 {
-                    let finding = &evidence.findings[index];
-                    (
-                        0,
-                        format!("{} · {}", severity(finding.severity), finding.rule_id),
-                        finding.message.clone(),
-                    )
-                } else {
-                    let (depth, event) = &evidence.events[index];
-                    let (label, detail) = syntax_row(event);
-                    (*depth, label, detail)
-                };
-                EvidenceRow {
-                    depth,
-                    selected: selected == Some(index),
-                    accessible: format!("{label}. {detail}").into(),
-                    label: label.into(),
-                    detail: detail.into(),
-                }
-            })
-            .collect(),
-    ));
+    let count = match (indices.len(), all) {
+        (_, 0) => String::new(),
+        (0, _) => "No matching rows.".to_owned(),
+        (shown, all) if shown == all => plural(all as u64, "row", "rows"),
+        (shown, all) => format!("{shown} of {}", plural(all as u64, "row", "rows")),
+    };
+    global.set_evidence_count(count.into());
+    let rows = indices[start..end]
+        .iter()
+        .map(|&index| {
+            let (depth, label, detail) = if evidence.tab == 2 {
+                let finding = &evidence.findings[index];
+                (
+                    0,
+                    format!("{} · {}", severity(finding.severity), finding.rule_id),
+                    finding.message.clone(),
+                )
+            } else {
+                let (depth, event) = &evidence.events[index];
+                let (label, detail) = syntax_row(event);
+                (*depth, label, detail)
+            };
+            EvidenceRow {
+                depth,
+                accessible: format!("{label}. {detail}").into(),
+                label: label.into(),
+                detail: detail.into(),
+            }
+        })
+        .collect();
+    if let Some(rows) = refill(&global.get_evidence_rows(), rows) {
+        global.set_evidence_rows(rows);
+    }
     let (detail, note) = selected.map_or_else(
         || (String::new(), String::new()),
         |index| {
@@ -129,7 +135,11 @@ fn syntax_status(evidence: &Evidence) -> String {
         }
         .to_owned();
     };
+    let has_tile_data = evidence.events.iter().any(
+        |(_, event)| matches!(event, SyntaxEvent::Structure { name, .. } if name == "tile_group_obu"),
+    );
     let mut status = match &summary.status {
+        SyntaxStatus::Parsed if has_tile_data => "The codec parsed the header. Tile data follows it. To see the blocks, open Blocks or Entropy in Inspect.".to_owned(),
         SyntaxStatus::Parsed => "The codec parsed the modeled syntax.".to_owned(),
         SyntaxStatus::Prefix { blocked_on, .. } => {
             format!("The codec parsed a prefix. The remainder requires {blocked_on}.")

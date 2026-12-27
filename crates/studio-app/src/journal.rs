@@ -212,11 +212,13 @@ impl Default for WorkbenchPrefs {
 
 impl WorkbenchPrefs {
     /// Converts a live [`WorkbenchLayout`] into a journal DTO, returning `None`
-    /// when all persisted fields match defaults (`focus_viewer` is transient).
+    /// when all persisted fields match defaults (`focus_viewer` and
+    /// `bitstream_tab` are transient).
     #[must_use]
     pub fn from_layout(layout: WorkbenchLayout) -> Option<Self> {
         let normalized = WorkbenchLayout {
             focus_viewer: false,
+            bitstream_tab: WorkbenchLayout::default().bitstream_tab,
             ..layout.clamped()
         };
         if normalized == WorkbenchLayout::default() {
@@ -249,7 +251,7 @@ impl WorkbenchPrefs {
             navigator_width: self.navigator_width,
             inspector_width: self.inspector_width,
             dock_height: self.dock_height,
-            focus_viewer: false,
+            ..WorkbenchLayout::default()
         }
         .clamped()
     }

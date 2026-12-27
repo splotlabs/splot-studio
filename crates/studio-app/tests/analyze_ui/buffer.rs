@@ -69,11 +69,12 @@ pub(super) fn inspect(
         viewer.session.analysis().shown().map(|d| d.bytes().cursor),
         Some(51)
     );
+    let slot = analysis.get_evidence_selected() - analysis.get_evidence_first();
     assert!(
-        analysis
-            .get_evidence_rows()
-            .iter()
-            .any(|r| r.label == "br_time" && r.selected),
+        usize::try_from(slot)
+            .ok()
+            .and_then(|slot| analysis.get_evidence_rows().row_data(slot))
+            .is_some_and(|row| row.label == "br_time"),
         "{} {:?}",
         analysis.get_evidence_note(),
         analysis

@@ -406,6 +406,16 @@ impl Rig {
         unreachable!("no Tab stop answered {probe:?}");
     }
 
+    /// The name in the selected row of the Syntax or Findings list.
+    fn evidence(&self) -> Option<SharedString> {
+        let global = self.global();
+        let slot = global.get_evidence_selected() - global.get_evidence_first();
+        let row = global
+            .get_evidence_rows()
+            .row_data(usize::try_from(slot).ok()?);
+        row.map(|row| row.label)
+    }
+
     fn selected(&self) -> Option<(u64, Position)> {
         self.session
             .analysis()
@@ -562,6 +572,9 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     // Switch to Bitstream for structural navigator, properties, and default-open bytes.
     rig.session.analysis_input(Input::ChooseTask(1));
     rig.idle("bitstream task");
+    assert_eq!(rig.global().get_evidence_tab(), 1);
+    rig.global().invoke_evidence_view(0);
+    rig.idle("the properties");
     assert!(rig.global().get_bytes_shown());
 
     // Keyboard only: Tab to the navigator, End selects the last row.
@@ -825,6 +838,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
     workbench::inspect(&mut rig, &scratch);
+    syntax_of_a_frame_scrolls(&mut rig, &scratch);
     places_come_back(&mut rig, &scratch);
     press_focus_keeps_analyze_scrolls(&mut rig);
     compact_hidpi_and_focus_viewer_escape(&mut rig);
@@ -922,27 +936,26 @@ fn linked_validation_evidence(rig: &mut Rig, scratch: &Scratch, clipboard: &RefC
 
     rig.global().invoke_evidence_view(1);
     rig.idle("the linked syntax field");
-    assert!(
-        rig.global()
-            .get_evidence_rows()
-            .iter()
-            .any(|row| { row.selected && row.label == "trailing_one_bit" })
-    );
+    assert_eq!(rig.evidence(), Some("trailing_one_bit".into()));
 
     rig.global().invoke_back();
     rig.idle("the selection before the finding jump");
     assert_eq!(rig.selected(), Some((0, Position::Row(0))));
     assert_eq!(rig.global().get_evidence_tab(), 1);
-    assert!(
-        rig.global()
-            .get_evidence_rows()
-            .iter()
-            .any(|row| { row.selected && row.label == "obu_type" })
-    );
+    assert_eq!(rig.evidence(), Some("obu_type".into()));
     rig.global().invoke_forward();
     rig.idle("the restored finding");
     assert_eq!(rig.selected(), Some((1, Position::Row(1))));
+    // Bitstream shows the field of the finding, and Findings the finding.
+    assert_eq!(rig.global().get_evidence_tab(), 1);
+    assert_eq!(rig.evidence(), Some("trailing_one_bit".into()));
+    rig.session.analysis_input(Input::ChooseTask(3));
+    rig.idle("the finding in Findings");
     assert_eq!(rig.global().get_evidence_tab(), 2);
+    assert!(
+        rig.evidence()
+            .is_some_and(|row| row.contains("missing-one-bit"))
+    );
 
     rig.global()
         .invoke_evidence_search("no matching diagnostics".into());
@@ -952,8 +965,8 @@ fn linked_validation_evidence(rig: &mut Rig, scratch: &Scratch, clipboard: &RefC
     assert!(rig.global().get_evidence_note().contains("filters hide"));
 }
 
-/// The worker sends multiple finding pages. The displayed page still has
-/// only eight rows and selection keeps the native position.
+/// The worker sends multiple finding pages. The list draws only the rows in
+/// view, and the selection keeps the native position.
 fn a_large_findings_view_pages_retained_rows(rig: &mut Rig, scratch: &Scratch) {
     let path = scratch.0.join("many bad trailing bits.obu");
     fs::write(&path, [0x02, 0x08, 0x00].repeat(160)).unwrap_or_else(|e| unreachable!("{e}"));
@@ -965,11 +978,11 @@ fn a_large_findings_view_pages_retained_rows(rig: &mut Rig, scratch: &Scratch) {
     rig.global()
         .invoke_evidence_rule("trailing-bits/missing-one-bit".into());
     rig.idle("the filtered findings");
-    assert_eq!(rig.global().get_evidence_page_label(), "1–8 of 160");
-    assert_eq!(rig.global().get_evidence_rows().row_count(), 8);
-    rig.global().invoke_evidence_page(1);
-    rig.idle("the second findings page");
-    assert_eq!(rig.global().get_evidence_page_label(), "9–16 of 160");
+    assert_eq!(rig.global().get_evidence_count(), "160 of 320 rows");
+    assert_eq!(rig.global().get_evidence_total(), 160);
+    assert!(rig.global().get_evidence_rows().row_count() < 160);
+    rig.global().invoke_view_evidence(8, 8);
+    assert_eq!(rig.global().get_evidence_rows().row_count(), 10);
     rig.global().invoke_evidence_pick(0);
     rig.idle("the ninth finding");
     assert_eq!(rig.selected(), Some((8, Position::Row(8))));
@@ -1799,26 +1812,167 @@ fn click_cut_in_pane(
     rig.animate();
 }
 
+/// The list settles, also when the view and the session answer each other.
+fn drawn(rig: &mut Rig) {
+    for _ in 0..3 {
+        rig.idle("the rows in view");
+        rig.animate();
+    }
+}
+
+/// The middle of the item with this accessible name, in the window.
+fn middle(rig: &Rig, label: &str) -> slint::LogicalPosition {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+
+    let root = ItemRc::new_root(WindowInner::from_pub(rig.window.window()).component());
+    let item = accessibility::find_accessible_item(&root, &|_, name| name == label)
+        .unwrap_or_else(|| unreachable!("no {label}"));
+    let at = item.map_to_native_window(item.geometry().center());
+    slint::LogicalPosition::new(at.x, at.y)
+}
+
+/// Bitstream opens on the syntax of the frame. The list has all fields of the
+/// frame header, and it scrolls with the wheel, the pointer and the keys.
+fn syntax_of_a_frame_scrolls(rig: &mut Rig, scratch: &Scratch) {
+    const LIST: &str = "Syntax observations";
+    let path = scratch.0.join("frame syntax.ivf");
+    let bytes = include_bytes!(
+        "../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"
+    );
+    fs::write(&path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::ChooseTask(0));
+    rig.session.analysis_input(Input::Open(vec![path]));
+    drawn(rig);
+    rig.session.analysis_input(Input::ChooseTask(1));
+    drawn(rig);
+    rig.session.analysis_input(Input::RowClicked(4));
+    drawn(rig);
+    assert_eq!(
+        rig.global().get_inspector_title(),
+        "OBU 2 · OBU_CLOSED_LOOP_KEY"
+    );
+    let global = |rig: &Rig| {
+        let global = rig.global();
+        (global.get_evidence_first(), global.get_evidence_selected())
+    };
+    assert_eq!(rig.global().get_evidence_tab(), 1);
+    let total = rig.global().get_evidence_total();
+    assert!(total > 100, "{total}");
+    let status = rig.global().get_syntax_status();
+    assert!(status.contains("Tile data follows"), "{status}");
+    assert_eq!(global(rig), (0, -1));
+
+    let position = middle(rig, LIST);
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y: -240.0,
+        });
+    drawn(rig);
+    assert_eq!(global(rig), (10, -1));
+    // A press chooses the row under the pointer and does not scroll.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    rig.click((position.x as usize, position.y as usize));
+    drawn(rig);
+    let (first, picked) = global(rig);
+    assert_eq!(first, 10);
+    assert!((11..total).contains(&picked), "{picked}");
+    rig.press(Key::DownArrow);
+    drawn(rig);
+    assert_eq!(global(rig).1, picked + 1);
+    rig.press(Key::End);
+    drawn(rig);
+    let (first, last) = global(rig);
+    assert_eq!(last, total - 1);
+    assert!(first > 10 && rig.evidence().is_some(), "{first}");
+
+    bitstream_fits_each_width(rig);
+
+    // The tab is the choice of the user for each task and document.
+    let delimiter = scratch.0.join("delimiter.obu");
+    fs::write(&delimiter, [0x01, 0x08]).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Open(vec![delimiter]));
+    drawn(rig);
+    for tab in [0, 1] {
+        rig.global().invoke_evidence_view(tab);
+        rig.session.analysis_input(Input::ChooseTask(3));
+        drawn(rig);
+        rig.session.analysis_input(Input::ChooseTask(1));
+        let last = rig.global().get_document_index();
+        for document in [last - 1, last] {
+            rig.session.analysis_input(Input::Show(document));
+            drawn(rig);
+            assert_eq!(rig.global().get_evidence_tab(), tab, "{document}");
+        }
+    }
+    for _ in 0..2 {
+        rig.session.analysis_input(Input::Close);
+    }
+    drawn(rig);
+}
+
+/// The named items that the right edge of the window cuts. The hex bytes
+/// scroll sideways.
+fn cut_items(rig: &Rig) -> Vec<String> {
+    use slint::private_unstable_api::re_exports::{AccessibleRole, ItemRc, WindowInner};
+
+    let window = WindowInner::from_pub(rig.window.window());
+    let size = rig.window.window().size().to_logical(1.0);
+    let cut = RefCell::new(Vec::new());
+    let root = ItemRc::new_root(window.component());
+    accessibility::find_accessible_item(&root, &|item, name| {
+        let bounds = item.geometry();
+        let right = item.map_to_native_window(bounds.origin).x + bounds.width();
+        let role = item.accessible_role();
+        if right > size.width + 0.5 && role != AccessibleRole::None && name != "Bytes" {
+            cut.borrow_mut().push(format!("{name} at {right}"));
+        }
+        false
+    });
+    cut.into_inner()
+}
+
+/// No window width cuts a control of Bitstream at the right edge. The panels
+/// stack below 760 px, and the navigator gives way above it.
+fn bitstream_fits_each_width(rig: &mut Rig) {
+    let mut cut = Vec::new();
+    for bytes in [true, false] {
+        assert_eq!(rig.global().get_bytes_shown(), bytes);
+        for tab in [0, 1] {
+            rig.global().invoke_evidence_view(tab);
+            drawn(rig);
+            for width in [460, 640, 740, 760, 780, 820, SIZE.0] {
+                rig.window
+                    .window()
+                    .set_size(PhysicalSize::new(width, SIZE.1));
+                rig.animate();
+                let items = cut_items(rig);
+                if !items.is_empty() {
+                    cut.push(format!("{width} px, tab {tab}, bytes {bytes}: {items:?}"));
+                }
+            }
+        }
+        rig.session.analysis_input(Input::ToggleBytes);
+        drawn(rig);
+    }
+    rig.window
+        .window()
+        .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    drawn(rig);
+    assert!(cut.is_empty(), "{cut:#?}");
+}
+
 /// The rows and the bytes in view come back with their document and their
 /// task. A new selection shows its row.
 fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
-    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
-
-    let drawn = |rig: &mut Rig| {
-        for _ in 0..3 {
-            rig.idle("the rows in view");
-            rig.animate();
-        }
-    };
     let wheel = |rig: &mut Rig, label: &str, distance: f32| {
-        let root = ItemRc::new_root(WindowInner::from_pub(rig.window.window()).component());
-        let list = accessibility::find_accessible_item(&root, &|_, name| name == label)
-            .unwrap_or_else(|| unreachable!("no {label}"));
-        let at = list.map_to_native_window(list.geometry().center());
+        let position = middle(rig, label);
         rig.window
             .window()
             .dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(at.x, at.y),
+                position,
                 delta_x: 0.0,
                 delta_y: -distance,
             });
@@ -1869,12 +2023,10 @@ fn places_come_back(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("the document before");
 }
 
-/// Checks press-focus scroll stability for `EvidenceList` (inside
-/// `EvidencePane`'s `ScrollView`) and `ByteView` (inside `ByteWindowCard`'s
-/// horizontal `byte-scroll`) (#223).
+/// Checks press-focus scroll stability for `ByteView` (inside
+/// `ByteWindowCard`'s horizontal `byte-scroll`) (#223).
 fn press_focus_keeps_analyze_scrolls(rig: &mut Rig) {
     click_cut_byte_view(rig);
-    click_cut_evidence_list(rig);
 }
 
 fn click_cut_byte_view(rig: &mut Rig) {
@@ -2000,97 +2152,6 @@ fn check_accesskit_focus_byte_view(rig: &Rig) {
         rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
         [Input::Cursor(studio_app::analysis::Step::Right)],
         "AccessKit Action::Focus did not focus ByteView for keyboard input"
-    );
-}
-
-fn click_cut_evidence_list(rig: &mut Rig) {
-    // EvidenceList inside EvidencePane's ScrollView: grab a real EvidenceRow
-    // template from Syntax, switch to Findings (where EvidencePane is the sole
-    // list in the window), and populate 32 rows (832 px) so EvidencePane's
-    // ScrollView cuts EvidenceList.
-    rig.session.analysis_input(Input::ChooseTask(1));
-    rig.global().invoke_evidence_view(1);
-    rig.idle("Bitstream syntax rows");
-    let template = rig
-        .global()
-        .get_evidence_rows()
-        .row_data(0)
-        .unwrap_or_else(|| unreachable!("at least one syntax row"));
-    rig.session.analysis_input(Input::ChooseTask(3));
-    rig.idle("Findings task");
-    let rows: Vec<_> = (0..32)
-        .map(|i| {
-            let mut row = template.clone();
-            row.label = format!("finding {i}").into();
-            row.selected = i == 0;
-            row
-        })
-        .collect();
-    rig.global()
-        .set_evidence_rows(Rc::new(slint::VecModel::from(rows)).into());
-    rig.animate();
-    rig.tab_to(Key::DownArrow, |input| {
-        matches!(input, Input::EvidenceMove(_))
-    });
-    rig.animate();
-    let (ev_x, ev_y) = {
-        let frame = rig.pixels();
-        let width = SIZE.0 as usize;
-        let is_accent = |x: usize, y: usize| {
-            let p = frame[y * width + x];
-            (p.r, p.g, p.b) == (0x63, 0x42, 0xD6)
-        };
-        (0..SIZE.1 as usize - 18)
-            .flat_map(|y| (1..120).map(move |x| (x, y)))
-            .find(|&(x, y)| {
-                !is_accent(x - 1, y) && !is_accent(x + 4, y) && (0..18).all(|d| is_accent(x, y + d))
-            })
-            .unwrap_or_else(|| unreachable!("EvidenceList selected row accent bar"))
-    };
-    let window = rig.window.window();
-    // Scroll EvidencePane's ScrollView down by 60 px so row 0 is scrolled off
-    // the top edge while rows below remain visible.
-    #[allow(clippy::cast_precision_loss)]
-    let ev_scroll = slint::LogicalPosition::new((ev_x + 40) as f32, (ev_y + 40) as f32);
-    window.dispatch_event(WindowEvent::PointerScrolled {
-        position: ev_scroll,
-        delta_x: 0.0,
-        delta_y: -60.0,
-    });
-    rig.animate();
-    // Confirm row 0's accent bar moved off the top of EvidencePane's ScrollView.
-    let scrolled_frame = rig.pixels();
-    let scrolled_top = scrolled_frame[ev_y * SIZE.0 as usize + ev_x];
-    assert_ne!(
-        (scrolled_top.r, scrolled_top.g, scrolled_top.b),
-        (0x63, 0x42, 0xD6),
-        "EvidencePane ScrollView did not scroll row 0 off-screen"
-    );
-    // Unfocus EvidenceList via WorkspaceSwitch (outside every ScrollView).
-    unfocus_via_workspace(rig);
-    rig.inputs.borrow_mut().clear();
-    #[allow(clippy::cast_precision_loss)]
-    let ev_click = slint::LogicalPosition::new((ev_x + 40) as f32, (ev_y + 36) as f32);
-    window.dispatch_event(WindowEvent::PointerMoved { position: ev_click });
-    let before_ev_press = rig.pixels();
-    window.dispatch_event(WindowEvent::PointerPressed {
-        position: ev_click,
-        button: PointerEventButton::Left,
-    });
-    window.dispatch_event(WindowEvent::PointerReleased {
-        position: ev_click,
-        button: PointerEventButton::Left,
-    });
-    assert!(
-        rig.animate() == before_ev_press,
-        "EvidencePane ScrollView scrolled on EvidenceList press"
-    );
-    rig.press(Key::DownArrow);
-    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
-    assert!(
-        sent.contains(&Input::EvidencePick(3))
-            && sent.contains(&Input::EvidenceMove(studio_app::analysis::Step::Down)),
-        "expected EvidencePick(3) and EvidenceMove::Down, got {sent:?}"
     );
 }
 

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Collects the codec's state-free syntax observations for one indexed OBU.
+//! Collects the codec's syntax observations for one indexed OBU.
 
 use splot_core::Error;
-use splot_core::obu::{
-    PayloadStatus, dispatch_obu_payload_observed, read_obu_header_from_slice_observed,
-};
+use splot_core::annexb::ObuEnvelope;
+use splot_core::headers::frame::FrameHeaderParseStatus;
+use splot_core::obu::{ParsedObu, PayloadStatus, read_obu_header_from_slice_observed};
 use splot_core::span::ByteOffset;
 use splot_core::syntax::{
     RecordedScope, SyntaxEvent as CodecEvent, SyntaxLimits, SyntaxRecorder, SyntaxTrace,
     SyntaxValue as CodecValue,
 };
+use splot_parser::{ObuFacts, Parser};
 use studio_domain::analysis::ObuFact;
 use studio_domain::syntax::{
     BitPosition, SYNTAX_SCHEMA, SyntaxError, SyntaxEvent, SyntaxEvidence, SyntaxSpan, SyntaxStatus,
@@ -22,11 +23,13 @@ const MAX_ELEMENTS: usize = SyntaxLimits::DEFAULT_MAX_ELEMENTS;
 const MAX_DEPTH: usize = SyntaxLimits::DEFAULT_MAX_DEPTH;
 
 // The recorder limits retained memory. The input budget also bounds parser work.
+// A frame header is much shorter, so the budget can cut only the tile data.
 pub(super) const MAX_OBU_BYTES: u64 = 256 * 1024;
 
 /// Reads syntax from the indexed OBU bytes, including its header and excluding its length prefix.
-/// For an OBU above the byte budget, only the header bytes are required.
-pub(super) fn observe(obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
+/// `bytes` can stop at the byte budget. `parser` has the state of the stream before the OBU.
+pub(super) fn observe(parser: &mut Parser, obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
+    let cut = (bytes.len() as u64) < obu.obu.len;
     let mut recorder = SyntaxRecorder::new(SyntaxLimits::new(MAX_ELEMENTS, MAX_DEPTH));
     let header = read_obu_header_from_slice_observed(
         bytes,
@@ -56,7 +59,7 @@ pub(super) fn observe(obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
         header_trace,
     );
     match header {
-        Ok(_) if obu.obu.len > MAX_OBU_BYTES => {
+        Ok(header) if cut && !header.obu_type.is_frame_bearing() => {
             evidence.summary.status = SyntaxStatus::ResourceLimited;
         }
         Ok(header) => {
@@ -64,10 +67,13 @@ pub(super) fn observe(obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
                 return evidence;
             };
             let mut recorder = SyntaxRecorder::new(SyntaxLimits::new(remaining, MAX_DEPTH));
-            let result = dispatch_obu_payload_observed(
-                header,
-                payload,
-                ByteOffset::new(obu.payload.offset),
+            let facts = parser.observe_syntax(
+                &ObuEnvelope {
+                    offset: ByteOffset::new(obu.header.offset),
+                    size: u32::try_from(obu.obu.len).unwrap_or(u32::MAX),
+                    header,
+                    payload,
+                },
                 &mut recorder,
             );
             append(
@@ -77,21 +83,10 @@ pub(super) fn observe(obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
                 obu.payload.len,
                 recorder.finish(),
             );
-            evidence.summary.status = match result {
-                Ok(PayloadStatus::Parsed(_)) => SyntaxStatus::Parsed,
-                Ok(PayloadStatus::Opaque(_)) => SyntaxStatus::Opaque,
-                Ok(PayloadStatus::PrefixParsed {
-                    blocked_on,
-                    feature,
-                    ..
-                }) => SyntaxStatus::Prefix {
-                    blocked_on: blocked_on.to_owned(),
-                    feature: feature.to_owned(),
-                },
-                Ok(PayloadStatus::Unimplemented { feature, .. }) => SyntaxStatus::Unsupported {
-                    feature: feature.to_owned(),
-                },
-                Err(error) => record_error(&mut evidence, &error),
+            evidence.summary.status = match status(&facts) {
+                Ok(SyntaxStatus::Malformed) | Err(_) if cut => SyntaxStatus::ResourceLimited,
+                Ok(status) => status,
+                Err(error) => record_error(&mut evidence, error),
             };
         }
         Err(error) => {
@@ -99,6 +94,53 @@ pub(super) fn observe(obu: &ObuFact, bytes: &[u8]) -> SyntaxEvidence {
         }
     }
     evidence
+}
+
+fn status<'a>(facts: &'a ObuFacts<'_>) -> Result<SyntaxStatus, &'a Error> {
+    let payload = facts.payload.as_ref()?;
+    if let Some(Err(error)) = &payload.tail {
+        return Err(error);
+    }
+    let unsupported = |feature: &str| SyntaxStatus::Unsupported {
+        feature: feature.to_owned(),
+    };
+    Ok(match &payload.syntax {
+        PayloadStatus::Parsed(ParsedObu::SequenceHeader(sequence)) => sequence
+            .unimplemented_at
+            .map_or(SyntaxStatus::Parsed, unsupported),
+        PayloadStatus::Parsed(_) => SyntaxStatus::Parsed,
+        PayloadStatus::Opaque(_) => SyntaxStatus::Opaque,
+        PayloadStatus::Unimplemented { feature, .. } => unsupported(feature),
+        // A later tile group of a frame has no frame header.
+        PayloadStatus::PrefixParsed { prefix, .. } if prefix.frame_header().is_none() => {
+            SyntaxStatus::Parsed
+        }
+        PayloadStatus::PrefixParsed {
+            blocked_on,
+            feature,
+            ..
+        } => {
+            let header = facts.frame.as_ref().and_then(|frame| frame.header.as_ref());
+            let prefix = |blocked_on: &str, feature: &str| SyntaxStatus::Prefix {
+                blocked_on: blocked_on.to_owned(),
+                feature: feature.to_owned(),
+            };
+            match header
+                .map(Result::as_ref)
+                .transpose()?
+                .map(|core| core.status)
+            {
+                None | Some(FrameHeaderParseStatus::ActivationFieldsOnly) => {
+                    prefix(blocked_on, feature)
+                }
+                Some(FrameHeaderParseStatus::UnsupportedUntilFeature { feature_id }) => {
+                    prefix("syntax or state that is not available", feature_id)
+                }
+                Some(status) if status.is_truncated_in_modeled_region() => SyntaxStatus::Malformed,
+                Some(_) => SyntaxStatus::Parsed,
+            }
+        }
+    })
 }
 
 fn record_error(evidence: &mut SyntaxEvidence, error: &Error) -> SyntaxStatus {
@@ -221,7 +263,67 @@ mod tests {
         let Element::Obu { obu: fact } = row.element else {
             return Err("expected an OBU".into());
         };
-        Ok(observe(&fact, obu))
+        Ok(observe(&mut Parser::new(), &fact, obu))
+    }
+
+    #[test]
+    fn a_frame_header_is_read_with_the_state_of_the_stream() -> Result<(), Box<dyn Error>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/inspect/fixtures/syn-2frame-subpel-inter-64x64.ivf");
+        let file = std::fs::read(&path)?;
+        let mut document = Document::open(&WirePath::from_path(&path), &|| false)
+            .map_err(|error| error.message)?;
+        let (_, rows) = document
+            .page(RowFilter::default(), 0, 64)
+            .map_err(|error| error.message)?;
+        let frames: Vec<_> = rows
+            .into_iter()
+            .filter_map(|row| match row.element {
+                Element::Obu { obu } if obu.type_name.ends_with("TILE_GROUP") => {
+                    Some((row.index, obu))
+                }
+                _ => None,
+            })
+            .collect();
+        let (last, fact) = frames.last().ok_or("expected a tile group")?;
+        let evidence = document
+            .observe_syntax(*last)
+            .map_err(|error| error.message)?;
+        assert_eq!(evidence.summary.status, SyntaxStatus::Parsed);
+        let named = |name: &str| {
+            evidence.events.iter().any(
+                |event| matches!(event, SyntaxEvent::Signaled { name: found, .. } if found == name),
+            )
+        };
+        assert!(named("order_hint") && named("base_q_idx"));
+        // The header fields follow each other from the first bit of the OBU without a gap.
+        let mut bit = fact.header.offset * 8;
+        for event in &evidence.events {
+            if let SyntaxEvent::Signaled { span, .. } = event {
+                let span = span.ok_or("expected a span")?;
+                assert_eq!(span.start.file_bit, bit);
+                bit += span.bit_len;
+            }
+        }
+
+        // The OBU alone gives only the fields before the sequence header is active.
+        let at = usize::try_from(fact.obu.offset)?;
+        let obu = &file[at..at + usize::try_from(fact.obu.len)?];
+        let alone = observe(&mut Parser::new(), fact, obu);
+        assert!(matches!(alone.summary.status, SyntaxStatus::Prefix { .. }));
+
+        // The byte budget can cut the tile data, but not the header.
+        for (len, status) in [
+            (usize::try_from(bit.div_ceil(8))? - at, SyntaxStatus::Parsed),
+            (4, SyntaxStatus::ResourceLimited),
+        ] {
+            let mut parser = document
+                .replay(usize::try_from(*last)?)
+                .map_err(|error| error.message)?;
+            let cut = observe(&mut parser, fact, &obu[..len]);
+            assert_eq!(cut.summary.status, status);
+        }
+        Ok(())
     }
 
     #[test]

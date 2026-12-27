@@ -486,11 +486,12 @@ fn check_cmd_c_copy_across_analyze_tables(
             depth: 0,
             label: "Error · trailing-bits/missing-one-bit".into(),
             detail: "trailing_one_bit must be equal to 1".into(),
-            selected: true,
             accessible: "Error trailing-bits/missing-one-bit".into(),
         }]))
         .into(),
     );
+    analysis.set_evidence_total(1);
+    analysis.set_evidence_selected(0);
     analysis.set_evidence_copy("trailing-bits/missing-one-bit".into());
     tab_until_copy(
         platform,
@@ -550,20 +551,20 @@ fn check_pointer_and_keyboard_evidence_and_return_restore(
         move |idx: i32| {
             *sel.borrow_mut() = idx;
             if let Some(w) = weak.upgrade() {
+                w.global::<Analysis>().set_evidence_total(2);
+                w.global::<Analysis>().set_evidence_selected(idx);
                 w.global::<Analysis>().set_evidence_rows(
                     Rc::new(VecModel::from(vec![
                         EvidenceRow {
                             depth: 0,
                             label: "Error · rule/first".into(),
                             detail: "byte 4".into(),
-                            selected: idx == 0,
                             accessible: "First finding".into(),
                         },
                         EvidenceRow {
                             depth: 0,
                             label: "Warning · rule/second".into(),
                             detail: "byte 12".into(),
-                            selected: idx == 1,
                             accessible: "Second finding".into(),
                         },
                     ]))
@@ -614,7 +615,7 @@ fn check_pointer_and_keyboard_evidence_and_return_restore(
             !is_accent(x - 1, y) && !is_accent(x + 4, y) && (0..18).all(|d| is_accent(x, y + d))
         })
         .unwrap_or_else(|| unreachable!("EvidenceList row 0 accent bar not found"));
-    click(window, ev_x + 40, ev_y + 26 + 13);
+    click(window, ev_x + 40, ev_y + 24 + 12);
     assert_eq!(
         *selected_row.borrow(),
         1,

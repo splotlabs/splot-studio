@@ -165,7 +165,10 @@ impl Scenario {
     pub fn bind(&self, window: &studio_app::AppWindow) {
         let views = self.views.clone();
         studio_app::bind_analysis(window, move |input| {
-            if matches!(input, Input::ByteView { .. } | Input::NavigatorView { .. }) {
+            if matches!(
+                input,
+                Input::ByteView { .. } | Input::NavigatorView { .. } | Input::EvidenceRows { .. }
+            ) {
                 views.borrow_mut().push(input);
             }
         });
@@ -1176,6 +1179,17 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         }
         "analyze-syntax" | "analyze-findings" => {
             linked_evidence(&mut scenario, name == "analyze-syntax", &[1, 8, 2, 8, 0])?;
+        }
+        "analyze-syntax-frame" => {
+            let bytes = include_bytes!(
+                "../../../studio-engine/tests/inspect/fixtures/syn-gdf-xtile-lr-512x256-q190.ivf"
+            );
+            let path = scenario.file("park walk.ivf", bytes)?;
+            scenario.input(Input::Open(vec![path]));
+            scenario.settle()?;
+            scenario.input(Input::ChooseTask(1));
+            scenario.input(Input::RowClicked(4));
+            scenario.settle()?;
         }
         "analyze-damaged" => {
             let path = scenario.file("cut short.obu", &TRUNCATED)?;

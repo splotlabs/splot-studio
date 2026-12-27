@@ -225,8 +225,14 @@ pub enum Input {
         /// The whole rows that fit.
         rows: i32,
     },
-    /// The Syntax and Findings lists have room for this many rows.
-    EvidenceRows(i32),
+    /// The Syntax or Findings list shows this many whole rows, from the first
+    /// one on.
+    EvidenceRows {
+        /// The first row in view.
+        first: i32,
+        /// The whole rows that fit.
+        rows: i32,
+    },
     /// The byte view shows this many whole lines, from the first one on.
     ByteView {
         /// The first line in view.
@@ -304,8 +310,6 @@ pub enum Input {
     EvidencePick(i32),
     /// Move the selection within the current evidence list.
     EvidenceMove(Step),
-    /// Change the current evidence page.
-    EvidencePage(i32),
     /// Select the previous or next matching finding.
     FindingStep(i32),
     /// Validate the current source.
@@ -774,7 +778,7 @@ impl Analysis {
         }
     }
 
-    /// The rows in one page of the Syntax and Findings lists.
+    /// Rows the Syntax and Findings lists show at once.
     pub(crate) const fn evidence_rows(&self) -> usize {
         match self.fitting_evidence {
             0 => DEFAULT_VIEW_ROWS,
@@ -1031,7 +1035,6 @@ impl Analysis {
             | Input::EvidenceLayer(_)
             | Input::EvidencePick(_)
             | Input::EvidenceMove(_)
-            | Input::EvidencePage(_)
             | Input::FindingStep(_)
             | Input::Validate
             | Input::CancelValidation => self.evidence_input(at, input, out),
@@ -1073,7 +1076,7 @@ impl Analysis {
             | Input::ByteView { .. }
             | Input::ByteScroll(_)
             | Input::TimelineBars(_)
-            | Input::EvidenceRows(_)
+            | Input::EvidenceRows { .. }
             | Input::ClearCache => {}
         }
     }
@@ -1098,6 +1101,7 @@ impl Analysis {
             match tab {
                 0 | 1 => {
                     self.workbench.task = AnalyzeTask::Bitstream;
+                    self.workbench.bitstream_tab = tab;
                     self.workbench.focus_viewer = false;
                 }
                 2 => {
@@ -1157,26 +1161,15 @@ impl Analysis {
             }
             Input::EvidencePick(slot) => {
                 let evidence = &self.documents[at].evidence;
-                let start = evidence.page_start(self.evidence_rows());
                 let row = usize::try_from(slot).ok().and_then(|slot| {
                     let rows = evidence.matching();
-                    rows.get(start.saturating_add(slot)).copied()
+                    rows.get(evidence.first.saturating_add(slot)).copied()
                 });
                 if let Some(index) = row {
                     self.pick_evidence(at, index, out);
                 }
             }
             Input::EvidenceMove(step) => self.move_evidence(at, step, out),
-            Input::EvidencePage(direction) => {
-                let rows = self.evidence_rows();
-                let evidence = &mut self.documents[at].evidence;
-                let start = evidence.page_start(rows);
-                if direction < 0 {
-                    evidence.first = start.saturating_sub(rows);
-                } else if start + rows < evidence.matching().len() {
-                    evidence.first = start + rows;
-                }
-            }
             Input::FindingStep(direction) => {
                 self.move_evidence(at, if direction < 0 { Step::Up } else { Step::Down }, out);
             }

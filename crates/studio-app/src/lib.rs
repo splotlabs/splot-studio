@@ -1046,7 +1046,6 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     };
     global.on_show(on(Input::Show));
     global.on_row_clicked(on(Input::RowClicked));
-    global.on_fit_evidence_rows(on(Input::EvidenceRows));
     global.on_byte_clicked(on(Input::ByteClicked));
     global.on_type_filter(on(Input::TypeFilter));
     global.on_layer_filter(on(Input::LayerFilter));
@@ -1098,7 +1097,6 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_evidence_severity(on(Input::EvidenceSeverity));
     global.on_evidence_layer(on(Input::EvidenceLayer));
     global.on_evidence_pick(on(Input::EvidencePick));
-    global.on_evidence_page(on(Input::EvidencePage));
     global.on_finding_step(on(Input::FindingStep));
     global.on_evidence_move({
         let send = send.clone();
@@ -1135,6 +1133,10 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_view_rows({
         let send = send.clone();
         move |first, rows| send(Input::NavigatorView { first, rows })
+    });
+    global.on_view_evidence({
+        let send = send.clone();
+        move |first, rows| send(Input::EvidenceRows { first, rows })
     });
     global.on_view_bytes({
         let send = send.clone();

@@ -105,6 +105,8 @@ pub struct WorkbenchLayout {
     pub task: AnalyzeTask,
     /// Active contextual detail view inside Inspect's right-hand inspector.
     pub inspect_detail: InspectDetail,
+    /// Active tab of Bitstream: 0 for Properties, 1 for Syntax.
+    pub bitstream_tab: i32,
     /// Whether the optional left structural navigator is visible in Inspect.
     pub navigator_open: bool,
     /// Whether the right contextual inspector is visible in Inspect.
@@ -128,6 +130,7 @@ impl Default for WorkbenchLayout {
         Self {
             task: AnalyzeTask::Inspect,
             inspect_detail: InspectDetail::Summary,
+            bitstream_tab: 1,
             navigator_open: false,
             inspector_open: true,
             dock_open: true,
@@ -229,11 +232,14 @@ impl Analysis {
             Input::ByteView { first, lines } => self.view_bytes(first, lines, out),
             Input::ByteScroll(share) => self.scroll_bytes(share, out),
             Input::TimelineBars(bars) => self.set_timeline_bars(bars),
-            Input::EvidenceRows(rows) => {
+            Input::EvidenceRows { first, rows } => {
                 let rows = u64::try_from(rows)
                     .unwrap_or(1)
                     .clamp(1, super::MAX_VISIBLE_ROWS);
                 self.fitting_evidence = usize::try_from(rows).unwrap_or(1);
+                if let Some(at) = self.open_index() {
+                    self.documents[at].evidence.first = usize::try_from(first).unwrap_or(0);
+                }
             }
             Input::ResizeInspector(delta) => {
                 self.workbench.inspector_width = resize_pane(
@@ -256,9 +262,9 @@ impl Analysis {
                 self.workbench.focus_viewer = on;
             }
             Input::ResetLayout => {
-                let task = self.workbench.task;
                 self.workbench = WorkbenchLayout {
-                    task,
+                    task: self.workbench.task,
+                    bitstream_tab: self.workbench.bitstream_tab,
                     ..WorkbenchLayout::default()
                 };
             }
@@ -381,9 +387,6 @@ impl Analysis {
             }
             AnalyzeTask::Bitstream => {
                 self.documents[at].layers.shown = false;
-                if self.documents[at].evidence.tab > 1 {
-                    self.documents[at].evidence.tab = 0;
-                }
                 self.select_shown_picture(at, out);
                 self.fetch_bytes(at, out);
                 self.ensure_syntax(at, out);
@@ -604,21 +607,27 @@ impl Analysis {
         }
     }
 
-    /// The Inspect panel is one for all documents, and each document has its
-    /// own tab. A document that comes on screen takes the tab of the panel.
+    /// The Inspect and Bitstream panels are one for all documents, and each
+    /// document has its own tab. A document that comes on screen takes the tab
+    /// of the panel.
     fn align_evidence_tab(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let wanted = match (self.workbench.task, self.workbench.inspect_detail) {
+            (AnalyzeTask::Bitstream, _) => self.workbench.bitstream_tab,
+            (AnalyzeTask::Inspect, detail)
+                if !matches!(detail, InspectDetail::Summary | InspectDetail::Scopes) =>
+            {
+                detail.as_index()
+            }
+            _ => return,
+        };
         let doc = &self.documents[at];
         let tab = if doc.layers.shown {
             super::layers::TAB
         } else {
             doc.evidence.tab
         };
-        let detail = self.workbench.inspect_detail;
-        if self.workbench.task == AnalyzeTask::Inspect
-            && !matches!(detail, InspectDetail::Summary | InspectDetail::Scopes)
-            && tab != detail.as_index()
-        {
-            self.apply_evidence_tab(at, detail.as_index(), false, out);
+        if tab != wanted {
+            self.apply_evidence_tab(at, wanted, false, out);
         }
     }
 

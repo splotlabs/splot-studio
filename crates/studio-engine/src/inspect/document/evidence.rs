@@ -6,6 +6,9 @@
 use std::fs::File;
 
 use serde::Serialize;
+use splot_core::annexb::ObuEnvelope;
+use splot_core::span::ByteOffset;
+use splot_parser::Parser;
 use studio_domain::analysis::{
     AnalysisFailure, Element, Framing, MAX_PAGE_ELEMENTS, ObuFact, SourceDigest,
 };
@@ -55,20 +58,23 @@ impl Structure {
     }
 }
 
-/// Reads the syntax of one indexed OBU from a file of `len` bytes.
+/// Reads the syntax of one indexed OBU from a file of `len` bytes. `parser` has
+/// the state of the stream before the OBU. Only a frame header needs that state.
 pub(in crate::inspect) fn observe(
+    parser: &mut Parser,
     file: &mut File,
     len: u64,
     obu: &ObuFact,
 ) -> Result<SyntaxEvidence, Refusal> {
-    let read = if obu.obu.len <= syntax::MAX_OBU_BYTES {
-        obu.obu.len
-    } else {
-        obu.header.len
-    };
-    let read = u32::try_from(read).map_err(|_| invalid("The OBU size is out of range."))?;
-    let bytes = read_file_range(file, len, obu.obu.offset, read)?;
-    Ok(syntax::observe(obu, &bytes))
+    let bytes = read_obu(file, len, obu.obu.offset, obu.obu.len)?;
+    Ok(syntax::observe(parser, obu, &bytes))
+}
+
+/// Reads an OBU up to the byte budget of the syntax reader.
+fn read_obu(file: &mut File, len: u64, offset: u64, size: u64) -> Result<Vec<u8>, Refusal> {
+    let read = u32::try_from(size.min(syntax::MAX_OBU_BYTES))
+        .map_err(|_| invalid("The OBU size is out of range."))?;
+    read_file_range(file, len, offset, read)
 }
 
 impl Document {
@@ -197,9 +203,52 @@ impl Document {
         let Some(Element::Obu { obu }) = entry.as_ref().map(Item::element) else {
             return Err(invalid("Select an indexed OBU for syntax observation."));
         };
-        let trace = observe(&mut self.file, self.summary.fingerprint.len, &obu);
+        let mut parser = match entry {
+            Some(Item::Obu { header, .. }) if header.obu_type.is_frame_bearing() => {
+                self.replay(index)?
+            }
+            _ => Parser::new(),
+        };
+        let len = self.summary.fingerprint.len;
+        let trace = observe(&mut parser, &mut self.file, len, &obu);
         self.check()?;
         trace
+    }
+
+    /// The stream state before the indexed element, which a frame header needs.
+    // shortcut: this reads from the start of the file, about 0.3 s for 2 GB. Start at the
+    // last closed-loop key frame if longer streams need it.
+    pub(in crate::inspect) fn replay(&mut self, element: usize) -> Result<Parser, Refusal> {
+        let mut parser = Parser::new();
+        parser.accept_invalid_payload_ends();
+        for at in 0..element {
+            match self.index.item(at)? {
+                // An IVF record ends its last temporal unit, also without a delimiter.
+                Some(Item::Packet { .. }) => {
+                    parser.end_temporal_unit();
+                }
+                Some(Item::Obu {
+                    offset,
+                    size,
+                    header,
+                    ..
+                }) => {
+                    let len = self.summary.fingerprint.len;
+                    let bytes = read_obu(&mut self.file, len, offset, u64::from(size))?;
+                    let Some(payload) = bytes.get(usize::from(header.header_size_bytes)..) else {
+                        continue;
+                    };
+                    parser.observe(&ObuEnvelope {
+                        offset: ByteOffset::new(offset),
+                        size,
+                        header,
+                        payload,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(parser)
     }
 
     /// The framing of a complete scan, for a thread that reads the file itself.

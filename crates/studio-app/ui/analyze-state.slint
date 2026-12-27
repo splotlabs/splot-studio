@@ -92,12 +92,11 @@ export struct Legend {
     region: ByteRegion,
 }
 
-// A syntax observation or validation finding on the current page.
+// A syntax observation or validation finding.
 export struct EvidenceRow {
     depth: int,
     label: string,
     detail: string,
-    selected: bool,
     accessible: string,
 }
 
@@ -143,7 +142,6 @@ export global Analysis {
     in property <int> selected-row: -1;
     // The first row in view and the rows that fit in the navigator.
     callback view-rows(int, int);
-    callback fit-evidence-rows(int);
     in property <bool> can-back;
     in property <bool> can-forward;
 
@@ -172,18 +170,23 @@ export global Analysis {
     in property <int> evidence-tab;
     in property <string> syntax-status;
     in property <string> findings-status;
+    // The rows that the Syntax or Findings list draws, from `evidence-first` on.
     in property <[EvidenceRow]> evidence-rows;
+    in-out property <int> evidence-first;
+    in property <int> evidence-total;
+    // The selected row, or -1.
+    in property <int> evidence-selected: -1;
+    // The first row in view and the rows that fit in the list.
+    callback view-evidence(int, int);
     in property <string> evidence-detail;
     in property <string> evidence-note;
     in property <string> evidence-copy;
-    in property <string> evidence-page-label;
+    in property <string> evidence-count;
     in-out property <string> evidence-query;
     in-out property <string> evidence-rule-query;
     in-out property <int> severity-index;
     in property <[string]> finding-layers;
     in-out property <int> finding-layer-index;
-    in property <bool> evidence-can-prev;
-    in property <bool> evidence-can-next;
     in property <bool> finding-can-prev;
     in property <bool> finding-can-next;
     in property <bool> validation-running;
@@ -220,7 +223,6 @@ export global Analysis {
     callback evidence-layer(int);
     callback evidence-pick(int);
     callback evidence-move(NavStep);
-    callback evidence-page(int);
     callback finding-step(int);
     callback validate-stream();
     callback cancel-validation();

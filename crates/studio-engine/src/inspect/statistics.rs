@@ -9,6 +9,7 @@ pub(super) use hits::Index;
 
 use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
 use splot_core::types::ObuType;
+use splot_parser::Parser;
 use std::fs::File;
 use std::io::Seek;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -237,7 +238,9 @@ impl Task {
                 Some((_, previous, flags)) if previous.sequence_offset == sequence_offset => *flags,
                 _ => {
                     let header = self.structure.obu(sequence_offset)?;
-                    collect::flags(&observe(&mut self.input, key.digest.bytes, &header)?)
+                    let mut parser = Parser::new();
+                    let bytes = key.digest.bytes;
+                    collect::flags(&observe(&mut parser, &mut self.input, bytes, &header)?)
                 }
             };
             self.frames.push((

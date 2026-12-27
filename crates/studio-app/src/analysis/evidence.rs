@@ -109,7 +109,7 @@ pub(crate) struct Evidence {
     pub(crate) rule_query: String,
     pub(crate) severity: i32,
     pub(crate) layer: i32,
-    /// A row of the shown page.
+    /// The first row in view.
     pub(crate) first: usize,
     pub(crate) syntax: Option<(u64, SyntaxSummary)>,
     pub(crate) events: Vec<(i32, SyntaxEvent)>,
@@ -306,11 +306,6 @@ impl Evidence {
                 }
             }
         }
-    }
-
-    /// The first row of the shown page when `rows` fit.
-    pub(crate) const fn page_start(&self, rows: usize) -> usize {
-        self.first / rows * rows
     }
 
     pub(super) fn reveal_selection(&mut self) {
@@ -746,7 +741,9 @@ impl Analysis {
         };
         let row = matches[index];
         drop(matches);
-        self.documents[at].evidence.first = index;
+        // Scroll the least that shows the row.
+        let first = &mut self.documents[at].evidence.first;
+        *first = (*first).clamp((index + 1).saturating_sub(rows), index);
         self.pick_evidence(at, row, out);
     }
 
