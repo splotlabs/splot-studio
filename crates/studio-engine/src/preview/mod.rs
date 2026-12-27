@@ -111,8 +111,9 @@ const MAX_PLAYBACK_DELAY: Duration = Duration::from_millis(33);
 /// pictures between the slow ones of a stream.
 const READ_AHEAD_PICTURES: usize = 16;
 
-/// The most bytes of those pictures. The decoder session keeps twice as many,
-/// so that a stop finds the shown picture without a new decode.
+/// The most bytes of those pictures and the one that playback shows. The
+/// decoder session keeps twice as many, so that a stop finds the shown
+/// picture without a new decode.
 const READ_AHEAD_BYTES: usize = document::HISTORY_BYTES / 2;
 
 /// Serves the preview protocol on `input` and `output` until the input
@@ -2054,6 +2055,7 @@ fn play_document(
     let Some((index, decoded)) = first else {
         return Err(out_of_range(from, result.frame_count()));
     };
+    let shown_bytes = decoded.bytes();
     let first = (index, decoded, result.frame_count());
     let (sender, pictures) = mpsc::sync_channel(READ_AHEAD_PICTURES);
     let (taken, freed) = mpsc::channel();
@@ -2070,7 +2072,7 @@ fn play_document(
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(scope, move || {
                 crate::job::run_or_exit(|| {
-                    let mut queued = 0;
+                    let mut queued = shown_bytes;
                     while let Some(next) = result.next(&decoding).transpose() {
                         let next =
                             next.map(|(index, picture)| (index, picture, result.frame_count()));
@@ -2135,18 +2137,16 @@ fn play_document(
             }
             show(header, pixels);
             *last = Some(index);
+            // The decode thread can have ended.
+            let _ = taken.send(decoded.bytes());
             next = pictures.recv().ok();
-            if let Some(Ok((_, decoded, _))) = &next {
-                // The decode thread can have ended.
-                let _ = taken.send(decoded.bytes());
-            }
         }
         unchanged()
     })
 }
 
-/// Waits until `bytes` more fit in the read-ahead queue. A larger picture
-/// goes into an empty queue. Returns false when the player stopped.
+/// Waits until `bytes` more fit in the read-ahead. A larger picture waits
+/// until it is the only one. Returns false when the player stopped.
 fn wait_for_room(queued: &mut usize, bytes: usize, freed: &mpsc::Receiver<usize>) -> bool {
     while *queued > 0 && *queued + bytes > READ_AHEAD_BYTES {
         let Ok(taken) = freed.recv() else {

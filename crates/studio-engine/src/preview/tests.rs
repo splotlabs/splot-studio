@@ -144,11 +144,10 @@ fn document_playback_continues_at_its_rate_after_a_late_picture()
         }
     });
     assert!(result.is_ok(), "{result:?}");
-    let [(0, first), (1, _), (2, last)] = shown[..] else {
-        panic!("{shown:?}");
-    };
-    let least = interval * 3 - MAX_PLAYBACK_DELAY;
-    assert!(last - first >= least, "{:?}", last - first);
+    let frames: Vec<u64> = shown.iter().map(|(frame, _)| *frame).collect();
+    assert_eq!(frames, [0, 1, 2]);
+    let played = shown[2].1.duration_since(shown[0].1);
+    assert!(played + MAX_PLAYBACK_DELAY >= interval * 3, "{played:?}");
     Ok(())
 }
 

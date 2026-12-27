@@ -339,7 +339,8 @@ pub enum Command {
     },
     /// Preview process only. Plays from `from` at the stream's own frame
     /// timing: a run of [`Event::Picture`]s with this generation, each sent
-    /// when its frame is due, late frames skipped, ended by
+    /// when its frame is due, late frames skipped (a document that is late
+    /// for a longer time continues from the late frame), ended by
     /// [`Event::PlaybackEnded`] or [`Event::PictureUnavailable`]. Video only.
     /// Any newer `Picture`, `Play` or `StopPlayback` ends it, and that end is
     /// still reported by [`Event::PlaybackEnded`] with this generation.
