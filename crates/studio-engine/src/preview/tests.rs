@@ -172,6 +172,20 @@ fn a_stop_ends_document_playback_that_decoded_ahead() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[test]
+fn the_read_ahead_counts_the_bytes_of_each_queued_picture() -> Result<(), mpsc::SendError<usize>> {
+    let (taken, freed) = mpsc::channel();
+    let mut queued = 0;
+    assert!(wait_for_room(&mut queued, 1, &freed));
+    // A larger picture waits until the small one is out.
+    taken.send(1)?;
+    assert!(wait_for_room(&mut queued, READ_AHEAD_BYTES * 2, &freed));
+    assert_eq!(queued, READ_AHEAD_BYTES * 2);
+    drop(taken);
+    assert!(!wait_for_room(&mut queued, 1, &freed));
+    Ok(())
+}
+
 fn play_native(
     shared: &Shared,
     target: &PictureTarget,

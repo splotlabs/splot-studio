@@ -1130,6 +1130,14 @@ impl Decoded {
             Self::Document(picture) => crate::stream::frame(&picture.picture),
         }
     }
+
+    /// The bytes of a document picture, for the read-ahead limit.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Document(picture) => picture.bytes(),
+            Self::Planes { .. } | Self::Picture(_) => 0,
+        }
+    }
 }
 
 /// An open file pictures are taken from.
@@ -2041,30 +2049,30 @@ fn play_document(
         return Err(out_of_range(from, result.frame_count()));
     };
     let first = (index, decoded, result.frame_count());
-    let ahead = match &first.1 {
-        Decoded::Document(picture) => {
-            (READ_AHEAD_BYTES / picture.bytes().max(1)).clamp(1, READ_AHEAD_PICTURES)
-        }
-        _ => 1,
-    };
-    let (sender, pictures) = mpsc::sync_channel(ahead);
+    let (sender, pictures) = mpsc::sync_channel(READ_AHEAD_PICTURES);
+    let (taken, freed) = mpsc::channel();
     let decoding = Context {
         next_progress: Cell::default(),
         ..*context
     };
     thread::scope(|scope| {
-        // Each return drops the receiver. A full queue would otherwise keep
-        // the decode thread, and the scope would wait for it.
-        let pictures = pictures;
+        // Each return drops these ends. A full queue would otherwise keep the
+        // decode thread, and the scope would wait for it.
+        let (pictures, taken) = (pictures, taken);
         thread::Builder::new()
             .name("studio-decode-ahead".to_owned())
             .stack_size(JOB_STACK_BYTES)
             .spawn_scoped(scope, move || {
                 crate::job::run_or_exit(|| {
+                    let mut queued = 0;
                     while let Some(next) = result.next(&decoding).transpose() {
                         let next =
                             next.map(|(index, picture)| (index, picture, result.frame_count()));
                         let failed = next.is_err();
+                        let bytes = next.as_ref().map_or(0, |(_, picture, _)| picture.bytes());
+                        if !wait_for_room(&mut queued, bytes, &freed) {
+                            break;
+                        }
                         if sender.send(next).is_err() || failed {
                             break;
                         }
@@ -2119,9 +2127,26 @@ fn play_document(
             show(header, pixels);
             *last = Some(index);
             next = pictures.recv().ok();
+            if let Some(Ok((_, decoded, _))) = &next {
+                // The decode thread can have ended.
+                let _ = taken.send(decoded.bytes());
+            }
         }
         unchanged()
     })
+}
+
+/// Waits until `bytes` more fit in the read-ahead queue. A larger picture
+/// goes into an empty queue. Returns false when the player stopped.
+fn wait_for_room(queued: &mut usize, bytes: usize, freed: &mpsc::Receiver<usize>) -> bool {
+    while *queued > 0 && *queued + bytes > READ_AHEAD_BYTES {
+        let Ok(taken) = freed.recv() else {
+            return false;
+        };
+        *queued -= taken;
+    }
+    *queued += bytes;
+    true
 }
 
 #[derive(Default)]
