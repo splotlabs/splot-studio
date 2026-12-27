@@ -1667,6 +1667,33 @@ fn a_known_time_ends_the_drift_of_pictures_without_one() {
 }
 
 #[test]
+fn pictures_without_a_time_keep_the_pace_of_the_known_times() {
+    let mut clock = DocumentClock::default();
+    // 50 pictures each second. Only each fourth picture has a time.
+    let at = |index: u32| {
+        index.is_multiple_of(4).then_some(MediaTime {
+            num: index.into(),
+            den: 50,
+        })
+    };
+    let step = Duration::from_millis(20);
+    for index in 0..40 {
+        let due = clock.advance(index.into(), at(index), None);
+        // The pace is not known before the second time.
+        if index >= 8 {
+            assert_eq!(due, step * index, "picture {index}");
+        }
+    }
+    // A break in the stream is not the pace of the next pictures.
+    let far = Some(MediaTime { num: 3600, den: 1 });
+    let due = clock.advance(40, far, None);
+    assert_eq!(clock.advance(41, None, None), due + step);
+    // Two pictures at one time do not make the next ones run.
+    assert_eq!(clock.advance(42, far, None), due + step);
+    assert_eq!(clock.advance(43, None, None), due + step * 2);
+}
+
+#[test]
 fn document_clock_uses_exact_pts_or_signaled_intervals() {
     let ms = |num| Some(MediaTime { num, den: 1000 });
     let mut ivf = DocumentClock::default();

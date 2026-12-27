@@ -1378,6 +1378,60 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
 }
 
 #[test]
+fn the_time_text_keeps_one_meaning_and_one_length() {
+    let (mut preview, opening) = shown(document_subject(7));
+    let show = |preview: &mut Preview, request, frame, hundredths: Option<u64>| {
+        let mut answer = output_picture(request, frame, None);
+        answer.header.time = hundredths.map(|num| MediaTime { num, den: 100 });
+        preview.picture(answer);
+        preview.view()
+    };
+    show(&mut preview, only(&opening).request_id, 0, Some(0));
+    let play = only(&preview.input(Input::PlayPause)).request_id;
+    let times = [None, None, Some(6), None, Some(10)];
+    let texts: Vec<_> = (1..)
+        .zip(times)
+        .map(|(frame, time)| {
+            let view = show(&mut preview, play, frame, time);
+            assert!(view.playing && !view.assumes_rate && view.play_note.is_empty());
+            view.time_text
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        ["0:00.00", "0:00.00", "0:00.06", "0:00.06", "0:00.10"]
+    );
+    // The last time does not stay for a long part without times.
+    let view = show(&mut preview, play, 60, None);
+    assert_eq!(view.time_text, text::NO_TIME);
+
+    // A picture that the user stops at has only its own time.
+    let request = only(&preview.input(Input::SeekOutput(8))).request_id;
+    let view = show(&mut preview, request, 7, None);
+    assert!(!view.playing && !view.assumes_rate);
+    assert_eq!(view.time_text, text::NO_TIME);
+    assert_eq!(view.time_text.len(), texts[0].len());
+    assert!(
+        !view.accessible.contains(text::NO_TIME),
+        "{}",
+        view.accessible
+    );
+
+    // Another document starts without the times of this one.
+    let opening = preview.sync(Scene {
+        stage: Some(document_subject(8)),
+        ..Scene::default()
+    });
+    let request = opening
+        .iter()
+        .find(|effect| matches!(effect.command, Command::Picture { .. }))
+        .unwrap_or_else(|| unreachable!("{opening:?}"))
+        .request_id;
+    let view = show(&mut preview, request, 0, None);
+    assert!(view.assumes_rate && view.time_text.is_empty());
+}
+
+#[test]
 fn invalid_output_number_preserves_the_assumed_playback_rate() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));

@@ -34,6 +34,9 @@ pub(super) fn names_output(header: &PictureHeader, len: u64) -> bool {
         })
 }
 
+/// The most pictures for which playback keeps showing the last time.
+const HELD_TIME_PICTURES: u64 = 32;
+
 impl Preview {
     pub(super) const fn document_id(&self) -> Option<u64> {
         match self.scene.stage {
@@ -445,9 +448,28 @@ impl Preview {
         String::new()
     }
 
-    /// The stream gives neither a time nor an interval for the shown output.
+    /// The text for a picture without a time. A packet can hold many pictures
+    /// and has one time, so a text for each picture would change many times
+    /// each second. During playback the last time stays until the next one.
+    pub(super) fn missing_time(&self, frame: u64) -> String {
+        match self.last_time {
+            Some((last, time))
+                if self.playing
+                    && frame
+                        .checked_sub(last)
+                        .is_some_and(|gap| gap <= HELD_TIME_PICTURES) =>
+            {
+                super::text::time(time)
+            }
+            Some(_) => super::text::NO_TIME.to_owned(),
+            None => String::new(),
+        }
+    }
+
+    /// The stream gave no time, and no interval for the shown output.
     pub(super) fn assumes_rate(&self) -> bool {
         self.viewer.canvas.is_none()
+            && self.last_time.is_none()
             && self.on_screen().is_some_and(|shown| {
                 let header = &shown.picture.header;
                 header.time.is_none_or(|time| time.den == 0)

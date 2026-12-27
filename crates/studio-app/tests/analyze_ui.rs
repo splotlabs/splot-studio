@@ -1107,7 +1107,65 @@ fn check_real_engine_in_flight_responsiveness(
         &dense,
     );
     check_playback_holds_the_picture_facts(window, &mut session, &rx, &scratch);
+    check_playback_keeps_the_time_still(window, &mut session, &rx, &scratch);
     check_pq_fallback(platform, window, &mut session, &rx, &scratch);
+}
+
+/// The second packet of this stream holds two units and has one time, so its
+/// pictures have none. The row beside the slider stays still.
+fn check_playback_keeps_the_time_still(
+    window: &AppWindow,
+    session: &mut Session,
+    rx: &mpsc::Receiver<(studio_app::session::Route, studio_app::engine::Delivery)>,
+    scratch: &ScratchDir,
+) {
+    let path = scratch.0.join("still.ivf");
+    let clip = include_bytes!(
+        "../../studio-engine/tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"
+    );
+    fs::write(&path, clip).unwrap_or_else(|e| unreachable!("{e}"));
+    session.analysis_input(AnalysisInput::Open(vec![path]));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let ordinal = |s: &Session| s.preview().view().output.map(|output| output.ordinal);
+    settle_session(session, rx, deadline, |s| {
+        !s.analysis().waiting() && !s.preview().waiting() && ordinal(s) == Some(0)
+    });
+    let play = window.global::<Playback>();
+    let row = |s: &Session| {
+        let dirty = PreviewDirty {
+            picture: true,
+            view: true,
+            thumbs: true,
+        };
+        studio_app::render_preview(window, s.state(), s.preview(), dirty);
+        (play.get_time_text(), play.get_time_room())
+    };
+    let (first, room) = row(session);
+    assert_eq!((first.as_str(), &room), ("0:00.00", &first));
+    session.preview_input(PreviewInput::PlayPause);
+    let mut untimed = 0;
+    for at in 1..4 {
+        settle_session(session, rx, deadline, |s| ordinal(s) >= Some(at));
+        let view = session.preview().view();
+        untimed += usize::from(view.picture.is_some_and(|p| p.header.time.is_none()));
+        let (time, width) = row(session);
+        assert!(time.starts_with("0:00."), "picture {at} shows {time}");
+        assert!(!play.get_assumes_rate());
+        assert!(
+            !view.playing || width == room,
+            "the row moves at picture {at}"
+        );
+    }
+    assert!(untimed > 0, "the stream has no picture without a time");
+    settle_session(session, rx, deadline, |s| !s.preview().view().playing);
+
+    // A stop at a picture without a time says so, in the same width.
+    session.preview_input(PreviewInput::SeekOutput(2));
+    settle_session(session, rx, deadline, |s| {
+        !s.preview().waiting() && ordinal(s) == Some(1)
+    });
+    let (time, width) = row(session);
+    assert_eq!((time.as_str(), width.len()), ("no time", room.len()));
 }
 
 /// The headline and the file location change together, after playback.

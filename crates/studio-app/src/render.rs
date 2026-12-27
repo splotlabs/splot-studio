@@ -41,6 +41,7 @@ use studio_domain::settings::OutputKind;
 use crate::activity::{self, Phase};
 use crate::engine::Picture;
 use crate::jobs::Job;
+use crate::present::preview::{NO_TIME, frame_of};
 use crate::present::queue::{self as text, RowKind};
 use crate::present::{self, Tone as ToneText};
 use crate::preview::{Dirty, Preview, StageState as Stage};
@@ -582,9 +583,18 @@ pub(crate) fn render_stage(
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
         let hold = |held, text: &str| room(held, text, view.playing);
-        playback.set_frame_room(hold(playback.get_frame_room(), &view.frame_text));
+        // As wide as the last frame, so nothing moves at frame 10 or 100.
+        let last = view
+            .frames
+            .checked_sub(1)
+            .map(|last| frame_of(last, Some(view.frames)))
+            .filter(|last| last.len() > view.frame_text.len());
+        let frame = last.as_ref().unwrap_or(&view.frame_text);
+        playback.set_frame_room(hold(playback.get_frame_room(), frame));
         playback.set_number_room(hold(playback.get_number_room(), &view.output_number));
-        playback.set_time_room(hold(playback.get_time_room(), &view.time_text));
+        // A late picture, or one without a time, must not move the slider.
+        let still = view.playing || view.time_text == NO_TIME || !view.decode_work.is_empty();
+        playback.set_time_room(room(playback.get_time_room(), &view.time_text, still));
         playback.set_frame_text(view.frame_text.into());
         playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
@@ -740,10 +750,10 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
     }
 }
 
-/// The text that gives a label its width. During playback it stays while the
-/// length is equal, so that the layout does not change with each picture.
-fn room(held: SharedString, text: &str, playing: bool) -> SharedString {
-    if playing && held.chars().count() == text.chars().count() {
+/// The text that gives a label its width. While `still`, a text that is not
+/// longer keeps it, so that the layout does not change with each picture.
+fn room(held: SharedString, text: &str, still: bool) -> SharedString {
+    if still && held.chars().count() >= text.chars().count() {
         held
     } else {
         text.into()

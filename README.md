@@ -102,6 +102,10 @@ In **Analyze → Inspect**, drag the filmstrip slider or scroll over the thumbna
 to browse other frames. Click a thumbnail to show that frame, or choose **Current**
 to return the strip to the frame on screen.
 
+An IVF packet can hold more than one frame, but it has only one time. Studio shows
+**no time** for a frame without a time and plays it at the pace of the frames that
+have one. If the stream has no timing, Studio shows that it assumes 30 fps.
+
 Studio reuses thumbnails from indexing and playback during the current session.
 It stores them in a temporary directory and removes it on normal shutdown.
 After a crash, temporary files may remain. The next launch starts with a fresh cache.
