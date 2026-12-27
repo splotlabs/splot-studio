@@ -10,8 +10,8 @@ use studio_domain::statistics::{Costs, StatisticsKey};
 
 use super::{
     BlockCoverage, BlockEvidenceData, BlockEvidenceRequest, BlockFrame, BlockRecord, Cancellation,
-    DecodeLimits, Decoder, GrainPolicy, NativeKind, Read, Refusal, ReplayProgress, absolute,
-    decode_failed, entropy, feed, metadata, record, selected_settings,
+    Decoder, NativeKind, Read, Refusal, ReplayProgress, absolute, decode_failed, entropy, feed,
+    metadata, record, replay_settings, take,
 };
 
 /// A record of the structure. A coding leaf also has its costs, if the policy
@@ -21,6 +21,7 @@ pub(in crate::inspect) type CapturedBlock = (BlockRecord, Option<Costs>);
 /// Reads the coded frames at `targets`, which are in file order.
 pub(in crate::inspect) fn walk(
     input: impl Read,
+    start: u64,
     key: &StatisticsKey,
     targets: Vec<u64>,
     cancel: &Cancellation,
@@ -30,10 +31,16 @@ pub(in crate::inspect) fn walk(
         &mut dyn Iterator<Item = Result<CapturedBlock, Refusal>>,
     ) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
-    let (Some(count), Some(&target)) = (NonZeroUsize::new(targets.len()), targets.last()) else {
+    let (Some(count), Some(&first), Some(&target)) = (
+        NonZeroUsize::new(targets.len()),
+        targets.first(),
+        targets.last(),
+    ) else {
         return Ok(());
     };
     let mut progress = ReplayProgress {
+        start,
+        first,
         target,
         limit: key.digest.bytes,
         partial: false,
@@ -43,8 +50,7 @@ pub(in crate::inspect) fn walk(
         presentation: None,
         capture_presentation: false,
     };
-    let settings = selected_settings(1, DecodeLimits::DEFAULT, GrainPolicy::Skip, key.selection)
-        .map_err(|e| decode_failed(&e))?;
+    let settings = replay_settings(key.selection).map_err(|e| decode_failed(&e))?;
     let stopped = cancel.clone();
     // The native budget counts the whole session. Only the records of one
     // temporal unit are in memory, and the decode limits bound its pictures.
@@ -67,7 +73,7 @@ pub(in crate::inspect) fn walk(
     let (mut decoder, capture) =
         Decoder::new_with_block_evidence(settings, request).map_err(|e| decode_failed(&e))?;
     feed(&mut decoder, &capture, input, cancel, &mut progress, || {
-        while let Some(report) = capture.take() {
+        while let Some(report) = take(&capture) {
             if cancel.is_set() {
                 break;
             }

@@ -36,18 +36,18 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 
 | You want | Use |
 | --- | --- |
-| Control over every encoder knob | **Advanced** — search options by name or key, inspect effective values and origins, edit per-frame contexts, and return to Simple with overrides intact |
-| Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; preview exact diffs before importing |
-| Reduce output dimensions | Search for **Output resize** in Advanced |
+| Control over every encoder knob | **Advanced** — change the common settings in place; open **All encoder options** to search every option by name or key, inspect effective values and origins, and edit per-frame contexts |
+| Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; import one in a single step and undo it |
+| Reduce output dimensions | Set **Output size** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
-| Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
-| Fast A/B iteration | **Clone settings** or **Re-encode** from any completed job while leaving previous files untouched |
+| Visibility into encoder search | **Capture encoder decisions** in **All encoder options** — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
+| Fast A/B iteration | **Change Settings…** on any completed job — adjust them and convert the same source again; previous files stay untouched |
 
 Non-video tracks (audio, subtitles, chapters) are inventoried upfront for explicit confirmation rather than dropped silently.
 
 ### Check a sample format
 
-In **Encode**, open **Advanced** and read **Source**. The format result
+In **Encode**, open **Advanced** and then **Source details**. The format result
 applies to the selected video track. Studio checks timing, dimensions and
 encoder settings separately. In **Analyze**, open **Summary → Technical
 details** for the displayed output. In **Compare**, read the sample
@@ -87,11 +87,11 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 | **Structure & Syntax** | IVF records, OBUs, unparsed regions, exact byte/bit spans, layer declarations and decoder operating points |
 | **Validation** | Native Splot conformance checks (when you open **Findings**, or batch `File > Validate Files…`), with rule IDs, byte offsets, field evidence and JSON/text reports |
 | **Coding Tools** | Query observed block decisions, inspect matching pictures and symbols, and save file bytes and estimated costs with their coverage in [JSON](docs/CLI.md#query-coding-decisions) |
-| **Frame Timeline** | Coded-order and output-order byte graphs, bitrates, quantizer origins, and one-click navigation linking frames, pictures and bytes |
+| **Frames** | A chart and a table of all frame sizes in coded or display order, bit rate, quantizer origins, and one-click navigation linking frames, pictures and bytes |
 | **Extraction preview** | [Check the complete range](#preview-and-export-a-range-for-one-output) for one direct output, including reference candidates and inherited timing |
-| **Coded Buffer** | [Arrival, removal and output events](#inspect-the-coded-data-buffer) with exact times, bit counts and links to the source |
+| **Buffer** | [Arrival, removal and output events](#inspect-the-coded-data-buffer) with exact times, bit counts and links to the source |
 | **Pictures & Overlays** | RGB or native `Y`/`U`/`V` planes, integer zoom with exact sample readout, film-grain toggle, plus block, transform, motion-vector and reference-slot overlays |
-| **Stages, Coefficients & Entropy** | Inspect and export [native stage samples](#export-native-stage-samples), compare stages in a linked view, read transform tables and replay entropy symbols with CDF cutoffs |
+| **Stages, Coefficients & Entropy** | See [how a pixel was decoded](#explain-this-pixel), step by step, compare and [export](#export-native-stage-samples) the steps, read transform tables and replay entropy symbols with CDF cutoffs |
 | **Encoder Decisions** | Explore a verified `.splot-trace` across frame codings, superblocks and block trials, linked directly to the coded bytes |
 | **Decoded Export** | Export a stream, range or frame to Y4M or raw planes (with JSON layout metadata), or write `splot-dfh-sha256-v1` frame hashes |
 | **Decode Benchmark** | Time repeated decoding in memory and save a local JSON report without media or file paths |
@@ -101,6 +101,10 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 In **Analyze → Inspect**, drag the filmstrip slider or scroll over the thumbnails
 to browse other frames. Click a thumbnail to show that frame, or choose **Current**
 to return the strip to the frame on screen.
+
+An IVF packet can hold more than one frame, but it has only one time. Studio shows
+**no time** for a frame without a time and plays it at the pace of the frames that
+have one. If the stream has no timing, Studio shows that it assumes 30 fps.
 
 Studio reuses thumbnails from indexing and playback during the current session.
 It stores them in a temporary directory and removes it on normal shutdown.
@@ -246,15 +250,15 @@ Before you switch to a build without case support, finish or cancel all case job
 
 ### Inspect the coded-data buffer
 
-1. Open **Analyze → Statistics → Coded Buffer**. The check starts by itself. Select **Inputs** to check the clock, delays and model assumptions.
-2. Select the graph. Use Left and Right to select events. Use Page Up and Page Down to change pages.
-3. Select **Peak** to find the first maximum in the current clock epoch. Check the table for overflow or underflow.
-4. Select **Timing** to inspect `br_time`. The button gives the OBU header byte. Studio selects the field when the syntax trace includes its location.
-5. Select **Back** to return to the event. **Picture** uses the verified frame timeline.
+1. Open **Analyze → Statistics → Buffer**. Studio shows **Buffer** only when the stream says when the decoder takes its frames. Most streams do not. Studio reads all events. The chart shows the coded data that waits before each event.
+2. Click a bar or a row to select its event. The chart moves and zooms as the chart in **Frames** does. Double-click a bar to open the picture.
+3. Select the value of **Peak** or **Stopped at underflow** to go to that event. A bar with an overflow or an underflow has its own color.
+4. Read the exact time and bits of the selected event beside the list. **Show in Bitstream** goes to its frame, removal time (`br_time`), sequence header or clock. Select **Back** to return to the event.
+5. Open **Technical details** for the clock, the delays and the model assumptions.
 
-Each bar shows the bits before an event. The line shows the bits after it. The horizontal axis follows event order. Events at the same time have separate rows. A new clock epoch starts at zero.
+The horizontal axis follows event order. Events at the same time have separate bars and rows. When the stream starts a new clock, the time starts at zero again. The chart has a line for the capacity when the bars come near it. **Show Picture** needs all frames of a verified source.
 
-The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the epoch. Missing timing and unsupported operating points have no graph. The schedule alone cannot establish conformance.
+The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the events of that clock. A stream that shows a frame later than it decodes it, or an unsupported operating point, has no chart. The schedule alone cannot establish conformance.
 
 For a batch, select **File → Validate Files… → Check the coded-data buffer**.
 Choose the files. In **Jobs**, check each file for the first underflow or
@@ -288,66 +292,43 @@ an individual operation.
 
 ### Explain this pixel
 
-1. Pause the picture in **Analyze**. Select a pixel. You can also open a first difference or a selected comparison region in Analyze.
-2. Select **Explain This Pixel**. Studio starts at luma reconstruction or chroma CCSO for the coded frame. The reference stage precedes display grain.
-3. Choose a recorded read or another stage at the same coordinate. Select **Follow**. An input link checks the observed value against the parent operation. A reference read ends at the recorded list, slot and coordinates.
-4. Use **Back** and **Forward** to visit up to 16 previous steps. Select **Back to Samples** to change the two stages. Studio shows B − A only for compatible samples.
+1. Pause the picture in **Analyze** and click a pixel. Select **Explain This Pixel**, or open **Inspect → Stages**. While this panel is open, it follows each pixel that you click.
+2. Read **Steps** from top to bottom: the value of the pixel after each step of the decoder, and the change that the step made. **Not used** means that the decoder did not use the step in this area.
+3. Select a step to see the area of 32 × 32 pixels with this pixel, before and after the step. Click a pixel in these pictures to choose it. **Difference** shows only the change.
+4. Open **Calculation** to see the numbers that the step used. Select a colored row to go to the pixel that it names.
 
-**Investigation** can bookmark the operation or export the displayed values and arithmetic. A transform report includes the selected coefficient row. The HTML report can reopen the operation. Relink the source and select **Operation**. Studio checks the source, version, build marker, protocol and codec before it requests a fresh observation. If neither development build records a commit, Studio cannot verify build identity. The report retains the original text if a check fails. If only the Studio build or protocol differs, use **Element** to visit the verified byte.
+One decode reads an area of 512 × 512 pixels. Studio keeps the last eight areas, and the other pixels of these areas show at once. **Stop** ends the decode and keeps the last values on screen.
 
-An operation bookmark requires journal format 28 and investigation format 14. Older versions of Studio leave the newer journal untouched and disable automatic saving for the session.
+**Advanced** compares any two steps, includes the film grain, copies the values, [exports a step](#export-native-stage-samples) and names the source, the frame and the decoder. Studio shows B − A only for steps with the same units.
 
-A complete operation can be part of a partial chain. A first difference does not identify its cause.
+These steps have a calculation:
 
-### Explain a prediction
+- **Prediction** — the average of the left or the upper edge, and horizontal motion from one picture without scaling. The motion is in 1/8 luma pixels. A pixel that occurs more than one time shows the extension of the edge. Studio cannot show the other types of prediction.
+- **Residual** — the inverse DCT of a luma block with sides from 4 to 32. Select a row to see its coefficients: the level in the file, its value after the quantizer, and its weight. Studio cannot show chroma, cross-component and secondary transforms, quantizer matrices, DPCM and upsampling. The residual is what the decoder adds. It is not the error of the source.
+- **Reconstruction** — the prediction plus the residual, limited to the range of the bit depth.
+- **CCSO** — the value after CDEF plus an offset. Three luma pixels, read before CDEF, select the offset. Studio cannot show the type of CCSO that uses only the brightness band.
 
-1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the area around the selected block. For another plane or the whole plane, open **Choose another area** and select **View Plane**.
-2. Select **Prediction** in A. Click the image or enter native X and Y coordinates and select **Read**.
-3. Select **Explain Prediction**. Use **Back to Samples** to return to the same location.
+Splot supplies each result, and Studio compares it with the value of the step. The rounding in the details is the integer rounding of AV2.
 
-The inspector shows the recorded prediction before residual addition. A single-edge DC prediction uses the left or upper edge with equal weights. Horizontal subpixel motion uses one unscaled reference. The list index and slot identify the reference at the selected coded frame. Motion uses eighths of a luma sample. Tap positions use the selected plane. Repeated coordinates show edge extension.
+**Investigation** can bookmark a calculation or export it in a report. A bookmark opens the same pixel, step and calculation. The HTML report can too: relink the source and select **Operation**. Studio checks the source, version, build marker, protocol and codec before it requests a fresh observation. If neither development build records a commit, Studio cannot verify build identity. The report retains the original text if a check fails. If only the Studio build or protocol differs, use **Element** to visit the verified byte.
 
-Each operation ID gives the coded byte, plane, column, row and branch within the selected source, codec and operating point. The reference can include padding outside the visible picture. To scroll through the reads, press Tab to focus the details. Use Page Up, Page Down, Home or End.
+A bookmark of a calculation requires journal format 28 and investigation format 14. Older versions of Studio leave the newer journal untouched and disable automatic saving for the session.
 
-The formulas give the AV2 integer precision and rounding. Splot supplies the result. Studio verifies it against the selected stage sample. Other prediction families and missing operands have no derivation. **Stop** cancels the observation.
-
-### Explain a decoded residual
-
-1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the Y plane around the selected block. For the whole plane, open **Choose another area** and select **View Plane**.
-2. Select **Decoded residual** in A. Click a sample or enter its native X and Y coordinates and select **Read**.
-3. Select **Explain Residual**. For a DCT, select a coefficient row to inspect its horizontal inputs. Use **Back to Samples** to return.
-
-The button uses the first available operation in A, then B. The residual is the signed decoder output before prediction addition. It cannot tell you the original source error. A skipped residual shows zero and the skipped region.
-
-For a primary luma DCT, each entry gives the zero-based scan position, local (column, row), decoded level, dequantized value D and horizontal weight H. EOB counts positions in scan order, including zeros. The second list shows the clipped horizontal results and the vertical weights V for the selected sample. The formulas show the order of scaling, rounding and clipping. The decoder supplies both passes.
-
-Capture supports lossy DCT × DCT blocks with each side from 4 to 32. Chroma, cross-component and secondary transforms, quantization matrices, DPCM and upsampling have no residual derivation. **Stop** discards unfinished work.
-
-### Explain reconstruction and cross-component sample offset (CCSO)
-
-1. In **Analyze**, select a picture and open **Inspect → Stages**. Studio reads the area around the selected block. For another plane or the whole plane, open **Choose another area** and select **View Plane**.
-2. Select **Pre-filter reconstruction** for Y or **CCSO** for Y, U or V in A.
-3. Select a sample. Select **Explain Sum** or **Explain CCSO**.
-
-**Explain Sum** shows the prediction and signed residual before loop filters. A skipped residual leaves the prediction unchanged. For an addition, the inspector shows the sum and the recorded result after clipping to the native range.
-
-**Explain CCSO** shows the local decision before restoration. An active plane can contain a disabled unit. An applied filter can leave the sample unchanged. The edge classifier reads deblocked Y before CDEF, even for chroma. The destination input comes from the CDEF boundary. Each lookup shows the two classes, band, table index and scaled offset. The addition uses native integers without rounding.
-
-These stages precede the final reference and presentation grain. Select those stages separately to compare their samples. Studio cannot explain chroma reconstruction, band-only CCSO or other filter families. Missing inputs leave the operation unavailable. Select **Stop** to cancel or **Back to Samples** to return.
+A calculation explains one step only. A first difference does not identify its cause.
 
 ### Export native stage samples
 
-1. In **Analyze**, select a picture and open **Inspect → Stages → Choose another area**. Select a plane.
-2. Select **View Plane** for the full plane. For a smaller region, enter X, Y, width and height in plane samples and select **View Region**.
-3. Choose a stage for A or B. Select **Export A…** or **Export B…** and choose a new file in a private folder.
+1. In **Analyze**, select a picture and open **Inspect → Stages**. Select a plane and a step.
+2. Open **Advanced**. The region to export is the area on screen. For another region, enter X, Y, width and height in samples of the plane, or select **Full Plane**.
+3. Select **Export…** and choose a new file in a private folder.
 
 Studio writes the source digest and native samples to a temporary file in that folder. Other users with access can read the data before verification, even if you cancel the export. Studio requests mode `0600` on Unix. It does not change the folder's access rules or remove inherited permissions on macOS or Windows.
 
-The export includes the entire selected region of one plane. Zoom, gain, pan and difference mode affect only the view. Each tile requires a new decode of the frame and its dependencies. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and all tiles before it publishes the file. It refuses missing samples and existing destinations. The limits are 65,536 tiles and 8 GiB of cumulative decoder input per export, including read-ahead. For a late frame, select a smaller region if the repeated decodes exceed this limit.
+The export includes the entire selected region of one plane. Zoom, gain and the difference affect only the view. Studio decodes the frame and its dependencies one time, also for a full plane. During the export it needs about 40 bytes of memory for each sample. Use **Jobs** to follow or cancel the export. Studio verifies the complete source and the file before it publishes the file. It refuses missing samples and existing destinations.
 
-The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v1`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. No source path is included.
+The first line of a `.stage` file is a UTF-8 JSON object with schema `splot-stage-v2`, followed by one LF byte. It identifies the source by length and SHA-256, the codec revision, coded frame, layers, operating point, stage, grain policy, plane extent and requested region. `status` is `applied`, or `skipped` if the decoder did not use the stage in the region. No source path is included.
 
-Read the binary records from left to right, then top to bottom, starting at the region origin. Tiles are 32 × 32 samples. The last column and row stop at the region edge. Each record starts with one status byte (`0` for skipped, `1` for applied). The actual samples follow in row order without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the tile and sample counts and require exactly `payload_bytes` after the LF.
+The samples of the region follow from left to right, then top to bottom, without padding. Each sample is a little-endian 32-bit signed integer in native units. Residuals can be negative. Other samples retain their unsigned 8-bit or 10-bit range. Check the sample count and require exactly `payload_bytes` after the LF.
 
 Finish stage exports before you update Studio. Each queued stage job requires its original codec revision. If the codec changes, capture the stage again in **Analyze** and start a new export. Retrying the saved job keeps its original revision.
 
@@ -367,7 +348,7 @@ Pair a converted file with its verified source (**Compare with Source**), or ope
 - **Blocks and transforms** — choose a sample in the picture and select **Blocks** or **Transforms**. Inspect up to 64 × 64 luma samples from that point. Select **Sample only** if the record limit stops the capture. The picture outlines the selected overlap. **Locate** selects its first sample. **Cells** reads a compatible pair of transforms on demand. A reference slot belongs to its own frame.
 - **Follow evidence** — select **Syntax A** or **Syntax B** to open the field byte or OBU header. Use **Picture A** or **Picture B** to open the actual output. **Back to Compare** keeps the selected row. Save an investigation to repeat the inspection after Studio verifies both streams. A report from Compare includes the selected observation and links to the byte on A, or B for an output on B only. Export from Analyze to include a selected finding or sample and its optional crop.
 - **First difference** — select **Find First Difference** to scan the matched outputs. Studio shows the first differing native sample and the coverage. Select **Open B in Analyze** to inspect the owning block when block evidence is available. Use **Back to Compare** to return to the same view. Save the verified result with an investigation or export it in the investigation report.
-- **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
+- **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze** or **Change Settings…**.
 
 For raw planes exported by Studio, copy the `compare_layout` object from the end of the JSON report into **Raw layout (JSON)**. Select the film grain variant recorded in the report's `grain` field. Studio includes the object when one layout can describe all exported outputs. If the object has no clock, use **Assumed index offset** when you know how the outputs correspond.
 

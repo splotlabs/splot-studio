@@ -19,6 +19,18 @@ fn delta(value: Change, selected: Side) -> String {
     }
 }
 
+/// A change recorded in units of `1 / 2^bits`, and its exact integer.
+fn scaled(value: Change, selected: Side, bits: u32) -> String {
+    let (Change::Increase(n) | Change::Decrease(n)) = value else {
+        return "0".into();
+    };
+    let whole = n >> bits;
+    let fraction = ((n - (whole << bits)) * 100) >> bits;
+    let exact = delta(value, selected);
+    let sign = if exact.starts_with('+') { "+" } else { "−" };
+    format!("{sign}{whole}.{fraction:02} ({exact} in units of 2^-{bits})")
+}
+
 fn status(s: Status) -> &'static str {
     match s {
         Status::Selected => "Selected",
@@ -105,22 +117,25 @@ fn estimates(page: &MatchPage, facts: &mut Vec<Fact>) {
         } => {
             facts.push((
                 "Rate change",
-                format!("{} × 1/256 bit · estimate", delta(rate)),
+                format!("{} bits, estimated", scaled(rate, page.query.side, 8)),
             ));
             facts.push((
                 "Distortion",
-                format!("{} squared sample units · estimate", delta(distortion)),
+                format!("{} squared sample errors, estimated", delta(distortion)),
             ));
             facts.push((
                 "Total cost",
-                format!("{} Q24 squared sample units · estimate", delta(total)),
+                format!("{}, estimated", scaled(total, page.query.side, 24)),
             ));
         }
     }
     if let Some(lambda) = d.lambda_q16 {
         facts.push((
             "Lambda",
-            format!("{} Q16 squared sample units per bit", delta(lambda)),
+            format!(
+                "{} squared sample errors per bit",
+                scaled(lambda, page.query.side, 16)
+            ),
         ));
     }
     if let Some(q) = d.qindex {

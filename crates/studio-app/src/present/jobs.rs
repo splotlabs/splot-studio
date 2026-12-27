@@ -185,14 +185,22 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
     (label, description)
 }
 
+/// A measured time in the unit that suits it, such as "11.8 ms".
+#[must_use]
+pub fn time_text(nanoseconds: u64) -> String {
+    let text = format!("{:.1?}", std::time::Duration::from_nanos(nanoseconds));
+    let unit = text.find(char::is_alphabetic).unwrap_or(text.len());
+    let (value, unit) = text.split_at(unit);
+    format!("{value} {unit}")
+}
+
 fn benchmark_result(
     frames: u64,
     settings: &studio_domain::export::BenchmarkSettings,
     stats: studio_domain::export::BenchmarkStats,
 ) -> String {
-    let ms = |ns| std::time::Duration::from_nanos(ns).as_secs_f64() * 1000.0;
     let sink = match settings.sink {
-        studio_domain::export::BenchmarkSink::Null => "Null",
+        studio_domain::export::BenchmarkSink::Null => "Pictures discarded",
         studio_domain::export::BenchmarkSink::Sha256 => "SHA-256",
     };
     let stages = if settings.profile.is_some() {
@@ -201,14 +209,12 @@ fn benchmark_result(
         ""
     };
     format!(
-        "{sink} · {} · {} runs · {}{stages}
-Selected interval including output · Median {:.3} ms · P95 {:.3} ms · MAD {:.3} ms",
-        plural(frames, "output", "outputs"),
+        "Median {} for {} · {} runs · {}
+{sink}{stages}",
+        time_text(stats.median_ns),
+        plural(frames, "picture", "pictures"),
         settings.repetitions,
         plural(settings.threads.into(), "thread", "threads"),
-        ms(stats.median_ns),
-        ms(stats.p95_ns),
-        ms(stats.mad_ns)
     )
 }
 
@@ -236,12 +242,8 @@ fn export_state(file: &ExportJob) -> String {
                 settings.repetitions
             )
         }
-        ExportPhase::Running(ExportStage::Decoding) if let Some(capture) = region => {
-            format!(
-                "Captured {} of {} tiles.",
-                count(file.progress.as_ref().map_or(0, |p| p.decoded)),
-                count(capture.tile_count().unwrap_or_default())
-            )
+        ExportPhase::Running(ExportStage::Decoding) if region.is_some() => {
+            "Decoding the picture.".to_owned()
         }
         ExportPhase::Running(ExportStage::Decoding) => file.progress.as_ref().map_or_else(
             || "Decoding frames.".to_owned(),

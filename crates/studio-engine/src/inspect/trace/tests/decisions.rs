@@ -389,9 +389,9 @@ fn correspondence_keeps_replaced_attempts_out_of_the_committed_output() -> TestR
             return Err("Missing frame 5.".into());
         };
         let expected: &[(u32, u64, bool)] = if depth == 8 {
-            &[(177, 2344, false), (192, 1072, true)]
+            &[(177, 2288, false), (191, 1704, false), (196, 520, true)]
         } else {
-            &[(220, 2680, false), (243, 616, true)]
+            &[(235, 1696, false), (251, 304, true)]
         };
         assert_eq!(total, expected.len() as u64);
         assert_eq!(

@@ -134,8 +134,7 @@ export global Comparison {
     // Side 0 is A, side 1 is B.
     callback choose-point(int, int);
     callback analyze(int);
-    callback clone-settings(int);
-    callback reencode(int);
+    callback change-settings(int);
 }
 
 component SideCard inherits PanelCard {
@@ -151,8 +150,7 @@ component SideCard inherits PanelCard {
     callback pick();
     callback choose-point(int);
     callback analyze();
-    callback clone-settings();
-    callback reencode();
+    callback change-settings();
 
     background: root.drop-highlighted ? Tokens.accent-subtle : Tokens.raised;
     border-width: root.drop-highlighted ? 2px : 1px;
@@ -262,7 +260,7 @@ component SideCard inherits PanelCard {
                 compact: true;
                 text: root.actions.analyze-text;
                 enabled: root.actions.can-analyze;
-                description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
+                description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It reads all frames of the stream when the document has none.";
                 clicked => {
                     root.analyze();
                 }
@@ -270,21 +268,11 @@ component SideCard inherits PanelCard {
 
             ActionButton {
                 compact: true;
-                text: "Clone settings";
+                text: "Change Settings…";
                 enabled: root.actions.can-reuse;
-                description: "Check the settings of the encode job of " + root.title + ". Then add its source to the list as a new file with these settings. The job stays as it is.";
+                description: "Open the settings of the encode job of " + root.title + " in Encode. Change them, then convert its source again. The job and its file stay.";
                 clicked => {
-                    root.clone-settings();
-                }
-            }
-
-            ActionButton {
-                compact: true;
-                text: "Re-encode";
-                enabled: root.actions.can-reuse;
-                description: "Check a new encode with the settings of the encode job of " + root.title + ". The old job and its file stay as they are.";
-                clicked => {
-                    root.reencode();
+                    root.change-settings();
                 }
             }
         }
@@ -824,11 +812,8 @@ export component CompareView inherits Rectangle {
                 analyze => {
                     Comparison.analyze(0);
                 }
-                clone-settings => {
-                    Comparison.clone-settings(0);
-                }
-                reencode => {
-                    Comparison.reencode(0);
+                change-settings => {
+                    Comparison.change-settings(0);
                 }
             }
 
@@ -850,11 +835,8 @@ export component CompareView inherits Rectangle {
                 analyze => {
                     Comparison.analyze(1);
                 }
-                clone-settings => {
-                    Comparison.clone-settings(1);
-                }
-                reencode => {
-                    Comparison.reencode(1);
+                change-settings => {
+                    Comparison.change-settings(1);
                 }
             }
         }

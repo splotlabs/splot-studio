@@ -49,7 +49,7 @@ use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
 use crate::workspace::Workspace;
 use crate::{APP_NAME, present, reveal};
-use studio_ui::{AppWindow, Appearance, JobAction, WorkspaceView};
+use studio_ui::{Advanced, AppWindow, Appearance, JobAction, WorkspaceView};
 
 /// The window's controller.
 pub struct Controller {
@@ -374,7 +374,6 @@ impl Controller {
             move || with(&ctl, |ctl| ctl.dispatch(intent()))
         };
         window.on_open_requested(on(|| Intent::AddRequested));
-        window.on_change_requested(on(|| Intent::ReplaceRequested));
         window.on_choose_destination_requested(on(|| Intent::ChooseDestinationRequested));
         window.on_encode_requested(on(|| Intent::ConvertRequested));
         window.on_omissions_confirmed(on(|| Intent::OmissionsConfirmed));
@@ -444,8 +443,13 @@ impl Controller {
         if matches!(intent, Intent::ConvertRequested) && self.block_invalid_advanced() {
             return;
         }
-        if self.preview_simple_preset(&intent) {
-            return;
+        // These can remove the control of a text that no key committed yet.
+        if matches!(
+            intent,
+            Intent::QualitySelected(_) | Intent::UndoOptions | Intent::RedoOptions
+        ) && let Some(window) = self.window.upgrade()
+        {
+            window.global::<Advanced>().invoke_flush();
         }
         let outcome = self.session.borrow_mut().dispatch(intent, Instant::now());
         self.handle(outcome);
@@ -792,12 +796,7 @@ impl Controller {
                     let outcome = match action {
                         JobAction::Analyze => session.job_result(index, Workspace::Analyze, now),
                         JobAction::Compare => session.job_result(index, Workspace::Compare, now),
-                        JobAction::CloneSettings => {
-                            session.prepare_job_action(index, RelatedAction::CloneSettings, now)
-                        }
-                        JobAction::Reencode => {
-                            session.prepare_job_action(index, RelatedAction::Reencode, now)
-                        }
+                        JobAction::ChangeSettings => session.change_job_settings(index, now),
                         JobAction::FinalPass => {
                             session.prepare_job_action(index, RelatedAction::FinalPass, now)
                         }
@@ -807,20 +806,14 @@ impl Controller {
                 });
             }
         });
-        window.on_result_action({
+        window.on_change_settings_requested({
             let ctl = Rc::downgrade(self);
-            move |action| {
-                let action = match action {
-                    JobAction::CloneSettings => RelatedAction::CloneSettings,
-                    JobAction::Reencode => RelatedAction::Reencode,
-                    // The result panel has its own Analyze and Compare buttons.
-                    JobAction::FinalPass | JobAction::Analyze | JobAction::Compare => return,
-                };
+            move || {
                 with(&ctl, |ctl| {
                     let outcome = ctl
                         .session
                         .borrow_mut()
-                        .prepare_result_action(action, Instant::now());
+                        .change_result_settings(Instant::now());
                     ctl.handle(outcome);
                 });
             }
@@ -1129,9 +1122,6 @@ impl Controller {
         self.show_work(&window, &session);
         drop(session);
         self.end_export_check(&window);
-        if outcome.advanced || outcome.changed == Changed::Phase {
-            self.check_preset_preview();
-        }
     }
 
     /// Ticks once a second while a job runs.

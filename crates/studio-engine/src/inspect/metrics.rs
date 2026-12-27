@@ -55,7 +55,7 @@ use crate::output::FileId;
 use crate::picture::{Frame, Plane};
 use crate::reference;
 use crate::source::{self, FileChangeStamp, Source};
-use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
+use crate::stream::{self, MAX_UNIT_BYTES, document_decoder};
 
 #[derive(Debug)]
 pub(super) enum Request {
@@ -1221,8 +1221,8 @@ impl<R: Read> StreamSide<R> {
         grain: GrainPolicy,
         selection: LayerDecodeSelection,
     ) -> Result<Self, Refusal> {
-        let decoder = document_decoder(PREVIEW_DECODE_THREADS, grain, selection)
-            .map_err(|error| decode_failed(&error))?;
+        let decoder =
+            document_decoder(0, grain, selection).map_err(|error| decode_failed(&error))?;
         Ok(Self {
             reader: TemporalUnitReader::with_max_unit_bytes(BufReader::new(reader), MAX_UNIT_BYTES),
             decoder,

@@ -25,11 +25,7 @@ fn reference_inspection_keeps_coded_identity_without_a_range_page() {
     );
     let effects = analysis.input(Input::EvidenceView(references::TAB));
     engine.settle(&mut analysis, effects);
-    analysis.input(Input::TimelineRange {
-        view: TimelineView::Output,
-        first: 1,
-        limit: 2,
-    });
+    analysis.input(Input::TimelineOrder(TimelineView::Output));
     assert!(doc(&analysis).timeline().page().is_none());
     assert_eq!(doc(&analysis).bytes().cursor, 37);
 
@@ -137,11 +133,7 @@ fn following_a_reference_keeps_the_verified_index_while_its_page_loads() {
         Some((target, 0))
     );
     assert_eq!(doc(&analysis).timeline().selection(), Some(&origin));
-    analysis.input(Input::TimelineRange {
-        view: TimelineView::Output,
-        first: 1,
-        limit: 2,
-    });
+    analysis.input(Input::TimelineOrder(TimelineView::Output));
 
     assert!(doc(&analysis).timeline().page().is_none());
     let effects = analysis.input(Input::FollowReference(0));

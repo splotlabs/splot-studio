@@ -139,12 +139,15 @@ impl Session {
 
     pub(super) fn pick_trial_trace(&mut self, second: bool) -> Outcome {
         let Some((id, _)) = self.trial_trace() else {
-            self.lab.say("Select a trial with a recorded trace.", true);
+            self.lab
+                .say("Select a trial with recorded decisions.", true);
             return Outcome::nothing();
         };
         if !second {
-            self.lab
-                .say("Select another trial. Then select Compare as B.", false);
+            self.lab.say(
+                "Select another trial. Then select Compare Decisions with A.",
+                false,
+            );
         }
         self.pick_trace(id, second)
     }
@@ -162,7 +165,7 @@ impl Session {
         }
         let Some((first, a)) = self.trace_a().filter(|(_, digest)| *digest != b) else {
             let outcome = self.begin_pair_check();
-            self.pair_failed("Select a different trace for B.".into());
+            self.pair_failed("Select a job with different decisions for B.".into());
             return outcome;
         };
         let [Some(left), Some(right)] = [first, id].map(|i| self.state.comparable_item(i)) else {

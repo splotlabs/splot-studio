@@ -1,61 +1,35 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+use std::sync::Arc;
+
 use studio_domain::analysis::{Element, LocateTarget, Row};
 use studio_domain::identity::{IDENTITY_SCHEMA, IdentityCompletion};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{
-    MAX_TIMELINE_BUCKETS, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
+    TimelineClock, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
 };
 
+use super::chart::ChartView;
+use super::frames::{Frames, Goal, PART, Rows, goal};
 use super::{Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent};
-
-/// Bars of the timeline graph until it reports its room.
-const DEFAULT_BARS: u32 = 96;
-
-/// The window the user wants in coded or output order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TimelineRange {
-    /// Coded or output order.
-    pub view: TimelineView,
-    /// The first ordinal.
-    pub first: u64,
-    /// The number of rows to include.
-    pub limit: u64,
-}
-
-impl Default for TimelineRange {
-    fn default() -> Self {
-        Self {
-            view: TimelineView::Coded,
-            first: 0,
-            limit: Self::PICTURES,
-        }
-    }
-}
-
-impl TimelineRange {
-    /// The rows before the user zooms.
-    pub(crate) const PICTURES: u64 = DEFAULT_BARS as u64;
-
-    /// This range, moved by whole ranges when it does not hold `ordinal`.
-    fn holding(mut self, ordinal: u64) -> Self {
-        let limit = self.limit.max(1);
-        if ordinal < self.first || ordinal - self.first >= limit {
-            self.first = ordinal / limit * limit;
-        }
-        self
-    }
-}
+use crate::present::count;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
     Build(LayerDecodeSelection),
     Cancel,
-    Range { scan: u64, range: TimelineRange },
-    Locate { scan: u64, target: TimelineTarget },
+    Frames {
+        scan: u64,
+        view: TimelineView,
+        first: u64,
+    },
+    Locate {
+        scan: u64,
+        target: TimelineTarget,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +40,7 @@ struct ScanOutcome {
 }
 
 /// The timeline state of one open source generation.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Timeline {
     pub(crate) buffer: super::buffer::View,
     pub(crate) statistics: super::statistics::View,
@@ -75,18 +49,14 @@ pub struct Timeline {
     pub(super) collecting: bool,
     cancelling: bool,
     outcome: Option<ScanOutcome>,
-    range: TimelineRange,
-    /// Bars that the last request asked for, also when it failed.
-    page_bars: u32,
+    frames: Frames,
+    chart: ChartView,
     reading: Option<u64>,
     refresh_after_finish: bool,
     locating: Option<u64>,
     queued_target: Option<(TimelineTarget, bool)>,
     pending_sync_output: Option<u64>,
     next_selection: Option<(TimelineSelection, u64, bool)>,
-    page: Option<Box<TimelinePage>>,
-    /// Changes with each page.
-    revision: u64,
     selection: Option<TimelineSelection>,
     notice: Option<String>,
 }
@@ -159,29 +129,117 @@ impl Timeline {
         self.can_cancel() && self.reading.is_none()
     }
 
-    /// The range requested by the user.
+    /// Whether a new scan can give more than the frames on screen.
     #[must_use]
-    pub const fn range(&self) -> TimelineRange {
-        self.range
+    pub fn can_build(&self) -> bool {
+        let whole = self.page().is_some_and(|page| {
+            page.complete && page.verified && self.frames.rows.len() as u64 == page.total
+        });
+        !self.busy() && !whole
     }
 
-    /// The data for the current range, when available.
+    /// The order that the user chose. The frames follow when they are read.
+    #[must_use]
+    pub const fn order(&self) -> TimelineView {
+        self.frames.order
+    }
+
+    /// Every frame that is read, in the order of [`Self::page`].
+    #[must_use]
+    pub const fn frames(&self) -> &Arc<Rows> {
+        &self.frames.rows
+    }
+
+    /// Whether the frames on screen wait for the ones in the chosen order.
+    pub(crate) fn reordering(&self) -> bool {
+        self.page().is_some() && !self.frames.settled()
+    }
+
+    /// The part of the frames that the chart shows.
+    #[must_use]
+    pub const fn chart(&self) -> ChartView {
+        self.chart
+    }
+
+    /// The facts of the frames on screen, and the frames near the selection.
     #[must_use]
     pub fn page(&self) -> Option<&TimelinePage> {
-        self.page.as_deref()
+        self.frames.page.as_deref()
     }
 
-    /// Tells one page from the next.
+    /// Tells the frames on screen from the ones before.
     pub(crate) const fn revision(&self) -> u64 {
-        self.revision
+        self.frames.revision
     }
 
-    /// Whether a page with `bars` bars would differ from the last request.
-    fn refits(&self, bars: u32) -> bool {
-        self.page.as_ref().is_some_and(|page| {
-            let rows = page.total.saturating_sub(page.first).min(self.range.limit);
-            rows.min(u64::from(bars)) != rows.min(u64::from(self.page_bars))
+    /// The selected frame in the order on screen.
+    pub(crate) fn selected(&self) -> Option<u64> {
+        self.selection?.ordinal(self.page()?.view)
+    }
+
+    /// Whether each output has a time that never goes back.
+    pub(crate) fn has_times(&self) -> bool {
+        self.page()
+            .is_some_and(|page| page.complete && page.verified && page.clock == TimelineClock::Ivf)
+    }
+
+    /// The target of the frame `index` in the order on screen.
+    fn target(&self, index: u64) -> TimelineTarget {
+        match self.page().map_or(self.order(), |page| page.view) {
+            TimelineView::Coded => TimelineTarget::Coded { index },
+            TimelineView::Output => TimelineTarget::Output { index },
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.page().map_or(0, |page| page.total)
+    }
+
+    /// The target `delta` frames from the selection.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn step(&self, delta: i32) -> TimelineTarget {
+        let index = match self.selected() {
+            Some(index) => index.saturating_add_signed(delta.into()),
+            // The first step selects a frame in view.
+            None if delta.abs() == 1 => self.chart.first(self.total()) as u64,
+            None => 0_u64.saturating_add_signed(delta.into()),
+        };
+        self.target(match self.total() {
+            0 => index,
+            total => index.min(total - 1),
         })
+    }
+
+    /// The target of the text in the "Go to frame" field, or what to enter.
+    fn goal(&self, text: &str) -> Result<TimelineTarget, String> {
+        let total = self.total();
+        let help = format!("Enter a frame number from 1 to {}", count(total));
+        match goal(text) {
+            Some(Goal::Frame(_)) if self.reordering() => {
+                Err("Studio still reads the frames in this order. Try again in a moment.".into())
+            }
+            Some(Goal::Frame(number)) if (1..=total).contains(&number) => {
+                Ok(self.target(number - 1))
+            }
+            Some(Goal::Time(time)) if self.has_times() => Ok(TimelineTarget::Time { time }),
+            Some(Goal::Time(_)) => Err(format!("The frames have no usable times. {help}.")),
+            _ if self.has_times() => Err(format!("{help}, or a time such as 1.5 s.")),
+            _ => Err(format!("{help}.")),
+        }
+    }
+
+    fn select(&mut self, selection: Option<TimelineSelection>) {
+        self.selection = selection;
+        self.show_selection();
+    }
+
+    /// Scrolls the chart the least that shows the selected frame.
+    fn show_selection(&mut self) {
+        let selected = self.selected();
+        self.frames.surround(selected);
+        if let Some(frame) = selected {
+            self.chart.reveal(frame, self.total());
+        }
     }
 
     /// Total decoded outputs indexed so far across the entire stream.
@@ -226,10 +284,10 @@ impl Timeline {
             // The filmstrip uses output order even when the graph uses coded order.
             (TimelineView::Coded, TimelineTarget::Output { index }) => index < page.outputs,
             // A coded frame can be indexed before its display event arrives.
-            (TimelineView::Coded, TimelineTarget::CodedOffset { offset }) => page
-                .buckets
+            (TimelineView::Coded, TimelineTarget::CodedOffset { offset }) => self
+                .frames
+                .rows
                 .iter()
-                .filter_map(|bucket| bucket.entry.as_ref())
                 .any(|entry| entry.coded_offset == offset && entry.output_ordinal.is_some()),
             _ => false,
         })
@@ -248,7 +306,7 @@ impl Timeline {
     }
 
     pub(super) fn restore_selection(&mut self, selection: Option<(u64, TimelineSelection)>) {
-        self.selection = selection.map(|(_, selection)| selection);
+        self.select(selection.map(|(_, selection)| selection));
     }
 
     pub(super) fn fail_link(&mut self, message: String) {
@@ -257,7 +315,7 @@ impl Timeline {
     }
 
     pub(super) fn clear_selection(&mut self) {
-        self.selection = None;
+        self.select(None);
     }
 
     pub(super) fn fail(&mut self, id: u64, request: Request, message: String) {
@@ -266,11 +324,12 @@ impl Timeline {
                 self.collecting = false;
                 self.scan = None;
             }
-            Request::Range { range, .. } if self.reading == Some(id) => {
+            Request::Frames { view, .. } if self.reading == Some(id) => {
                 self.reading = None;
-                if self.range != range {
+                if self.frames.order != view {
                     return;
                 }
+                self.frames.fail();
             }
             Request::Locate { target, .. } if self.locating == Some(id) => {
                 self.locating = None;
@@ -318,6 +377,8 @@ impl Analysis {
                 | Input::EvidenceMove(_)
                 | Input::FindingStep(_)
                 | Input::TimelineSelect(_)
+                | Input::TimelinePick(_)
+                | Input::TimelineGoTo(_)
                 | Input::TimelineStep(_)
         );
         if selects {
@@ -349,7 +410,7 @@ impl Analysis {
         doc.timeline = Timeline::default();
         if shown {
             doc.timeline.notice =
-                Some("The playback request changed. Build the timeline again.".into());
+                Some("The playback request changed. Read the frames again.".into());
         }
         if self
             .timeline_picture
@@ -402,38 +463,29 @@ impl Analysis {
                 }
             }
             Input::TimelineRefresh if doc.timeline.can_refresh() => {
-                self.request_timeline_range(at, out);
+                let first = doc.timeline.frames.unsettled();
+                self.request_frames(at, first, out);
             }
-            Input::TimelineRange { view, first, limit } => {
-                let mut range = TimelineRange { view, first, limit };
-                // The other order keeps the selected picture in view.
-                if view != doc.timeline.range.view
-                    && let Some(ordinal) = doc
-                        .timeline
-                        .selection
-                        .and_then(|selection| selection.ordinal(view))
-                {
-                    range = range.holding(ordinal);
-                }
-                self.set_timeline_range(at, range, out);
+            Input::TimelineOrder(view) => self.order_frames(at, view, out),
+            Input::Chart(input) => {
+                let timeline = &mut doc.timeline;
+                let selected = timeline.selected();
+                timeline.chart.apply(input, timeline.total(), selected);
             }
             Input::TimelineSelect(target) => self.request_timeline_target(at, target, false, out),
+            Input::TimelinePick(index) => {
+                if let Ok(index) = u64::try_from(index) {
+                    let target = doc.timeline.target(index);
+                    self.request_timeline_target(at, target, false, out);
+                }
+            }
+            Input::TimelineGoTo(ref text) => match doc.timeline.goal(text) {
+                Ok(target) => self.request_timeline_target(at, target, false, out),
+                Err(help) => doc.timeline.notice = Some(help),
+            },
             Input::SyncTimelineOutput(index) => self.sync_timeline_output(at, index, out),
             Input::TimelineStep(delta) => {
-                let t = &doc.timeline;
-                let index = t
-                    .selection
-                    .and_then(|selection| selection.ordinal(t.range.view));
-                let index = index.map_or(t.range.first, |index| {
-                    index.saturating_add_signed(i64::from(delta))
-                });
-                let index = t
-                    .page()
-                    .map_or(index, |page| index.min(page.total.saturating_sub(1)));
-                let target = match t.range.view {
-                    TimelineView::Coded => TimelineTarget::Coded { index },
-                    TimelineView::Output => TimelineTarget::Output { index },
-                };
+                let target = doc.timeline.step(delta);
                 self.request_timeline_target(at, target, false, out);
             }
             Input::TimelineLinkFindings => {
@@ -484,84 +536,39 @@ impl Analysis {
         }
     }
 
-    pub(super) fn set_timeline_range(
-        &mut self,
-        at: usize,
-        range: TimelineRange,
-        out: &mut Vec<Effect>,
-    ) {
-        let timeline = &mut self.documents[at].timeline;
-        timeline.range = range;
-        timeline.page = None;
-        self.request_timeline_range(at, out);
-    }
-
-    /// Moves the range to the selected picture. The bars of the last range
-    /// stay until the new ones arrive.
-    fn show_selected_picture(&mut self, at: usize, out: &mut Vec<Effect>) {
-        let timeline = &mut self.documents[at].timeline;
-        let range = timeline.range;
-        let Some(ordinal) = timeline
-            .selection
-            .and_then(|selection| selection.ordinal(range.view))
-        else {
-            return;
-        };
-        let holding = range.holding(ordinal);
-        if holding != range {
-            timeline.range = holding;
-            self.request_timeline_range(at, out);
+    /// Shows the frames in the order `view`. The frames on screen stay until
+    /// the new ones arrive.
+    pub(super) fn order_frames(&mut self, at: usize, view: TimelineView, out: &mut Vec<Effect>) {
+        let frames = &mut self.documents[at].timeline.frames;
+        if frames.order != view {
+            frames.order = view;
+            frames.restart();
+            self.request_frames(at, 0, out);
         }
     }
 
-    /// The timeline graph has room for `bars`.
-    pub(super) fn set_timeline_bars(&mut self, bars: i32) {
-        // The first range has a bar for each picture in the smallest graph too.
-        self.timeline_bars = u32::try_from(bars)
-            .unwrap_or_default()
-            .clamp(DEFAULT_BARS, MAX_TIMELINE_BUCKETS);
-    }
-
-    /// Bars that fit in the timeline graph.
-    const fn graph_bars(&self) -> u32 {
-        match self.timeline_bars {
-            0 => DEFAULT_BARS,
-            bars => bars,
-        }
-    }
-
-    /// Reads the page again when the graph changed its room for bars.
-    pub(super) fn fit_timeline(&mut self, at: usize, out: &mut Vec<Effect>) {
-        if self.documents[at].timeline.refits(self.graph_bars()) {
-            self.request_timeline_range(at, out);
-        }
-    }
-
-    fn request_timeline_range(&mut self, at: usize, out: &mut Vec<Effect>) {
+    fn request_frames(&mut self, at: usize, first: u64, out: &mut Vec<Effect>) {
         let doc = &self.documents[at];
         let timeline = &doc.timeline;
         let Some(scan) = timeline.scan else { return };
         if timeline.reading.is_some() || timeline.cancelling {
             return;
         }
-        let range = timeline.range;
-        let bars = self.graph_bars();
+        let view = timeline.frames.order;
         let id = self.send(
             doc.id,
-            Asked::Timeline(Request::Range { scan, range }),
+            Asked::Timeline(Request::Frames { scan, view, first }),
             out,
             |document| Command::AnalysisTimeline {
                 document,
                 scan,
-                view: range.view,
-                first: range.first,
-                limit: range.limit,
-                buckets: bars,
+                view,
+                first,
+                limit: PART.into(),
+                buckets: PART,
             },
         );
-        let timeline = &mut self.documents[at].timeline;
-        timeline.reading = Some(id);
-        timeline.page_bars = bars;
+        self.documents[at].timeline.reading = Some(id);
     }
 
     fn request_timeline_target(
@@ -579,7 +586,8 @@ impl Analysis {
         }
         if timeline.collecting && !timeline.has_indexed_target(target) {
             if !from_preview {
-                timeline.notice = Some("Choose a frame from the indexed range.".into());
+                timeline.notice =
+                    Some("Studio did not read this frame yet. Choose an earlier frame.".into());
             }
             return;
         }
@@ -634,7 +642,7 @@ impl Analysis {
                 self.finish_timeline_scan(at, id, *summary, out);
             }
             (
-                Request::Range { scan, range },
+                Request::Frames { scan, view, first },
                 Event::AnalysisTimeline {
                     scan: answered,
                     page,
@@ -646,17 +654,19 @@ impl Analysis {
             {
                 timeline.reading = None;
                 let refresh = std::mem::take(&mut timeline.refresh_after_finish);
-                if timeline.range != range || refresh {
-                    self.request_timeline_range(at, out);
-                } else if page.view == range.view
-                    && page.first == range.first
+                let restart = timeline.frames.order != view || !timeline.frames.continues(first);
+                if restart || refresh {
+                    timeline.frames.restart();
+                    self.request_frames(at, 0, out);
+                } else if page.view == view
+                    && page.first == first
                     && page.decode_selection == selection
                 {
-                    timeline.page = Some(page);
-                    self.show_timeline_page(at, out);
+                    self.show_frames(at, page, out);
                 } else {
+                    timeline.frames.fail();
                     timeline.notice =
-                        Some("The engine returned a different timeline range.".into());
+                        Some("The engine returned other frames than Studio asked for.".into());
                 }
             }
             (
@@ -680,8 +690,7 @@ impl Analysis {
                 }
                 timeline.queued_target = None;
                 if !Self::timeline_target_matches(target, &selection) {
-                    timeline.notice =
-                        Some("The engine returned a different timeline selection.".into());
+                    timeline.notice = Some("The engine returned a different frame.".into());
                     return;
                 }
                 let offset = match target {
@@ -704,17 +713,28 @@ impl Analysis {
                 timeline.fail(
                     id,
                     request,
-                    "The engine returned an unexpected timeline reply.".into(),
+                    "The engine returned an unexpected reply for the frames.".into(),
                 );
                 self.retry_timeline_after_failure(at, Asked::Timeline(request), out);
             }
         }
     }
 
-    fn show_timeline_page(&mut self, at: usize, out: &mut Vec<Effect>) {
+    fn show_frames(&mut self, at: usize, page: Box<TimelinePage>, out: &mut Vec<Effect>) {
         let timeline = &mut self.documents[at].timeline;
-        timeline.revision += 1;
+        let before = timeline.page().map(|page| page.view);
+        let next = timeline.frames.store(page);
+        if timeline.page().map(|page| page.view) == before {
+            // More frames leave the chart where the user put it.
+            timeline.frames.surround(timeline.selected());
+        } else {
+            timeline.show_selection();
+        }
         timeline.notice = None;
+        if let Some(first) = next {
+            self.request_frames(at, first, out);
+        }
+        let timeline = &mut self.documents[at].timeline;
         if let Some(index) = timeline.pending_sync_output
             && timeline.has_indexed_target(TimelineTarget::Output { index })
         {
@@ -737,7 +757,7 @@ impl Analysis {
         {
             return false;
         }
-        doc.timeline.selection = Some(selection);
+        doc.timeline.select(Some(selection));
         if let Some(place) = doc.history.get_mut(doc.at) {
             place.timeline = doc.timeline.history();
         }
@@ -765,8 +785,9 @@ impl Analysis {
             outputs,
         });
         doc.timeline.refresh_after_finish = doc.timeline.reading.is_some();
+        doc.timeline.frames.restart();
         let pending_sync = doc.timeline.pending_sync_output.take();
-        self.request_timeline_range(at, out);
+        self.request_frames(at, 0, out);
         if let Some(index) = pending_sync
             && index < outputs
         {
@@ -822,10 +843,11 @@ impl Analysis {
     ) {
         let timeline = &mut self.documents[at].timeline;
         match request {
-            Asked::Timeline(Request::Range { scan, range, .. }) if timeline.scan == Some(scan) => {
+            Asked::Timeline(Request::Frames { scan, view, .. }) if timeline.scan == Some(scan) => {
                 let refresh = std::mem::take(&mut timeline.refresh_after_finish);
-                if timeline.range != range || refresh {
-                    self.request_timeline_range(at, out);
+                if refresh || (timeline.frames.order != view && !timeline.frames.settled()) {
+                    timeline.frames.restart();
+                    self.request_frames(at, 0, out);
                 }
             }
             Asked::Timeline(Request::Locate { scan, .. })
@@ -866,8 +888,7 @@ impl Analysis {
             !from_preview
                 && matches!(
                     target,
-                    super::statistics::History::Timeline(_)
-                        | super::statistics::History::Inspect(_)
+                    super::statistics::History::Timeline | super::statistics::History::Inspect(_)
                 )
         });
         let changed = destination.is_some()
@@ -881,7 +902,7 @@ impl Analysis {
             self.clear_frame_evidence(at, out);
         }
         let doc = &mut self.documents[at];
-        doc.timeline.selection = Some(selection);
+        doc.timeline.select(Some(selection));
         doc.restore = None;
         doc.wanted = None;
         doc.bytes.shown = true;
@@ -891,7 +912,6 @@ impl Analysis {
         if !from_preview {
             self.timeline_picture = Some((doc.id, selection.output_ordinal));
         }
-        self.show_selected_picture(at, out);
         self.link_timeline_finding(at);
         if changed {
             let doc = &mut self.documents[at];

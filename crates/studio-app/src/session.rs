@@ -956,6 +956,7 @@ impl Session {
         self.analysis.keep_outlines(self.preview.changing_picture());
         let block_picture = if analyze {
             self.sync_mismatch_analysis_sample();
+            self.sync_stage_pixel();
             self.preview.block_picture()
         } else {
             None
@@ -976,6 +977,23 @@ impl Session {
         if self.state.workspace() == Workspace::Analyze && self.analysis.shows_scopes() {
             let effects = self.preview.load_scope();
             self.send_preview(effects);
+        }
+    }
+
+    /// The Stages panel and the main picture show one selected pixel.
+    fn sync_stage_pixel(&mut self) {
+        let picture = self.preview.block_picture();
+        let on_screen = picture.map(|p| (p.document, p.output.coded_offset));
+        let panel = self.analysis.shown().map(|d| (d.id(), d.coded_offset()));
+        if on_screen == panel
+            && let Some((plane, pixel)) = self.analysis.stage_mark()
+            && let Some(effects) = self.preview.mark_pixel(plane, pixel)
+        {
+            self.analysis.stage_marked();
+            self.send_preview(effects);
+        }
+        if let Some(shown) = self.preview.shown_pixel() {
+            self.analysis.follow_pixel(&shown);
         }
     }
 
@@ -1004,6 +1022,17 @@ impl Session {
             height,
         } = input
         {
+            if self.analysis.shows_stages() {
+                // The click on a block is also a click on a pixel.
+                let effects = self.preview.input(preview::Input::PickSample {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                self.send_preview(effects);
+                self.sync_stage_pixel();
+            }
             self.preview.block_point(x, y, width, height)
         } else {
             None
@@ -1066,30 +1095,29 @@ impl Session {
     }
 
     fn explain_sample(&mut self) -> Outcome {
-        let mut outcome = Outcome::nothing();
-        if let Some(doc) = self.analysis.shown()
-            && let Some((ordinal, point, grain, depth, _)) = self.preview.report_sample(doc)
-            && let Some(picture) = self.preview.block_picture()
-            && picture.document == doc.id()
-            && picture.output.ordinal == ordinal
-            && let (Some(offset), Some(sequence)) =
-                (picture.output.coded_offset, picture.output.sequence_offset)
+        self.sync_stage_pixel();
+        if let Some(picture) = self.preview.block_picture()
+            && let Some(offset) = picture.output.coded_offset
+            && let Some(shown) = self.preview.shown_pixel()
+            && let Some(point) = shown.sample()
         {
             let effects = self.analysis.go_to_operation(analysis::stages::Replay {
                 offset,
-                sequence,
                 selection: picture.selection,
                 point,
-                depth,
-                grain: grain == studio_domain::preview::GrainPolicy::Apply,
+                grain: shown.grain,
                 saved: None,
             });
             self.send_inspect(effects);
         } else {
             self.analysis.explain_unavailable();
         }
-        outcome.analysis = self.analysis.take_dirty();
-        outcome
+        self.sync_block_overlay();
+        Outcome {
+            analysis: self.analysis.take_dirty(),
+            preview: self.preview.take_dirty(),
+            ..Outcome::nothing()
+        }
     }
 
     /// The user did something in the Analyze workspace.

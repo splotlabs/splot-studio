@@ -74,7 +74,7 @@ Code 1 indicates a read or delivery failure. Code 130 indicates cancellation.
 
 Run `splot-studio-engine validate clip.obu --buffer --json --report buffer.json`.
 Use a file with in-band AV2 timing. The default layer selection and timing
-assumptions match [Coded Buffer](../README.md#inspect-the-coded-data-buffer).
+assumptions match [Buffer](../README.md#inspect-the-coded-data-buffer).
 External context supplies syntax to the validator only. The model includes
 Annex B length prefixes and excludes IVF headers.
 
@@ -101,10 +101,10 @@ progress. Select **Stop** to keep the frames read so far. After a stop or
 a failed read, select **Continue** to read the rest. If the engine refuses to
 continue, the earlier results are lost. Select **Run Again** to read all
 selected frames again.
-Select a hit to see its coded frame, first output and block location.
-Use **Timeline** to select the exact coded frame. For a displayed output,
-use **Block** to see the picture or **Symbols** to open the entropy inspector.
-Start a symbol read there. Use **Back** to return to the selected hit.
+The list has all matching blocks. Select one to use it.
+Use **Show Frame** to select its coded frame in **Frames**. For a displayed
+output, use **Show Block** to see the picture or **Show Symbols** to open the
+entropy inspector. Use **Back** to return to the selected block.
 
 To run the same query from a POSIX shell, use the following command.
 

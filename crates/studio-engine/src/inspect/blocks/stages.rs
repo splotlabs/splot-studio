@@ -130,7 +130,7 @@ fn calculation_input(
     }
 }
 
-// The tile names the sequence header from the original probe. Tile validation
+// The request names the sequence header from the original probe. Its validation
 // also checks this offset against the replayed frame's decoder provenance.
 pub(super) fn subsampling(
     unit: &splot_core::stream_reader::TemporalUnit<'_>,

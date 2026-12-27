@@ -131,7 +131,8 @@ pub fn outcome(summary: &DocumentSummary) -> (String, bool) {
             "The index shows only the part of the file read so far.".to_owned(),
             false,
         ),
-        ScanOutcome::Complete => ("Every byte belongs to a parsed element.".to_owned(), false),
+        // The normal result needs no text. The facts next to the file show its size.
+        ScanOutcome::Complete => (String::new(), false),
         ScanOutcome::Damaged { first } => (
             format!(
                 "Read to the end, but {} did not parse. The first is at byte {}: {}",

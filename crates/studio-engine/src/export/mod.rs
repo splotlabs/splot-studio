@@ -25,7 +25,7 @@ use self::timing::{Evidence, Timing};
 use self::writers::Writers;
 use crate::job::Stop;
 use crate::output::ExportControl;
-use crate::stream::{MAX_DOCUMENT_UNITS, PREVIEW_DECODE_THREADS, document_decoder};
+use crate::stream::{MAX_DOCUMENT_UNITS, document_decoder};
 
 /// Prepares, writes, and verifies a batch before claiming publication.
 pub(crate) fn run(
@@ -115,7 +115,7 @@ fn decoded(
         }
     };
 
-    let decoder = document_decoder(PREVIEW_DECODE_THREADS, request.grain, request.selection)
+    let decoder = document_decoder(0, request.grain, request.selection)
         .map_err(|e| input::decode_failed(&e))?;
     let mut writers = Writers::prepare(request, source.id(), control)?;
     control.await_prepared()?;

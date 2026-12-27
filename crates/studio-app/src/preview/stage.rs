@@ -111,7 +111,9 @@ impl Preview {
                 view.native = matches!(header.view, PictureView::Native { .. });
                 let waiting = live && header.origin == PictureOrigin::Source && !self.comparing;
                 view.badge = text::badge(header, self.frames, waiting);
-                view.time_text = header.time.map_or_else(String::new, text::time);
+                view.time_text = header
+                    .time
+                    .map_or_else(|| self.missing_time(header.frame), text::time);
                 view.position = self.current_frame().unwrap_or(header.frame);
                 view.output = header.output;
                 view.frames = self.frames.unwrap_or(0);

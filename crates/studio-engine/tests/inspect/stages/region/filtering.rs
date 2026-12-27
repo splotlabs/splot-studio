@@ -367,24 +367,23 @@ fn inactive_region_cannot_claim_a_skipped_filter() -> TestResult {
     let path = dir.path().join("inactive.ivf");
     fs::write(&path, INACTIVE)?;
     let mut engine = Inspect::spawn()?;
-    let mut tile = StageTile {
+    let mut request = StageRequest {
         capture: StageRegion {
             stage: Ccso,
             region: rect(100, 0, 1, 1),
             ..probe(&mut engine, &path, 770, Y)?
         },
-        index: 0,
         explain: true,
     };
-    let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(Command::AnalysisStageTile {
-        tile: Box::new(tile.clone()),
+    let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(Command::AnalysisStage {
+        request: Box::new(request.clone()),
     })?
     else {
         return Err("Missing filter coverage".into());
     };
     assert_eq!(
-        tile.samples(&evidence),
-        Err(TileError::Incomplete(BlockCoverage::Unavailable))
+        request.samples(&evidence),
+        Err(StageError::Incomplete(BlockCoverage::Unavailable))
     );
     assert!(evidence.operation.is_none() && evidence.stages.is_empty());
     for stage in [
@@ -394,12 +393,12 @@ fn inactive_region_cannot_claim_a_skipped_filter() -> TestResult {
         DecodeStage::Gdf,
         DecodeStage::Grain,
     ] {
-        tile.capture.stage = stage;
-        assert!(tile.query().is_none());
+        request.capture.stage = stage;
+        assert!(request.query().is_none());
     }
-    tile.capture.stage = Reconstruction;
-    tile.capture.plane = U;
-    assert!(tile.query().is_none());
+    request.capture.stage = Reconstruction;
+    request.capture.plane = U;
+    assert!(request.query().is_none());
     Ok(())
 }
 

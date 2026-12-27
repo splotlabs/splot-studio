@@ -118,7 +118,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
         &global,
         &doc.evidence,
         doc.selection_pending(),
-        analysis.evidence_rows(),
+        analysis.evidence_rows() + 2,
     );
     render_inspector(&global, doc, summary, analysis);
 }

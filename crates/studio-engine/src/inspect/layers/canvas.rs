@@ -121,7 +121,7 @@ fn read_group(
     }
     file.rewind().map_err(|e| e.to_string())?;
     let mut decoder =
-        preview_decoder_for_selection(1, limits(), GrainPolicy::Skip, query.selection)
+        preview_decoder_for_selection(0, limits(), GrainPolicy::Skip, query.selection)
             .map_err(|e| e.to_string())?;
     let mut reader = TemporalUnitReader::with_max_unit_bytes(
         BufReader::new(Checked::new(file.take(INPUT_BYTES), cancelled)),

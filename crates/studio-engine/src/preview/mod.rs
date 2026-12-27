@@ -105,6 +105,10 @@ const THUMBNAIL_BACKLOG: usize = 8;
 /// The document playback interval when the stream provides no usable timing.
 const ASSUMED_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
+/// The longest measured step between pictures that playback repeats for
+/// pictures without a time. A longer one is a break in the stream.
+const MAX_REPEATED_STEP: Duration = Duration::from_secs(1);
+
 /// How late a document picture can be before the playback time moves.
 const MAX_PLAYBACK_DELAY: Duration = Duration::from_millis(33);
 
@@ -2165,6 +2169,10 @@ struct DocumentClock {
     previous: Option<(u64, Option<MediaTime>)>,
     /// The first known time and the offset at which that picture was due.
     anchor: Option<(MediaTime, Duration)>,
+    /// The last known time and the number of pictures from it to the next one.
+    known: Option<(MediaTime, u32)>,
+    /// The step of one picture between the last two known times.
+    step: Option<Duration>,
     offset: Duration,
 }
 
@@ -2190,6 +2198,7 @@ impl DocumentClock {
                             exact_elapsed(MediaTime { num: 0, den: 1 }, step)
                         }
                     })
+                    .or(self.step)
                     .unwrap_or(ASSUMED_INTERVAL);
                 self.offset.saturating_add(gap)
             };
@@ -2198,7 +2207,22 @@ impl DocumentClock {
             self.anchor = Some((time, self.offset));
         }
         self.previous = Some((unit, interval));
+        self.measure(time);
         self.offset
+    }
+
+    /// Measures the step that the pictures without a time repeat.
+    fn measure(&mut self, time: Option<MediaTime>) {
+        self.known = match (time, self.known) {
+            (Some(time), known) => {
+                self.step = known
+                    .and_then(|(last, pictures)| Some(exact_elapsed(last, time)? / pictures))
+                    .filter(|step| !step.is_zero() && *step <= MAX_REPEATED_STEP)
+                    .or(self.step);
+                Some((time, 1))
+            }
+            (None, known) => known.map(|(last, pictures)| (last, pictures.saturating_add(1))),
+        };
     }
 }
 

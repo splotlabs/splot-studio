@@ -210,29 +210,28 @@ fn unsupported_transform_and_chroma_have_no_luma_derivation() -> TestResult {
     let path = dir.path().join("tiles.ivf");
     fs::write(&path, MULTI_TILE)?;
     let mut engine = Inspect::spawn()?;
-    let mut tile = StageTile {
+    let mut request = StageRequest {
         capture: StageRegion {
             stage: DecodeStage::Residual,
             region: rect(1, 2, 1, 1),
             ..probe(&mut engine, &path, 60, SamplePlane::Y)?
         },
-        index: 0,
         explain: true,
     };
-    let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(Command::AnalysisStageTile {
-        tile: Box::new(tile.clone()),
+    let Event::AnalysisBlocksReady { evidence, .. } = engine.ask(Command::AnalysisStage {
+        request: Box::new(request.clone()),
     })?
     else {
         return Err("Missing operation coverage".into());
     };
     assert_eq!(
-        tile.samples(&evidence),
-        Err(TileError::Incomplete(BlockCoverage::Unavailable))
+        request.samples(&evidence),
+        Err(StageError::Incomplete(BlockCoverage::Unavailable))
     );
     assert!(evidence.operation.is_none() && evidence.stages.is_empty());
     for plane in [SamplePlane::U, SamplePlane::V] {
-        tile.capture.plane = plane;
-        assert!(tile.query().is_none());
+        request.capture.plane = plane;
+        assert!(request.query().is_none());
     }
     Ok(())
 }

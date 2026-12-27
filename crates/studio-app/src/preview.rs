@@ -31,8 +31,8 @@ use studio_domain::analysis::SourceDigest;
 use studio_domain::job::WirePath;
 use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus};
 use studio_domain::preview::{
-    GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureOptions, PictureOrigin,
-    PictureSurface, PictureTarget, PictureView, SourceRef,
+    GrainPolicy, MediaTime, PictureBox, PictureFailure, PictureFrame, PictureOptions,
+    PictureOrigin, PictureSurface, PictureTarget, PictureView, SourceRef,
 };
 use studio_domain::protocol::Command;
 
@@ -63,10 +63,10 @@ pub use scene::{Scene, Subject, scene};
 pub use stage::{StageState, StageView};
 use transport::{Purpose, Sent, Want};
 use viewer::Viewer;
-pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
+pub(crate) use viewer::blocks::{BlockPicture, BlockViewport, ShownPixel};
 pub(crate) use viewer::{
     HistoryView, anchored_origin, plane_rect, position_in_view, region_zoom, sample_grid,
-    step_zoom, valid_scope, viewport_center_sample, zoom_anchor_fraction,
+    step_zoom, subsampling, valid_scope, viewport_center_sample, zoom_anchor_fraction,
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
@@ -293,6 +293,8 @@ pub struct Preview {
     /// The scrubber moved while playing: play on from there.
     replay: bool,
     play_note: Option<String>,
+    /// The last document picture with a time, and that time.
+    last_time: Option<(u64, MediaTime)>,
     shown: Option<Shown>,
     stage_failure: Option<String>,
     document_progress: String,
@@ -376,6 +378,7 @@ impl Preview {
             drawn_playing: false,
             replay: false,
             play_note: None,
+            last_time: None,
             shown: None,
             stage_failure: None,
             document_progress: String::new(),
@@ -488,6 +491,7 @@ impl Preview {
             self.playing = false;
             self.replay = false;
             self.play_note = None;
+            self.last_time = None;
             self.document_progress.clear();
             self.document_notice.clear();
             self.document_digest = None;
@@ -812,6 +816,10 @@ impl Preview {
             shown.picture.header.origin,
             PictureOrigin::Document | PictureOrigin::Canvas(_)
         ) {
+            let header = &shown.picture.header;
+            if let Some(time) = header.time.filter(|time| time.den != 0) {
+                self.last_time = Some((header.frame, time));
+            }
             self.viewer.accept_picture(&shown);
             self.accept_layer_decode(&shown);
         }

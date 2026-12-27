@@ -46,12 +46,12 @@ use studio_app::recovery::{Disk, Kind};
 use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, Opening, TooltipState, WorkspaceView};
+use studio_app::{AppWindow, Opening, RowState, StageState, TooltipState, WorkspaceView};
 use studio_domain::job::{
-    ChromaLayout, FailureCode, Omissions, Progress, Rational, SourceColor, SourceFacts,
-    SourceFingerprint, SourceReader, Stage,
+    ChromaLayout, FailureCode, JobReport, Omissions, Progress, Rational, SourceColor, SourceFacts,
+    SourceFingerprint, SourceReader, Stage, WirePath,
 };
-use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
+use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin, OptionsIdentity};
 use studio_domain::settings::OutputKind;
 
 #[derive(Clone)]
@@ -481,7 +481,7 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     a_copy_keeps_the_exact_text(&window, &clipboard);
     probe_refusals_disable_convert(&window);
     live_progress_keeps_focus_and_dark_contrast(&platform, &window);
-    compact_long_path_and_nondefault_dpi(&platform, &window);
+    add_and_remove_files(&platform, &window);
     analyze_file_drag_drop_target_feedback(&platform, &window);
     tooltips::delayed_non_focus_stealing_toolbar_tooltips(&platform, &window, &clock);
     desktop_sizing(&platform, &window);
@@ -1064,10 +1064,14 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         "destination summary line must remain exposed for the long-path source"
     );
 
-    let change_clicks = Rc::new(Cell::new(0_usize));
-    window.on_change_requested({
-        let clicks = change_clicks.clone();
-        move || clicks.set(clicks.get() + 1)
+    let clicks = Rc::new(RefCell::new(Vec::new()));
+    window.on_remove_requested({
+        let clicks = clicks.clone();
+        move |row| clicks.borrow_mut().push(format!("remove {row}"))
+    });
+    window.on_open_requested({
+        let clicks = clicks.clone();
+        move || clicks.borrow_mut().push("add".into())
     });
 
     // Compact stress case (460x540) at non-default 1.5x DPI -> 690x810 physical.
@@ -1097,7 +1101,7 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         "could not align focus to WorkspaceSwitch at compact 460x540 1.5x DPI"
     );
 
-    verify_compact_above_the_fold_stops(platform, window, phys_w, phys_h, &change_clicks);
+    verify_compact_above_the_fold_stops(platform, window, phys_w, phys_h, &clicks);
 
     // Restore default scale, size, and Light appearance.
     window
@@ -1114,13 +1118,13 @@ fn verify_compact_above_the_fold_stops(
     window: &AppWindow,
     phys_w: u32,
     phys_h: u32,
-    change_clicks: &Cell<usize>,
+    clicks: &RefCell<Vec<String>>,
 ) {
-    // Check 6 deterministic above-the-fold controls in order across Light and Dark:
+    // Check 7 deterministic above-the-fold controls in order across Light and Dark:
     // 0: WorkspaceSwitch, 1: Investigation, 2: Jobs, 3: Experiment,
-    // 4: SourcePane Change… (paired with the 116-char long path), 5: Quality Segmented.
-    // All 6 stay comfortably above the bottom fold of narrow-scroll across macOS and Linux.
-    let mut expected_change_clicks = 0_usize;
+    // 4: SourcePane Remove (paired with the 116-char long path), 5: Add Video…,
+    // 6: Quality Segmented.
+    // All 7 stay comfortably above the bottom fold of narrow-scroll across macOS and Linux.
     for (scheme, ring_color) in [
         (slint::language::ColorScheme::Light, RING),
         (slint::language::ColorScheme::Dark, DARK_RING),
@@ -1129,7 +1133,7 @@ fn verify_compact_above_the_fold_stops(
             .global::<studio_app::Palette>()
             .set_color_scheme(scheme);
         let mut exp_bottom = 0_usize;
-        for stop in 0..6_usize {
+        for stop in 0..7_usize {
             if stop > 0 {
                 press(window, Key::Tab);
             }
@@ -1152,15 +1156,15 @@ fn verify_compact_above_the_fold_stops(
             if stop == 4 {
                 assert!(
                     ring_box.1 > exp_bottom,
-                    "stop 4 must be SourcePane Change… below chrome-bar: change={ring_box:?} exp_bottom={exp_bottom}"
+                    "stop 4 must be SourcePane Remove below chrome-bar: remove={ring_box:?} exp_bottom={exp_bottom}"
                 );
-                // Confirm elided long-path text visibly renders left of Change… inside the SourcePane card.
+                // Confirm elided long-path text visibly renders left of Remove inside the SourcePane card.
                 let card_bg = frame[ring_box.1 * phys_w as usize + 40];
                 let title_left = 48_usize;
                 let title_right = ring_box.0.saturating_sub(12);
                 assert!(
                     title_right > title_left + 120,
-                    "long-path title area left of Change… was squeezed too narrow: {title_left}..{title_right}"
+                    "long-path title area left of Remove was squeezed too narrow: {title_left}..{title_right}"
                 );
                 let high_contrast_text_pixels = (ring_box.1..=ring_box.3)
                     .flat_map(|y| (title_left..title_right).map(move |x| (x, y)))
@@ -1170,20 +1174,20 @@ fn verify_compact_above_the_fold_stops(
                     .count();
                 assert!(
                     high_contrast_text_pixels >= 40,
-                    "expected visible long-path text pixels beside Change… at compact 460x540 1.5x DPI ({scheme:?}), found {high_contrast_text_pixels}"
+                    "expected visible long-path text pixels beside Remove at compact 460x540 1.5x DPI ({scheme:?}), found {high_contrast_text_pixels}"
                 );
-                // Confirm the paired Change… action next to the long path is keyboard-reachable.
+            }
+            // Both actions next to the long path work from the keyboard.
+            if let Some(wanted) = [(4, "remove 0"), (5, "add")]
+                .iter()
+                .find_map(|(at, wanted)| (*at == stop).then_some(*wanted))
+            {
                 press(window, Key::Return);
-                expected_change_clicks += 1;
-                assert_eq!(
-                    change_clicks.get(),
-                    expected_change_clicks,
-                    "Return on Change… beside long path must invoke change_requested ({scheme:?})"
-                );
+                assert_eq!(clicks.take(), [wanted], "{scheme:?}, stop {stop}");
             }
         }
         // Step back to WorkspaceSwitch so the next appearance starts from the exact same control.
-        for _ in 0..5 {
+        for _ in 0..6 {
             press(window, Key::Backtab);
         }
     }
@@ -2270,6 +2274,89 @@ fn ds2_motion_freeze_determinism(platform: &MinimalSoftwareWindow, window: &AppW
     motion.set_freeze(was_frozen);
 }
 
+fn add_and_remove_files(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    compact_long_path_and_nondefault_dpi(platform, window);
+    ended_rows_offer_remove(platform, window);
+    add_video_stays_in_view(platform, window);
+}
+
+/// In a low window the picture leaves room for the file card and Add Video….
+fn add_video_stays_in_view(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let playback = window.global::<studio_app::Playback>();
+    let before = (
+        window.get_view_mode(),
+        window.get_omission_summary(),
+        playback.get_state(),
+    );
+    window.set_view_mode(studio_app::ViewMode::Single);
+    window.set_omission_summary(
+        "Video only — 2 audio tracks will not be included. "
+            .repeat(2)
+            .into(),
+    );
+    playback.set_state(StageState::Picture);
+    window.window().set_size(PhysicalSize::new(1216, 624));
+    animate(platform, window);
+    let (_, top, _, bottom) =
+        find_item_rect(window, "Add Video…", false, Some(AccessibleRole::Button))
+            .unwrap_or_else(|| unreachable!("no Add Video…"));
+    assert!(top > 300.0 && bottom <= 608.0, "{top}..{bottom}");
+    window.set_view_mode(before.0);
+    window.set_omission_summary(before.1);
+    playback.set_state(before.2);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+/// A file that ended keeps its own action and can leave the list with a click.
+fn ended_rows_offer_remove(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let row = |state, action: &str| studio_app::QueueRow {
+        name: "clip.mp4".into(),
+        state,
+        action: action.into(),
+        ..studio_app::QueueRow::default()
+    };
+    let events = Rc::new(RefCell::new(Vec::new()));
+    window.on_remove_requested({
+        let events = events.clone();
+        move |i| events.borrow_mut().push(("remove", i))
+    });
+    window.on_row_action({
+        let events = events.clone();
+        move |i| events.borrow_mut().push(("action", i))
+    });
+    let before = (window.get_view_mode(), window.get_rows());
+    window.set_view_mode(studio_app::ViewMode::List);
+    for (state, action) in [
+        (RowState::Done, "Show in Folder"),
+        (RowState::Failed, "Retry"),
+        (RowState::Cancelled, "Retry"),
+        (RowState::Interrupted, "Retry"),
+    ] {
+        window.set_rows(Rc::new(VecModel::from(vec![row(state, action)])).into());
+        animate(platform, window);
+        for label in [action, "Remove"] {
+            let (left, top, right, bottom) =
+                find_item_rect(window, label, false, Some(AccessibleRole::Button))
+                    .unwrap_or_else(|| unreachable!("{state:?} has no {label}"));
+            click_at(
+                window,
+                f32::midpoint(left, right),
+                f32::midpoint(top, bottom),
+            );
+        }
+        assert_eq!(events.take(), [("action", 0), ("remove", 0)], "{state:?}");
+    }
+    // A file that converts can only be cancelled.
+    window.set_rows(Rc::new(VecModel::from(vec![row(RowState::Converting, "Cancel")])).into());
+    animate(platform, window);
+    assert_eq!(
+        find_item_rect(window, "Remove", false, Some(AccessibleRole::Button)),
+        None
+    );
+    window.set_view_mode(before.0);
+    window.set_rows(before.1);
+}
+
 fn find_item_rect(
     window: &AppWindow,
     label: &str,
@@ -2488,14 +2575,11 @@ fn analyze_task_survives_restart() {
         let studio = open_headless_studio(&dir.0);
         let window = studio.window();
         window.invoke_workspace_chosen(1);
-        window
-            .global::<studio_app::TimelineUi>()
-            .invoke_layout(true, true);
         let analysis = window.global::<studio_app::Analysis>();
+        analysis.invoke_choose_task(Statistics.as_index());
         assert_eq!(analysis.get_task(), Statistics.as_index());
         analysis.invoke_choose_task(Inspect.as_index());
     }
-    // The timeline stays expanded even when Inspect omits its default preferences.
     for (expected, next) in [
         (Inspect, Statistics),
         (Statistics, Bitstream),
@@ -2505,7 +2589,6 @@ fn analyze_task_survives_restart() {
         let studio = open_headless_studio(&dir.0);
         let window = studio.window();
         assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
-        assert!(window.global::<studio_app::TimelineUi>().get_expanded());
         let analysis = window.global::<studio_app::Analysis>();
         assert_eq!(analysis.get_task(), expected.as_index());
         analysis.invoke_choose_task(next.as_index());

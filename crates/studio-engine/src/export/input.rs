@@ -4,7 +4,7 @@
 //! Authenticated input and sequential decoding in display order.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,12 +13,12 @@ use splot_core::ivf::IvfHeader;
 use splot_core::stream_reader::{ReaderError, TemporalUnitReader};
 use splot_core::types::ObuType;
 use splot_decode::{DataProps, DecodeError, Decoder, Picture, SendStatus};
-use studio_domain::analysis::{Framing, SourceDigest};
+use studio_domain::analysis::Framing;
 use studio_domain::blocks::BlockEvidence;
 use studio_domain::compare::InputIdentity;
-use studio_domain::export::{ExportRequestError, ExportSource, ExportStage};
+use studio_domain::export::{ExportSource, ExportStage};
 use studio_domain::job::{FailureCode, Rational, SourceFingerprint, WirePath};
-use studio_domain::stages::StageTile;
+use studio_domain::stages::StageRequest;
 
 use super::check_cancelled;
 use crate::inspect::document::{Checked, HashReader};
@@ -31,7 +31,6 @@ use crate::stream::{MAX_DOCUMENT_UNITS, MAX_UNIT_BYTES};
 pub(super) struct Source<'a> {
     primary: HeldFile,
     declared: &'a ExportSource,
-    replay_prefix: Option<SourceDigest>,
     comparison: Option<HeldFile>,
 }
 
@@ -94,7 +93,6 @@ impl<'a> Source<'a> {
         let source = Self {
             primary: HeldFile::open(&declared.path, declared.fingerprint, open)?,
             declared,
-            replay_prefix: None,
             comparison: None,
         };
         source.check()?;
@@ -159,50 +157,26 @@ impl<'a> Source<'a> {
         checked
     }
 
-    /// Authenticate the bytes the decoder actually reads on every pass.
-    /// Hash the remaining suffix on the first and last pass, and whenever
-    /// read-ahead ends at a different position.
-    pub fn replay(
+    /// Reads one stage region in one decode. Every byte of the source enters
+    /// the digest, also after the decoder has the frame.
+    pub fn stage(
         &mut self,
-        tile: &StageTile,
-        cancellation: Cancellation,
+        request: &StageRequest,
         control: &dyn ExportControl,
-        last: bool,
     ) -> Result<BlockEvidence, Stop> {
-        self.check()?;
-        let limit = tile
-            .capture
-            .export_replay_limit()
-            .map_err(|e| super::unsupported(e.to_string()))?;
-        self.primary
-            .file
-            .rewind()
-            .map_err(|e| crate::source::change_first(self.check(), read_failed(control, e)))?;
         let cancelled = || control.cancelled();
         let file = (&mut self.primary.file).take(self.declared.digest.bytes);
         let mut hashed = HashReader::new(Checked::new(file, &cancelled));
-        // One extra byte distinguishes an oversized replay from an exact fit.
-        let evidence =
-            blocks::replay_tile((&mut hashed).take(limit + 1), false, tile, cancellation);
-        let prefix = hashed.snapshot();
-        if prefix.bytes > limit {
-            self.check_at_end(control.cancelled())?;
-            return Err(Stop::failed(
-                FailureCode::TooLarge,
-                ExportRequestError::Replay.to_string(),
+        let cancellation = Cancellation::for_export(control.cancel_flag());
+        let evidence = blocks::replay_stage(&mut hashed, 0, false, request, cancellation);
+        if let Err(error) = io::copy(&mut hashed, &mut io::sink()) {
+            return Err(crate::source::change_first(
+                self.check(),
+                read_failed(control, error),
             ));
         }
-        if last || self.replay_prefix.as_ref() != Some(&prefix) {
-            if let Err(error) = io::copy(&mut hashed, &mut io::sink()) {
-                return Err(crate::source::change_first(
-                    self.check(),
-                    read_failed(control, error),
-                ));
-            }
-            if hashed.finish() != self.declared.digest {
-                return Err(changed());
-            }
-            self.replay_prefix = Some(prefix);
+        if hashed.finish() != self.declared.digest {
+            return Err(changed());
         }
         self.check_at_end(control.cancelled())?;
         evidence.map_err(|e| super::unsupported(e.message))

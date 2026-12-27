@@ -29,7 +29,7 @@ import { Investigation, InvestigationPanel } from "investigation.slint";
 import { Experiment, ExperimentPanel } from "experiment.slint";
 import { ValidationSetup } from "validation-setup.slint";
 import { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow, ExportSetup } from "export-setup.slint";
-import { AdvancedOptionRow, FieldRow } from "advanced.slint";
+import { Advanced, AdvancedOptionRow, CommonRow, FieldRow } from "advanced.slint";
 import { DecisionsPanel, EncoderDecisions } from "decisions.slint";
 
 export { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow }
@@ -37,13 +37,13 @@ export { BookmarkRow, Investigation } from "investigation.slint";
 export { Experiment, TrialRow } from "experiment.slint";
 export { Curves, CurvePlot, CurveRow } from "curves.slint";
 export { DecisionRow, DecisionRows, EncoderDecisions } from "decisions.slint";
-export { AdvancedOptionRow, FieldRow }
+export { Advanced, AdvancedOptionRow, CommonRow, FieldRow }
 export { Appearance, Motion, Palette, Playback, StageState }
 export { PixelReading, ViewerKeys } from "stage.slint";
 export { Share, TooltipState } from "controls.slint";
 export { BufferRow, BufferUi } from "buffer.slint";
 export { StatisticsUi } from "statistics.slint";
-export { TimelineBar, TimelineUi } from "timeline.slint";
+export { BarTone, ChartBar, ChartData, ChartMove, ChartTick, FrameRow, TimelineUi } from "timeline.slint";
 export { FilmstripCellState, FilmstripItem, FilmstripUi } from "filmstrip.slint";
 export { Layers, LayerDetail } from "layers.slint";
 export { Blocks, BlockTableRow } from "blocks.slint";
@@ -279,7 +279,6 @@ export component AppWindow inherits Window {
     in property <string> source-line;
     in property <[Fact]> source-facts;
     in property <[string]> source-disclosures;
-    in property <bool> has-source-facts;
     in property <string> source-problem;
     in property <Tone> source-problem-tone;
     in property <string> omission-summary;
@@ -291,7 +290,7 @@ export component AppWindow inherits Window {
     in property <int> selected-row: -1;
     in property <string> list-title;
     in property <bool> can-add: true;
-    in property <bool> card-replaces: true;
+    in property <bool> can-remove;
     in property <[Notice]> notices;
 
     // Video track picker
@@ -377,25 +376,16 @@ export component AppWindow inherits Window {
     in property <string> advanced-origin;
     in property <string> advanced-error;
     in property <string> advanced-status;
-    in property <string> advanced-preset-preview;
-    in property <bool> advanced-imported-preview;
     in property <bool> advanced-preset-files-ready;
     in property <bool> advanced-preset-file-error;
     in property <string> advanced-preset-file-status;
     in property <bool> advanced-can-undo;
     in property <bool> advanced-can-redo;
-    in property <bool> advanced-can-apply-preset;
-    in property <bool> advanced-custom;
     property <string> advanced-query;
     property <bool> advanced-modified-only;
     in-out property <bool> advanced-expert-enabled;
     property <int> advanced-focus-request;
     out property <string> advanced-focus-field;
-    property <string> advanced-draft-option;
-    property <string> advanced-draft-field;
-    property <string> advanced-draft-text;
-    property <int> advanced-draft-reset;
-    in-out property <int> advanced-preset-candidate: root.preset;
 
     callback advanced-open-changed(bool);
     callback advanced-search(string);
@@ -406,29 +396,16 @@ export component AppWindow inherits Window {
     callback advanced-reset(string);
     callback advanced-undo();
     callback advanced-redo();
-    callback advanced-preview-preset(int);
-    callback advanced-apply-preset();
     callback advanced-save-preset();
     callback advanced-import-preset();
     changed advanced-open => {
         if !root.advanced-open {
-            root.flush-advanced-draft();
-            root.advanced-preset-candidate = root.preset;
+            Advanced.flush();
         }
         root.advanced-open-changed(root.advanced-open);
     }
-    changed preset => { root.advanced-preset-candidate = root.preset; }
-
-    public function reset-advanced-draft() {
-        root.advanced-draft-field = "";
-        root.advanced-draft-reset += 1;
-    }
-
-    public function flush-advanced-draft() {
-        if root.advanced-draft-field != "" && root.advanced-draft-option == root.advanced-selected {
-            root.advanced-edit(root.advanced-draft-field, root.advanced-draft-text);
-            root.advanced-draft-field = "";
-        }
+    changed advanced-expert-enabled => {
+        root.advanced-expert(root.advanced-expert-enabled);
     }
 
     public function focus-advanced-error(field: string) {
@@ -462,11 +439,10 @@ export component AppWindow inherits Window {
     callback validation-pick-context();
     callback validation-clear-context();
     callback job-action(int, JobAction);
-    callback result-action(JobAction);
+    callback change-settings-requested();
     callback job-generate-pass();
     callback job-related-approve();
     callback job-related-decline();
-    callback change-requested();
     callback row-selected(int);
     callback row-action(int);
     callback remove-requested(int);
@@ -1114,7 +1090,6 @@ export component AppWindow inherits Window {
                 source-line: root.source-line;
                 source-facts: root.source-facts;
                 source-disclosures: root.source-disclosures;
-                has-source-facts: root.has-source-facts;
                 source-problem: root.source-problem;
                 source-problem-tone: root.source-problem-tone;
                 omission-summary: root.omission-summary;
@@ -1126,7 +1101,7 @@ export component AppWindow inherits Window {
                 selected-row: root.selected-row;
                 list-title: root.list-title;
                 can-add: root.can-add;
-                card-replaces: root.card-replaces;
+                can-remove: root.can-remove;
                 sheet-open: root.sheet-open;
                 notices: root.notices;
                 has-track-picker: root.has-track-picker;
@@ -1201,27 +1176,20 @@ export component AppWindow inherits Window {
                 advanced-origin: root.advanced-origin;
                 advanced-error: root.advanced-error;
                 advanced-status: root.advanced-status;
-                advanced-preset-preview: root.advanced-preset-preview;
-                advanced-imported-preview: root.advanced-imported-preview;
                 advanced-preset-files-ready: root.advanced-preset-files-ready;
                 advanced-preset-file-error: root.advanced-preset-file-error;
                 advanced-preset-file-status: root.advanced-preset-file-status;
                 advanced-can-undo: root.advanced-can-undo;
                 advanced-can-redo: root.advanced-can-redo;
-                advanced-can-apply-preset: root.advanced-can-apply-preset;
-                advanced-custom: root.advanced-custom;
                 advanced-query <=> root.advanced-query;
                 advanced-modified-only <=> root.advanced-modified-only;
                 advanced-expert-enabled <=> root.advanced-expert-enabled;
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
                 advanced-search-focus-seq: root.advanced-search-focus-seq;
-                advanced-preset-candidate <=> root.advanced-preset-candidate;
-                advanced-draft-reset: root.advanced-draft-reset;
                 compact-advanced: root.compact-advanced;
                 file-drag-active: root.file-drag-active;
                 open-requested => { root.open-requested(); }
-                change-requested => { root.change-requested(); }
                 row-selected(i) => { root.row-selected(i); }
                 row-action(i) => { root.row-action(i); }
                 remove-requested(i) => { root.remove-requested(i); }
@@ -1239,22 +1207,14 @@ export component AppWindow inherits Window {
                 reset-requested => { root.reset-requested(); }
                 analyze-result-requested => { root.analyze-result-requested(); }
                 compare-result-requested => { root.compare-result-requested(); }
-                result-action(kind) => { root.result-action(kind); }
+                change-settings-requested => { root.change-settings-requested(); }
                 advanced-search(q) => { root.advanced-search(q); }
                 advanced-modified(m) => { root.advanced-modified(m); }
-                advanced-expert(e) => { root.advanced-expert(e); }
                 advanced-select(k) => { root.advanced-select(k); }
                 advanced-edit(f, v) => { root.advanced-edit(f, v); }
-                advanced-draft-edited(f, v) => {
-                    root.advanced-draft-option = root.advanced-selected;
-                    root.advanced-draft-field = f;
-                    root.advanced-draft-text = v;
-                }
                 advanced-reset(s) => { root.advanced-reset(s); }
                 advanced-undo => { root.advanced-undo(); }
                 advanced-redo => { root.advanced-redo(); }
-                advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
-                advanced-apply-preset => { root.advanced-apply-preset(); }
                 advanced-save-preset => { root.advanced-save-preset(); }
                 advanced-import-preset => { root.advanced-import-preset(); }
             }

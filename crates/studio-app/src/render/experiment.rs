@@ -613,7 +613,7 @@ fn clear(global: &Panel<'_>) {
     global.set_can_stop(false);
     global.set_can_continue(false);
     global.set_can_open(false);
-    global.set_can_clone(false);
+    global.set_can_change_settings(false);
     global.set_plot_commands(SharedString::new());
     global.set_plot_caption(SharedString::new());
     global.set_detail(SharedString::new());
@@ -704,8 +704,8 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     global.set_trace_a(current);
     global.set_can_pair(other);
     let job = session.trial_job();
-    global.set_can_clone(job.is_ok());
-    global.set_clone_reason(job.err().unwrap_or_default().into());
+    global.set_can_change_settings(job.is_ok());
+    global.set_change_settings_reason(job.err().unwrap_or_default().into());
     let (commands, caption, marker) = plot(&rows, selected, choice);
     global.set_plot_width(PLOT.0);
     global.set_plot_height(PLOT.1);

@@ -36,7 +36,6 @@ struct Input {
 struct Request {
     generation: u64,
     want_catalog: bool,
-    preview: bool,
     input: Input,
 }
 
@@ -104,14 +103,6 @@ pub(super) struct Advanced {
     policy: Vec<EffectiveOption>,
     error: Option<FieldError>,
     pending: bool,
-    preview: Option<PresetPreview>,
-}
-
-#[derive(Default)]
-struct PresetPreview {
-    policy: Vec<EffectiveOption>,
-    error: Option<FieldError>,
-    pending: bool,
 }
 
 impl Session {
@@ -126,7 +117,6 @@ impl Session {
             return Outcome::nothing();
         }
         self.advanced.open = true;
-        self.advanced.preview = None;
         self.advanced.policy.clear();
         self.advanced.error = None;
         self.advanced.pending = false;
@@ -172,7 +162,6 @@ impl Session {
             client.submit(Request {
                 generation: self.advanced.generation,
                 want_catalog: self.advanced.catalog_identity.is_none(),
-                preview: false,
                 input,
             });
             self.advanced.pending = true;
@@ -223,84 +212,6 @@ impl Session {
         self.advanced.open && (!self.advanced_matches() || self.advanced.pending)
     }
 
-    /// Resolve proposed settings without changing the editor or the queue.
-    /// The editor retains its existing policy while the proposal resolves.
-    pub fn advanced_preview(&mut self, candidate: &OptionRequest) -> Outcome {
-        if !self.advanced.open || self.shut_down {
-            return Outcome::nothing();
-        }
-        let mut preview = PresetPreview::default();
-        let source = self.current_advanced_settings().1;
-        if source.is_none() {
-            preview.error = Some(FieldError::new(
-                "source",
-                "Open a source before previewing a preset.",
-            ));
-        } else if self.advanced_pending() {
-            preview.error = Some(engine_error("Wait for the current option check."));
-        } else if let (Some(client), Some(input)) = (&self.advanced.client, &self.advanced.input) {
-            self.advanced.generation += 1;
-            preview.pending = true;
-            client.submit(Request {
-                generation: self.advanced.generation,
-                want_catalog: false,
-                preview: true,
-                input: Input {
-                    settings: candidate.clone(),
-                    ..input.clone()
-                },
-            });
-        } else {
-            preview.error = Some(engine_error(
-                "The engine could not check the proposed settings.",
-            ));
-        }
-        self.advanced.preview = Some(preview);
-        redraw()
-    }
-
-    /// The proposed settings' complete effective policy.
-    #[must_use]
-    pub fn advanced_preview_policy(&self) -> &[EffectiveOption] {
-        self.current_preview()
-            .map_or(&[], |preview| preview.policy.as_slice())
-    }
-
-    /// The proposed settings' validation or engine error.
-    #[must_use]
-    pub fn advanced_preview_error(&self) -> Option<&FieldError> {
-        self.current_preview()?.error.as_ref()
-    }
-
-    /// Whether the proposed settings await an answer.
-    #[must_use]
-    pub fn advanced_preview_pending(&self) -> bool {
-        self.current_preview()
-            .is_some_and(|preview| preview.pending)
-    }
-
-    /// Discard a preset preview without changing the editor or its policy.
-    pub fn advanced_cancel_preview(&mut self) -> Outcome {
-        let Some(preview) = self.advanced.preview.take() else {
-            return Outcome::nothing();
-        };
-        if preview.pending {
-            self.advanced.generation += 1;
-            if let Some(client) = &self.advanced.client {
-                client.latest.generation.store(0, Ordering::Relaxed);
-            }
-        }
-        redraw()
-    }
-
-    fn current_preview(&self) -> Option<&PresetPreview> {
-        if self.advanced_matches() {
-            self.advanced.preview.as_ref()
-        } else {
-            None
-        }
-    }
-
     pub(super) fn close_advanced_for_update(&mut self) -> Option<Arc<AtomicBool>> {
         let exit = self.advanced.client.as_ref().and_then(|client| {
             client
@@ -321,7 +232,6 @@ impl Session {
             return Outcome::nothing();
         }
         self.advanced.open = false;
-        self.advanced.preview = None;
         self.advanced.client = None;
         self.advanced.input = None;
         self.advanced.pending = false;
@@ -338,17 +248,6 @@ impl Session {
         let Delivery::Advanced(reply) = delivery else {
             return Outcome::nothing();
         };
-        if reply.preview {
-            let Some(preview) = self.advanced.preview.as_mut() else {
-                return Outcome::nothing();
-            };
-            preview.pending = false;
-            match reply.policy {
-                Ok(policy) => preview.policy = policy,
-                Err(error) => preview.error = Some(error),
-            }
-            return redraw();
-        }
         if let Some(catalog) = reply.catalog {
             self.advanced.catalog = catalog;
             self.advanced.catalog_identity = self.current_identity().cloned();
@@ -436,7 +335,6 @@ fn serve(engine: &Path, post: &Post, latest: &Latest, incoming: &Receiver<()>) {
                         post(
                             Route::Advanced(request.generation),
                             Delivery::Advanced(AdvancedReply {
-                                preview: request.preview,
                                 catalog: None,
                                 policy: Err(error),
                             }),
@@ -537,7 +435,6 @@ impl Connection {
                 Ok(descriptions) => *catalog = Some(descriptions),
                 Err(error) => {
                     return AdvancedReply {
-                        preview: request.preview,
                         catalog: None,
                         policy: Err(error),
                     };
@@ -551,7 +448,6 @@ impl Connection {
             }
         };
         AdvancedReply {
-            preview: request.preview,
             catalog: if request.want_catalog {
                 catalog.clone()
             } else {
@@ -708,7 +604,6 @@ mod tests {
         let generation = session.advanced.generation;
         let reply = || {
             Delivery::Advanced(AdvancedReply {
-                preview: false,
                 catalog: None,
                 policy: Err(FieldError::new("rate_control", "Invalid draft.")),
             })

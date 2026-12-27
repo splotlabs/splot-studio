@@ -146,7 +146,7 @@ impl Analysis {
                 if let Some(index) = output {
                     self.documents[at].notice = Some(format!(
                         "The bookmark names output {}. Studio selected its element. \
-                         Build the timeline to show the picture.",
+                         Read all frames in Statistics to show the picture.",
                         number(index)
                     ));
                 }
@@ -351,7 +351,7 @@ impl Analysis {
             && !doc.timeline.has_verified_index(target.selection)
         {
             Some(format!(
-                "The timeline is not complete. Studio did not select output {picture}."
+                "Studio did not read all frames, so it did not select output {picture}."
             ))
         } else {
             None

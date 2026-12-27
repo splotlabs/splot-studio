@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! First pass, final pass, replay and Clone Settings through the desktop controller.
+//! First pass, final pass and Change Settings through the desktop controller.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -55,7 +55,6 @@ fn snapshot(rig: &Rig, title: &str) -> Result<(), Box<dyn Error>> {
     let (name, scheme, scale) = match title {
         "Generate first pass" => ("first-pass-light-1x.ppm", ColorScheme::Light, 1.0),
         "Encode with first pass" => ("final-pass-dark-2x.ppm", ColorScheme::Dark, 2.0),
-        "Re-encode" => ("replay-light-1x.ppm", ColorScheme::Light, 1.0),
         _ => return Ok(()),
     };
     let main = rig.window();
@@ -107,17 +106,16 @@ fn approve(rig: &Rig, title: &str) {
     window.invoke_job_related_approve();
 }
 
-fn choose_job(rig: &Rig, action: JobAction, title: &str) {
+fn choose_job(rig: &Rig, action: JobAction) {
     let window = rig.window();
     let row = || {
         window.get_jobs().iter().position(|job| match action {
             JobAction::FinalPass => job.can_encode_with_pass,
-            JobAction::Reencode => job.can_reencode,
-            JobAction::CloneSettings => job.can_clone_settings && job.can_reencode,
+            JobAction::ChangeSettings => job.can_change_settings && job.can_open_result,
             JobAction::Analyze | JobAction::Compare => job.can_open_result,
         })
     };
-    rig.until(title, || {
+    rig.until("the job action", || {
         window.get_job_actions_enabled() && row().is_some()
     });
     window.invoke_show_jobs();
@@ -125,7 +123,6 @@ fn choose_job(rig: &Rig, action: JobAction, title: &str) {
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or_else(|| unreachable!("Cannot find the job action."));
     window.invoke_job_action(index, action);
-    approve(rig, title);
 }
 
 fn set_vbr(rig: &Rig, bitrate: i64) -> OptionRequest {
@@ -187,7 +184,8 @@ pub(super) fn workflow(rig: Rig, scratch: &Path) -> Result<(), Box<dyn Error>> {
     assert_eq!(u64::try_from(artifact_bytes.len())?, artifact.bytes);
 
     let rig = rig.reopen(&data, Vec::new());
-    choose_job(&rig, JobAction::FinalPass, "Encode with first pass");
+    choose_job(&rig, JobAction::FinalPass);
+    approve(&rig, "Encode with first pass");
     let final_pass = completed(&rig, 2);
     let (final_job, encoded) = result(&final_pass);
     assert_eq!(final_job.purpose, JobPurpose::Encode);
@@ -208,27 +206,16 @@ pub(super) fn workflow(rig: Rig, scratch: &Path) -> Result<(), Box<dyn Error>> {
     let rig = rig.reopen(&data, Vec::new());
     let newer = set_vbr(&rig, 70);
     assert_ne!(newer, requested);
-    choose_job(&rig, JobAction::Reencode, "Re-encode");
-    let replay = completed(&rig, 3);
-    let (replay_job, replayed) = result(&replay);
-    let mut expected = final_job.clone();
-    expected.destination.clone_from(&replay_job.destination);
-    assert_eq!(*replay_job, expected);
-    assert_ne!(replayed.destination, encoded.destination);
-    assert_eq!(replayed.pass_digest.as_deref(), Some(digest));
-    assert_eq!(replay.attempt_policy, final_pass.attempt_policy);
-    assert!(fs::read(replayed.destination.to_path_buf()?)? == final_bytes);
-
-    choose_job(&rig, JobAction::CloneSettings, "Clone settings");
-    let saved = rig.saved("the cloned draft", |journal| {
-        journal.settings == requested && journal.items.len() == 5
+    choose_job(&rig, JobAction::ChangeSettings);
+    let saved = rig.saved("the loaded settings", |journal| {
+        journal.settings == requested
     });
-    // The source of the job waits for Convert as a new request.
-    assert!(matches!(saved.items[4].state, JournalState::Waiting));
-    assert_eq!(saved.items[4].source, final_job.source);
+    // The source already waits for Convert, so it is not added again.
+    assert_eq!(saved.items.len(), 3);
+    assert!(matches!(saved.items[0].state, JournalState::Waiting));
+    assert_eq!(saved.items[0].source, final_job.source);
     assert_eq!(saved.items[1], first);
     assert_eq!(saved.items[2], final_pass);
-    assert_eq!(saved.items[3], replay);
     assert!(fs::read(artifact_path)? == artifact_bytes);
     assert!(fs::read(final_path)? == final_bytes);
     assert!(fs::read(source)? == y4m());
@@ -261,8 +248,7 @@ fn long_jobs(rig: &Rig) -> Result<(), Box<dyn Error>> {
             row.key = format!("keyboard:{number}").into();
             row.name = format!("Keyboard row {number:02}").into();
             row.can_cancel = false;
-            row.can_clone_settings = false;
-            row.can_reencode = false;
+            row.can_change_settings = false;
             row.can_encode_with_pass = false;
             row
         })

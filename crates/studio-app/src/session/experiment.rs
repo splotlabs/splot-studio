@@ -35,7 +35,7 @@ use crate::free_space;
 use crate::metrics::{self, MetricChoice, Phase};
 use crate::queue::{ItemId, ItemState};
 use crate::recovery::{Disk, FileState, RealDisk};
-use crate::state::{RelatedAction, Trials};
+use crate::state::Trials;
 
 /// Something the user did in the experiment panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,8 +87,8 @@ pub enum Input {
     PickTraceA,
     /// Compare the selected capture with the first trace.
     PairTraceB,
-    /// Clone the settings of the selected trial.
-    CloneSettings,
+    /// Load the settings of the selected trial into Encode.
+    ChangeSettings,
 }
 
 /// The trials an experiment would queue, before it is queued.
@@ -315,16 +315,10 @@ impl Session {
             Input::PickTraceA | Input::PairTraceB => {
                 outcome = self.pick_trial_trace(input == Input::PairTraceB);
             }
-            Input::CloneSettings => {
+            Input::ChangeSettings => {
                 if let Ok(item) = self.trial_job() {
                     self.lab.shown = false;
-                    outcome = self.dispatch(
-                        Intent::PrepareRelated {
-                            item,
-                            action: RelatedAction::CloneSettings,
-                        },
-                        now,
-                    );
+                    outcome = self.dispatch(Intent::ChangeSettings(item), now);
                 }
             }
         }
@@ -1336,7 +1330,7 @@ mod tests {
         assert!(matches!(session.compare().status(), Status::Failed { .. }));
         assert_eq!(session.metrics().saved(), None);
         assert!(session.metrics().earlier().contains(&metrics));
-        // Clone Settings needs the job of the trial in the list.
+        // Change Settings needs the job of the trial in the list.
         assert!(
             session
                 .trial_job()

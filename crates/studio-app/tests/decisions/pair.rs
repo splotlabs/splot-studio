@@ -121,7 +121,7 @@ pub(super) fn paired_decisions(rig: &mut Rig, scratch: &Scratch, depth: u8) {
     let report = rig.global().get_explanation().to_string();
     for value in [
         "Selected → Rejected",
-        "1/256 bit",
+        "in units of 2^-8) bits, estimated",
         "Approximate deadzone",
         "CRF 22",
         "CRF 44",
@@ -453,6 +453,10 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
                     .insert("preset.psy_rd".into(), OptionValue::Integer(37));
             }
         }
+        // A finished file shows its own settings. The next file takes new ones.
+        rig.dispatch(Intent::FilesOpened(vec![path.clone()]));
+        let last = rig.session.state().items().len() - 1;
+        rig.dispatch(Intent::RowSelected(i32::try_from(last).unwrap_or(0)));
         rig.dispatch(Intent::ReplaceOptions(settings));
         rig.convert(&path, whole_frames(frames as u64));
         let state = rig.session.state();
@@ -542,9 +546,9 @@ fn recodes(rig: &mut Rig, depth: u8) {
         .map(|c| i32::try_from(c.index).unwrap_or_else(|_| unreachable!()))
         .collect();
     let expected: &[_] = if depth == 8 {
-        &[(177, 2344), (192, 1072)]
+        &[(177, 2288), (191, 1704), (196, 520)]
     } else {
-        &[(220, 2680), (243, 616)]
+        &[(235, 1696), (251, 304)]
     };
     assert_eq!(attempts.len(), expected.len());
     for (index, coding) in attempts.into_iter().enumerate() {

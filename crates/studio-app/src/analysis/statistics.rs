@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use studio_domain::analysis::{Element, LocateTarget, Row};
+use studio_domain::analysis::{Element, LocateTarget, MAX_PAGE_ELEMENTS, Row};
 use studio_domain::blocks::BlockTree;
 use studio_domain::job::WirePath;
 use studio_domain::preview::SamplePlane;
@@ -19,11 +19,8 @@ use studio_domain::statistics::{
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 use super::block_overlay::{self, Key, Mode};
-use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose, TimelineRange};
+use super::{Analysis, AnalyzeTask, Asked, Effect, Input, InspectDetail, Purpose};
 use crate::present::count;
-
-/// Pictures of the timeline around a match.
-const HIT_PICTURES: u64 = 32;
 
 /// The coded frames that the next capture reads.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +37,6 @@ pub enum FrameRange {
 /// Actions on the coding statistics of the shown timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatisticsInput {
-    /// Switch between coding tools and the file timeline.
-    Toggle,
     /// Change the tool, the block costs and the frames, and read them.
     Configure(Option<Tool>, bool, FrameRange),
     /// Capture one range of coding decisions.
@@ -52,6 +47,13 @@ pub enum StatisticsInput {
     Cancel,
     /// Select a zero-based retained match.
     Select(u64),
+    /// The list of matches shows these rows.
+    View {
+        /// The first row in view.
+        first: u64,
+        /// The rows in view.
+        rows: u32,
+    },
     /// Show the exact coded frame of the selected match.
     Timeline,
     /// Select the decoded block in the picture or symbol inspector.
@@ -91,7 +93,7 @@ pub(super) enum History {
         playback: bool,
     },
     Syntax(u64),
-    Timeline(TimelineRange),
+    Timeline,
     Inspect(InspectDetail),
 }
 
@@ -104,6 +106,31 @@ pub(super) struct Jump {
     pub(super) deferred_output: Option<u64>,
 }
 
+/// The matches near the rows in view. They stay until the next ones arrive.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct List {
+    first: u64,
+    rows: u32,
+    pub(crate) page: Option<Box<HitPage>>,
+    /// The request that reads them, with its first match and its size.
+    reading: Option<(u64, u64, u32)>,
+}
+
+impl List {
+    /// The page that starts at `first`, when the list has all its matches.
+    fn page_at(&self, first: u64) -> Option<Box<HitPage>> {
+        let page = self.page.as_deref()?;
+        let from = usize::try_from(first.checked_sub(page.first)?).ok()?;
+        let count = (page.counts.retained - first).min(HIT_PAGE_SIZE.into());
+        let to = from.checked_add(usize::try_from(count).ok()?)?;
+        Some(Box::new(HitPage {
+            first,
+            hits: page.hits.get(from..to)?.to_vec(),
+            ..page.clone()
+        }))
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct View {
     pub(crate) visible: bool,
@@ -113,7 +140,9 @@ pub(crate) struct View {
     pub(crate) coded: u64,
     pub(crate) key: Option<StatisticsKey>,
     pub(crate) report: Option<Arc<Statistics>>,
+    /// The page with the selected match. A saved file has it.
     pub(crate) page: Option<Box<HitPage>>,
+    pub(crate) list: List,
     pub(crate) selected: u64,
     pub(crate) notice: String,
     pub(crate) pending: Option<u64>,
@@ -199,6 +228,8 @@ impl View {
     }
 
     pub(super) fn fail(&mut self, request: u64, message: String) {
+        // The next scroll reads the rows again.
+        self.list.reading = self.list.reading.filter(|reading| reading.0 != request);
         if self.pending == Some(request) {
             let running = self.running();
             self.pending = None;
@@ -229,6 +260,7 @@ impl View {
             return;
         };
         self.page = None;
+        self.list.page = None;
         self.job = None;
         self.pending = None;
         if report.resumes_at().is_some() && self.resume == Resume::No {
@@ -280,8 +312,7 @@ impl Analysis {
             (FrameRange::Selected, Some(first)) => (first, Some(NonZeroU64::MIN)),
             (_, None) => {
                 self.documents[at].timeline.statistics.notice =
-                    "No frame is selected. Select one in the frame timeline, then select Run Again."
-                        .into();
+                    "No frame is selected. Select one in Frames, then select Run Again.".into();
                 return;
             }
         };
@@ -308,11 +339,11 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let view = &mut doc.timeline.statistics;
         match input {
-            StatisticsInput::Toggle => {
-                view.visible = !view.visible;
-                doc.timeline.buffer.visible = false;
-            }
             StatisticsInput::Cancel => self.stop_statistics(at, out),
+            StatisticsInput::View { first, rows } => {
+                (view.list.first, view.list.rows) = (first, rows.min(MAX_PAGE_ELEMENTS));
+                self.read_hits(at, out);
+            }
             _ if view.pending.is_some() => {}
             StatisticsInput::Configure(tool, costs, frames) => {
                 view.draft = Some((tool, costs));
@@ -350,6 +381,11 @@ impl Analysis {
                     visible: true,
                     frames: view.frames,
                     coded: view.coded,
+                    list: List {
+                        first: view.list.first,
+                        rows: view.list.rows,
+                        ..List::default()
+                    },
                     selected: if view.query() == before {
                         view.selected
                     } else {
@@ -429,6 +465,16 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         let view = &mut self.documents[at].timeline.statistics;
+        if let Some((_, first, count)) = view.list.reading.take_if(|reading| reading.0 == id) {
+            if let (Event::StatisticsPage { page }, Some(job), Some(report)) =
+                (event, view.job, view.report.as_deref())
+                && page.matches(report, job, first, count)
+            {
+                view.list.page = Some(page);
+                self.read_hits(at, out);
+            }
+            return;
+        }
         if view.pending != Some(id) {
             return;
         }
@@ -457,9 +503,11 @@ impl Analysis {
                 let last = report.hits.unwrap_or_default().retained.saturating_sub(1);
                 view.report = Some(Arc::from(report));
                 view.page = None;
+                view.list.page = None;
                 view.selected = view.selected.min(last);
                 let selected = view.selected;
                 self.select_hit(at, selected, out);
+                self.read_hits(at, out);
                 self.trim_results(super::memory::MAX_RESULT_BYTES, out);
             }
             Event::StatisticsPage { page }
@@ -505,7 +553,11 @@ impl Analysis {
         if view.hit().is_some() {
             return;
         }
-        view.page = None;
+        view.page = view.list.page_at(page_start(index));
+        if view.page.is_some() {
+            view.notice.clear();
+            return;
+        }
         view.notice = "Reading matching blocks…".into();
         let document = doc.id;
         let request = self.send(document, Asked::Statistics, out, |document| {
@@ -519,6 +571,44 @@ impl Analysis {
         self.documents[at].timeline.statistics.pending = Some(request);
     }
 
+    /// Reads the matches in view with as many before and after them, so that
+    /// a scroll finds its next rows here.
+    fn read_hits(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let view = &doc.timeline.statistics;
+        let List {
+            first,
+            rows,
+            page,
+            reading,
+        } = &view.list;
+        let retained = view
+            .report
+            .as_ref()
+            .and_then(|report| report.hits)
+            .map_or(0, |hits| hits.retained);
+        let end = first.saturating_add((*rows).into()).min(retained);
+        let held = page
+            .as_ref()
+            .is_some_and(|page| page.first <= *first && end <= page.first + page.hits.len() as u64);
+        let Some(job) = view.job else { return };
+        if held || *first >= end || reading.is_some() || view.running() {
+            return;
+        }
+        let margin = (*rows).min(MAX_PAGE_ELEMENTS.saturating_sub(*rows) / 2);
+        let first = first.saturating_sub(margin.into());
+        let count = rows + 2 * margin;
+        let request = self.send(doc.id, Asked::Statistics, out, |document| {
+            Command::StatisticsPage {
+                document,
+                job,
+                first,
+                count,
+            }
+        });
+        self.documents[at].timeline.statistics.list.reading = Some((request, first, count));
+    }
+
     fn follow_hit(
         &mut self,
         at: usize,
@@ -528,18 +618,10 @@ impl Analysis {
     ) {
         let doc = &mut self.documents[at];
         let view = &doc.timeline.statistics;
-        let (Some(hit), Some(query), Some(key)) = (view.hit(), view.query(), view.key.as_ref())
-        else {
+        let (Some(hit), Some(query)) = (view.hit(), view.query()) else {
             return;
         };
         let selected = view.selected;
-        let width = HIT_PICTURES;
-        let first = hit.ordinal.saturating_sub(width - 1).max(key.policy.first);
-        let range = TimelineRange {
-            view: TimelineView::Coded,
-            first,
-            limit: width,
-        };
         let inspect = match input {
             StatisticsInput::Inspect(
                 detail @ (InspectDetail::Summary | InspectDetail::Entropy),
@@ -560,7 +642,7 @@ impl Analysis {
         view.visible = false;
         view.jump = Some(Box::new(Jump {
             origin,
-            destination: Some(inspect.map_or(History::Timeline(range), History::Inspect)),
+            destination: Some(inspect.map_or(History::Timeline, History::Inspect)),
             deferred_output: None,
         }));
         if let Some(detail) = inspect {
@@ -574,7 +656,7 @@ impl Analysis {
                 out,
             );
         } else {
-            self.set_timeline_range(at, range, out);
+            self.order_frames(at, TimelineView::Coded, out);
             self.timeline_input(
                 at,
                 &Input::TimelineSelect(TimelineTarget::Coded { index: hit.ordinal }),
@@ -728,14 +810,9 @@ impl Analysis {
                         .into(),
                 );
             }
-            Some(History::Timeline(range)) => {
+            Some(History::Timeline) => {
                 self.choose_task(AnalyzeTask::Statistics, out);
-                let timeline = &self.documents[at].timeline;
-                if timeline.history().is_some()
-                    && (timeline.range() != range || timeline.page().is_none())
-                {
-                    self.set_timeline_range(at, range, out);
-                }
+                self.order_frames(at, TimelineView::Coded, out);
             }
             Some(History::Buffer { pass, selected, .. }) => {
                 self.restore_buffer(at, pass, selected, out);

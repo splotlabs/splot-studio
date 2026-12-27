@@ -314,7 +314,8 @@ fn decoder_evidence(
     };
     let file = File::open(path)?;
     let len = file.metadata()?.len();
-    Ok(replay(file, len, false, query, Cancellation::default()).map_err(|error| error.message)?)
+    Ok(replay(file, 0, len, false, query, Cancellation::default())
+        .map_err(|error| error.message)?)
 }
 
 /// The offsets in `range` of the file at which the decoder finds a coded frame.

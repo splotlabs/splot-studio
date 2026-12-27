@@ -440,8 +440,6 @@ impl Delivery {
 /// The catalog and validation result for one Advanced generation.
 #[derive(Debug)]
 pub struct AdvancedReply {
-    /// Whether this result is for proposed settings.
-    pub preview: bool,
     /// Descriptors when the app requested a new catalog.
     pub catalog: Option<Vec<OptionDescriptor>>,
     /// The complete policy, empty when there is no source, or its error.

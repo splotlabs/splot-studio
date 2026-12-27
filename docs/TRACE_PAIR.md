@@ -152,8 +152,8 @@ to check the inspector and the links to the outputs.
 
 Run `cargo test --locked -p studio-engine --test inspect trace::pair` and
 `cargo test --locked -p studio-engine --lib inspect::trace`. The real inspect
-process reads two IVF encodes. With Splot v0.18.0
-(`33ba3f63bf5647f961c60a6f3826157b6dc776bf`), use preset 9 and the
+process reads two IVF encodes. With Splot v0.19.0
+(`782ef4c420043f7c8f61bef76f7e84216a4be991`), use preset 9 and the
 [still frame settings](../crates/studio-engine/tests/inspect/fixtures/c14-trace-still.json).
 These settings make the search compare and record several candidates.
 Only CRF changes from 22 to 44. Capture every kind on frame 0, with a
@@ -208,8 +208,8 @@ capture. Only the last attempt has output bytes.
 
 | Depth | Source SHA-256 | Quantizer index and measured bits in attempt order |
 | --- | --- | --- |
-| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (177, 2344), (192, 1072) |
-| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (220, 2680), (243, 616) |
+| 8 | `a8094d58617867c9856fe02de3d205bec3f06ec03891c1bc121c30a1a6ded1c6` | (177, 2288), (191, 1704), (196, 520) |
+| 10 | `4b93a245fef8d49ee869e8e40db2957210ce03de3653e14dd085af2fc619aef6` | (235, 1696), (251, 304) |
 
 With one frame from this generator, change only `preset.psy_rd` from
 0 to 37. The matching modes retain their outcomes and report incompatible

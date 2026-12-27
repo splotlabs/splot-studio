@@ -187,10 +187,14 @@ fn block_handoff(rig: &mut Rig, scratch: &Scratch, name: &str, byte: u64) -> Res
         rig.settle("semantic sample", ANSWER_TIMEOUT, |s| {
             s.preview().view().viewer.reading.is_some()
         });
-        rig.session
-            .analysis_input(studio_app::analysis::Input::Stage(
-                studio_app::analysis::StageInput::ExplainSample,
-            ));
+        for input in [
+            studio_app::analysis::StageInput::ExplainSample,
+            studio_app::analysis::StageInput::Step(2),
+            studio_app::analysis::StageInput::Calculation(true),
+        ] {
+            rig.session
+                .analysis_input(studio_app::analysis::Input::Stage(input));
+        }
         rig.settle("semantic sample operations", ANSWER_TIMEOUT, |s| {
             !s.analysis().waiting()
         });

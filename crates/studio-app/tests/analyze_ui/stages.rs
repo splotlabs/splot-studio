@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! c09-stage-tiles. Expected samples come from the separate full-plane
-//! observations in the engine tests, before the worker divides the region.
+//! The Stages panel on real files. Expected samples come from the separate
+//! full-plane observations in the engine tests.
+
+use std::path::Path;
+
+use slint::Model;
 
 use super::*;
 
@@ -13,6 +17,8 @@ use slint::private_unstable_api::re_exports::AccessibleRole;
 use studio_app::StageInspector;
 use studio_app::engine::Delivery;
 use studio_app::session::Route;
+use studio_domain::blocks::BlockEvidenceKind;
+use studio_domain::preview::{PictureSurface, SamplePlane};
 use studio_domain::protocol::Event;
 
 const EIGHT: &[u8] = include_bytes!(
@@ -43,7 +49,7 @@ impl Viewer<'_> {
             &mut self.session,
             &self.rx,
             Instant::now() + Duration::from_secs(30),
-            |s| !s.analysis().waiting(),
+            |s| !s.analysis().waiting() && !s.preview().waiting(),
         );
         studio_app::render_analysis(self.window, self.session.analysis());
     }
@@ -57,9 +63,10 @@ impl Viewer<'_> {
         self.session.analysis_input(AnalysisInput::EvidenceView(6));
         self.settle();
         let view = self.window.global::<StageInspector>();
-        view.invoke_capture(plane, "0".into(), "0".into(), false);
+        view.invoke_choose_plane(plane);
         self.settle();
-        assert!(view.get_has_evidence(), "{}", view.get_status());
+        assert!(view.get_available() && !view.get_dim());
+        assert_eq!(view.get_failure(), "");
     }
 
     fn hold_tile(&mut self) -> (Route, Delivery) {
@@ -92,16 +99,68 @@ impl Viewer<'_> {
         }
     }
 
-    fn sample(&mut self, x: i32, y: i32, a: i32, b: i32) {
+    fn choose(&mut self, x: u32, y: u32) {
         let view = self.window.global::<StageInspector>();
-        view.invoke_sample(x.to_string().into(), y.to_string().into());
+        view.invoke_choose_pixel(x.to_string().into(), y.to_string().into());
+    }
+
+    /// Selects a pixel and reads its values.
+    fn pixel(&mut self, x: u32, y: u32) {
+        self.choose(x, y);
         self.settle();
-        let text = view.get_sample_text();
-        assert!(
-            text.contains(&format!("({x}, {y})\nA {a}\nB {b}")),
-            "{text} · {}",
-            view.get_status()
+        let view = self.window.global::<StageInspector>();
+        assert_eq!(view.get_failure(), "");
+        assert!(!view.get_dim());
+        assert_eq!(
+            (view.get_x().as_str(), view.get_y().as_str()),
+            (x.to_string().as_str(), y.to_string().as_str())
         );
+    }
+
+    /// The value and the change of a step, as the list shows them.
+    fn row(&self, name: &str) -> (String, String) {
+        self.window
+            .global::<StageInspector>()
+            .get_steps()
+            .iter()
+            .find(|step| step.name == name)
+            .map_or_else(
+                || unreachable!("Missing {name}"),
+                |step| (step.value.into(), step.change.into()),
+            )
+    }
+
+    fn values(&self, first: &str, last: &str, expected: (i32, i32)) {
+        let shown = [first, last].map(|name| match self.row(name) {
+            // A residual that the decoder did not use adds nothing.
+            (_, change) if change == "Not used" => "0".to_owned(),
+            (value, _) => value.replace('−', "-").replace('+', ""),
+        });
+        assert_eq!(shown, [expected.0.to_string(), expected.1.to_string()]);
+    }
+
+    fn facts(&self) -> String {
+        let view = self.window.global::<StageInspector>();
+        view.get_facts()
+            .iter()
+            .map(|fact| format!("{}: {}", fact.label, fact.value))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The identity of the operation on screen, from the technical details.
+    fn operation(&mut self) -> Option<String> {
+        let view = self.window.global::<StageInspector>();
+        view.invoke_show_advanced(true);
+        self.settle();
+        let id = view
+            .get_technical()
+            .iter()
+            .find(|fact| fact.label == "Calculation")
+            .map(|fact| fact.value.into());
+        view.invoke_show_advanced(false);
+        self.flush();
+        id
     }
 }
 
@@ -120,6 +179,11 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         Intent::WorkspaceRequested(Workspace::Analyze),
         Instant::now(),
     );
+    // The picture gives the panel the size of each plane.
+    session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(128, 128),
+        thumb: PictureBox::clamped(64, 36),
+    });
     let inputs = Rc::new(RefCell::new(Vec::new()));
     studio_app::bind_analysis(window, {
         let inputs = inputs.clone();
@@ -131,30 +195,26 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         rx,
         inputs,
     };
-    let ui = window.global::<StageInspector>();
+    steps(platform, &mut viewer, &scratch);
+    follows_the_main_picture(&mut viewer);
+    chroma(platform, &mut viewer, &scratch);
+    filtering(platform, &mut viewer, &scratch);
+    residual(platform, &mut viewer, &scratch);
+    intra_prediction(platform, &mut viewer, &scratch);
+    region(&mut viewer, &scratch);
+    navigation::inspect(platform, &mut viewer, &scratch);
+    buffer::inspect(platform, &mut viewer, &scratch);
+    entropy::inspect(platform, &mut viewer, &scratch);
+}
+
+/// The values of a pixel at two steps, with and without a request.
+fn steps(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+    let ui = viewer.window.global::<StageInspector>();
     let path = scratch.0.join("seams.ivf");
     fs::write(&path, EIGHT).unwrap_or_else(|e| unreachable!("{e}"));
-    viewer.open(path, "60", 0);
-    ui.invoke_browse("33".into(), "9".into(), "96".into(), "55".into());
-    viewer.settle();
-    assert!(!ui.get_browsing() && ui.get_status().contains("inside the plane"));
-    ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
-    let (route, identity) = viewer.hold(|event| matches!(event, Event::Hello { .. }));
-    ui.invoke_stop();
-    viewer.flush();
-    assert!(!viewer.session.analysis().waiting());
-    viewer.session.deliver(route, identity, Instant::now());
-    assert!(!viewer.session.analysis().waiting());
-    viewer.flush();
-    assert!(!ui.get_busy() && ui.get_status().contains("stopped"));
-    ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
-    viewer.flush();
-    assert!(ui.get_busy() && !ui.get_visual_a());
-    assert!(ui.get_label_a().contains("Missing samples"));
-    viewer.settle();
-    let size = ui.get_image_a().size();
-    assert_eq!((size.width, size.height), (95, 55));
-    for (x, y, a, b) in [
+    viewer.open(path.clone(), "60", 0);
+    assert!(ui.get_hint().contains("Click the picture"));
+    for (x, y, prediction, last) in [
         (65, 9, 127, 65),
         (97, 9, 127, 125),
         (33, 41, 127, 220),
@@ -162,49 +222,153 @@ pub(super) fn inspect(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         (97, 41, 132, 147),
         (127, 63, 182, 228),
     ] {
-        viewer.sample(x, y, a, b);
+        viewer.pixel(x, y);
+        viewer.values("Prediction", "Final picture", (prediction, last));
+        assert_eq!(ui.get_hint(), "");
     }
-    ui.invoke_choose_zoom(1);
-    ui.invoke_pan(-32, -7);
-    viewer.settle();
-    assert!(
-        ui.get_status().contains("View (48, 29) · 48 × 28"),
-        "{}",
-        ui.get_status()
-    );
-    ui.invoke_pick(false, 17, 12, 48, 28);
-    viewer.settle();
-    assert!(ui.get_sample_text().starts_with("Y (65, 41)\nA 68\nB 58"));
-    ui.invoke_choose(false, 1);
+    // Every area of these pixels is in memory.
+    viewer.choose(65, 41);
     viewer.flush();
-    ui.invoke_choose(false, 2);
-    ui.invoke_choose(false, 1);
-    ui.invoke_choose_mode(1);
-    viewer.settle();
-    assert!(!ui.get_visual_b());
-    assert_eq!(ui.get_sample_text().as_str(), "Y (65, 41)\nA -10\nB 58");
-    ui.invoke_choose(true, 1);
-    viewer.settle();
-    assert!(ui.get_visual_b());
-    assert!(ui.get_sample_text().contains("B − A 0"));
+    assert!(!viewer.session.analysis().waiting() && !ui.get_dim());
+    viewer.values("Residual (added)", "Reconstruction", (-10, 58));
+    assert_eq!(viewer.row("Reconstruction").1, "−10");
+    assert_eq!(viewer.row("Final picture").1, "");
 
-    incomplete_tiles(&mut viewer);
-    ui.invoke_choose(false, 3);
-    let (route, late) = viewer.hold_tile();
-    ui.invoke_choose_grain(true);
-    viewer.flush();
-    viewer.session.deliver(route, late, Instant::now());
+    // A calculation of a step that the decoder did not use needs no wait.
+    ui.invoke_choose_step(5);
+    ui.invoke_show_calculation(true);
     viewer.settle();
-    // The late tile finds no browser. The tab reads the area with grain.
-    assert!(!ui.get_browsing() && ui.get_has_evidence());
-    viewer.session.analysis_input(AnalysisInput::Close);
-    chroma(platform, &mut viewer, &scratch);
-    filtering(platform, &mut viewer, &scratch);
-    residual(platform, &mut viewer, &scratch);
-    intra_prediction(platform, &mut viewer, &scratch);
-    navigation::inspect(platform, &mut viewer, &scratch);
-    buffer::inspect(platform, &mut viewer, &scratch);
-    entropy::inspect(platform, &mut viewer, &scratch);
+    assert_eq!(viewer.row("CCSO").1, "Not used");
+    assert!(!ui.get_calculating());
+    assert!(ui.get_formula_note().contains("off for this plane"));
+    ui.invoke_show_calculation(false);
+
+    incomplete_area(platform, viewer, &path);
+    viewer.choose(65, 64);
+    viewer.flush();
+    assert!(ui.get_invalid() && ui.get_hint().contains("Y from 0 to 63"));
+    assert_eq!(ui.get_y(), "41");
+}
+
+/// A click on the main picture moves the panel, and a choice in the panel
+/// moves the mark on the main picture.
+fn follows_the_main_picture(viewer: &mut Viewer<'_>) {
+    let ui = viewer.window.global::<StageInspector>();
+    let place = |ui: &StageInspector<'_>| (ui.get_plane(), ui.get_x(), ui.get_y());
+    viewer
+        .session
+        .preview_input(PreviewInput::Surface(PictureSurface::Y));
+    viewer.settle();
+    viewer.session.preview_input(PreviewInput::PickSample {
+        x: 97,
+        y: 9,
+        width: 128,
+        height: 64,
+    });
+    viewer.settle();
+    assert_eq!(place(&ui), (0, "97".into(), "9".into()));
+    viewer.values("Prediction", "Final picture", (127, 125));
+    let marked = |viewer: &Viewer<'_>| {
+        viewer
+            .session
+            .preview()
+            .view()
+            .viewer
+            .reading
+            .map(|(point, color)| (point.x, point.y, color.codes[0]))
+    };
+    viewer.pixel(33, 41);
+    assert_eq!(marked(viewer), Some((33, 41, Some(220))));
+
+    // With an overlay on, the click also selects a block.
+    viewer
+        .session
+        .block_overlay_input(BlockOverlayInput::Mode(1));
+    // The overlay menu opens Summary.
+    viewer
+        .session
+        .analysis_input(AnalysisInput::EvidenceView(6));
+    viewer.settle();
+    viewer.session.block_overlay_input(BlockOverlayInput::Pick {
+        x: 65,
+        y: 41,
+        width: 128,
+        height: 64,
+    });
+    viewer.settle();
+    assert_eq!(place(&ui), (0, "65".into(), "41".into()));
+    viewer.values("Prediction", "Final picture", (68, 58));
+    assert_eq!(marked(viewer), Some((65, 41, Some(58))));
+    viewer
+        .session
+        .block_overlay_input(BlockOverlayInput::Mode(0));
+
+    // The button of the Summary panel shows the same pixel.
+    viewer
+        .session
+        .analysis_input(AnalysisInput::EvidenceView(0));
+    viewer.session.preview_input(PreviewInput::PickSample {
+        x: 97,
+        y: 41,
+        width: 128,
+        height: 64,
+    });
+    viewer.settle();
+    ui.invoke_explain_sample();
+    viewer.settle();
+    assert_eq!(place(&ui), (0, "97".into(), "41".into()));
+    viewer.values("Prediction", "Final picture", (132, 147));
+    assert!(!ui.get_dim() && !ui.get_calculation_open());
+}
+
+/// A stop and a failure show their text and keep the values.
+fn incomplete_area(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, path: &Path) {
+    use studio_domain::blocks::BlockCoverage;
+    let ui = viewer.window.global::<StageInspector>();
+    for (coverage, message, (x, y), values) in [
+        (BlockCoverage::Truncated, "more memory", (65, 9), (127, 65)),
+        (
+            BlockCoverage::DecodeFailed,
+            "found an error",
+            (97, 9),
+            (127, 125),
+        ),
+        (BlockCoverage::Cancelled, "stopped", (65, 41), (68, 58)),
+    ] {
+        viewer.session.analysis_input(AnalysisInput::Close);
+        viewer.open(path.to_owned(), "60", 0);
+        viewer.pixel(x, y);
+        // The area in memory is of the other grain setting.
+        ui.invoke_choose_grain(!ui.get_include_grain());
+        let (route, delivery) = viewer.hold_tile();
+        assert!(ui.get_can_stop());
+        if coverage == BlockCoverage::Cancelled {
+            render_once(platform, viewer.window);
+            activate_button(platform, viewer.window, "Stop");
+            viewer.flush();
+            assert!(ui.get_busy() && !ui.get_can_stop());
+        }
+        let Delivery::Event(mut reply) = delivery else {
+            unreachable!()
+        };
+        let Event::AnalysisBlocksReady { evidence, .. } = &mut reply.body else {
+            unreachable!()
+        };
+        evidence.coverage = coverage;
+        evidence.stages.clear();
+        viewer
+            .session
+            .deliver(route, Delivery::Event(reply), Instant::now());
+        viewer.settle();
+        assert!(!ui.get_busy());
+        assert!(ui.get_failure().contains(message), "{}", ui.get_failure());
+        assert!(ui.get_dim());
+        viewer.values("Prediction", "Final picture", values);
+        render_once(platform, viewer.window);
+        activate_button(platform, viewer.window, "Try Again");
+        viewer.settle();
+        assert!(!ui.get_dim() && ui.get_failure().is_empty());
+    }
 }
 
 fn intra_prediction(
@@ -212,7 +376,6 @@ fn intra_prediction(
     viewer: &mut Viewer<'_>,
     scratch: &ScratchDir,
 ) {
-    use slint::Model;
     use studio_app::engine::Ending;
 
     viewer.session.analysis_input(AnalysisInput::Close);
@@ -226,35 +389,37 @@ fn intra_prediction(
     .unwrap_or_else(|e| unreachable!("{e}"));
     viewer.open(path, "60", 0);
     let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    viewer.settle();
-    ui.invoke_explain();
-    viewer.settle();
+    ui.invoke_choose_step(0);
+    ui.invoke_show_calculation(true);
+    viewer.pixel(0, 0);
+    let problem = ui.get_calculation_problem();
+    assert!(problem.contains("cannot show"), "{problem}");
+    assert_eq!(ui.get_inputs().row_count(), 0);
+    viewer.pixel(64, 0);
+    assert_eq!(ui.get_formula(), "5120 ÷ 64 = 80");
     assert!(
-        ui.get_explanation().contains("unavailable"),
-        "{}",
-        ui.get_explanation()
+        ui.get_formula_note()
+            .contains("64 pixels along the left edge")
     );
-    assert_eq!(ui.get_operands().row_count(), 0);
-    ui.invoke_explain();
-    ui.invoke_sample("64".into(), "0".into());
-    viewer.settle();
-    ui.invoke_explain();
-    viewer.settle();
-    assert!(ui.get_explanation().contains("prediction = 80"));
-    assert!(
-        ui.get_explanation()
-            .contains("DC · left edge · 64 equal weights")
+    assert_eq!(
+        viewer.operation().as_deref(),
+        Some("prediction/60/Y/64/0/dc-left")
     );
-    assert!(ui.get_explanation().contains("Round2(sum, 6)"));
-    assert!(ui.get_provenance().contains("prediction/60/Y/64/0/dc-left"));
-    let rows = ui.get_operands();
+    let rows = ui.get_inputs();
     assert_eq!(rows.row_count(), 64);
-    assert!(rows.iter().all(|row| row.value == "80"));
-    scroll_details(platform, viewer.window, "Prediction details", 500.);
-    ui.invoke_explain();
+    assert!(rows.iter().all(|row| row.value == "80" && row.pixel));
+    // An edge pixel is a pixel of this picture. Return chooses it.
+    render_once(platform, viewer.window);
+    focus_control(platform, viewer.window, "Pixels that the decoder read");
+    press(viewer.window, Key::DownArrow);
+    viewer.flush();
+    assert_eq!(ui.get_input_row(), 1);
+    press(viewer.window, Key::Return);
     viewer.settle();
-    ui.invoke_explain();
+    assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("63", "1"));
+    assert!(ui.get_calculation_open());
+
+    viewer.choose(64, 0);
     let (route, late) = viewer.hold_tile();
     viewer.session.deliver(
         route,
@@ -266,109 +431,16 @@ fn intra_prediction(
     );
     viewer.session.deliver(route, late, Instant::now());
     viewer.flush();
-    assert!(!ui.get_has_evidence() && !ui.get_busy());
-    assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
-}
-
-fn scroll_details(
-    platform: &MinimalSoftwareWindow,
-    window: &AppWindow,
-    label: &str,
-    minimum_scroll: f32,
-) {
-    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
-    render_once(platform, window);
-    let inner = WindowInner::from_pub(window.window());
-    let root = ItemRc::new_root(inner.component());
-    let panel = accessibility::find_accessible_item(&root, &|_, name| name == label)
-        .unwrap_or_else(|| unreachable!("Missing {label}"));
-    for _ in 0..96 {
-        press(window, Key::Tab);
-        slint::platform::update_timers_and_animations();
-        if inner
-            .focus_item
-            .borrow()
-            .upgrade()
-            .is_some_and(|focus| accessibility::contains_focus(&panel, &focus, None))
-        {
-            let top = || panel.map_to_window(panel.geometry().origin).y;
-            press(window, Key::Home);
-            render_once(platform, window);
-            let start = top();
-            press(window, Key::PageDown);
-            render_once(platform, window);
-            assert!(top() < start);
-            press(window, Key::End);
-            render_once(platform, window);
-            assert!(
-                top() < start - minimum_scroll,
-                "{label} scrolled {} px",
-                start - top()
-            );
-            assert!(
-                top() + panel.geometry().height()
-                    <= window
-                        .window()
-                        .size()
-                        .to_logical(window.window().scale_factor())
-                        .height
-            );
-            press(window, Key::Home);
-            render_once(platform, window);
-            assert!((top() - start).abs() < 1.);
-            return;
-        }
-    }
-    unreachable!("Cannot reach {label} with Tab");
-}
-
-fn incomplete_tiles(viewer: &mut Viewer<'_>) {
-    use studio_domain::blocks::BlockCoverage;
-    let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_choose_mode(0);
-    ui.invoke_choose(false, 0);
-    ui.invoke_choose(true, 8);
-    ui.invoke_browse("33".into(), "9".into(), "95".into(), "55".into());
-    for obsolete in [true, false] {
-        let (route, delivery) = viewer.hold_tile();
-        let Delivery::Event(mut reply) = delivery else {
-            unreachable!()
-        };
-        let Event::AnalysisBlocksReady { evidence, .. } = &mut reply.body else {
-            unreachable!()
-        };
-        evidence.coverage = BlockCoverage::Truncated;
-        evidence.stages.clear();
-        if obsolete {
-            ui.invoke_choose(false, 2);
-            viewer.flush();
-        }
-        viewer
-            .session
-            .deliver(route, Delivery::Event(reply), Instant::now());
-        assert!(viewer.session.analysis().waiting());
-    }
-    viewer.settle();
-    assert!(ui.get_label_a().contains("Truncated") && !ui.get_visual_a());
-    assert!(ui.get_visual_b());
-    assert!(ui.get_sample_text().contains("A Unavailable"));
-    ui.invoke_choose(false, 0);
-    viewer.settle();
-    assert!(ui.get_visual_a() && ui.get_visual_b());
-    viewer.sample(65, 41, 68, 58);
+    assert!(!ui.get_available() && !ui.get_busy());
+    assert!(ui.get_formula().is_empty() && ui.get_inputs().row_count() == 0);
 }
 
 fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
-    let ui = viewer.window.global::<StageInspector>();
+    viewer.session.analysis_input(AnalysisInput::Close);
     let path = scratch.0.join("chroma.ivf");
     fs::write(&path, TEN).unwrap_or_else(|e| unreachable!("{e}"));
     viewer.open(path, "7835", 1);
-    ui.invoke_choose(false, 1);
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    viewer.settle();
-    let size = ui.get_image_a().size();
-    assert_eq!((size.width, size.height), (67, 69));
-    for (x, y, a, b) in [
+    for (x, y, residual, last) in [
         (31, 31, 221, 348),
         (32, 31, -126, 437),
         (31, 32, 196, 354),
@@ -379,29 +451,138 @@ fn chroma(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &S
         (64, 64, 0, 332),
         (66, 68, 0, 493),
     ] {
-        viewer.sample(x, y, a, b);
+        viewer.pixel(x, y);
+        viewer.values("Residual (added)", "Final picture", (residual, last));
     }
-    scaled_pick(platform, viewer);
+    assert_eq!(
+        viewer.row("Detail filter (GDF)"),
+        (String::new(), "Not used".into())
+    );
+    only_the_last_choice(viewer);
+    pictures(platform, viewer);
     prediction(platform, viewer);
-    viewer.session.analysis_input(AnalysisInput::Close);
-    let path = scratch.0.join("dense.ivf");
-    fs::write(&path, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
-    viewer.open(path, "74", 0);
-    large_plane(platform, viewer, scratch);
 }
 
-fn stage_export_buttons(platform: &MinimalSoftwareWindow, window: &AppWindow) {
-    let view = window.global::<StageInspector>();
-    assert!(view.get_can_export_a() && view.get_can_export_b());
-    let selected = Rc::new(RefCell::new(Vec::new()));
-    view.on_export_stage({
-        let selected = selected.clone();
-        move |right| selected.borrow_mut().push(right)
-    });
-    for label in ["Export A…", "Export B…"] {
-        activate_button(platform, window, label);
+/// The pictures of a step, and a click that chooses a pixel in them.
+/// Each plane and the grain need another decode. A quick series of choices
+/// reads the last one only.
+fn only_the_last_choice(viewer: &mut Viewer<'_>) {
+    let ui = viewer.window.global::<StageInspector>();
+    let grain = ui.get_include_grain();
+    ui.invoke_choose_plane(2);
+    let (route, late) = viewer.hold_tile();
+    ui.invoke_choose_grain(!grain);
+    ui.invoke_choose_plane(1);
+    viewer.flush();
+    // The new place shows at once with the last values.
+    assert!(ui.get_busy() && ui.get_dim());
+    assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("66", "68"));
+    viewer.values("Residual (added)", "Final picture", (0, 493));
+    viewer.session.deliver(route, late, Instant::now());
+    let (route, last) = viewer.hold_tile();
+    let Delivery::Event(reply) = &last else {
+        unreachable!()
+    };
+    let Event::AnalysisBlocksReady { evidence, .. } = &reply.body else {
+        unreachable!()
+    };
+    // The V plane with the other grain setting was only on the way.
+    let BlockEvidenceKind::Stages(scope) = evidence.query.kind else {
+        unreachable!()
+    };
+    assert_eq!((scope.plane, scope.include_grain), (SamplePlane::U, !grain));
+    viewer.session.deliver(route, last, Instant::now());
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting() && !ui.get_dim() && !ui.get_busy());
+    ui.invoke_choose_grain(grain);
+    viewer.settle();
+}
+
+fn pictures(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
+    let window = viewer.window;
+    let ui = window.global::<StageInspector>();
+    viewer.pixel(32, 32);
+    render_once(platform, window);
+    focus_control(platform, window, "Steps of the decoder");
+    press(window, Key::Home);
+    viewer.flush();
+    assert_eq!((ui.get_step(), ui.get_name().as_str()), (0, "Prediction"));
+    assert!(!ui.get_before().available && !ui.get_can_difference());
+    press(window, Key::DownArrow);
+    press(window, Key::DownArrow);
+    viewer.flush();
+    assert_eq!(ui.get_name(), "Reconstruction");
+    let plain = ui.get_after();
+    assert_eq!((plain.columns, plain.rows), (32, 32));
+    assert_eq!((plain.column, plain.row), (0, 0));
+    activate_button(platform, window, "Show the difference");
+    viewer.flush();
+    assert!(ui.get_after().name.starts_with("Difference"));
+    activate_button(platform, window, "Show the difference");
+    viewer.flush();
+    assert_eq!(ui.get_after().name, "After");
+    for (scale_factor, width, height) in [(1.0, 1320, 840), (2.0, 2640, 1680)] {
+        window
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+        window.window().set_size(PhysicalSize::new(width, height));
+        viewer.pixel(32, 32);
+        // The control below the pictures brings them into view.
+        focus_control(platform, window, "Advanced");
+        click_picture(window, "Before", 5.5, 3.5);
+        viewer.flush();
+        assert!(!viewer.session.analysis().waiting() && !ui.get_dim());
+        assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("37", "35"));
+        click_picture(window, "After", 0.5, 7.5);
+        viewer.flush();
+        assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("32", "39"));
     }
-    assert_eq!(selected.take(), [false, true]);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    ui.invoke_show_advanced(true);
+    viewer.settle();
+    for (zoom, side) in [(1, 16), (2, 8), (3, 4), (0, 32)] {
+        ui.invoke_choose_zoom(zoom);
+        viewer.flush();
+        let picture = ui.get_picture_a();
+        assert_eq!((picture.columns, picture.rows), (side, side));
+    }
+    ui.invoke_choose(false, 1);
+    ui.invoke_choose_mode(1);
+    viewer.flush();
+    assert!(!ui.get_picture_b().available);
+    assert!(ui.get_picture_b().message.contains("different units"));
+    ui.invoke_choose(false, 0);
+    viewer.flush();
+    assert!(ui.get_picture_b().available);
+    ui.invoke_show_advanced(false);
+    viewer.flush();
+}
+
+// Clicks the centre of a cell of a picture of 32 by 32 pixels. The inspector
+// scrolls smoothly to a control that takes the focus.
+fn click_picture(window: &AppWindow, label: &str, x: f32, y: f32) {
+    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
+    for _ in 0..40 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let image = accessibility::find_accessible_item(&root, &|item, name| {
+        item.accessible_role() == AccessibleRole::Image && name == label
+    })
+    .unwrap_or_else(|| unreachable!("Missing picture {label}"));
+    let rect = image.geometry();
+    let start = image.map_to_window(rect.origin);
+    click_at(
+        window,
+        LogicalPosition::new(
+            start.x + rect.width() * x / 32.,
+            start.y + rect.height() * y / 32.,
+        ),
+    );
 }
 
 fn activate_button(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &str) {
@@ -420,260 +601,66 @@ fn focus_control(platform: &MinimalSoftwareWindow, window: &AppWindow, label: &s
     render_once(platform, window);
 }
 
-// Click the centre of a native sample on the 67 by 69 chroma plane.
-// The inspector can move when the number of lines in its captions changes,
-// and it scrolls smoothly to a control that takes the focus.
-fn click_image(window: &AppWindow, label: &str, x: f32, y: f32) {
-    use slint::private_unstable_api::re_exports::{ItemRc, WindowInner};
-    for _ in 0..40 {
-        slint::platform::update_timers_and_animations();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let native = window.window();
-    let root = ItemRc::new_root(WindowInner::from_pub(native).component());
-    let image = accessibility::find_accessible_item(&root, &|item, name| {
-        item.accessible_role() == AccessibleRole::Image && name == label
-    })
-    .unwrap_or_else(|| unreachable!("Missing stage image {label}"));
-    let rect = image.geometry();
-    let start = image.map_to_window(rect.origin);
-    let scale = native.scale_factor();
-    let fit = (rect.width() / 67.).min(rect.height() / 69.);
-    let position = |origin: f32, side: f32, count: f32, sample: f32| {
-        let extent = (count * fit * scale).round();
-        let offset = ((side * scale - extent) / 2.).floor();
-        origin + (offset + extent * sample / count) / scale
-    };
-    click_at(
-        window,
-        LogicalPosition::new(
-            position(start.x, rect.width(), 67., x),
-            position(start.y, rect.height(), 69., y),
-        ),
-    );
-}
-
-fn scaled_pick(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
-    let window = viewer.window;
-    let ui = window.global::<StageInspector>();
-    for (scale_factor, width, height) in [(1.0, 1320, 840), (2.0, 2640, 1680)] {
-        window
-            .window()
-            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
-        window.window().set_size(PhysicalSize::new(width, height));
-        render_once(platform, window);
-        if width == 1320 {
-            stage_export_buttons(platform, window);
-            render_once(platform, window);
-        }
-        click_image(window, &ui.get_label_a(), 32.5, 32.5);
-        viewer.settle();
-        assert_eq!(ui.get_sample_text().as_str(), "U (32, 32)\nA -184\nB 365");
-        render_once(platform, window);
-        click_image(window, &ui.get_label_b(), 66.5, 68.5);
-        viewer.settle();
-        assert_eq!(ui.get_sample_text().as_str(), "U (66, 68)\nA 0\nB 493");
-    }
-    window
-        .window()
-        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
-    ui.invoke_choose(false, 0);
-    viewer.flush();
-    ui.invoke_stop();
-    viewer.settle();
-    assert!(!ui.get_busy());
-    assert!(ui.get_status().contains("stopped"));
-    assert!(!ui.get_can_export_a() && !ui.get_can_export_b());
-    ui.invoke_sample("32".into(), "32".into());
-    viewer.flush();
-    assert!(!ui.get_busy() && ui.get_status().contains("stopped"));
-    assert!(viewer.inputs.borrow().is_empty());
-    ui.invoke_browse("32".into(), "32".into(), "32".into(), "16".into());
-    viewer.settle();
-    for (zoom, expected) in [(0, (32, 16)), (1, (16, 8)), (2, (8, 4)), (3, (4, 2))] {
-        ui.invoke_choose_zoom(zoom);
-        viewer.settle();
-        let size = ui.get_image_a().size();
-        assert_eq!((size.width, size.height), expected);
-    }
-}
-
-fn large_plane(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
-    let window = viewer.window;
-    window.window().set_size(PhysicalSize::new(960, 680));
-    let ui = window.global::<StageInspector>();
-    ui.invoke_choose(false, 7);
-    ui.invoke_choose(true, 7);
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    viewer.flush();
-    ui.invoke_sample("503".into(), "42".into());
-    let (route, first) = viewer.hold_tile();
-    let Delivery::Event(reply) = &first else {
-        unreachable!()
-    };
-    let Event::AnalysisBlocksReady { evidence, .. } = &reply.body else {
-        unreachable!()
-    };
-    assert_eq!(evidence.stages[0].sample(503, 42), Some(249));
-    viewer.session.deliver(route, first, Instant::now());
-    viewer.flush();
-    assert!(ui.get_busy() && !ui.get_visual_a());
-    assert!(ui.get_sample_text().contains("A 249"));
-    viewer.settle();
-    ui.invoke_browse("0".into(), "0".into(), "513".into(), "256".into());
-    viewer.settle();
-    assert!(ui.get_browsing() && ui.get_status().contains("inside the plane"));
-    ui.invoke_sample("503".into(), "122".into());
-    viewer.flush();
-    assert!(ui.get_busy() && ui.get_status().contains("Reading tiles"));
-    viewer.settle();
-    assert!(ui.get_visual_a() && ui.get_visual_b());
-    let mut times = Vec::new();
-    for x in [9, 106, 206, 306, 406, 503, 9] {
-        let start = Instant::now();
-        ui.invoke_sample(x.to_string().into(), "122".into());
-        viewer.flush();
-        render_once(platform, window);
-        times.push(start.elapsed());
-        // The last jump revisits the first window after more than 48
-        // distinct tiles. Its evicted samples must be requested again.
-        assert!(ui.get_busy() && !ui.get_visual_a(), "x = {x}");
-        viewer.settle();
-        assert!(
-            ui.get_visual_a() && ui.get_visual_b(),
-            "{}",
-            ui.get_status()
-        );
-        let size = ui.get_image_a().size();
-        assert_eq!((size.width, size.height), (96, 96));
-    }
-    eprintln!("Stage selection through software redraw {times:?}");
-    viewer.sample(503, 42, 249, 249);
-    ui.invoke_choose(false, 9);
-    viewer.settle();
-    assert!(ui.get_label_a().contains("Grain is off") && !ui.get_visual_a());
-    ui.invoke_choose(false, 1);
-    let (route, late) = viewer.hold_tile();
-    viewer.session.analysis_input(AnalysisInput::Close);
-    viewer.open(scratch.0.join("seams.ivf"), "60", 0);
-    viewer.session.deliver(route, late, Instant::now());
-    viewer.settle();
-    assert!(!ui.get_browsing());
-    assert!(ui.get_status().contains("Coded byte 60"));
-    fatal_reply(viewer, true, false);
-    viewer.session.analysis_input(AnalysisInput::Close);
-    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
-    fatal_reply(viewer, false, false);
-    viewer.session.analysis_input(AnalysisInput::Close);
-    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
-    fatal_reply(viewer, false, true);
-}
-
-fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool, explain: bool) {
-    use studio_domain::analysis::AnalysisFailure;
-
-    let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    if explain {
-        viewer.settle();
-        ui.invoke_sample("0".into(), "64".into());
-        viewer.settle();
-        ui.invoke_explain();
-    }
-    let (route, pending) = if identity {
-        viewer.hold(|event| matches!(event, Event::Hello { .. }))
-    } else {
-        viewer.hold_tile()
-    };
-    if explain {
-        assert!(ui.get_explanation().contains("Reading prediction"));
-    }
-    let Delivery::Event(mut reply) = pending else {
-        unreachable!()
-    };
-    let doc = viewer
-        .session
-        .analysis()
-        .shown()
-        .unwrap_or_else(|| unreachable!());
-    reply.body = Event::AnalysisFailed {
-        document: doc.id(),
-        code: if identity {
-            AnalysisFailure::UnknownDocument
-        } else {
-            AnalysisFailure::SourceChanged
-        },
-        file: None,
-        message: "The document is no longer available.".into(),
-    };
-    viewer
-        .session
-        .deliver(route, Delivery::Event(reply), Instant::now());
-    viewer.flush();
-    assert!(!viewer.session.analysis().waiting());
-    assert!(!ui.get_busy() && !ui.get_browsing() && !ui.get_has_evidence());
-    assert!(!ui.get_can_capture() && !ui.get_can_copy());
-    assert!(ui.get_explanation().is_empty() && !ui.get_can_explain());
-}
-
 fn prediction(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
-    use slint::Model;
     let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_browse("0".into(), "64".into(), "16".into(), "4".into());
-    viewer.settle();
-    assert!(ui.get_can_explain(), "{}", ui.get_status());
+    viewer.pixel(0, 64);
+    ui.invoke_choose_step(0);
+    viewer.flush();
+    // The numbers cost a decode, so they wait for the user.
+    assert!(!viewer.session.analysis().waiting() && ui.get_formula().is_empty());
     render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Explain Prediction");
+    activate_button(platform, viewer.window, "Calculation");
+    viewer.flush();
+    assert!(ui.get_calculating() && !ui.get_dim());
     viewer.settle();
-    let text = ui.get_explanation();
-    assert!(
-        text.contains("U (0, 64) · 10-bit prediction = 455"),
-        "{text}"
+    assert_eq!(ui.get_formula(), "58268 ÷ 128 ≈ 455");
+    let facts = viewer.facts();
+    for fact in [
+        "Reference: List 0, slot 0",
+        "phase 8 of 16",
+        "Rounding: ÷ 2^3, then × 128 ÷ 2^11",
+    ] {
+        assert!(facts.contains(fact), "{facts}");
+    }
+    assert_eq!(
+        viewer.operation().as_deref(),
+        Some("prediction/7835/U/0/64/horizontal")
     );
-    assert!(text.contains("List 0 · slot 0 · unscaled"));
-    assert!(text.contains("phase 8/16"));
-    assert!(text.contains("Round2(Q7 weighted sum, 3)"));
-    assert!(text.contains("Round2(128 × H, 11)"));
-    assert!(ui.get_provenance().contains("Coded byte 7835"));
-    assert!(
-        ui.get_provenance()
-            .contains("prediction/7835/U/0/64/horizontal")
-    );
-    let rows = ui.get_operands();
+    let rows = ui.get_inputs();
     assert_eq!(rows.row_count(), 6);
-    for (i, term) in [
-        "425 × -2",
-        "438 × 14",
-        "439 × 52",
-        "465 × 52",
-        "484 × 14",
-        "399 × -2",
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, (row, term)) in rows
+        .iter()
+        .zip([
+            "425 × −2",
+            "438 × 14",
+            "439 × 52",
+            "465 × 52",
+            "484 × 14",
+            "399 × −2",
+        ])
+        .enumerate()
     {
-        let row = rows.row_data(i).unwrap_or_else(|| unreachable!());
         assert!(row.label.ends_with(&format!("({i}, 64)")));
         assert_eq!(row.value.as_str(), term);
+        // It is a pixel of an earlier picture.
+        assert!(!row.pixel);
     }
-    render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Back to Samples");
-    viewer.settle();
-    assert!(ui.get_explanation().is_empty() && ui.get_visual_a());
     interrupted_prediction(viewer);
 }
 
 fn interrupted_prediction(viewer: &mut Viewer<'_>) {
-    use slint::Model;
     let ui = viewer.window.global::<StageInspector>();
     for change in 0..6 {
-        ui.invoke_sample("0".into(), "64".into());
-        viewer.settle();
-        ui.invoke_explain();
+        ui.invoke_show_calculation(false);
+        viewer.pixel(0, 64);
+        // Another step drops the numbers of this one.
+        ui.invoke_choose_step(1);
+        ui.invoke_choose_step(0);
+        ui.invoke_show_calculation(true);
         let (route, mut delivery) = viewer.hold_tile();
-        assert!(ui.get_busy() && ui.get_operands().row_count() == 0);
+        assert!(ui.get_calculating() && ui.get_inputs().row_count() == 0);
         match change {
-            0 => ui.invoke_sample("1".into(), "64".into()),
+            0 => viewer.choose(1, 64),
             1 => ui.invoke_stop(),
             _ => {
                 let Delivery::Event(reply) = &mut delivery else {
@@ -701,113 +688,103 @@ fn interrupted_prediction(viewer: &mut Viewer<'_>) {
             }
         }
         viewer.flush();
-        if change == 0 {
-            assert!(!ui.get_busy() && ui.get_can_explain());
-        }
+        assert!(!ui.get_dim());
         viewer.session.deliver(route, delivery, Instant::now());
         viewer.settle();
-        assert_eq!(ui.get_operands().row_count(), 0);
-        assert!(ui.get_provenance().is_empty());
         if change == 0 {
-            assert!(ui.get_explanation().is_empty());
-        } else {
-            assert!(
-                ui.get_explanation().contains(match change {
-                    1 => "stopped",
-                    4 => "invalid decoder evidence",
-                    5 => "capture budget",
-                    _ => "unavailable",
-                }),
-                "{}",
-                ui.get_explanation()
+            // The answer for the pixel that the user left is not on screen.
+            assert_eq!(
+                viewer.operation().as_deref(),
+                Some("prediction/7835/U/1/64/horizontal")
             );
-            let report = viewer
-                .session
-                .offline_report()
-                .unwrap_or_else(|e| unreachable!("{e}"));
-            assert!(
-                report
-                    .text()
-                    .contains("Incomplete capture. No operation link.")
-            );
-            assert_eq!(ui.get_links().row_count(), 0);
-            ui.invoke_explain();
-            viewer.settle();
+            continue;
         }
+        assert_eq!(ui.get_inputs().row_count(), 0);
+        assert_eq!(viewer.operation(), None);
+        let problem = ui.get_calculation_problem();
+        assert!(
+            problem.contains(match change {
+                1 => "stopped",
+                4 => "invalid",
+                5 => "more memory",
+                _ => "does not match",
+            }),
+            "{change}: {problem}"
+        );
+        // The values of the steps stay.
+        viewer.values("Prediction", "Reconstruction", (455, 360));
+        let report = viewer
+            .session
+            .offline_report()
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(report.text().contains("This calculation is not complete."));
+        assert!(!report.text().contains("prediction/7835"));
+        ui.invoke_retry();
+        viewer.settle();
+        assert_eq!(ui.get_inputs().row_count(), 6);
     }
 }
 
 fn filtering(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
-    use slint::Model;
     viewer.session.analysis_input(AnalysisInput::Close);
     viewer.open(scratch.0.join("chroma.ivf"), "7835", 0);
     let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_choose(false, 5);
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    viewer.settle();
-    ui.invoke_sample("127".into(), "50".into());
-    viewer.settle();
-    render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Explain CCSO");
-    viewer.settle();
-    let text = ui.get_explanation();
-    assert!(
-        text.contains("CCSO = 895") && text.contains("Input after CDEF 916"),
-        "{text}"
-    );
-    assert!(text.contains("Applied · changed"));
-    let rows = ui.get_operands();
+    ui.invoke_choose_step(5);
+    ui.invoke_show_calculation(true);
+    viewer.pixel(127, 50);
+    assert_eq!(ui.get_formula(), "916 − 21 = 895");
+    assert_eq!(viewer.row("CCSO"), ("895".into(), "−21".into()));
+    let rows = ui.get_inputs();
     assert_eq!(rows.row_count(), 3);
     for (row, (y, value)) in rows.iter().zip([(50, "935"), (49, "827"), (51, "939")]) {
         assert!(row.label.ends_with(&format!("Y (127, {y})")));
         assert_eq!(row.value.as_str(), value);
     }
-    let math = ui.get_arithmetic();
-    for term in [
-        "Below -48 → 0",
-        "-108 → 0 · 4 → 1",
-        "935 >> 9 = 1",
+    let facts = viewer.facts();
+    for fact in [
+        "First difference: −108, class 0",
+        "Second difference: +4, class 1",
+        "Class limits: −48 and 48",
+        "935 ÷ 512 = 1",
         "(0 × 3 + 1) × 2 + 1 = 3",
-        "916 − 21 = 895",
     ] {
-        assert!(math.contains(term), "{math}");
+        assert!(facts.contains(fact), "{facts}");
     }
-    assert!(ui.get_provenance().contains("ccso/7835/Y/127/50/edge"));
-    scroll_details(platform, viewer.window, "CCSO details", 100.);
-    ui.invoke_explain();
-    viewer.settle();
-    ui.invoke_explain();
+    assert_eq!(
+        viewer.operation().as_deref(),
+        Some("ccso/7835/Y/127/50/edge")
+    );
+    ui.invoke_follow_input(1);
     let (route, late) = viewer.hold_tile();
+    assert_eq!((ui.get_x().as_str(), ui.get_y().as_str()), ("127", "49"));
     ui.invoke_stop();
     viewer.flush();
     viewer.session.deliver(route, late, Instant::now());
     viewer.settle();
-    assert!(ui.get_operands().row_count() == 0 && ui.get_arithmetic().is_empty());
+    assert!(ui.get_inputs().row_count() == 0 && ui.get_facts().row_count() == 0);
+    assert!(ui.get_calculation_problem().contains("stopped"));
+
+    // The sum is on screen, so it needs no decode. A chroma sum neither.
+    ui.invoke_choose_step(2);
+    viewer.flush();
+    assert!(ui.get_formula().contains('=') && !ui.get_calculating());
+    ui.invoke_choose_plane(1);
+    viewer.pixel(0, 64);
+    assert_eq!(ui.get_formula(), "455 − 95 = 360");
+    render_once(platform, viewer.window);
     viewer.session.analysis_input(AnalysisInput::Close);
     viewer.open(scratch.0.join("chroma.ivf"), "10422", 0);
-    ui.invoke_choose(false, 2);
-    ui.invoke_browse("0".into(), "0".into(), "".into(), "".into());
-    viewer.settle();
-    ui.invoke_sample("63".into(), "50".into());
-    viewer.settle();
-    render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Explain Sum");
-    viewer.settle();
-    let text = ui.get_explanation();
-    assert!(
-        text.contains("reconstruction = 0") && text.contains("439 − 440 = -1"),
-        "{text}"
-    );
-    assert!(text.contains("Clipped · Clip1(-1, 0…1023) = 0"));
-    assert!(!ui.get_provenance().contains("Round2"));
-    assert!(
-        ui.get_provenance()
-            .contains("reconstruction/10422/Y/63/50/add")
+    ui.invoke_choose_step(2);
+    ui.invoke_show_calculation(true);
+    viewer.pixel(63, 50);
+    assert_eq!(ui.get_formula(), "439 − 440 = −1, limited to 0");
+    assert_eq!(
+        viewer.operation().as_deref(),
+        Some("reconstruction/10422/Y/63/50/add")
     );
 }
 
 fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
-    use slint::Model;
     viewer.session.analysis_input(AnalysisInput::Close);
     let path = scratch.0.join("transform.ivf");
     fs::write(
@@ -819,71 +796,149 @@ fn residual(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
     .unwrap_or_else(|e| unreachable!("{e}"));
     viewer.open(path, "62", 0);
     let ui = viewer.window.global::<StageInspector>();
-    ui.invoke_choose(false, 1);
-    ui.invoke_browse("64".into(), "56".into(), "3".into(), "11".into());
-    viewer.settle();
-    ui.invoke_sample("65".into(), "58".into());
-    viewer.settle();
-    assert!(
-        ui.get_can_explain() && ui.get_operation_label() == "Residual",
-        "{}",
-        ui.get_status()
+    ui.invoke_choose_step(1);
+    ui.invoke_show_calculation(true);
+    viewer.pixel(65, 58);
+    assert_eq!(ui.get_formula(), "3144 ÷ 1024 ≈ 3");
+    assert_eq!(
+        viewer.operation().as_deref(),
+        Some("residual/62/Y/65/58/dct-dct")
     );
-    render_once(platform, viewer.window);
-    activate_button(platform, viewer.window, "Explain Residual");
-    viewer.settle();
-    let text = ui.get_explanation();
-    assert!(
-        text.contains("Y (65, 58) · 10-bit signed residual = 3"),
-        "{text}"
-    );
-    assert!(text.contains("Primary DCT × DCT · 4 × 8"));
-    assert!(ui.get_provenance().contains("residual/62/Y/65/58/dct-dct"));
-    let formula = ui.get_arithmetic();
-    for term in [
-        "DC 4992 · AC 4992",
-        "2896 × D, 12",
-        "Σ X × H, 7",
-        "Σ row × V, 10",
-        "−1024…1023",
+    let facts = viewer.facts();
+    for fact in [
+        "Block: 4 × 8 at (64, 56)",
+        "4992 for DC, 4992 for AC",
+        "× 2896 ÷ 4096, then ÷ 128",
+        "Residual range: −1024 to 1023",
     ] {
-        assert!(formula.contains(term), "{formula}");
+        assert!(facts.contains(fact), "{facts}");
     }
-    assert_eq!(ui.get_dct_rows().row_count(), 8);
-    let rows = ui.get_operands();
-    assert_eq!(rows.row_count(), 12);
-    for (i, value) in [(0, "1 → 624 · 64"), (4, "221 × 64"), (5, "-220 × 50")] {
-        assert_eq!(
-            rows.row_data(i)
-                .unwrap_or_else(|| unreachable!())
-                .value
-                .as_str(),
-            value
-        );
-    }
+    let rows: Vec<_> = ui.get_inputs().iter().map(|row| row.value).collect();
+    assert_eq!(rows.len(), 8);
+    assert_eq!(
+        (rows[0].as_str(), rows[1].as_str()),
+        ("221 × 64", "−220 × 50")
+    );
+    let coefficient = || ui.get_coefficients().row_data(0).map(|fact| fact.value);
+    assert_eq!(coefficient().as_deref(), Some("1 → 624 × 64"));
     render_once(platform, viewer.window);
-    focus_control(platform, viewer.window, "Coefficient row");
+    focus_control(
+        platform,
+        viewer.window,
+        "Rows of the transform and their weights",
+    );
     press(viewer.window, Key::DownArrow);
     viewer.flush();
     assert!(!ui.get_busy());
-    let first = ui
-        .get_operands()
-        .row_data(0)
-        .unwrap_or_else(|| unreachable!());
-    assert_eq!(first.label.as_str(), "1 · (0, 1)");
-    assert_eq!(first.value.as_str(), "-1 → -624 · 64");
-    scroll_details(platform, viewer.window, "Residual details", 500.);
-    ui.invoke_sample("66".into(), "58".into());
-    viewer.settle();
-    assert!(ui.get_dct_rows().row_count() == 0 && ui.get_arithmetic().is_empty());
-    assert!(ui.get_explanation().is_empty() && ui.get_provenance().is_empty());
-    ui.invoke_sample("65".into(), "58".into());
-    viewer.settle();
-    ui.invoke_explain();
-    let (route, late) = viewer.hold_tile();
-    ui.invoke_choose(false, 0);
+    assert_eq!(ui.get_input_row(), 1);
+    assert_eq!(coefficient().as_deref(), Some("−1 → −624 × 64"));
+    ui.invoke_show_calculation(false);
+    viewer.pixel(66, 58);
+    assert!(ui.get_formula().is_empty() && ui.get_coefficients().row_count() == 0);
+}
+
+/// The region to export, and the answers that end the document.
+fn region(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+    let ui = viewer.window.global::<StageInspector>();
+    viewer.session.analysis_input(AnalysisInput::Close);
+    let path = scratch.0.join("dense.ivf");
+    fs::write(&path, DENSE_8BIT).unwrap_or_else(|e| unreachable!("{e}"));
+    viewer.open(path, "74", 0);
+    ui.invoke_choose_step(7);
+    ui.invoke_show_advanced(true);
+    viewer.pixel(503, 42);
+    assert_eq!(viewer.row("Detail filter (GDF)").0, "249");
+    let bounds = || {
+        [
+            ui.get_region_x(),
+            ui.get_region_y(),
+            ui.get_region_width(),
+            ui.get_region_height(),
+        ]
+        .map(|text| text.parse::<u32>().unwrap_or_default())
+    };
+    let accepted = || !ui.get_region_invalid() && ui.get_can_export();
+    assert!(accepted());
+    assert_eq!(bounds(), [480, 32, 32, 32]);
+    assert!(ui.get_export_note().contains("private folder"));
+    ui.invoke_choose_region("0".into(), "0".into(), "513".into(), "256".into());
     viewer.flush();
+    // The fields and the export never disagree: the typed region stays, and
+    // nothing exports until it is valid.
+    assert!(ui.get_region_invalid() && ui.get_export_note().contains("inside the plane"));
+    assert!(!ui.get_can_export() && !ui.get_invalid());
+    assert_eq!(bounds(), [0, 0, 513, 256]);
+    ui.invoke_choose_gain(1);
+    viewer.flush();
+    assert!(!accepted());
+    ui.invoke_choose_region("0".into(), "8".into(), "33".into(), "32".into());
+    viewer.flush();
+    assert!(accepted());
+    assert_eq!(bounds(), [0, 8, 33, 32]);
+    ui.invoke_choose_region("".into(), "8".into(), "33".into(), "32".into());
+    viewer.flush();
+    assert!(!accepted());
+    ui.invoke_choose_whole_plane();
+    viewer.flush();
+    assert!(accepted());
+    assert_eq!(bounds(), [0, 0, 512, 256]);
+    assert!(!viewer.session.analysis().waiting());
+    ui.invoke_show_advanced(false);
+
+    ui.invoke_choose_grain(!ui.get_include_grain());
+    let (route, late) = viewer.hold_tile();
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("seams.ivf"), "60", 0);
     viewer.session.deliver(route, late, Instant::now());
-    viewer.settle();
-    assert!(ui.get_explanation().is_empty() && ui.get_operands().row_count() == 0);
+    viewer.pixel(65, 41);
+    viewer.values("Prediction", "Final picture", (68, 58));
+    fatal_reply(viewer, true, false);
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
+    fatal_reply(viewer, false, false);
+    viewer.session.analysis_input(AnalysisInput::Close);
+    viewer.open(scratch.0.join("chroma.ivf"), "7835", 1);
+    fatal_reply(viewer, false, true);
+}
+
+fn fatal_reply(viewer: &mut Viewer<'_>, identity: bool, explain: bool) {
+    use studio_domain::analysis::AnalysisFailure;
+
+    let ui = viewer.window.global::<StageInspector>();
+    if identity || explain {
+        viewer.pixel(0, 63);
+        ui.invoke_choose_step(0);
+        ui.invoke_show_calculation(true);
+    } else {
+        ui.invoke_choose_grain(!ui.get_include_grain());
+    }
+    let (route, pending) = if identity {
+        viewer.hold(|event| matches!(event, Event::Hello { .. }))
+    } else {
+        viewer.hold_tile()
+    };
+    let Delivery::Event(mut reply) = pending else {
+        unreachable!()
+    };
+    let doc = viewer
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!());
+    reply.body = Event::AnalysisFailed {
+        document: doc.id(),
+        code: if identity {
+            AnalysisFailure::UnknownDocument
+        } else {
+            AnalysisFailure::SourceChanged
+        },
+        file: None,
+        message: "The document is no longer available.".into(),
+    };
+    viewer
+        .session
+        .deliver(route, Delivery::Event(reply), Instant::now());
+    viewer.flush();
+    assert!(!viewer.session.analysis().waiting());
+    assert!(!ui.get_busy() && !ui.get_available() && !ui.get_can_export());
 }

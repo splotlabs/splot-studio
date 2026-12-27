@@ -9,7 +9,7 @@ import { BenchmarkPanel, BenchmarkResults } from "benchmark.slint";
 import { EncoderDecisions } from "decisions.slint";
 import { Tokens } from "tokens.slint";
 
-export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
+export enum JobAction { change-settings, final-pass, analyze, compare }
 
 export struct JobRow {
     key: string,
@@ -24,8 +24,7 @@ export struct JobRow {
     can-show: bool,
     can-export: bool,
     can-remove: bool,
-    can-clone-settings: bool,
-    can-reencode: bool,
+    can-change-settings: bool,
     can-encode-with-pass: bool,
     can-open-result: bool,
     can-trace: bool,
@@ -104,7 +103,7 @@ export component JobList inherits VerticalLayout {
                 value-text: job.detail;
             }
 
-            if job.can-show || job.can-cancel || job.can-remove || job.can-export || job.can-open-result || job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: VerticalLayout {
+            if job.can-show || job.can-cancel || job.can-remove || job.can-export || job.can-open-result || job.can-change-settings || job.can-encode-with-pass: VerticalLayout {
                 spacing: Tokens.space-2;
 
                 // Primary action row: clear single focal action + destructive Cancel where live.
@@ -165,7 +164,7 @@ export component JobList inherits VerticalLayout {
                 }
 
                 // Grouped secondary utility actions separated by a quiet hairline.
-                if job.can-open-result || job.can-clone-settings || job.can-reencode || job.can-encode-with-pass || job.can-export: VerticalLayout {
+                if job.can-open-result || job.can-change-settings || job.can-encode-with-pass || job.can-export: VerticalLayout {
                     spacing: Tokens.space-1;
 
                     Rectangle {
@@ -188,38 +187,28 @@ export component JobList inherits VerticalLayout {
                         }
 
                         if job.can-trace: LinkButton {
-                            text: EncoderDecisions.trace-anchor == job.key ? "Trace A" : "Set trace A";
+                            text: EncoderDecisions.trace-anchor == job.key ? "Decisions A" : "Use Decisions as A";
                             quiet: true;
-                            description: "Use the trace of " + job.name + " as the first capture.";
+                            description: "Compare the encoder decisions of " + job.name + " with those of another job. This job is A.";
                             focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
                             clicked => { EncoderDecisions.job-trace(job.key, false); }
                         }
 
-                        if job.can-trace: LinkButton {
-                            text: "Compare as B";
+                        if job.can-trace && EncoderDecisions.trace-anchor != "" && EncoderDecisions.trace-anchor != job.key: LinkButton {
+                            text: "Compare Decisions with A";
                             quiet: true;
-                            enabled: EncoderDecisions.trace-anchor != "" && EncoderDecisions.trace-anchor != job.key;
-                            description: "Verify and compare the trace of " + job.name + " with trace A.";
+                            description: "Compare the encoder decisions of " + job.name + " with those of job A.";
                             focused => { root.focused-key = job.key; root.focused-action = "trace"; root.focused-ring = self.ring; }
                             clicked => { root.compare-trace(job.key); }
                         }
 
-                        if job.can-clone-settings: LinkButton {
-                            text: "Clone settings";
+                        if job.can-change-settings: LinkButton {
+                            text: "Change Settings…";
                             quiet: true;
                             enabled: root.actions-enabled;
-                            description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
-                            focused => { root.focused-key = job.key; root.focused-action = "clone"; root.focused-ring = self.ring; }
-                            clicked => { root.action(card.at, JobAction.clone-settings); }
-                        }
-
-                        if job.can-reencode: LinkButton {
-                            text: "Re-encode";
-                            quiet: true;
-                            enabled: root.actions-enabled;
-                            description: "Review a new encode with the settings recorded for " + job.name;
-                            focused => { root.focused-key = job.key; root.focused-action = "reencode"; root.focused-ring = self.ring; }
-                            clicked => { root.action(card.at, JobAction.reencode); }
+                            description: "Open the settings of " + job.name + " in Encode. Change them, then convert its source again. The job stays.";
+                            focused => { root.focused-key = job.key; root.focused-action = "settings"; root.focused-ring = self.ring; }
+                            clicked => { root.action(card.at, JobAction.change-settings); }
                         }
 
                         if job.can-encode-with-pass: LinkButton {
@@ -249,7 +238,7 @@ export component JobList inherits VerticalLayout {
                     }
                 }
 
-                if (job.can-clone-settings || job.can-reencode || job.can-encode-with-pass) && !root.actions-enabled && root.actions-reason != "": Caption {
+                if (job.can-change-settings || job.can-encode-with-pass) && !root.actions-enabled && root.actions-reason != "": Caption {
                     text: root.actions-reason;
                     wrap: word-wrap;
                 }
@@ -337,7 +326,7 @@ export component JobsPanel inherits Rectangle {
             badge-text: root.total == 0
                 ? "Idle"
                 : root.total == 1 ? "1 job" : root.total + " jobs";
-            subtitle: root.results ? "Local report · Times in nanoseconds" : root.jobs.length == 0
+            subtitle: root.results ? "Local report" : root.jobs.length == 0
                 ? "Encodes, stream reads, validations and exports appear here."
                 : "Jobs run while the window is open.";
             focus-close-on-init: true;
@@ -514,6 +503,10 @@ export component JobsPanel inherits Rectangle {
                         }
                         action(i, act) => {
                             root.action(i, act);
+                            // The settings open in Encode, under this panel.
+                            if act == JobAction.change-settings {
+                                root.close();
+                            }
                         }
                         export-report(i, json) => {
                             root.export-report(i, json);

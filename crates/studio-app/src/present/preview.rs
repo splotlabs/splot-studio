@@ -23,6 +23,9 @@ pub const HOLD: &str = "Hold to see the original";
 pub const LOADING_ORIGINAL: &str = "Loading the original…";
 /// Why Play is not offered when the shown picture has no time.
 pub const NO_TIMING: &str = "Playback needs frame timing, and this file has none.";
+/// In place of the time of a picture without one, in a stream that has times.
+/// It is as long as a time, so that the controls beside it do not move.
+pub const NO_TIME: &str = "no time";
 /// The document changed after the inspection engine read it.
 pub const DOCUMENT_CHANGED: &str = "The file changed. Close the document and open the file again.";
 /// Under Advanced: what the preview is and is not.
@@ -205,7 +208,7 @@ pub fn accessible(view: &StageView) -> String {
                 } else {
                     let _ = write!(line, ", frame {}", view.frame_text);
                 }
-                if !view.time_text.is_empty() {
+                if !view.time_text.is_empty() && view.time_text != NO_TIME {
                     let _ = write!(line, " at {}", view.time_text);
                 }
             }

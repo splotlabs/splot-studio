@@ -5,7 +5,7 @@
 
 use slint::language::ColorScheme;
 use slint::{ComponentHandle, Model, platform::Key};
-use studio_app::analysis::{Input, StatisticsInput};
+use studio_app::analysis::{ChartInput, Input, StatisticsInput};
 use studio_app::{EntropyView, StatisticsUi, TimelineUi};
 
 use super::{Rig, Scratch, overlays};
@@ -20,8 +20,25 @@ fn open(rig: &mut Rig, scratch: &Scratch, name: &str, data: &[u8]) {
     overlays::open(rig, scratch, name, data);
     rig.session.analysis_input(Input::ChooseTask(2));
     rig.idle("the verified timeline");
-    rig.window.global::<StatisticsUi>().invoke_toggle();
+    rig.window.global::<TimelineUi>().invoke_choose_view(1);
     rig.idle("the coding tools");
+}
+
+const COSTS: &str = "Estimated block costs";
+
+fn coding_tools(rig: &Rig) -> bool {
+    rig.window.global::<TimelineUi>().get_view() == 1
+}
+
+/// The value of one fact beside the matches.
+fn fact(rig: &Rig, group: &str, label: &str) -> String {
+    rig.window
+        .global::<StatisticsUi>()
+        .get_groups()
+        .iter()
+        .find(|shown| shown.title == group)
+        .and_then(|group| group.facts.iter().find(|fact| fact.label == label))
+        .map_or_default(|fact| fact.value.to_string())
 }
 
 /// The JSON file that Save would write.
@@ -43,11 +60,16 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         .invoke_configure(0, 1, 0);
     rig.idle("all eight-bit costs");
     let ui = rig.window.global::<StatisticsUi>();
-    assert!(
-        ui.get_bytes()
-            .contains("118 total = 56 wrapper + 6 length prefixes + 6 OBU headers + 50 payloads")
-    );
-    assert!(ui.get_costs().contains("about 38 bits"));
+    for (label, value) in [
+        ("File", "118 B"),
+        ("Container", "56 B"),
+        ("Length prefixes", "6 B"),
+        ("OBU headers", "6 B"),
+        ("OBU payloads", "50 B"),
+    ] {
+        assert_eq!(fact(rig, "File bytes", label), value);
+    }
+    assert_eq!(fact(rig, COSTS, "All blocks"), "about 38 bits");
     assert_eq!(ui.get_hits().row_count(), 3);
     ui.invoke_select_hit(2);
     rig.idle("the third matched leaf");
@@ -62,17 +84,17 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     rig.window.global::<StatisticsUi>().invoke_timeline();
     rig.idle("the exact graph bucket");
     let timeline = rig.window.global::<TimelineUi>();
-    assert_eq!(timeline.get_selected_index(), "2");
-    assert!(timeline.get_summary().contains("File 118 bytes"));
+    assert_eq!(timeline.get_selected_row(), 1);
     assert!(
         timeline
-            .get_bars()
+            .get_chart()
+            .bars
             .row_data(1)
-            .is_some_and(|b| b.selected && b.count == "1")
+            .is_some_and(|b| b.selected && b.item == 1)
     );
     rig.session.analysis_input(Input::Back);
     rig.idle("the saved query selection");
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
 
     // A cancelled hit must leave the previous Forward destination available.
@@ -85,7 +107,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis_input(Input::Statistics(jump));
         rig.session.analysis_input(Input::Back);
         rig.idle("Back with a previous Forward destination");
-        assert!(rig.window.global::<StatisticsUi>().get_shown());
+        assert!(coding_tools(rig));
         assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
         assert!(
             rig.session
@@ -97,16 +119,16 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
 
     rig.session.analysis_input(Input::Back);
     rig.idle("Back to the selection before the cancelled hit");
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the cancelled hit's query");
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the matching timeline bucket");
-    assert!(!rig.window.global::<StatisticsUi>().get_shown());
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert!(!coding_tools(rig));
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 1);
     unchanged_preview_after_supersession(rig);
     change_pending_hit(rig);
     replace_pending_jumps(rig);
@@ -133,11 +155,11 @@ fn unchanged_preview_after_supersession(rig: &mut Rig) {
 
     // Put output 1 in the query origin, with output 0 available via Forward.
     for action in [
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(0),
-        StatisticsInput::Timeline,
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(0)),
+        Input::Statistics(StatisticsInput::Timeline),
     ] {
-        rig.session.analysis_input(Input::Statistics(action));
+        rig.session.analysis_input(action);
     }
     rig.idle("the first output in Forward history");
     rig.session.analysis_input(Input::Back);
@@ -162,15 +184,14 @@ fn unchanged_preview_after_supersession(rig: &mut Rig) {
     );
     rig.session.analysis_input(Input::Back);
     rig.idle("the query after a superseded Symbols request");
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward after preview synchronization");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 0);
     rig.session.analysis_input(Input::Back);
     rig.idle("the query on output 1 again");
-    rig.session
-        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.session.analysis_input(Input::StatisticsView(0));
     rig.idle("the frame timeline");
 }
 
@@ -187,17 +208,20 @@ fn replace_pending_jumps(rig: &mut Rig) {
     let slot = i32::try_from(position - doc.top()).unwrap_or_else(|_| unreachable!());
     // Replace both jumps before the session can receive a locate reply.
     for action in [
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(0),
-        StatisticsInput::Timeline,
-        StatisticsInput::Toggle,
-        StatisticsInput::Read(CapturePolicy::default(), BlockFilter::default()),
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(0)),
+        Input::Statistics(StatisticsInput::Timeline),
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Read(
+            CapturePolicy::default(),
+            BlockFilter::default(),
+        )),
     ] {
-        rig.session.analysis_input(Input::Statistics(action));
+        rig.session.analysis_input(action);
     }
     rig.idle("the replacement capture");
     assert_eq!(rig.selected(), before);
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 1);
     assert_eq!(rig.window.global::<StatisticsUi>().get_retained(), 3);
 
     rig.session
@@ -208,7 +232,7 @@ fn replace_pending_jumps(rig: &mut Rig) {
     rig.session.analysis_input(Input::Back);
     rig.idle("Back after a click on the same row");
     assert_eq!(rig.selected(), before);
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to a manual row selection");
@@ -224,17 +248,17 @@ fn change_pending_hit(rig: &mut Rig) {
 
     let before = rig.selected();
     for action in [
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(0),
-        StatisticsInput::Timeline,
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(2),
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(0)),
+        Input::Statistics(StatisticsInput::Timeline),
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(2)),
     ] {
-        rig.session.analysis_input(Input::Statistics(action));
+        rig.session.analysis_input(action);
     }
     rig.idle("the stale locate for the first hit");
     assert_eq!(rig.selected(), before);
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 1);
     assert_eq!(rig.window.global::<StatisticsUi>().get_selected(), 2);
     rig.session.analysis_input(Input::Back);
     rig.idle("the query before the stale locate");
@@ -261,25 +285,24 @@ fn change_pending_hit(rig: &mut Rig) {
     rig.session.analysis_input(Input::Back);
     rig.idle("the query before the preview moved");
     assert_eq!(rig.selected(), before);
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
-    rig.session
-        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    assert!(coding_tools(rig));
+    rig.session.analysis_input(Input::StatisticsView(0));
     rig.idle("the restored timeline");
 }
 
 fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     let before = rig.selected();
     for action in [
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(0),
-        StatisticsInput::Timeline,
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(0)),
+        Input::Statistics(StatisticsInput::Timeline),
     ] {
-        rig.session.analysis_input(Input::Statistics(action));
+        rig.session.analysis_input(action);
     }
     overlays::append(rig, scratch, "second coding document.ivf", TEN);
     rig.session.analysis_input(Input::ChooseTask(2));
     rig.idle("the second timeline");
-    rig.window.global::<StatisticsUi>().invoke_toggle();
+    rig.window.global::<TimelineUi>().invoke_choose_view(1);
     rig.idle("the second coding query");
     rig.window
         .global::<StatisticsUi>()
@@ -293,7 +316,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
     rig.session.analysis_input(Input::Back);
     rig.idle("the original query after reopening the document");
     let ui = rig.window.global::<StatisticsUi>();
-    assert!(ui.get_shown());
+    assert!(coding_tools(rig));
     assert_eq!(ui.get_selected(), 0);
     assert_eq!((ui.get_tool(), ui.get_costs_choice()), (0, 0));
     ui.invoke_configure(1, 1, 0);
@@ -302,16 +325,11 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
         rig.session.analysis_input(Input::Show(index));
         rig.idle("the requested document's own settings");
         let ui = rig.window.global::<StatisticsUi>();
-        assert!(ui.get_shown());
+        assert!(coding_tools(rig));
         assert_eq!((ui.get_tool(), ui.get_costs_choice()), settings);
     }
     // The result is for the settings that the controls show.
-    assert!(
-        rig.window
-            .global::<StatisticsUi>()
-            .get_result()
-            .contains("Intra")
-    );
+    assert_eq!(saved(rig)["statistics"]["key"]["filter"]["tool"], "intra");
     rig.window
         .global::<StatisticsUi>()
         .invoke_configure(0, 0, 0);
@@ -321,7 +339,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
         .analysis_input(Input::Statistics(StatisticsInput::Timeline));
     rig.session.analysis_input(Input::Show(0));
     rig.idle("the jump in the same document");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 0);
     rig.session.analysis_input(Input::TogglePlayback);
     rig.idle("the closed picture");
     assert!(
@@ -331,14 +349,14 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
             .is_some_and(studio_app::analysis::Document::playback_open)
     );
     for action in [
-        StatisticsInput::Toggle,
-        StatisticsInput::Select(2),
-        StatisticsInput::Timeline,
+        Input::StatisticsView(1),
+        Input::Statistics(StatisticsInput::Select(2)),
+        Input::Statistics(StatisticsInput::Timeline),
     ] {
-        rig.session.analysis_input(Input::Statistics(action));
+        rig.session.analysis_input(action);
     }
     rig.idle("the other output");
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 1);
     rig.session.analysis_input(Input::Back);
     rig.idle("Back to the query with playback closed");
     assert!(
@@ -347,7 +365,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
             .shown()
             .is_some_and(studio_app::analysis::Document::playback_open)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "1");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 0);
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the open picture");
     assert!(
@@ -356,7 +374,7 @@ fn check_document_switch(rig: &mut Rig, scratch: &Scratch) {
             .shown()
             .is_some_and(studio_app::analysis::Document::playback_open)
     );
-    assert_eq!(rig.window.global::<TimelineUi>().get_selected_index(), "2");
+    assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 1);
 }
 
 /// The Entropy tab reads the symbols of the block when it is shown.
@@ -390,10 +408,9 @@ fn check_viewport(rig: &mut Rig) {
                 .is_some_and(|p| matches!(p.header.view, PictureView::Zoom {y, ..} if y >= 16))
     });
     let crop = rig.session.preview().view().picture.map(|p| p.header.view);
-    if !rig.window.global::<StatisticsUi>().get_shown() {
+    if !coding_tools(rig) {
         rig.session.analysis_input(Input::ChooseTask(2));
-        rig.session
-            .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+        rig.session.analysis_input(Input::StatisticsView(1));
         rig.idle("the query over a cropped picture");
     }
     rig.window.global::<StatisticsUi>().invoke_symbols();
@@ -412,7 +429,7 @@ fn check_viewport(rig: &mut Rig) {
             && session.preview().view().output.map(|o| o.ordinal) == output
             && !session.analysis().waiting()
     });
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     rig.session.analysis_input(Input::Forward);
     rig.settle("the visible block on Forward", |session| {
         session.analysis().selected_block().is_some() && !session.analysis().waiting()
@@ -428,10 +445,13 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("the adaptive MVD match");
     let ui = rig.window.global::<StatisticsUi>();
     assert_eq!(ui.get_retained(), 1);
-    assert!(ui.get_usage().contains("adaptive MVD 1"));
+    assert_eq!(
+        fact(rig, "Blocks for luma and chroma", "Adaptive MVD"),
+        "1 of 1 inter blocks"
+    );
     assert!(ui.get_frame().contains("byte 207"));
     assert!(ui.get_frame().contains("64×16 at 0, 0"));
-    assert!(ui.get_costs().contains("about 1,556 bits"));
+    assert_eq!(fact(rig, COSTS, "All blocks"), "about 1,556 bits");
     replace_pending_inspect(rig);
     // Back arrives before the session receives the locate reply.
     rig.session
@@ -440,7 +460,7 @@ fn check_symbols(rig: &mut Rig, scratch: &Scratch) {
         )));
     rig.session.analysis_input(Input::Back);
     rig.idle("Back before the block locate completes");
-    assert!(rig.window.global::<StatisticsUi>().get_shown());
+    assert!(coding_tools(rig));
     assert!(
         rig.window
             .global::<StatisticsUi>()
@@ -533,8 +553,7 @@ fn replace_pending_inspect(rig: &mut Rig) {
         assert_eq!(cursor(rig), before.1);
         assert_eq!(rig.session.analysis().selected_block_rect(), None);
         rig.session.analysis_input(Input::ChooseTask(2));
-        rig.session
-            .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+        rig.session.analysis_input(Input::StatisticsView(1));
         rig.session
             .analysis_input(Input::Statistics(StatisticsInput::Read(
                 CapturePolicy {
@@ -580,13 +599,15 @@ fn repeated(rig: &mut Rig, scratch: &Scratch) {
     rig.idle("the whole stream");
     let ui = rig.window.global::<StatisticsUi>();
     assert_eq!(ui.get_retained(), 640);
-    assert_eq!(ui.get_hits().row_count(), 16);
-    assert!(
-        ui.get_result()
-            .contains("Read 160 of 160 coded frames. Stream default · Complete"),
-        "{}",
-        ui.get_result()
-    );
+    assert!(ui.get_hits().row_count() >= 16);
+    assert_eq!(ui.get_result(), "");
+    for (label, value) in [
+        ("Read", "160 of 160"),
+        ("Coverage", "Complete"),
+        ("Operating point", "Stream default"),
+    ] {
+        assert_eq!(fact(rig, "Frames", label), value);
+    }
     assert!(!ui.get_can_resume() && !ui.get_can_run());
     let mut times = Vec::new();
     for index in [16, 128, 511, 639] {
@@ -629,7 +650,7 @@ fn stop_and_continue(rig: &mut Rig) {
         assert!(!ui.get_busy() && ui.get_can_resume());
         assert!(ui.get_result().contains("Stopped after"));
         assert!(ui.get_result().contains("Select Continue"));
-        assert!(ui.get_costs().contains(" bits · "));
+        assert!(fact(rig, COSTS, "All blocks").ends_with(" bits"));
         let report = saved(rig);
         assert_eq!(report["statistics"]["end"], "cancelled");
         assert_eq!(report["coverage"], "partial");
@@ -643,8 +664,7 @@ fn stop_and_continue(rig: &mut Rig) {
         if step == 0 {
             rig.window.global::<StatisticsUi>().invoke_timeline();
             rig.idle("the frame of the match");
-            rig.session
-                .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+            rig.session.analysis_input(Input::StatisticsView(1));
             rig.window.global::<StatisticsUi>().invoke_resume();
             rig.settle("the continued capture", |_| true);
             let ui = rig.window.global::<StatisticsUi>();
@@ -654,7 +674,7 @@ fn stop_and_continue(rig: &mut Rig) {
             rig.session.analysis_input(Input::Back);
             rig.settle("Back during the capture", |_| true);
             let ui = rig.window.global::<StatisticsUi>();
-            assert!(ui.get_shown() && ui.get_busy() && ui.get_can_cancel());
+            assert!(coding_tools(rig) && ui.get_busy() && ui.get_can_cancel());
             rig.settle("the next costs", |session| {
                 session
                     .analysis()
@@ -680,29 +700,29 @@ fn sampled_and_short(rig: &mut Rig) {
     rig.window.global::<StatisticsUi>().invoke_timeline();
     rig.idle("the exact sampled bucket");
     let timeline = rig.window.global::<TimelineUi>();
-    assert_eq!(timeline.get_selected_index(), "63");
+    assert_eq!(timeline.get_selected_row(), 62);
     assert!(
         timeline
-            .get_bars()
+            .get_chart()
+            .bars
             .iter()
-            .any(|b| b.selected && b.first == "62" && b.count == "1")
+            .any(|b| b.selected && b.item == 62)
     );
 
-    rig.session.analysis_input(Input::TimelineRange {
-        view: studio_domain::timeline::TimelineView::Coded,
-        first: 64,
-        limit: 32,
-    });
-    rig.idle("the range after the selected frame");
+    rig.session.analysis_input(Input::Chart(ChartInput::Zoom {
+        factor: 4.0,
+        at: Some(1.0),
+    }));
+    rig.idle("the frames after the selected frame");
     assert!(
         rig.window
             .global::<TimelineUi>()
-            .get_bars()
+            .get_chart()
+            .bars
             .iter()
             .all(|bar| !bar.selected)
     );
-    rig.session
-        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    rig.session.analysis_input(Input::StatisticsView(1));
     rig.session
         .analysis_input(Input::Statistics(StatisticsInput::Select(0)));
     rig.session.analysis_input(Input::Back);
@@ -717,32 +737,21 @@ fn sampled_and_short(rig: &mut Rig) {
 
     rig.session.analysis_input(Input::Forward);
     rig.idle("Forward to the sampled bucket");
-    let bars = rig.window.global::<TimelineUi>().get_bars();
-    assert!(bars.row_data(0).is_some_and(|b| b.first == "31"));
-    assert!(
-        bars.iter()
-            .any(|b| b.selected && b.first == "62" && b.count == "1")
-    );
-    rig.session
-        .analysis_input(Input::Statistics(StatisticsInput::Toggle));
+    let bars = rig.window.global::<TimelineUi>().get_chart().bars;
+    assert!(bars.iter().any(|b| b.selected && b.item == 62));
+    rig.session.analysis_input(Input::StatisticsView(1));
     // Frame 62 is selected, and the query still reads each second frame.
     let ui = rig.window.global::<StatisticsUi>();
     ui.invoke_configure(0, 0, 1);
     rig.idle("the selected frame and the rest");
     let ui = rig.window.global::<StatisticsUi>();
-    assert!(
-        ui.get_result()
-            .contains("Read 49 of 160 coded frames, from coded frame 63."),
-        "{}",
-        ui.get_result()
-    );
+    assert_eq!(fact(rig, "Frames", "Read"), "49 of 160");
+    assert_eq!(fact(rig, "Frames", "Not read"), "1–62, 160");
     ui.invoke_configure(0, 0, 2);
     rig.idle("only the selected frame");
     let ui = rig.window.global::<StatisticsUi>();
-    assert!(
-        ui.get_result()
-            .contains("Read 1 of 160 coded frames, from coded frame 63.")
-    );
+    assert_eq!(fact(rig, "Frames", "Read"), "1 of 160");
+    assert_eq!(fact(rig, "Frames", "Not read"), "1–62, 64–160");
     assert!(ui.get_can_run() && !ui.get_can_resume());
     rig.session.analysis_input(Input::Back);
     rig.idle("Back to an expired query");

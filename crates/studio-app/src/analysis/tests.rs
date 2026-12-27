@@ -433,31 +433,52 @@ fn the_list_shows_as_many_rows_as_fit() {
     }
 }
 
-/// A page of the Syntax and Findings lists has as many rows as fit, and a
-/// new height keeps the row of the page in view.
+/// The keys scroll the Syntax and Findings lists only as far as the row
+/// needs, and a page is as many rows as fit.
 #[test]
-fn evidence_pages_have_as_many_rows_as_fit() {
-    use studio_domain::syntax::SyntaxEvent;
+fn evidence_keys_scroll_the_least_that_shows_the_row() {
+    use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxEvent, SyntaxStatus, SyntaxSummary};
 
-    let (mut analysis, _engine) = opened(5);
+    let (mut analysis, engine) = opened(5);
+    let effects = analysis.input(Input::RowClicked(0));
+    engine.settle(&mut analysis, effects);
     let at = analysis.shown;
     analysis.documents[at].evidence.tab = 1;
     analysis.documents[at].evidence.events = vec![(0, SyntaxEvent::UnknownScope); 100];
-    let start = |analysis: &Analysis| doc(analysis).evidence.page_start(analysis.evidence_rows());
-    analysis.input(Input::EvidenceRows(30));
-    analysis.input(Input::EvidencePage(1));
-    assert_eq!(start(&analysis), 30);
-    for _ in 0..9 {
-        analysis.input(Input::EvidencePage(1));
+    analysis.documents[at].evidence.syntax = Some((
+        0,
+        SyntaxSummary {
+            schema_version: SYNTAX_SCHEMA,
+            spec_revision: "AV2 v1.0.0".to_owned(),
+            status: SyntaxStatus::Parsed,
+            error: None,
+            retained_events: 100,
+            observed_elements: 100,
+            elements_truncated: false,
+            depth_truncated: false,
+        },
+    ));
+    analysis.input(Input::EvidenceRows { first: 0, rows: 30 });
+    for (step, first) in [
+        (Step::Down, 0),
+        (Step::PageDown, 1),
+        (Step::Up, 1),
+        (Step::End, 70),
+        (Step::PageUp, 69),
+        (Step::Home, 0),
+    ] {
+        analysis.input(Input::EvidenceMove(step));
+        assert_eq!(doc(&analysis).evidence.first, first, "{step:?}");
     }
-    assert_eq!(start(&analysis), 90);
-    analysis.input(Input::EvidenceRows(12));
-    assert_eq!(start(&analysis), 84, "row 90 stays on the page");
-    analysis.input(Input::EvidencePage(-1));
-    assert_eq!(start(&analysis), 72);
+    analysis.input(Input::EvidenceRows {
+        first: 40,
+        rows: 12,
+    });
+    assert_eq!(doc(&analysis).evidence.first, 40);
     for rows in [i32::MIN, 0] {
-        analysis.input(Input::EvidenceRows(rows));
+        analysis.input(Input::EvidenceRows { first: -1, rows });
         assert_eq!(analysis.evidence_rows(), 1);
+        assert_eq!(doc(&analysis).evidence.first, 0);
     }
 }
 
@@ -1471,6 +1492,7 @@ mod layers;
 mod lifecycle;
 mod limits;
 mod results;
+mod stages_pixel;
 mod stopped;
 
 #[test]
@@ -1966,6 +1988,19 @@ fn a_coded_graph_syncs_filmstrip_picks_as_outputs_arrive() {
 }
 
 #[test]
+fn a_chart_without_a_layout_does_not_group_all_frames_in_one_bar() {
+    let mut analysis = Analysis::default();
+    let mut room = |bars| {
+        analysis.input(Input::TimelineBars(bars));
+        analysis.chart_room()
+    };
+    assert_eq!(
+        [room(1), room(290), room(1), room(134)],
+        [100, 290, 290, 134]
+    );
+}
+
+#[test]
 fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
     use studio_domain::timeline::TimelineTarget;
     let (mut analysis, _) = opened(40);
@@ -2166,11 +2201,7 @@ fn explicit_timeline_select_clears_pending_sync_output() {
     let (mut analysis, _engine) = opened(6);
     let build = analysis.input(Input::TimelineBuild);
     let scan = build[0].request_id;
-    let range = analysis.input(Input::TimelineRange {
-        view: TimelineView::Output,
-        first: 0,
-        limit: 16,
-    });
+    let range = analysis.input(Input::TimelineOrder(TimelineView::Output));
     let page_req = range[0].request_id;
     let _ = analysis.event(
         page_req,

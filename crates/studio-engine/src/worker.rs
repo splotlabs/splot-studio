@@ -250,7 +250,7 @@ fn serve<'scope>(
             | Command::AnalysisReferences { .. }
             | Command::AnalysisCancelReferences { .. }
             | Command::AnalysisBlocks { .. }
-            | Command::AnalysisStageTile { .. }
+            | Command::AnalysisStage { .. }
             | Command::AnalysisCancelBlocks { .. }
             | Command::AnalysisCancel { .. }
             | Command::AnalysisPage { .. }

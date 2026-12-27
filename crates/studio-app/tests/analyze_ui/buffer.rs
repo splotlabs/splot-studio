@@ -4,12 +4,24 @@
 //! c12-buffer-events. The independent calculations are next to the engine fixtures.
 use super::*;
 use slint::Model;
+use std::path::Path;
 use studio_app::analysis::LayerInput;
-use studio_app::{BufferUi, Layers};
-use studio_domain::analysis::{Problem, ProblemKind, ScanOutcome};
+use studio_app::{BarTone, BufferUi, ChartMove, Fact, Layers};
+use studio_domain::analysis::{DocumentSummary, ObuTypeCount, Problem, ProblemKind, ScanOutcome};
 
-const GRAPH: &str =
-    "Buffer fullness in bits. Use Left and Right for events and Page Up and Page Down for pages.";
+const GRAPH: &str = "Bits in the buffer before each event. Left and Right select an event, Plus and Minus zoom. The list has the exact values.";
+
+/// 0 the frames, 1 the coding tools, 2 the buffer.
+fn choose_view(viewer: &Viewer<'_>, view: i32) {
+    viewer
+        .window
+        .global::<TimelineUi>()
+        .invoke_choose_view(view);
+}
+
+fn view(viewer: &Viewer<'_>) -> i32 {
+    viewer.window.global::<TimelineUi>().get_view()
+}
 
 fn open(viewer: &mut Viewer<'_>, scratch: &ScratchDir, name: &str) {
     viewer.session.analysis_input(AnalysisInput::Close);
@@ -25,11 +37,55 @@ fn open(viewer: &mut Viewer<'_>, scratch: &ScratchDir, name: &str) {
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
     let ui = viewer.window.global::<BufferUi>();
-    ui.invoke_toggle();
+    choose_view(viewer, 2);
     viewer.settle();
-    assert!(ui.get_shown(), "{name} · {}", ui.get_status());
+    assert!(view(viewer) == 2, "{name} · {}", ui.get_status());
     ui.invoke_read();
     viewer.settle();
+}
+
+fn count(viewer: &Viewer<'_>) -> usize {
+    viewer.window.global::<BufferUi>().get_rows().row_count()
+}
+
+fn value(facts: &slint::ModelRc<Fact>, label: &str) -> String {
+    facts
+        .iter()
+        .find(|fact| fact.label == label)
+        .map_or_default(|fact| fact.value.to_string())
+}
+
+/// A fact of the selected event.
+fn event(viewer: &Viewer<'_>, label: &str) -> String {
+    value(&viewer.window.global::<BufferUi>().get_event(), label)
+}
+
+fn select(viewer: &mut Viewer<'_>, event: i32) {
+    viewer
+        .window
+        .global::<BufferUi>()
+        .invoke_select_event(event);
+    viewer.settle();
+}
+
+/// A link of the selected event, and the byte that it goes to.
+type Link = (fn(&BufferUi<'_>), u64);
+
+/// Follows each link and goes back.
+fn check_links(viewer: &mut Viewer<'_>, links: &[Link]) {
+    let ui = viewer.window.global::<BufferUi>();
+    let selected = ui.get_selected();
+    for (follow, byte) in links {
+        follow(&ui);
+        viewer.settle();
+        assert_eq!(
+            viewer.session.analysis().shown().map(|d| d.bytes().cursor),
+            Some(*byte)
+        );
+        viewer.session.analysis_input(AnalysisInput::Back);
+        viewer.settle();
+        assert!(view(viewer) == 2 && ui.get_selected() == selected);
+    }
 }
 
 pub(super) fn inspect(
@@ -43,25 +99,24 @@ pub(super) fn inspect(
     let size = window.window().size();
     window.window().set_size(PhysicalSize::new(1320, 840));
     open(viewer, scratch, "8bit");
-    assert_eq!(ui.get_total(), 12, "{}", ui.get_status());
-    assert_eq!(ui.get_peak(), 5);
-    assert!(ui.get_status().contains("Peak 1688 bits at 5"));
-    check_rows(platform, viewer);
+    assert_eq!((count(viewer), ui.get_events()), (12, "12".into()));
+    assert_eq!(ui.get_peak(), "1,688 bits, 0.1% of capacity");
+    assert_eq!(ui.get_capacity(), "1,500,000 bits");
+    assert!(ui.get_problems().is_empty() && ui.get_underflow().is_empty());
+    assert!(ui.get_peak_marked());
+    check_rows(viewer);
     render_once(platform, window);
-    activate_button(platform, window, "Peak");
+    activate_button(platform, window, &ui.get_peak());
     viewer.settle();
+    assert_eq!(ui.get_selected(), 5);
     focus_control(platform, window, GRAPH);
     press(window, Key::RightArrow);
     viewer.settle();
     assert_eq!(ui.get_selected(), 6);
-    assert!(
-        ui.get_group()
-            .contains("1248 bits including 40 prefix bits")
-    );
-    assert_eq!(ui.get_content(), "37");
-    assert_eq!(ui.get_sequence(), "3");
-    render_once(platform, window);
-    activate_button(platform, window, "Timing 50");
+    assert_eq!(event(viewer, "Time"), "0.5 s (1/2)");
+    assert_eq!(event(viewer, "Group size"), "1,248 bits");
+    assert_eq!(event(viewer, "Length prefixes"), "40 bits of the group");
+    ui.invoke_follow_timing();
     viewer.settle();
     assert_eq!(analysis.get_task(), 1);
     assert_eq!(analysis.get_evidence_tab(), 1);
@@ -69,11 +124,12 @@ pub(super) fn inspect(
         viewer.session.analysis().shown().map(|d| d.bytes().cursor),
         Some(51)
     );
+    let slot = analysis.get_evidence_selected() - analysis.get_evidence_first();
     assert!(
-        analysis
-            .get_evidence_rows()
-            .iter()
-            .any(|r| r.label == "br_time" && r.selected),
+        usize::try_from(slot)
+            .ok()
+            .and_then(|slot| analysis.get_evidence_rows().row_data(slot))
+            .is_some_and(|row| row.label == "br_time"),
         "{} {:?}",
         analysis.get_evidence_note(),
         analysis
@@ -85,8 +141,18 @@ pub(super) fn inspect(
     viewer.session.analysis_input(AnalysisInput::Back);
     viewer.settle();
     assert_eq!(analysis.get_task(), 2);
-    assert!(ui.get_shown() && ui.get_selected() == 6 && ui.get_can_show_picture());
-    ui.invoke_show_picture();
+    assert!(view(viewer) == 2 && ui.get_selected() == 6 && ui.get_can_show_picture());
+    check_links(
+        viewer,
+        &[
+            (|ui| ui.invoke_follow_sequence(), 3),
+            (|ui| ui.invoke_follow_content(), 37),
+            (|ui| ui.invoke_follow_frame(), 53),
+        ],
+    );
+    // Return on the chart opens the picture, as a double click does.
+    render_once(platform, window);
+    activate_button(platform, window, GRAPH);
     viewer.settle();
     assert_eq!(analysis.get_task(), 0);
     assert_eq!(
@@ -100,25 +166,24 @@ pub(super) fn inspect(
     );
     viewer.session.analysis_input(AnalysisInput::Back);
     viewer.settle();
-    assert!(ui.get_shown() && ui.get_selected() == 6);
+    assert!(view(viewer) == 2 && ui.get_selected() == 6);
     replace_link(viewer);
-    ui.invoke_change_policy(1);
-    viewer.settle();
-    assert!(ui.get_status().contains("External timing") && ui.get_bars().row_count() == 0);
-    // The stream has its own timing, so the check runs again without a click.
-    ui.invoke_change_policy(0);
-    viewer.settle();
-    assert_eq!(ui.get_total(), 12);
 
     open(viewer, scratch, "10bit");
-    assert!(ui.get_status().contains("Peak 2488 bits"));
-    ui.invoke_select_event(8);
-    viewer.settle();
-    assert_eq!(ui.get_timing(), "272");
-    assert_eq!(ui.get_frame(), "275");
-    assert!(ui.get_detail().contains("27/50 s · 336 → 168 bits"));
-    extremes(viewer, scratch);
-    paging(platform, viewer, scratch);
+    assert!(ui.get_peak().starts_with("2,488 bits"));
+    select(viewer, 8);
+    assert_eq!(event(viewer, "Time"), "0.54 s (27/50)");
+    assert_eq!(event(viewer, "Before"), "336 bits");
+    assert_eq!(event(viewer, "After"), "168 bits");
+    check_links(
+        viewer,
+        &[
+            (|ui| ui.invoke_follow_timing(), 273),
+            (|ui| ui.invoke_follow_frame(), 275),
+        ],
+    );
+    extremes(platform, viewer, scratch);
+    all_pages(platform, viewer, scratch);
     stale(viewer);
     layer_and_partial(viewer, scratch);
     viewer
@@ -127,98 +192,139 @@ pub(super) fn inspect(
     window.window().set_size(size);
 }
 
-fn extremes(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+fn extremes(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     let ui = viewer.window.global::<BufferUi>();
     open(viewer, scratch, "underflow");
-    assert_eq!(ui.get_underflow(), 1);
-    ui.invoke_select_event(1);
+    assert_eq!(ui.get_problems(), "Underflow");
+    assert_eq!(ui.get_underflow(), "Event 2");
+    render_once(platform, viewer.window);
+    activate_button(platform, viewer.window, "Event 2");
     viewer.settle();
-    assert!(
-        ui.get_detail()
-            .contains("Underflow · Group 0 · 1/90000 s · 50/3 → 50/3 bits")
-    );
-    assert_eq!(ui.get_timing(), "46");
-    assert_eq!(ui.get_frame(), "49");
-    ui.invoke_follow_timing();
-    viewer.settle();
-    assert_eq!(
-        viewer.session.analysis().shown().map(|d| d.bytes().cursor),
-        Some(47)
+    assert_eq!(ui.get_selected(), 1);
+    assert_eq!(event(viewer, "Action"), "Underflow");
+    assert_eq!(event(viewer, "Time"), "0.000011 s (1/90000)");
+    assert_eq!(event(viewer, "Before"), "16.667 bits (50/3)");
+    assert_eq!(event(viewer, "After"), "16.667 bits (50/3)");
+    check_links(
+        viewer,
+        &[
+            (|ui| ui.invoke_follow_timing(), 47),
+            (|ui| ui.invoke_follow_frame(), 49),
+        ],
     );
     open(viewer, scratch, "overflow");
-    assert_eq!(ui.get_peak(), 2);
+    assert_eq!(ui.get_problems(), "Overflow");
     assert!(
-        ui.get_bars()
+        !ui.get_peak_marked(),
+        "the peak has the colour of the overflow"
+    );
+    assert_eq!(ui.get_peak(), "1,501,272 bits, 100.1% of capacity");
+    assert_eq!(ui.get_peak_event(), 2);
+    // The bars come near the capacity, so the chart has its line.
+    let chart = ui.get_chart();
+    assert!((chart.capacity - 0.75).abs() < 0.001, "{}", chart.capacity);
+    assert!(
+        chart
+            .bars
+            .row_data(3)
+            .is_some_and(|bar| bar.tone == BarTone::Problem)
+    );
+    assert!(
+        ui.get_rows()
             .row_data(1)
-            .is_some_and(|r| r.label.contains("Deferred removal"))
+            .is_some_and(|row| row.action.starts_with("Removal must wait"))
     );
-    ui.invoke_select_event(3);
-    viewer.settle();
-    assert!(
-        ui.get_detail()
-            .contains("Overflow · Group 0 · 26/25 s · 1501272 → 0 bits")
-    );
-    assert_eq!(ui.get_timing(), "50");
-    assert_eq!(ui.get_frame(), "187556");
-    ui.invoke_follow_frame();
-    viewer.settle();
-    assert_eq!(
-        viewer.session.analysis().shown().map(|d| d.bytes().cursor),
-        Some(187_556)
+    select(viewer, 3);
+    assert_eq!(event(viewer, "Action"), "Removal, overflow");
+    assert_eq!(event(viewer, "Time"), "1.04 s (26/25)");
+    assert_eq!(event(viewer, "Before"), "1,501,272 bits");
+    assert_eq!(event(viewer, "After"), "0 bits");
+    check_links(
+        viewer,
+        &[
+            (|ui| ui.invoke_follow_timing(), 51),
+            (|ui| ui.invoke_follow_frame(), 187_556),
+        ],
     );
     open(viewer, scratch, "missing");
-    assert!(
-        ui.get_status().contains("no usable buffer removal timing"),
-        "{}",
-        ui.get_status()
+    assert_eq!(
+        ui.get_status(),
+        "The stream does not have decoder timing for each frame, so its buffer is unknown."
     );
-    assert_eq!(ui.get_bars().row_count(), 0);
-    assert!(ui.get_detail().is_empty());
+    assert!(count(viewer) == 0 && ui.get_event().row_count() == 0);
+    assert!(!ui.get_busy() && !ui.get_can_run());
 }
 
-fn paging(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
+fn all_pages(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     let window = viewer.window;
     let ui = window.global::<BufferUi>();
+    // A new clock starts a new page, its time and its groups at zero.
     open(viewer, scratch, "reset");
-    assert_eq!(ui.get_total(), 16);
-    assert_eq!(ui.get_bars().row_count(), 12);
-    ui.invoke_select_event(12);
-    viewer.settle();
-    assert!(ui.get_status().starts_with("Epoch 1"));
-    assert_eq!(ui.get_sequence(), "214");
-    assert!(ui.get_clock().contains("30000"));
-    assert!(ui.get_detail().ends_with("0 s · 0 → 0 bits"));
+    assert_eq!((count(viewer), ui.get_clocks()), (16, 2));
+    let row = |at| ui.get_rows().row_data(at).unwrap_or_default();
+    assert_eq!((row(11).clock, row(12).clock), ("1".into(), "2".into()));
+    assert_eq!(
+        (row(12).time, row(12).group),
+        ("0.000000".into(), "1".into())
+    );
+    select(viewer, 12);
+    assert_eq!(value(&ui.get_clock(), "Clock"), "2 of 2");
+    assert_eq!(value(&ui.get_clock(), "Starts at"), "Event 13");
+    assert_eq!(
+        value(&ui.get_clock(), "Decoder delay"),
+        "30,000 ticks at 90 kHz"
+    );
+    check_links(viewer, &[(|ui| ui.invoke_follow_sequence(), 214)]);
+
+    // Nothing shows until the last page is here.
     open(viewer, scratch, "dense");
-    assert_eq!(ui.get_bars().row_count(), 64);
-    assert_eq!(ui.get_total(), 96);
-    render_once(platform, window);
-    focus_control(platform, window, GRAPH);
-    press(window, Key::PageDown);
-    let (route, next) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
+    ui.invoke_read();
+    let second =
+        |e: &Event| matches!(e, Event::AnalysisBufferReady { report } if report.first == 64);
+    let (route, next) = viewer.hold(second);
     viewer.flush();
-    assert!(ui.get_paging());
-    render_once(platform, window);
-    press(window, Key::PageDown);
-    press(window, Key::RightArrow);
-    ui.invoke_select_event(0);
-    viewer.flush();
+    assert!(ui.get_busy() && count(viewer) == 0 && !ui.get_status().is_empty());
     viewer.session.deliver(route, next, Instant::now());
     viewer.settle();
-    assert_eq!(ui.get_selected(), 64);
-    assert!(ui.get_detail().contains("41/50 s · 2624 → 2456 bits"));
-    assert_eq!(ui.get_timing(), "324");
-    assert_eq!(ui.get_peak(), 47);
-    assert!(ui.get_status().contains("Peak 5192 bits"));
+    assert_eq!((count(viewer), ui.get_peak_event()), (96, 47));
+    assert!(ui.get_peak().starts_with("5,192 bits"));
+    select(viewer, 64);
+    assert_eq!(event(viewer, "Time"), "0.82 s (41/50)");
+    assert_eq!(event(viewer, "Before"), "2,624 bits");
+    assert_eq!(event(viewer, "After"), "2,456 bits");
+    check_links(viewer, &[(|ui| ui.invoke_follow_timing(), 325)]);
+
+    // The chart and the list have the same selection.
+    ui.invoke_move_chart(ChartMove::Zoom, 4.0, -1.0);
+    viewer.settle();
+    let zoomed = ui.get_chart();
+    assert!((zoomed.view_size - 0.25).abs() < 0.001 && ui.get_selected() == 64);
+    render_once(platform, window);
+    focus_control(platform, window, GRAPH);
+    press(window, Key::End);
+    viewer.settle();
+    let end = ui.get_chart();
+    assert_eq!(ui.get_selected(), 95);
+    assert!((end.view_start + end.view_size - 1.0).abs() < 0.001);
+    assert!(end.bars.iter().any(|bar| bar.selected && bar.item == 95));
     press(window, Key::RightArrow);
+    press(window, Key::Home);
     viewer.settle();
-    assert_eq!(ui.get_selected(), 65);
-    ui.invoke_select_event(47);
+    assert_eq!(ui.get_selected(), 0);
+
+    // A page of another clock does not continue these events.
+    ui.invoke_read();
+    let (route, mut wrong) = viewer.hold(second);
+    if let Delivery::Event(reply) = &mut wrong
+        && let Event::AnalysisBufferReady { report } = &mut reply.body
+        && let Ok(page) = &mut report.result
+    {
+        page.clock.layer += 1;
+    }
+    viewer.session.deliver(route, wrong, Instant::now());
     viewer.settle();
-    assert!(
-        ui.get_bars()
-            .row_data(47)
-            .is_some_and(|r| r.selected && (r.maximum - 1.0).abs() < f32::EPSILON)
-    );
+    assert!(ui.get_status().contains("does not match") && count(viewer) == 0);
+    assert!(ui.get_can_run());
 }
 
 fn stale(viewer: &mut Viewer<'_>) {
@@ -236,7 +342,7 @@ fn stale(viewer: &mut Viewer<'_>) {
     viewer.flush();
     viewer.session.deliver(route, late, Instant::now());
     viewer.settle();
-    assert!(ui.get_status().contains("stopped") && ui.get_total() == 0);
+    assert!(ui.get_status().contains("stopped") && count(viewer) == 0);
     ui.invoke_read();
     let (route, mut wrong) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
     if let Delivery::Event(reply) = &mut wrong
@@ -246,7 +352,7 @@ fn stale(viewer: &mut Viewer<'_>) {
     }
     viewer.session.deliver(route, wrong, Instant::now());
     viewer.settle();
-    assert!(ui.get_status().contains("does not match") && ui.get_total() == 0);
+    assert!(ui.get_status().contains("does not match") && count(viewer) == 0);
     ui.invoke_read();
     let (route, pending) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
     let Delivery::Event(mut reply) = pending else {
@@ -265,7 +371,7 @@ fn stale(viewer: &mut Viewer<'_>) {
         .session
         .deliver(route, Delivery::Event(reply), Instant::now());
     viewer.flush();
-    assert!(!ui.get_shown() && ui.get_total() == 0);
+    assert_eq!((view(viewer), count(viewer)), (0, 0));
     assert!(
         viewer
             .session
@@ -273,6 +379,28 @@ fn stale(viewer: &mut Viewer<'_>) {
             .shown()
             .is_some_and(studio_app::analysis::Document::source_changed)
     );
+}
+
+/// Opens a stream as if it had decoder timing. No test stream has both timing
+/// and operating points.
+fn open_with_timing(viewer: &mut Viewer<'_>, path: &Path, change: impl Fn(&mut DocumentSummary)) {
+    viewer
+        .session
+        .analysis_input(AnalysisInput::Open(vec![path.to_owned()]));
+    let (route, mut opened) = viewer.hold(|e| matches!(e, Event::AnalysisOpened { .. }));
+    if let Delivery::Event(reply) = &mut opened
+        && let Event::AnalysisOpened { summary, .. } = &mut reply.body
+    {
+        summary.obu_types.push(ObuTypeCount {
+            obu_type: 15,
+            type_name: "OBU_BUFFER_REMOVAL_TIMING".into(),
+            frame_bearing: false,
+            count: 1,
+        });
+        change(summary);
+    }
+    viewer.session.deliver(route, opened, Instant::now());
+    viewer.settle();
 }
 
 fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
@@ -292,6 +420,19 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
+    // A stream without decoder timing has no Buffer, also not from a key.
+    let views = viewer.window.global::<TimelineUi>();
+    assert!(!views.get_has_buffer());
+    choose_view(viewer, 2);
+    ui.invoke_read();
+    viewer.settle();
+    assert_eq!(view(viewer), 0);
+    viewer.session.analysis_input(AnalysisInput::Close);
+
+    open_with_timing(viewer, &path, |_| {});
+    viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
+    viewer.settle();
+    assert!(views.get_has_buffer());
     ui.invoke_read();
     let (route, late) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
     viewer
@@ -330,17 +471,11 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
-    ui.invoke_toggle();
+    choose_view(viewer, 2);
     viewer.settle();
-    assert!(ui.get_status().contains("operating point") && ui.get_bars().row_count() == 0);
+    assert!(ui.get_status().contains("operating point") && count(viewer) == 0);
     viewer.session.analysis_input(AnalysisInput::Close);
-    viewer
-        .session
-        .analysis_input(AnalysisInput::Open(vec![path]));
-    let (route, mut partial) = viewer.hold(|e| matches!(e, Event::AnalysisOpened { .. }));
-    if let Delivery::Event(reply) = &mut partial
-        && let Event::AnalysisOpened { summary, .. } = &mut reply.body
-    {
+    open_with_timing(viewer, &path, |summary| {
         summary.outcome = ScanOutcome::Stopped {
             problem: Problem {
                 kind: ProblemKind::Cancelled,
@@ -353,62 +488,42 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
             .as_mut()
             .unwrap_or_else(|| unreachable!("Missing digest"));
         prefix.bytes = 208;
-    }
-    viewer.session.deliver(route, partial, Instant::now());
-    viewer.settle();
+    });
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
-    ui.invoke_toggle();
+    choose_view(viewer, 2);
     viewer.settle();
     ui.invoke_read();
     viewer.flush();
     assert!(!viewer.session.analysis().waiting());
-    assert!(ui.get_status().contains("part of the stream") && ui.get_total() == 0);
+    assert!(ui.get_status().contains("part of the stream") && count(viewer) == 0);
 }
 
-fn check_rows(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
-    let window = viewer.window;
-    let ui = window.global::<BufferUi>();
-    assert!(
-        ui.get_rows()
-            .row_data(1)
-            .is_some_and(|r| r.kind == "Last bit" && r.group == "0")
-    );
-    assert!(
-        ui.get_rows()
-            .row_data(2)
-            .is_some_and(|r| r.kind == "First bit" && r.group == "1")
-    );
-    assert!(
-        ui.get_rows()
-            .row_data(6)
-            .is_some_and(|r| r.time == "1/2" && r.before == "1688" && r.after == "440")
-    );
-    let bars = ui.get_bars();
+fn check_rows(viewer: &Viewer<'_>) {
+    let ui = viewer.window.global::<BufferUi>();
+    let rows = ui.get_rows();
+    let row = |at| rows.row_data(at).unwrap_or_default();
     assert_eq!(
-        bars.row_data(1).map(|r| r.detail),
-        bars.row_data(2).map(|r| r.detail)
+        (row(1).action, row(1).group),
+        ("Last bit arrives".into(), "1".into())
     );
-    assert!(
-        bars.row_data(5)
-            .is_some_and(|r| (r.maximum - 1.0).abs() < f32::EPSILON && r.marker == "◆")
+    assert_eq!(
+        (row(2).action, row(2).group),
+        ("First bit arrives".into(), "2".into())
     );
-    assert!(
-        bars.row_data(6)
-            .is_some_and(|r| r.detail == "1/2 s · 1688 → 440 bits")
+    assert_eq!(
+        (row(6).time, row(6).before, row(6).after),
+        ("0.500000".into(), "1,688".into(), "440".into())
     );
-    assert!(
-        bars.row_data(7)
-            .is_some_and(|r| r.detail == "338/675 s · 440 → 440 bits")
-    );
-    render_once(platform, window);
-    activate_button(platform, window, "1");
-    viewer.settle();
-    assert_eq!(ui.get_selected(), 1);
-    press(window, Key::Tab);
-    press(window, Key::Return);
-    viewer.settle();
-    assert_eq!(ui.get_selected(), 2);
+    assert_eq!(row(1).time, row(2).time);
+    assert_eq!(row(7).time, "0.500741");
+    let chart = ui.get_chart();
+    assert_eq!((chart.scale_top, chart.capacity), ("2 kbit".into(), 0.0));
+    let bar = |at| chart.bars.row_data(at).unwrap_or_default();
+    assert_eq!((bar(5).tone, bar(6).tone), (BarTone::Key, BarTone::Normal));
+    assert!((bar(5).height - 0.844).abs() < 0.001, "{}", bar(5).height);
+    assert_eq!(bar(6).title, "Event 7");
+    assert_eq!(bar(6).detail, "Removal · 1,688 → 440 bits · 0.500000 s");
 }
 
 fn replace_link(viewer: &mut Viewer<'_>) {
@@ -419,13 +534,13 @@ fn replace_link(viewer: &mut Viewer<'_>) {
         .shown()
         .unwrap_or_else(|| unreachable!())
         .id();
-    ui.invoke_toggle();
+    choose_view(viewer, 0);
     viewer.flush();
     viewer.session.analysis_input(AnalysisInput::TimelineBuild);
     viewer.settle();
-    ui.invoke_toggle();
+    choose_view(viewer, 2);
     viewer.settle();
-    assert!(ui.get_shown() && ui.get_selected() == 6 && ui.get_total() == 12);
+    assert!(view(viewer) == 2 && ui.get_selected() == 6 && count(viewer) == 12);
     for (input, expected) in [
         (
             AnalysisInput::PlaybackByte {
@@ -449,7 +564,7 @@ fn replace_link(viewer: &mut Viewer<'_>) {
         assert_eq!(doc.bytes().cursor, expected, "{:?}", doc.notice());
         viewer.session.analysis_input(AnalysisInput::Back);
         viewer.settle();
-        assert!(ui.get_shown() && ui.get_selected() == 6);
+        assert!(view(viewer) == 2 && ui.get_selected() == 6);
     }
     ui.invoke_follow_timing();
     let (route, late) = viewer.hold(|e| {
@@ -467,5 +582,5 @@ fn replace_link(viewer: &mut Viewer<'_>) {
     );
     viewer.session.analysis_input(AnalysisInput::Back);
     viewer.settle();
-    assert!(ui.get_shown() && ui.get_selected() == 6);
+    assert!(view(viewer) == 2 && ui.get_selected() == 6);
 }

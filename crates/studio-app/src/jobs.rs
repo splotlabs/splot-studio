@@ -103,17 +103,11 @@ impl Job<'_> {
             .or_else(|| item.attempt().map(|attempt| attempt.job.purpose))
     }
 
-    /// The job has a captured request that can be copied to the draft.
+    /// The job has a captured request that can be loaded into the draft.
     #[must_use]
-    pub fn can_clone_settings(&self) -> bool {
+    pub fn can_change_settings(&self) -> bool {
         matches!(self.work, Work::Convert(item) if item.ending().is_some())
             && !self.state.is_active()
-    }
-
-    /// The job is an ended encode whose request can be checked and replayed.
-    #[must_use]
-    pub fn can_reencode(&self) -> bool {
-        self.can_clone_settings() && self.purpose() == Some(JobPurpose::Encode)
     }
 
     /// The job is a completed encode whose verified result can open in

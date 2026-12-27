@@ -14,6 +14,8 @@ export global Icons {
     out property <string> panel-bottom: "M 2.5 3.5 H 13.5 A 1 1 0 0 1 14.5 4.5 V 11.5 A 1 1 0 0 1 13.5 12.5 H 2.5 A 1 1 0 0 1 1.5 11.5 V 4.5 A 1 1 0 0 1 2.5 3.5 Z M 1.5 9 H 14.5";
     out property <string> sidebar-right: "M 2.5 3.5 H 13.5 A 1 1 0 0 1 14.5 4.5 V 11.5 A 1 1 0 0 1 13.5 12.5 H 2.5 A 1 1 0 0 1 1.5 11.5 V 4.5 A 1 1 0 0 1 2.5 3.5 Z M 10.5 3.5 V 12.5";
     out property <string> layout-reset: "M 13 6.5 A 5.2 5.2 0 1 0 13.5 9.8 M 13 3 V 6.5 H 9.5";
+    out property <string> undo: "M 6 3 L 2.5 6.5 L 6 10 M 2.5 6.5 H 10 A 3.2 3.2 0 0 1 10 12.9 H 6.5";
+    out property <string> redo: "M 10 3 L 13.5 6.5 L 10 10 M 13.5 6.5 H 6 A 3.2 3.2 0 0 0 6 12.9 H 9.5";
     out property <string> chevron-left: "M 10 3.5 L 5.5 8 L 10 12.5";
     out property <string> chevron-right: "M 6 3.5 L 10.5 8 L 6 12.5";
     out property <string> chevron-down: "M 3.5 6 L 8 10.5 L 12.5 6";
@@ -1671,6 +1673,38 @@ export component TextField inherits Rectangle {
     }
 }
 
+// One coordinate of the selected pixel. Enter reads the position. So does a
+// move to another control, but not on a canvas, where a read can leave the view.
+export component PositionField inherits TextField {
+    in property <string> selected;
+    // A change that the user leaves without Enter is a choice too.
+    in property <bool> reads-on-leave: true;
+    // The text of the latest read.
+    property <string> settled: "0";
+    callback commit();
+    compact: true;
+    horizontal-stretch: 1;
+    min-width: 48px;
+    init => { root.show-selected(); }
+    changed selected => { root.show-selected(); }
+    function show-selected() {
+        if root.selected != "" {
+            root.settled = root.selected;
+        }
+        root.text = root.settled;
+    }
+    function read() {
+        root.settled = root.text;
+        root.commit();
+    }
+    accepted => { root.read(); }
+    changed has-focus => {
+        if !self.has-focus && self.enabled && root.reads-on-leave && self.text != root.settled {
+            root.read();
+        }
+    }
+}
+
 // Accessible Splot checkbox supporting unchecked, checked, invalid, compact,
 // and disabled states with a single focus stop and unified FocusRing.
 export component CheckField inherits KeyboardFocus {
@@ -1895,6 +1929,8 @@ export component FactGroup inherits Rectangle {
     in property <[Fact]> facts;
     in property <string> label;
     in property <length> label-width: 92px;
+    // For long values without spaces, such as a digest.
+    in property <bool> exact: false;
     vertical-stretch: 0;
     border-radius: Tokens.radius-medium;
     background: Tokens.raised;
@@ -1909,6 +1945,7 @@ export component FactGroup inherits Rectangle {
         for fact[index] in root.facts: FactRow {
             label: fact.label;
             value: fact.value;
+            exact: root.exact;
             label-width: root.label-width;
             divided: index + 1 < root.facts.length;
             padded: true;
@@ -3189,7 +3226,10 @@ export component RowList inherits PressFocus {
 
     init => { self.reveal(); }
     changed selected => { self.reveal(); }
-    changed document => { self.renew(); }
+    changed document => {
+        self.told-first = -1;
+        self.renew();
+    }
     changed count => { self.renew(); }
     changed height => { self.settle(); }
     changed enabled => { self.renew(); }

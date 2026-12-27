@@ -5,18 +5,20 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{SharedString, TimerMode};
+use slint::{ComponentHandle, Model, SharedString, TimerMode, VecModel};
 use studio_domain::job::SourceFacts;
-use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
+use studio_domain::options::{
+    EffectiveOption, FieldError, OptionDescriptor, OptionRequest, OptionValue,
+};
 use studio_domain::protocol::OptionsIdentity;
 
-use crate::advanced::{self, Reset};
+use crate::advanced::{self, Reset, common};
 use crate::queue::{Item, ItemId};
 use crate::render::model;
 use crate::session::Session;
-use crate::state::{AppState, Intent};
+use crate::state::Intent;
 use crate::workspace::Workspace;
-use studio_ui::{AdvancedOptionRow, AppWindow, FieldRow};
+use studio_ui::{Advanced, AdvancedOptionRow, AppWindow, CommonRow, FieldRow};
 
 use super::{Controller, with};
 
@@ -41,9 +43,10 @@ pub(super) struct Editor {
     invalid: BTreeMap<(String, String), InvalidEdit>,
     pending_focus: Option<(String, String)>,
     engine_error: Option<FieldError>,
-    candidate: Option<OptionRequest>,
-    imported_changes: Option<String>,
-    preview_started: bool,
+    /// The option and the field that the engine refused.
+    refused: Option<(String, String)>,
+    settings: Vec<SettingView>,
+    settings_model: Rc<VecModel<CommonRow>>,
     rows: Vec<AdvancedOptionRow>,
     fields: Vec<FieldRow>,
     fields_key: String,
@@ -52,6 +55,14 @@ pub(super) struct Editor {
 struct InvalidEdit {
     text: String,
     message: String,
+    /// The value of the option that this text was to change.
+    requested: Option<OptionValue>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SettingView {
+    setting: common::Setting,
+    error: String,
 }
 
 impl Controller {
@@ -94,11 +105,38 @@ impl Controller {
         });
         window.on_advanced_edit({
             let ctl = Rc::downgrade(self);
-            move |id, text| with(&ctl, |ctl| ctl.edit_advanced(id.as_str(), text.as_str()))
+            move |id, text| {
+                with(&ctl, |ctl| {
+                    let key = ctl.advanced.borrow().selected.clone();
+                    ctl.edit_advanced(&key, id.as_str(), text.as_str(), false);
+                });
+            }
+        });
+        let common = window.global::<Advanced>();
+        common.set_settings(self.advanced.borrow().settings_model.clone().into());
+        common.on_change({
+            let ctl = Rc::downgrade(self);
+            move |key, id, text| {
+                with(&ctl, |ctl| {
+                    ctl.edit_advanced(key.as_str(), id.as_str(), text.as_str(), true);
+                });
+            }
+        });
+        common.on_commit_draft({
+            let ctl = Rc::downgrade(self);
+            move |key, id, text| {
+                with(&ctl, |ctl| {
+                    ctl.edit_advanced(key.as_str(), id.as_str(), text.as_str(), false);
+                });
+            }
+        });
+        common.on_reset({
+            let ctl = Rc::downgrade(self);
+            move |key| with(&ctl, |ctl| ctl.reset_advanced(Reset::Field(key.as_str())))
         });
         window.on_advanced_reset({
             let ctl = Rc::downgrade(self);
-            move |scope| with(&ctl, |ctl| ctl.reset_advanced(scope.as_str()))
+            move |scope| with(&ctl, |ctl| ctl.reset_selected(scope.as_str()))
         });
         window.on_advanced_undo({
             let ctl = Rc::downgrade(self);
@@ -108,14 +146,6 @@ impl Controller {
             let ctl = Rc::downgrade(self);
             move || with(&ctl, |ctl| ctl.dispatch(Intent::RedoOptions))
         });
-        window.on_advanced_preview_preset({
-            let ctl = Rc::downgrade(self);
-            move |preset| with(&ctl, |ctl| ctl.preview_preset(preset))
-        });
-        window.on_advanced_apply_preset({
-            let ctl = Rc::downgrade(self);
-            move || with(&ctl, Controller::apply_preset)
-        });
     }
 
     fn open_advanced(self: &Rc<Self>, open: bool) {
@@ -123,11 +153,6 @@ impl Controller {
         self.advanced_settle.stop();
         let mut editor = self.advanced.borrow_mut();
         editor.inputs = None;
-        if !open {
-            editor.candidate = None;
-            editor.imported_changes = None;
-            editor.preview_started = false;
-        }
         editor.engine_error = None;
         drop(editor);
         let outcome = self.session.borrow_mut().advanced_refresh(open);
@@ -163,14 +188,10 @@ impl Controller {
             locked,
         };
         let mut editor = self.advanced.borrow_mut();
+        editor.drop_outdated(state.option_request());
         if editor.inputs.as_ref() != Some(&inputs) {
             self.preset_files.invalidate();
             let refresh = editor.inputs.is_some() && !locked;
-            if editor.inputs.is_some() {
-                editor.candidate = None;
-                editor.imported_changes = None;
-                editor.preview_started = false;
-            }
             editor.inputs = Some(inputs);
             if refresh {
                 let weak = Rc::downgrade(self);
@@ -183,6 +204,8 @@ impl Controller {
                             });
                             let outcome = ctl.session.borrow_mut().advanced_refresh(open);
                             ctl.handle(outcome);
+                            // Settings that came back need no answer.
+                            ctl.view_advanced(|_| {});
                         });
                     });
             }
@@ -202,13 +225,21 @@ impl Controller {
         };
         let error = (!locked).then(|| session.advanced_error()).flatten();
         editor.select_error(catalog, request, error);
-        let Editor {
-            selected,
-            pending_focus,
-            ..
-        } = &mut *editor;
-        if let Some((key, _)) = pending_focus {
-            selected.clone_from(key);
+        editor.render_settings(catalog, request, policy);
+        let common = window.global::<Advanced>();
+        common.set_total(i32::try_from(catalog.len()).unwrap_or(i32::MAX));
+        if let Some((key, field)) = editor.pending_focus.clone() {
+            // The option editor opens only for a field that the list lacks.
+            let listed = editor.settings.iter().any(|view| {
+                view.setting.option == key
+                    && (view.setting.field.id == field || field == "value" && !view.setting.nested)
+            });
+            common.set_focus_option(if listed { key.as_str() } else { "" }.into());
+            if !listed {
+                editor.expert = true;
+                window.set_advanced_expert_enabled(true);
+            }
+            editor.selected = key;
         }
         editor.render_rows(window, catalog, request, error.is_some());
         editor.render_detail(window, catalog, request, policy);
@@ -231,7 +262,6 @@ impl Controller {
         );
         window.set_advanced_can_undo(!locked && state.can_undo_options());
         window.set_advanced_can_redo(!locked && state.can_redo_options());
-        editor.render_preset(window, session, policy);
         let focus = editor.focus_field();
         drop(editor);
         if let Some(field) = focus {
@@ -239,13 +269,14 @@ impl Controller {
         }
     }
 
-    fn edit_advanced(self: &Rc<Self>, id: &str, text: &str) {
+    /// Applies an edit from the common settings (`common`) or the option editor.
+    fn edit_advanced(self: &Rc<Self>, key: &str, id: &str, text: &str, common: bool) {
         let control = id.rsplit('/').next().unwrap_or(id);
         if (matches!(control, "@mode" | "@state" | "@frames" | "@add")
             || control.starts_with("@remove"))
             && let Some(window) = self.window.upgrade()
         {
-            window.invoke_flush_advanced_draft();
+            window.global::<Advanced>().invoke_flush();
         }
         let proposed = {
             let session = self.session.borrow();
@@ -253,67 +284,79 @@ impl Controller {
             if state.settings_view().read_only {
                 return;
             }
-            let Ok(editor) = self.advanced.try_borrow() else {
+            let catalog = session.advanced_catalog();
+            let Some(descriptor) = selected(catalog, key) else {
                 return;
             };
-            let Some(descriptor) = selected(session.advanced_catalog(), &editor.selected) else {
-                return;
-            };
+            let request = state.option_request();
             let policy = session.advanced_policy();
-            let edit = advanced::edit(descriptor, state.option_request(), policy, id, text).map(
-                |request| {
-                    let detail = advanced::inspect(descriptor, &request, policy);
-                    (request, detail.fields)
-                },
-            );
-            (descriptor.key.clone(), edit)
+            if common {
+                common::edit(catalog, request, policy, key, id, text)
+            } else {
+                advanced::edit(descriptor, request, policy, id, text)
+            }
+            .map(|request| {
+                let detail = advanced::inspect(descriptor, &request, policy);
+                (request, detail.fields)
+            })
         };
-        let (key, proposed) = proposed;
         match proposed {
             Ok((request, fields)) => {
                 let mut editor = self.advanced.borrow_mut();
-                editor.invalid.remove(&(key.clone(), id.into()));
-                editor.reconcile_invalid(&key, id, &fields);
+                editor.invalid.remove(&(key.into(), id.into()));
+                editor.reconcile_invalid(key, id, &fields, request.values.get(key));
                 drop(editor);
                 self.dispatch(Intent::ReplaceOptions(request));
                 self.view_advanced(|_| {});
             }
-            Err(message) => self.view_advanced(|editor| {
-                editor.invalid.insert(
-                    (key, id.into()),
-                    InvalidEdit {
-                        text: text.into(),
-                        message,
-                    },
-                );
-            }),
+            Err(message) => {
+                let session = self.session.borrow();
+                let requested = session.state().option_request().values.get(key).cloned();
+                drop(session);
+                self.view_advanced(|editor| {
+                    editor.invalid.insert(
+                        (key.into(), id.into()),
+                        InvalidEdit {
+                            text: text.into(),
+                            message,
+                            requested,
+                        },
+                    );
+                });
+            }
         }
     }
 
-    fn reset_advanced(self: &Rc<Self>, scope: &str) {
+    fn reset_selected(self: &Rc<Self>, scope: &str) {
+        let key = self.advanced.borrow().selected.clone();
+        match scope {
+            "all" => self.reset_advanced(Reset::All),
+            "selected" => self.reset_advanced(Reset::Field(&key)),
+            "group" => {
+                let group = {
+                    let session = self.session.borrow();
+                    if let Some(descriptor) = selected(session.advanced_catalog(), &key) {
+                        advanced::catalog::group(descriptor)
+                    } else if session.state().option_request().values.contains_key(&key) {
+                        "Unavailable"
+                    } else {
+                        return;
+                    }
+                };
+                self.reset_advanced(Reset::Group(group));
+            }
+            _ => {}
+        }
+    }
+
+    fn reset_advanced(self: &Rc<Self>, scope: Reset<'_>) {
         let proposed = {
             let session = self.session.borrow();
             let state = session.state();
             if state.settings_view().read_only {
                 return;
             }
-            let selected_key = self.advanced.borrow().selected.clone();
             let catalog = session.advanced_catalog();
-            let scope = match scope {
-                "all" => Reset::All,
-                "selected" => Reset::Field(&selected_key),
-                "group" => {
-                    if let Some(descriptor) = selected(catalog, &selected_key) {
-                        Reset::Group(advanced::catalog::group(descriptor))
-                    } else if state.option_request().values.contains_key(&selected_key) {
-                        Reset::Group("Unavailable")
-                    } else {
-                        return;
-                    }
-                }
-                _ => return,
-            };
-            let proposed = advanced::reset(state.option_request(), catalog, scope);
             self.advanced
                 .borrow_mut()
                 .invalid
@@ -323,12 +366,12 @@ impl Controller {
                     Reset::Group(group) => selected(catalog, key)
                         .is_some_and(|descriptor| advanced::catalog::group(descriptor) == group),
                 });
-            proposed
+            advanced::reset(state.option_request(), catalog, scope)
         };
         self.dispatch(Intent::ReplaceOptions(proposed));
         self.view_advanced(|_| {});
         if let Some(window) = self.window.upgrade() {
-            window.invoke_reset_advanced_draft();
+            window.global::<Advanced>().invoke_drop_draft();
         }
     }
 
@@ -336,8 +379,11 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return false;
         };
-        window.invoke_flush_advanced_draft();
-        let target = self.advanced.borrow().invalid.keys().next().cloned();
+        window.global::<Advanced>().invoke_flush();
+        let mut editor = self.advanced.borrow_mut();
+        editor.drop_outdated(self.session.borrow().state().option_request());
+        let target = editor.invalid.keys().next().cloned();
+        drop(editor);
         let Some(target) = target else {
             return false;
         };
@@ -347,95 +393,39 @@ impl Controller {
         true
     }
 
-    pub(super) fn preview_simple_preset(self: &Rc<Self>, intent: &Intent) -> bool {
-        let Some(candidate) = simple_preset_candidate(self.session.borrow().state(), intent) else {
-            return false;
-        };
-        let Some(window) = self.window.upgrade() else {
-            return true;
-        };
-        window.set_advanced_open(true);
-        window.set_advanced_preset_candidate(i32::from(candidate.base.preset.get()));
-        self.queue_preset(Some(candidate));
-        true
-    }
-
-    fn preview_preset(self: &Rc<Self>, preset: i32) {
-        let proposed = self
-            .session
-            .borrow()
-            .state()
-            .proposed_options(&Intent::PresetEdited(preset));
-        self.queue_preset(proposed);
-    }
-
-    fn queue_preset(self: &Rc<Self>, candidate: Option<OptionRequest>) {
-        self.queue_preset_preview(candidate, None);
-    }
-
-    pub(super) fn queue_preset_preview(
-        self: &Rc<Self>,
-        candidate: Option<OptionRequest>,
-        imported_changes: Option<String>,
-    ) {
-        let mut editor = self.advanced.borrow_mut();
-        editor.candidate = candidate;
-        editor.imported_changes = imported_changes;
-        editor.preview_started = false;
-        drop(editor);
-        let outcome = self.session.borrow_mut().advanced_cancel_preview();
-        self.handle(outcome);
+    /// Replaces the settings with those of a preset file. Undo reverts it.
+    pub(super) fn import_preset(self: &Rc<Self>, request: OptionRequest) {
+        self.advanced.borrow_mut().invalid.clear();
+        self.dispatch(Intent::ReplaceOptions(request));
         self.view_advanced(|_| {});
-        self.check_preset_preview();
-    }
-
-    pub(super) fn check_preset_preview(self: &Rc<Self>) {
-        let mut session = self.session.borrow_mut();
-        if !has_source(session.state())
-            || session.advanced_pending()
-            || (session.advanced_policy().is_empty() && session.advanced_error().is_none())
-        {
-            return;
-        }
-        let mut editor = self.advanced.borrow_mut();
-        if editor.preview_started {
-            return;
-        }
-        let Some(candidate) = editor.candidate.clone() else {
-            return;
-        };
-        editor.preview_started = true;
-        drop(editor);
-        let outcome = session.advanced_preview(&candidate);
-        drop(session);
-        self.handle(outcome);
-    }
-
-    fn apply_preset(self: &Rc<Self>) {
-        if self.block_invalid_advanced() {
-            return;
-        }
-        let ready = can_apply_preset(&self.session.borrow());
-        let candidate = self.advanced.borrow_mut().candidate.take_if(|_| ready);
-        if let Some(candidate) = candidate {
-            self.dispatch(Intent::ReplaceOptions(candidate));
+        if let Some(window) = self.window.upgrade() {
+            window.global::<Advanced>().invoke_drop_draft();
         }
     }
 }
 
 impl Editor {
+    /// Drops each refused text whose option changed in another way since, such
+    /// as a quality step that ends a bitrate mode. Its control can be gone.
+    fn drop_outdated(&mut self, request: &OptionRequest) {
+        self.invalid
+            .retain(|(key, _), edit| edit.requested.as_ref() == request.values.get(key));
+    }
+
     fn reconcile_invalid(
         &mut self,
         key: &str,
         action: &str,
         fields: &[advanced::fields::FieldRow],
+        requested: Option<&OptionValue>,
     ) {
         self.invalid = std::mem::take(&mut self.invalid)
             .into_iter()
-            .filter_map(|((option, field), draft)| {
+            .filter_map(|((option, field), mut draft)| {
                 if option != key {
                     return Some(((option, field), draft));
                 }
+                draft.requested = requested.cloned();
                 let field = reindex_draft(field, action)?;
                 fields
                     .iter()
@@ -443,6 +433,68 @@ impl Editor {
                     .then_some(((option, field), draft))
             })
             .collect();
+    }
+
+    /// Updates the changed rows in place. The other rows keep their inputs, so
+    /// the focus stays when a choice shows or hides the values below it.
+    fn render_settings(
+        &mut self,
+        catalog: &[OptionDescriptor],
+        request: &OptionRequest,
+        policy: &[EffectiveOption],
+    ) {
+        let settings = common::settings(catalog, request, policy);
+        let refused = |setting: &common::Setting| {
+            let (key, field) = self.refused.as_ref()?;
+            let error = self.engine_error.as_ref()?;
+            let exact = settings
+                .iter()
+                .any(|s| s.option == key && s.field.id == *field);
+            (setting.option == key
+                && if exact {
+                    setting.field.id == *field
+                } else {
+                    !setting.nested
+                })
+            .then(|| error.message.clone())
+        };
+        let views: Vec<SettingView> = settings
+            .iter()
+            .map(|setting| {
+                let mut setting = setting.clone();
+                let key = (setting.option.to_owned(), setting.field.id.clone());
+                let error = match self.invalid.get(&key) {
+                    Some(invalid) => {
+                        setting.field.text.clone_from(&invalid.text);
+                        invalid.message.clone()
+                    }
+                    None => refused(&setting).unwrap_or_default(),
+                };
+                SettingView { setting, error }
+            })
+            .collect();
+        let same = |a: &SettingView, b: &SettingView| {
+            a.setting.option == b.setting.option && a.setting.field.id == b.setting.field.id
+        };
+        let model = &self.settings_model;
+        let mut shown = std::mem::take(&mut self.settings);
+        for at in (0..shown.len()).rev() {
+            if !views.iter().any(|view| same(view, &shown[at])) {
+                shown.remove(at);
+                model.remove(at);
+            }
+        }
+        for (at, view) in views.iter().enumerate() {
+            match shown.get(at) {
+                Some(old) if old == view => {}
+                Some(old) if same(old, view) => model.set_row_data(at, view.row()),
+                _ => {
+                    shown.insert(at, view.clone());
+                    model.insert(at, view.row());
+                }
+            }
+        }
+        self.settings = views;
     }
 
     fn render_rows(
@@ -542,28 +594,12 @@ impl Editor {
                 let fields = detail
                     .fields
                     .into_iter()
-                    .map(|row| {
-                        let text = self
-                            .invalid
-                            .get(&(self.selected.clone(), row.id.clone()))
-                            .map_or(row.text.as_str(), |invalid| invalid.text.as_str());
-                        let choice_index = row
-                            .choices
-                            .iter()
-                            .position(|choice| choice == text)
-                            .and_then(|i| i32::try_from(i).ok())
-                            .unwrap_or(-1);
-                        FieldRow {
-                            label: row.label.into(),
-                            kind: row.kind.into(),
-                            text: text.into(),
-                            id: row.id.into(),
-                            choices: model(
-                                row.choices.into_iter().map(SharedString::from).collect(),
-                            ),
-                            choice_index,
-                            help: row.help.into(),
+                    .map(|mut row| {
+                        let key = (self.selected.clone(), row.id.clone());
+                        if let Some(invalid) = self.invalid.get(&key) {
+                            row.text.clone_from(&invalid.text);
                         }
+                        field_row(&row)
                     })
                     .collect::<Vec<_>>();
                 (
@@ -589,40 +625,6 @@ impl Editor {
         }
     }
 
-    fn render_preset(&self, window: &AppWindow, session: &Session, baseline: &[EffectiveOption]) {
-        let candidate = session.advanced_preview_policy();
-        window.set_advanced_can_apply_preset(
-            self.candidate.is_some() && self.invalid.is_empty() && can_apply_preset(session),
-        );
-        let text = self.candidate.as_ref().map_or_else(String::new, |request| {
-            if !has_source(session.state()) {
-                "Open a source to compare encoder policy. You can apply this preset now.".into()
-            } else if let Some(error) = session.advanced_preview_error() {
-                error.message.clone()
-            } else if session.advanced_pending() || session.advanced_preview_pending() {
-                format!("Resolving preset {}…", request.base.preset.get())
-            } else if candidate.is_empty() {
-                "Check the current settings to compare presets.".into()
-            } else if baseline.is_empty() {
-                "The proposed preset resolves. Correct the current settings to compare policy."
-                    .into()
-            } else {
-                advanced::differences(baseline, candidate)
-            }
-        });
-        let imported = self
-            .candidate
-            .as_ref()
-            .and(self.imported_changes.as_deref());
-        window.set_advanced_imported_preview(imported.is_some());
-        let text = if let Some(changes) = imported {
-            format!("{text}\n\n{changes}")
-        } else {
-            text
-        };
-        window.set_advanced_preset_preview(text.into());
-    }
-
     fn select_error(
         &mut self,
         catalog: &[OptionDescriptor],
@@ -633,6 +635,7 @@ impl Editor {
             return;
         }
         self.engine_error = error.cloned();
+        self.refused = None;
         let Some(error) = error else {
             return;
         };
@@ -656,12 +659,12 @@ impl Editor {
                 .field
                 .strip_prefix(&descriptor.key)
                 .unwrap_or_default();
-            self.pending_focus.get_or_insert_with(|| {
-                (
-                    descriptor.key.clone(),
-                    format!("value{}", suffix.replace('.', "/")),
-                )
-            });
+            let target = (
+                descriptor.key.clone(),
+                format!("value{}", suffix.replace('.', "/")),
+            );
+            self.refused = Some(target.clone());
+            self.pending_focus.get_or_insert(target);
         }
     }
 
@@ -684,6 +687,37 @@ impl Editor {
             .map(|row| row.id.to_string());
         self.pending_focus = None;
         field
+    }
+}
+
+impl SettingView {
+    fn row(&self) -> CommonRow {
+        let setting = &self.setting;
+        CommonRow {
+            section: setting.section.into(),
+            option: setting.option.into(),
+            field: field_row(&setting.field),
+            unit: setting.unit.into(),
+            hint: setting.hint.into(),
+            nested: setting.nested,
+            modified: setting.modified,
+            error: self.error.as_str().into(),
+        }
+    }
+}
+
+fn field_row(row: &advanced::fields::FieldRow) -> FieldRow {
+    let choice_index = row.choices.iter().position(|choice| *choice == row.text);
+    FieldRow {
+        id: row.id.as_str().into(),
+        label: row.label.as_str().into(),
+        kind: row.kind.as_str().into(),
+        text: row.text.as_str().into(),
+        choices: model(row.choices.iter().map(SharedString::from).collect()),
+        choice_index: choice_index
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1),
+        help: row.help.as_str().into(),
     }
 }
 
@@ -717,33 +751,11 @@ fn reindex_draft(field: String, action: &str) -> Option<String> {
     }
 }
 
-fn simple_preset_candidate(state: &AppState, intent: &Intent) -> Option<OptionRequest> {
-    if matches!(
-        intent,
-        Intent::PrioritySelected(_) | Intent::PresetEdited(_)
-    ) && !state.option_request().values.is_empty()
-    {
-        state.proposed_options(intent)
-    } else {
-        None
-    }
-}
-
-fn has_source(state: &AppState) -> bool {
-    state.selected().and_then(Item::facts).is_some()
-}
-
-fn can_apply_preset(session: &Session) -> bool {
-    !session.state().settings_view().read_only
-        && (!has_source(session.state()) || !session.advanced_preview_policy().is_empty())
-}
-
 fn selected<'a>(catalog: &'a [OptionDescriptor], key: &str) -> Option<&'a OptionDescriptor> {
     catalog.iter().find(|d| d.key == key)
 }
 
 fn same_fields(new: &[FieldRow], previous: &[FieldRow]) -> bool {
-    use slint::Model;
     new.len() == previous.len()
         && new.iter().zip(previous).all(|(a, b)| {
             a.id == b.id
@@ -754,53 +766,4 @@ fn same_fields(new: &[FieldRow], previous: &[FieldRow]) -> bool {
                 && a.help == b.help
                 && a.choices.iter().eq(b.choices.iter())
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use studio_domain::options::OptionValue;
-
-    use crate::session::Session;
-    use crate::simple::Priority;
-    use crate::state::Startup;
-
-    use super::*;
-
-    #[test]
-    fn simple_preview_keeps_any_override_and_can_apply_without_a_source() {
-        let now = Instant::now();
-        let mut state = AppState::new(Startup::default());
-        let intent = Intent::PrioritySelected(0);
-        assert!(simple_preset_candidate(&state, &intent).is_none());
-        let override_value = OptionValue::Integer(96);
-        state.apply(
-            Intent::OptionEdited {
-                key: "keyint".into(),
-                value: Some(override_value.clone()),
-            },
-            now,
-        );
-        let proposal = simple_preset_candidate(&state, &intent);
-        assert!(proposal.is_some());
-        assert_eq!(
-            proposal.as_ref().map(|request| request.base.preset),
-            Some(Priority::Fast.preset())
-        );
-        assert_eq!(
-            proposal
-                .as_ref()
-                .and_then(|request| request.values.get("keyint")),
-            Some(&override_value)
-        );
-        assert_ne!(state.option_request().base.preset, Priority::Fast.preset());
-        let session = Session::new(
-            state,
-            Err(String::new()),
-            std::sync::Arc::new(|_, _| {}),
-            None,
-        );
-        assert!(can_apply_preset(&session));
-    }
 }

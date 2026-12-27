@@ -16,7 +16,8 @@
 //!
 //! Scenarios: `empty` (default), `engine-missing`, `probing`, `probed`, `unreadable`, `too-large`,
 //! `running` (known frame count), `running-unknown`, `cancelling`,
-//! `completed`, `cancelled`, `failed`, `lost`; for ordinary files read with
+//! `completed`, `change-settings` (Change Settings chosen after it), `cancelled`,
+//! `failed`, `lost`; for ordinary files read with
 //! `FFmpeg`: `ordinary` (audio, subtitles, chapters, two video tracks and cover
 //! art), `confirm` (the video-only confirmation), `checking` (started, no
 //! frame yet), `unsupported` (refused when opened), `unsupported-job`
@@ -24,7 +25,8 @@
 //! `tool-missing` (no `FFmpeg` in this build) and `tool-missing-file` (an MP4
 //! opened without one). Several files: `list` (done, failed, converting,
 //! waiting, refused; `list-advanced` selects the failed row), `running-list`
-//! (the second of five converting), `summary` (a finished run),
+//! (the second of five converting), `summary` (a finished run; `summary-row`
+//! selects its first file),
 //! `batch-confirm` (the confirmation for seven files), `save-failed` (the
 //! journal cannot be written), `many` (eight rows, the list scrolls) and
 //! `restored` (the list after the app stopped mid-job). `already-open` is the
@@ -90,7 +92,9 @@ use studio_domain::preview::{
     ColorBasis, ColorMatrix, MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader,
     PictureOrigin, PictureTarget, PictureView,
 };
-use studio_domain::protocol::{Capabilities, Command, Event, MediaTool, MediaToolOrigin};
+use studio_domain::protocol::{
+    Capabilities, Command, Event, MediaTool, MediaToolOrigin, OptionsIdentity,
+};
 use studio_domain::settings::OutputKind;
 
 const SOURCE: &str = "/home/user/Videos/park walk.y4m";
@@ -259,6 +263,17 @@ impl Driver {
         self.answer(effects, answer, size)
     }
 
+    /// The engine also describes its options, as Change Settings needs.
+    fn describe_options(&mut self, tool: bool) {
+        self.apply(Intent::EngineAnswered(Ok(Capabilities {
+            options: Some(OptionsIdentity {
+                schema: 1,
+                codec_revision: "snapshot".into(),
+            }),
+            ..capabilities(tool)
+        })));
+    }
+
     fn job(&mut self, id: u64, input: Input) -> Vec<Effect> {
         self.apply(Intent::Job { id, input })
     }
@@ -417,7 +432,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
             d.now = now;
             d.progress(b, 117);
         }
-        "summary" => {
+        "summary" | "summary-row" => {
             d.add(&LIST, &list_answer, 412_733_901);
             d.apply(Intent::ConvertRequested);
             let mut id = Driver::started(&d.apply(Intent::OmissionsConfirmed));
@@ -440,6 +455,10 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
                 };
                 id = Driver::started(&effects);
                 n += 1;
+            }
+            if name == "summary-row" {
+                d.describe_options(true);
+                d.apply(Intent::RowSelected(0));
             }
         }
         "batch-confirm" => {
@@ -555,6 +574,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             | "list-advanced"
             | "running-list"
             | "summary"
+            | "summary-row"
             | "batch-confirm"
             | "save-failed"
             | "many"
@@ -707,9 +727,15 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             d.apply(Intent::CancelRequested);
             d.job(id, Input::Event(Event::CancelRequested));
         }
-        "completed" => {
+        "completed" | "change-settings" => {
             let destination = source.replace(".y4m", ".ivf");
             d.complete(id, &destination);
+            d.describe_options(tool);
+            if name == "change-settings" {
+                let item = d.state.items()[0].id();
+                let effects = d.apply(Intent::ChangeSettings(item));
+                d.answer(effects, &ok_y4m(Some(300)), 1_866_247_800);
+            }
         }
         "cancelled" => {
             d.apply(Intent::CancelRequested);
@@ -944,7 +970,7 @@ fn populate_experiment(window: &studio_app::AppWindow) {
     exp.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
     exp.set_selected(1);
     exp.set_can_open(true);
-    exp.set_can_clone(true);
+    exp.set_can_change_settings(true);
     exp.set_can_trace(true);
     exp.set_can_pair(true);
     exp.set_detail("park walk.crf34.p6.ivf · encode 11.8 s · verify 0.4 s".into());
@@ -1330,6 +1356,9 @@ fn render_headless_case(
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if window.get_advanced_open() {
+        populate_common_settings(&window, long);
+    }
     if name == "list-advanced" {
         populate_advanced_snapshot(&window, long);
     }
@@ -1338,7 +1367,75 @@ fn render_headless_case(
     Ok(runtime.capture_rgb(&adapter, width, height)?)
 }
 
+/// The common settings after two changes: a bitrate mode and an output size.
+fn populate_common_settings(window: &studio_app::AppWindow, long: bool) {
+    const ON_OFF: &[&str] = &["Off", "On"];
+    let row = |section: &str, label: &str, choices: &[&str], text: &str| {
+        let choice = choices.iter().position(|choice| *choice == text);
+        studio_app::CommonRow {
+            section: section.into(),
+            field: studio_app::FieldRow {
+                id: "value".into(),
+                label: label.into(),
+                kind: if choices.is_empty() { "text" } else { "choice" }.into(),
+                text: text.into(),
+                choices: slint::ModelRc::new(slint::VecModel::from(
+                    choices
+                        .iter()
+                        .map(|choice| slint::SharedString::from(*choice))
+                        .collect::<Vec<_>>(),
+                )),
+                choice_index: choice.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1),
+                help: slint::SharedString::new(),
+            },
+            ..Default::default()
+        }
+    };
+    let (rate, video, performance) = ("RATE AND QUALITY", "VIDEO", "PERFORMANCE");
+    let modes = &[
+        "Constant quality",
+        "Quality with a limit",
+        "Average bitrate",
+        "Constant bitrate",
+    ];
+    let mut mode = row(rate, "Rate control", modes, "Average bitrate");
+    mode.modified = true;
+    let mut bitrate = row(rate, "Bitrate", &[], if long { "abc" } else { "5000" });
+    bitrate.nested = true;
+    bitrate.unit = "kb/s".into();
+    if long {
+        bitrate.error = "Enter a whole number from 1 through 1000000.".into();
+    }
+    let mut keyint = row(video, "Keyframe interval", &[], "120");
+    keyint.unit = "frames".into();
+    keyint.hint = "Shorter makes seeking easier. Longer makes a smaller file.".into();
+    let sizes = &["Same as the source", "80%", "67%", "50%"];
+    let mut size = row(video, "Output size", sizes, "67%");
+    size.modified = true;
+    let mut grain = row(video, "Film grain", ON_OFF, "Off");
+    grain.hint = "The player adds grain that matches the source.".into();
+    let mut decode = row(performance, "Easy to decode", ON_OFF, "Off");
+    decode.hint = "Uses fewer coding tools, so slower devices can play the file.".into();
+    let common = window.global::<studio_app::Advanced>();
+    common.set_changed(2);
+    common.set_total(229);
+    common.set_settings(slint::ModelRc::new(slint::VecModel::from(vec![
+        mode,
+        bitrate,
+        row(rate, "Optimize for", &["PSNR", "SSIM", "Visual"], "PSNR"),
+        keyint,
+        size,
+        grain,
+        row(performance, "Threads", &["Automatic", "Fixed"], "Automatic"),
+        row(performance, "Tiles", &["Automatic", "Grid"], "Automatic"),
+        decode,
+    ])));
+    window.set_advanced_preset_files_ready(true);
+    window.set_advanced_can_undo(true);
+}
+
 fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
+    window.set_advanced_expert_enabled(true);
     let rows = vec![
         studio_app::AdvancedOptionRow {
             key: "keyint".into(),
@@ -1369,6 +1466,8 @@ fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
     );
     window.set_advanced_effective("120 frames".into());
     window.set_advanced_origin("explicit override".into());
+    window.set_advanced_status("Resolving settings…".into());
+    window.set_advanced_preset_file_status("Preset imported. 3 settings changed.".into());
     window.set_advanced_fields(slint::ModelRc::new(slint::VecModel::from(vec![
         studio_app::FieldRow {
             id: "value".into(),
@@ -1626,6 +1725,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if window.get_advanced_open() {
+        populate_common_settings(&window, long);
+    }
     if name == "list-advanced" {
         populate_advanced_snapshot(&window, long);
     }
@@ -1940,8 +2042,7 @@ fn populate_trace_jobs(window: &studio_app::AppWindow) {
         can_remove: true,
         can_trace: true,
         can_open_result: true,
-        can_clone_settings: true,
-        can_reencode: true,
+        can_change_settings: true,
         ..Default::default()
     });
     window.set_jobs(slint::ModelRc::new(slint::VecModel::from(Vec::from(rows))));
@@ -1996,13 +2097,19 @@ fn populate_pair(window: &studio_app::AppWindow) {
         ("Basis", "B minus A · Same frame, node, stage and planes"),
         ("Decision", "Selected → Rejected · Same recorded choice"),
         ("Stage", "Approximate deadzone · Y"),
-        ("Rate change", "−70400 × 1/256 bit · estimate"),
-        ("Distortion", "+50962 squared sample units · estimate"),
+        (
+            "Rate change",
+            "−275.00 (−70400 in units of 2^-8) bits, estimated",
+        ),
+        ("Distortion", "+50962 squared sample errors, estimated"),
         (
             "Total cost",
-            "+2177634133842 Q24 squared sample units · estimate",
+            "+129797.10 (+2177634133842 in units of 2^-24), estimated",
         ),
-        ("Lambda", "+72247607 Q16 squared sample units per bit"),
+        (
+            "Lambda",
+            "+1102.41 (+72247607 in units of 2^-16) squared sample errors per bit",
+        ),
         ("A", "Event 59 · D67_PRED · 8 × 8 at x 16, y 0"),
         ("B", "Event 60 · D67_PRED · 8 × 8 at x 16, y 0"),
         ("Final A", "Event 1065 · D67_PRED · 32 × 32 at x 0, y 0"),

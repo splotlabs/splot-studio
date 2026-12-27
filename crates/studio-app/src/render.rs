@@ -41,6 +41,7 @@ use studio_domain::settings::OutputKind;
 use crate::activity::{self, Phase};
 use crate::engine::Picture;
 use crate::jobs::Job;
+use crate::present::preview::{NO_TIME, frame_of};
 use crate::present::queue::{self as text, RowKind};
 use crate::present::{self, Tone as ToneText};
 use crate::preview::{Dirty, Preview, StageState as Stage};
@@ -50,9 +51,9 @@ use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::workspace::Workspace;
 use studio_ui::{
-    AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share, SourceView,
-    StageState, Tone, ViewMode, WorkspaceView,
+    Advanced, AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem,
+    FilmstripUi, JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share,
+    SourceView, StageState, Tone, ViewMode, WorkspaceView,
 };
 
 pub use analysis::render_analysis;
@@ -69,6 +70,7 @@ pub(crate) use investigation::{show_bookmark, show_report_line, show_result_sour
 pub use metrics::render_metrics;
 pub use picture::render_picture;
 pub(crate) use scopes::bind_drawing as bind_scope_drawing;
+pub use timeline::report as frame_report;
 pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
@@ -107,7 +109,7 @@ pub fn render(window: &AppWindow, state: &AppState, now: Instant) {
     render_settings(window, state);
     render_notices(window, state);
     window.set_can_add(state.confirmation().is_none());
-    window.set_card_replaces(state.active().is_none());
+    window.set_can_remove(state.active().is_none());
     window.set_list_title(text::files(state.items().len()).into());
     window.set_rows(model(state.items().iter().map(row).collect()));
     window.set_selected_row(
@@ -171,13 +173,13 @@ fn render_settings(window: &AppWindow, state: &AppState) {
     window.set_quality_index(simple::index(&Quality::ALL, view.quality()));
     let priority = view.priority();
     window.set_priority_index(simple::index(&Priority::ALL, priority));
-    let priority_caption = if view.priority_is_overridden() {
-        "Custom settings from Advanced."
-    } else {
-        priority.map_or("A speed preset set in Advanced.", Priority::description)
-    };
+    let priority_caption =
+        priority.map_or("A speed preset set in Advanced.", Priority::description);
     window.set_priority_caption(priority_caption.into());
-    window.set_advanced_custom(!state.visible_option_request().values.is_empty());
+    let changed = state.visible_option_request().values.len();
+    window
+        .global::<Advanced>()
+        .set_changed(i32::try_from(changed).unwrap_or(i32::MAX));
     window.set_locked(view.read_only);
     let note = match (state.mode(), view.read_only, state.selected()) {
         (Mode::List, true, Some(item)) => text::settings_note(item),
@@ -273,7 +275,6 @@ fn render_source(window: &AppWindow, state: &AppState, selected: Option<&Item>) 
     });
     window.set_source_problem(problem.into());
     window.set_source_problem_tone(problem_tone);
-    window.set_has_source_facts(facts.is_some());
     let rows: Vec<Fact> = facts
         .map_or_else(Vec::new, present::facts)
         .into_iter()
@@ -582,9 +583,18 @@ pub(crate) fn render_stage(
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
         let hold = |held, text: &str| room(held, text, view.playing);
-        playback.set_frame_room(hold(playback.get_frame_room(), &view.frame_text));
+        // As wide as the last frame, so nothing moves at frame 10 or 100.
+        let last = view
+            .frames
+            .checked_sub(1)
+            .map(|last| frame_of(last, Some(view.frames)))
+            .filter(|last| last.len() > view.frame_text.len());
+        let frame = last.as_ref().unwrap_or(&view.frame_text);
+        playback.set_frame_room(hold(playback.get_frame_room(), frame));
         playback.set_number_room(hold(playback.get_number_room(), &view.output_number));
-        playback.set_time_room(hold(playback.get_time_room(), &view.time_text));
+        // A late picture, or one without a time, must not move the slider.
+        let still = view.playing || view.time_text == NO_TIME || !view.decode_work.is_empty();
+        playback.set_time_room(room(playback.get_time_room(), &view.time_text, still));
         playback.set_frame_text(view.frame_text.into());
         playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
@@ -740,10 +750,10 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
     }
 }
 
-/// The text that gives a label its width. During playback it stays while the
-/// length is equal, so that the layout does not change with each picture.
-fn room(held: SharedString, text: &str, playing: bool) -> SharedString {
-    if playing && held.chars().count() == text.chars().count() {
+/// The text that gives a label its width. While `still`, a text that is not
+/// longer keeps it, so that the layout does not change with each picture.
+fn room(held: SharedString, text: &str, still: bool) -> SharedString {
+    if still && held.chars().count() >= text.chars().count() {
         held
     } else {
         text.into()
@@ -793,8 +803,7 @@ fn focused_job_action_live(row: &JobRow, action: &str, actions_enabled: bool) ->
         "result" => row.can_open_result,
         "trace" => row.can_trace,
         "benchmark" => row.can_benchmark,
-        "clone" => row.can_clone_settings && actions_enabled,
-        "reencode" => row.can_reencode && actions_enabled,
+        "settings" => row.can_change_settings && actions_enabled,
         "pass" => row.can_encode_with_pass && actions_enabled,
         _ => true,
     }
@@ -849,8 +858,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
                 can_show: job.can_show(),
                 can_export: job.can_export(),
                 can_remove: job.can_remove(),
-                can_clone_settings: job.can_clone_settings(),
-                can_reencode: job.can_reencode(),
+                can_change_settings: job.can_change_settings(),
                 can_encode_with_pass: job.can_encode_with_pass(),
                 can_open_result: job.has_result(),
                 can_benchmark: matches!(job.work, crate::jobs::Work::Export(file) if file.benchmark().is_some_and(|b| b.report_sha256.is_some())),

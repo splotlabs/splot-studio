@@ -9,6 +9,7 @@ pub(super) use hits::Index;
 
 use splot_core::ivf::IVF_FRAME_HEADER_SIZE;
 use splot_core::types::ObuType;
+use splot_parser::Parser;
 use std::fs::File;
 use std::io::Seek;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -237,7 +238,9 @@ impl Task {
                 Some((_, previous, flags)) if previous.sequence_offset == sequence_offset => *flags,
                 _ => {
                     let header = self.structure.obu(sequence_offset)?;
-                    collect::flags(&observe(&mut self.input, key.digest.bytes, &header)?)
+                    let mut parser = Parser::new();
+                    let bytes = key.digest.bytes;
+                    collect::flags(&observe(&mut parser, &mut self.input, bytes, &header)?)
                 }
             };
             self.frames.push((
@@ -316,16 +319,20 @@ impl Task {
         if cancel.is_set() {
             return Ok(());
         }
-        let offsets = self
+        let offsets: Vec<_> = self
             .frames
             .iter()
             .map(|(_, frame, _)| frame.coded_offset)
             .collect();
+        let start = offsets
+            .first()
+            .map_or(0, |&offset| self.identities.start_before(offset));
         let mut reducer = collect::Reducer::new(&mut self.reading, cancel, &mut update);
         let mut frames = self.frames.iter().copied();
         let structure = &self.structure;
         blocks::walk(
             &self.input,
+            start,
             &self.query.key,
             offsets,
             cancel,

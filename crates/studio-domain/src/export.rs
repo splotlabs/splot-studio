@@ -15,31 +15,6 @@ use crate::reduction::{ReductionPreview, ReductionRequest};
 use crate::stages::StageRegion;
 use crate::{layers::LayerDecodeSelection, preview::GrainPolicy};
 
-/// At most 256 MiB of native i32 samples plus one status byte per tile.
-const MAX_EXPORT_TILES: u64 = 65_536;
-
-/// Cumulative decoder input per stage job, including read-ahead.
-const MAX_STAGE_REPLAY_BYTES: u64 = 8 << 30;
-
-impl StageRegion {
-    /// Each tile replays the same prefix. Divide the budget equally and
-    /// reject a coded offset that cannot fit even before the first replay.
-    ///
-    /// # Errors
-    /// Returns an error if the requested region or prefix exceeds the job limits.
-    pub fn export_replay_limit(&self) -> Result<u64, ExportRequestError> {
-        let count = self
-            .tile_count()
-            .filter(|n| *n <= MAX_EXPORT_TILES)
-            .ok_or(ExportRequestError::Stage)?;
-        let limit = MAX_STAGE_REPLAY_BYTES / count;
-        if self.frame.coded_offset >= limit {
-            return Err(ExportRequestError::Replay);
-        }
-        Ok(limit)
-    }
-}
-
 /// The complete source observed in Analyze.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportSource {
@@ -258,12 +233,9 @@ pub enum ExportRequestError {
     /// The export does not match the preview.
     #[error("Preview the extraction again. Check the source, range and output format.")]
     Extract,
-    /// The selection is inconsistent or exceeds the stage replay budget.
-    #[error("Select a matching stage region with 65,536 tiles or fewer.")]
+    /// The selection is inconsistent or exceeds the capture limit.
+    #[error("Select a matching stage region inside the plane.")]
     Stage,
-    /// Replaying the coded frame for every tile exceeds the input limit.
-    #[error("Stage replay exceeds 8 GiB. Select a smaller region or an earlier frame.")]
-    Replay,
     /// The request lacks a full source digest.
     #[error("Read the complete source in Analyze before exporting.")]
     Source,
@@ -446,8 +418,8 @@ impl ExportRequest {
                 Ok(())
             }
             ExportFormat::Stage { capture, .. } => {
-                capture.export_replay_limit()?;
-                if &capture.digest != digest
+                if !capture.is_valid()
+                    || &capture.digest != digest
                     || capture.codec_revision.is_empty()
                     || capture.bit_depth != expected.bit_depth
                     || expected.chroma != ChromaLayout::Monochrome
@@ -571,7 +543,7 @@ pub enum ExportStage {
 /// Counts of work actually done by the exporter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportProgress {
-    /// Output pictures decoded, or verified tiles for a stage export.
+    /// Output pictures decoded, or one for a stage export.
     pub decoded: u64,
     /// Selected pictures, retained units, one stage region or completed timed runs.
     pub exported: u64,

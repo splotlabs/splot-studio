@@ -328,22 +328,12 @@ fn picking_probes_and_sets_a_default_destination() {
 }
 
 #[test]
-fn change_replaces_the_one_file_and_add_adds() {
+fn the_one_file_can_be_removed_and_add_adds() {
     let mut app = App::new();
     app.add(&["/m/a.y4m"], ready);
-    assert_eq!(
-        app.apply(Intent::ReplaceRequested).effects,
-        [Effect::ShowOpenDialog]
-    );
-    let update = app.apply(Intent::PickFinished(vec![abs("/m/b.y4m")]));
-    app.answer(update, ready);
-    let sources: Vec<_> = app
-        .state
-        .items()
-        .iter()
-        .map(|i| i.source().to_path_buf())
-        .collect();
-    assert_eq!(sources, [abs("/m/b.y4m")]);
+    app.apply(Intent::RemoveRequested(0));
+    assert_eq!(app.state.mode(), Mode::Empty);
+    app.add(&["/m/b.y4m"], ready);
     app.apply(Intent::AddRequested);
     let update = app.apply(Intent::PickFinished(vec![abs("/m/c.y4m"), abs("/m/d.y4m")]));
     app.answer(update, ready);
@@ -515,7 +505,6 @@ fn convert_builds_the_job_from_the_probe_and_the_current_settings() {
         Intent::ReplaceOptions(replacement),
         Intent::UndoOptions,
         Intent::RedoOptions,
-        Intent::ReplaceRequested,
         Intent::VideoTrackSelected(1),
         Intent::ChooseDestinationRequested,
         Intent::OutputSelected(1),
@@ -590,7 +579,8 @@ fn simple_and_advanced_edits_share_one_history() {
     app.apply(Intent::ReplaceOptions(explicit.clone()));
     let view = app.state.settings_view();
     assert_eq!(view.quality(), None);
-    assert_eq!(view.priority(), None);
+    // An override does not hide the speed preset that it refines.
+    assert_eq!(view.priority(), Priority::of(initial.base.preset));
 
     let intent = Intent::PrioritySelected(0);
     let expected = app.state.proposed_options(&intent);
@@ -620,7 +610,15 @@ fn simple_and_advanced_edits_share_one_history() {
         !app.state.can_redo_options(),
         "A different edit replaces the redo branch."
     );
-    assert_eq!(app.state.settings_view().quality(), None);
+    // A quality step ends the rate control override, and only that one.
+    assert_eq!(app.state.settings_view().quality(), Some(Quality::ALL[0]));
+    assert!(
+        !app.state
+            .option_request()
+            .values
+            .contains_key("rate_control")
+    );
+    assert!(app.state.option_request().values.contains_key("preset.tcq"));
     assert_eq!(app.state.options_generation(), 8);
 }
 
@@ -1911,122 +1909,101 @@ fn jobs_list_each_conversion_with_its_own_state() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
-fn related_replay_checks_the_current_engine_and_keeps_the_original_record() {
+fn change_settings_loads_the_settings_of_a_job_and_queues_its_source_again() {
     use studio_domain::protocol::OptionsIdentity;
 
     let mut app = App::new();
-    let identity = |revision: &str| OptionsIdentity {
-        schema: 1,
-        codec_revision: revision.into(),
-    };
     app.apply(Intent::EngineAnswered(Ok(Capabilities {
-        options: Some(identity("original")),
+        options: Some(OptionsIdentity {
+            schema: 1,
+            codec_revision: "current".into(),
+        }),
         ..capabilities(true)
     })));
-    app.add(&["/m/replay.y4m"], ready);
-    app.apply(Intent::OptionEdited {
+    app.add(&["/m/again.y4m"], ready);
+    let keyint = |value| Intent::OptionEdited {
         key: "keyint".into(),
-        value: Some(OptionValue::Integer(3)),
-    });
+        value: Some(OptionValue::Integer(value)),
+    };
+    app.apply(keyint(3));
     let (id, original) = only_start(&app.apply(Intent::ConvertRequested).effects);
-    let policy = |value| EffectiveOption {
-        key: "keyint".into(),
-        requested: Some(OptionValue::Integer(3)),
-        value: OptionValue::Integer(value),
-        origin: OptionValue::Choice("explicit".into()),
-        screen: None,
-        screen_origin: None,
-    };
-    app.apply(Intent::JobPolicy {
-        id,
-        values: vec![policy(3)],
-    });
+    let item = app.state.items()[0].id();
+    // A run takes every new file with its frozen settings, so this waits.
+    assert_eq!(app.apply(Intent::ChangeSettings(item)).effects, []);
+    assert_eq!(app.state.items().len(), 1);
     app.complete(id);
-    let original_item = app.state.items()[0].clone();
+    let done = app.state.items()[0].clone();
+    // The converted file shows its own settings. An edit there would do nothing.
+    assert!(app.state.settings_view().read_only);
+    app.apply(Intent::CrfEdited(50));
+    assert_eq!(app.state.option_request(), &original.settings);
 
+    // The draft is different now, and the converted file is the only one again.
+    app.add(&["/m/other.y4m"], ready);
+    app.apply(Intent::RowSelected(1));
+    app.apply(keyint(9));
+    app.apply(Intent::RemoveRequested(1));
+    assert_eq!(app.states(), [ItemState::Completed]);
+    assert_ne!(app.state.option_request(), &original.settings);
+
+    // One step: the settings are editable and the source is read again.
+    let update = app.apply(Intent::ChangeSettings(item));
+    assert_eq!(app.answer(update, ready), []);
+    assert_eq!(app.states(), [ItemState::Completed, ItemState::Waiting]);
+    assert_eq!(app.state.items()[0], done);
+    let again = app.state.items()[1].id();
+    assert_eq!(app.state.selected().map(Item::id), Some(again));
+    assert!(!app.state.settings_view().read_only);
+    assert_eq!(app.state.option_request(), &original.settings);
+
+    // A second request uses the file that waits, and restores the settings.
+    app.apply(keyint(7));
+    app.apply(Intent::ChangeSettings(item));
+    assert_eq!(app.state.items().len(), 2);
+    assert_eq!(app.state.option_request(), &original.settings);
+
+    app.apply(Intent::CrfEdited(50));
+    let (_, changed) = only_start(&app.apply(Intent::ConvertRequested).effects);
+    assert_eq!(changed.source, original.source);
+    assert_ne!(changed.destination, original.destination);
+    assert_eq!(changed.settings.base.crf.get(), 50);
+    assert_eq!(changed.settings.values, original.settings.values);
+    assert_eq!(app.state.items()[0], done);
+}
+
+#[test]
+fn change_settings_never_takes_over_a_waiting_job() {
+    use studio_domain::protocol::OptionsIdentity;
+
+    let mut app = App::new();
     app.apply(Intent::EngineAnswered(Ok(Capabilities {
-        options: Some(identity("current")),
+        options: Some(OptionsIdentity {
+            schema: 1,
+            codec_revision: "current".into(),
+        }),
         ..capabilities(true)
     })));
-    app.apply(Intent::OptionEdited {
-        key: "keyint".into(),
-        value: Some(OptionValue::Integer(7)),
-    });
-    let prepare = |app: &mut App, action| {
-        let effects = app
-            .apply(Intent::PrepareRelated {
-                item: original_item.id(),
-                action,
-            })
-            .effects;
-        match effects.as_slice() {
-            [Effect::PrepareRelated { request, job }] => (*request, (**job).clone()),
-            _ => unreachable!("A related preparation should start one check."),
-        }
+    app.add(&["/m/a.y4m"], ready);
+    let (first, _) = convert(&mut app);
+    app.complete(first);
+    app.add(&["/m/b.y4m", "/m/a.y4m"], ready);
+    let (second, _) = convert(&mut app);
+    // The end of the run leaves the third file with the settings of its job.
+    app.apply(Intent::CancelRequested);
+    app.event(second, Event::Cancelled);
+    let [done, _, waiting] = app.state.items() else {
+        unreachable!("{:?}", app.states());
     };
-    let (request, job) = prepare(&mut app, RelatedAction::Reencode);
-    assert_eq!(job.settings, original.settings);
-    assert_eq!(job.identity, Some(identity("current")));
-    let mut changed = facts(None);
-    changed.fingerprint.len += 1;
-    app.apply(Intent::RelatedPrepared {
-        request,
-        result: Ok((Box::new(changed), vec![policy(4)])),
-    });
-    assert!(matches!(
-        app.state.related(),
-        Some(RelatedPreview::Failed(_))
-    ));
-    assert_eq!(app.state.items(), std::slice::from_ref(&original_item));
-    app.apply(Intent::RelatedDeclined);
+    let (done, waiting) = (done.id(), waiting.clone());
+    assert!(waiting.state() == ItemState::Waiting && waiting.submitted.is_some());
 
-    let (request, _) = prepare(&mut app, RelatedAction::CloneSettings);
-    app.apply(Intent::RelatedPrepared {
-        request,
-        result: Ok((Box::new(facts(None)), vec![policy(4)])),
-    });
-    assert!(
-        matches!(app.state.related(), Some(RelatedPreview::Ready { detail, .. }) if
-        detail.contains("encoder revision") && detail.contains("3 → 4"))
-    );
-    assert_eq!(
-        app.state.option_request().values.get("keyint"),
-        Some(&OptionValue::Integer(7))
-    );
-    app.apply(Intent::RelatedApproved);
-    assert_eq!(app.state.option_request(), &original.settings);
-    // The job stays. Its source waits for Convert as a new, selected file.
-    assert_eq!(app.state.items()[0], original_item);
-    let cloned = &app.state.items()[1];
-    assert_eq!(app.state.items().len(), 2);
-    assert_eq!(cloned.state(), ItemState::Waiting);
-    assert_eq!(cloned.source(), original_item.source());
-    assert_ne!(cloned.destination().path, original_item.destination().path);
-    assert!(cloned.attempt().is_none());
-    assert_eq!(app.state.selected().map(Item::id), Some(cloned.id()));
-    // A second clone uses the file that waits.
-    let (request, _) = prepare(&mut app, RelatedAction::CloneSettings);
-    app.apply(Intent::RelatedPrepared {
-        request,
-        result: Ok((Box::new(facts(None)), vec![policy(4)])),
-    });
-    app.apply(Intent::RelatedApproved);
-    assert_eq!(app.state.items().len(), 2);
-    app.apply(Intent::RemoveRequested(1));
-
-    let (request, _) = prepare(&mut app, RelatedAction::Reencode);
-    app.apply(Intent::RelatedPrepared {
-        request,
-        result: Ok((Box::new(facts(None)), vec![policy(4)])),
-    });
-    assert_eq!(app.state.items().len(), 1);
-    let (_, replay) = only_start(&app.apply(Intent::RelatedApproved).effects);
-    assert_eq!(replay.settings, original.settings);
-    assert_ne!(replay.destination, original.destination);
-    assert_eq!(app.state.items()[0], original_item);
-    let attempt = app.state.items()[1].attempt();
-    assert_eq!(attempt.map(|a| a.policy.as_slice()), Some(&[policy(4)][..]));
+    let update = app.apply(Intent::ChangeSettings(done));
+    app.answer(update, ready);
+    app.apply(Intent::CrfEdited(50));
+    assert_eq!(app.state.items().len(), 4);
+    assert_eq!(app.state.items()[2], waiting);
+    let edited = app.state.selected().map(Item::id);
+    assert_eq!(edited, Some(app.state.items()[3].id()));
 }
 
 #[test]

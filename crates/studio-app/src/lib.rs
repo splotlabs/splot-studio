@@ -91,20 +91,21 @@ use crate::state::{AppState, JournalProblem, Startup};
 
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
-    render, render_analysis, render_canvases, render_compare, render_compare_actions,
+    frame_report, render, render_analysis, render_canvases, render_compare, render_compare_actions,
     render_compare_pictures, render_counters, render_decisions, render_experiment,
     render_filmstrip, render_first_difference, render_investigation, render_jobs, render_metrics,
     render_picture, render_preview, render_trace,
 };
 pub use studio_ui::{
-    Activity, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
-    BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView,
-    CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
-    EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
-    FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
+    Activity, Advanced, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BarTone,
+    BenchmarkResults, BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, ChartBar,
+    ChartData, ChartMove, CheckRow, CoefficientView, CommonRow, CompareArrangement,
+    ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyTableRow,
+    EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact, FieldRow,
+    FilmstripCellState, FilmstripItem, FilmstripUi, FrameRow, HitRow, HotRow, JobAction, JobRow,
     JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, PixelReading, Playback,
     Property, QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
-    StageState, StatisticsUi, TimelineBar, TimelineRow, TimelineUi, Tone, TooltipState, ViewMode,
+    StageState, StatisticsGroup, StatisticsUi, TimelineUi, Tone, TooltipState, ViewMode,
     ViewerKeys, WorkspaceView,
 };
 pub use studio_ui::{
@@ -517,12 +518,8 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move |at| send(Input::Analyze(side(at)))
     });
-    global.on_clone_settings({
-        let send = send.clone();
-        move |at| send(Input::CloneSettings(side(at)))
-    });
     bind_semantic(window, send.clone());
-    global.on_reencode(move |at| send(Input::Reencode(side(at))));
+    global.on_change_settings(move |at| send(Input::ChangeSettings(side(at))));
 }
 
 fn bind_semantic(window: &AppWindow, send: impl Fn(compare::Input) + 'static) {
@@ -578,7 +575,7 @@ pub fn bind_experiment(
     global.on_continue_run(plain(Input::Continue));
     global.on_open_compare(plain(Input::Compare));
     global.on_open_analyze(plain(Input::Analyze));
-    global.on_clone_settings(plain(Input::CloneSettings));
+    global.on_change_settings(plain(Input::ChangeSettings));
     global.on_pick_trace_a(plain(Input::PickTraceA));
     global.on_pair_trace_b(plain(Input::PairTraceB));
     let curves = window.global::<Curves>();
@@ -1050,7 +1047,6 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     };
     global.on_show(on(Input::Show));
     global.on_row_clicked(on(Input::RowClicked));
-    global.on_fit_evidence_rows(on(Input::EvidenceRows));
     global.on_byte_clicked(on(Input::ByteClicked));
     global.on_type_filter(on(Input::TypeFilter));
     global.on_layer_filter(on(Input::LayerFilter));
@@ -1102,7 +1098,6 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_evidence_severity(on(Input::EvidenceSeverity));
     global.on_evidence_layer(on(Input::EvidenceLayer));
     global.on_evidence_pick(on(Input::EvidencePick));
-    global.on_evidence_page(on(Input::EvidencePage));
     global.on_finding_step(on(Input::FindingStep));
     global.on_evidence_move({
         let send = send.clone();
@@ -1139,6 +1134,10 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     global.on_view_rows({
         let send = send.clone();
         move |first, rows| send(Input::NavigatorView { first, rows })
+    });
+    global.on_view_evidence({
+        let send = send.clone();
+        move |first, rows| send(Input::EvidenceRows { first, rows })
     });
     global.on_view_bytes({
         let send = send.clone();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Which files are in the queue: adding, replacing and removing them,
+//! Which files are in the queue: adding and removing them,
 //! reading them (one probe at a time), their video track and destination.
 
 use std::path::{Path, PathBuf};
@@ -39,27 +39,10 @@ impl AppState {
 
     /// The Open dialog closed with `paths`; empty means it was cancelled.
     pub(super) fn pick_finished(&mut self, paths: Vec<PathBuf>) {
-        let replace = self.dialog == Some(Dialog::Replace);
-        if matches!(self.dialog, Some(Dialog::Add | Dialog::Replace)) {
+        if self.dialog == Some(Dialog::Add) {
             self.dialog = None;
         }
-        if !paths.is_empty() {
-            if replace {
-                self.replace(paths);
-            } else {
-                self.add(paths);
-            }
-        }
-    }
-
-    /// Replaces the one file (Change…) unless it is converting.
-    pub(super) fn replace(&mut self, paths: Vec<PathBuf>) {
-        if let [only] = self.items.as_slice()
-            && !only.state.is_active()
-        {
-            self.remove(only.id);
-            self.add(paths);
-        }
+        self.add(paths);
     }
 
     /// Removes an item unless it is converting.

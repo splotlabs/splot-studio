@@ -194,5 +194,5 @@ fn captured_prediction_and_rounded_residual_do_not_reverse_clipping() -> TestRes
     Ok(())
 }
 
-#[path = "stages/tiles.rs"]
-mod tiles;
+#[path = "stages/region.rs"]
+mod region;

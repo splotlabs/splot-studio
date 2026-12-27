@@ -128,9 +128,11 @@ pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Erro
         Input::Open(vec![input.clone()]),
         Input::GoTo("7835".into()),
         Input::EvidenceView(6),
-        Input::Stage(StageInput::Capture(1, "0".into(), "0".into(), false)),
-        Input::Stage(StageInput::Choose(false, 1)),
-        Input::Stage(StageInput::Browse(Default::default())),
+        Input::Stage(StageInput::Plane(1)),
+        Input::Stage(StageInput::Pixel("0".into(), "0".into())),
+        Input::Stage(StageInput::Advanced(true)),
+        Input::Stage(StageInput::Step(1)),
+        Input::Stage(StageInput::WholePlane),
         Input::Stage(StageInput::Gain(2)),
         Input::Stage(StageInput::Zoom(2)),
     ] {
@@ -138,13 +140,16 @@ pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Erro
         rig.settle("the U stage", |s| !reading(s));
     }
     let doc = rig.session().analysis().shown().ok_or("Missing source")?;
-    let residual = doc.stage_export(false).ok_or("Missing residual")?;
-    let reference = doc.stage_export(true).ok_or("Missing reference")?;
+    let residual = doc.stage_export().ok_or("Missing residual")?;
     assert_eq!((residual.region.width, residual.region.height), (67, 69));
+    let reference = studio_domain::stages::StageRegion {
+        stage: studio_domain::stages::DecodeStage::Reference,
+        ..residual.clone()
+    };
     // The selection changed while the native file chooser was open.
-    rig.session().export_stage(false, reference, &out);
+    rig.session().export_stage(reference, &out);
     assert!(rig.session().export_notice().is_some() && !out.exists());
-    rig.session().export_stage(false, residual, &out);
+    rig.session().export_stage(residual, &out);
     rig.settle("stage publication", |s| !s.export_active());
     assert_eq!(rig.session().export_notice(), None);
     let data = fs::read(&out)?;
@@ -153,8 +158,8 @@ pub(super) fn stage_region(rig: &mut Rig) -> Result<(), Box<dyn std::error::Erro
         .position(|&b| b == b'\n')
         .ok_or("Missing layout")?
         + 1;
-    // U(32,32) starts tile five after four status bytes and one tile row plus 32 columns.
-    let at = header + 5 + 4 * (67 * 32 + 32 * 32);
+    // U(32,32) follows 32 rows of 67 samples.
+    let at = header + 4 * (67 * 32 + 32);
     assert_eq!(i32::from_le_bytes(data[at..at + 4].try_into()?), -184);
     assert_eq!(fs::read(input)?, bytes);
     rig.stop();
