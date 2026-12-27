@@ -2081,7 +2081,9 @@ fn play_document(
                     while let Some(next) = result.next(&decoding).transpose() {
                         let next =
                             next.map(|(index, picture)| (index, picture, result.frame_count()));
-                        if let Ok((n, _, _)) = &next { studio_domain::zz("dec", *n); }
+                        if let Ok((n, _, _)) = &next {
+                            studio_domain::zz("dec", *n);
+                        }
                         let failed = next.is_err();
                         let bytes = next.as_ref().map_or(0, |(_, picture, _)| picture.bytes());
                         if !wait_for_room(&mut queued, bytes, &freed) {

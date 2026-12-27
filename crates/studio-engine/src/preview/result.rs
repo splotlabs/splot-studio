@@ -483,7 +483,10 @@ impl ResultPictures {
                     // decoder on all processors delays that work.
                     // Limit read-ahead separately so larger pools do not pin more pictures.
                     let processors = std::thread::available_parallelism().map_or(1, usize::from);
-                    let threads = std::env::var("ZZ_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or((processors * 2 / 3).clamp(1, 16));
+                    let threads = std::env::var("ZZ_THREADS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or((processors * 2 / 3).clamp(1, 16));
                     let delay = FrameDelay::from_count_or_auto(threads.min(8));
                     stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
                         .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))

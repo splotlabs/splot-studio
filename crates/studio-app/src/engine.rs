@@ -724,7 +724,9 @@ fn read_worker(
                 let (width, height) = (header.width, header.height);
                 // `read_event` checked the length; this cannot fail.
                 let len = bytes.len();
-                if !played_thumbnail { studio_domain::zz("read", header.frame); }
+                if !played_thumbnail {
+                    studio_domain::zz("read", header.frame);
+                }
                 let Some(picture) = Picture::from_payload(envelope.request_id, header, bytes)
                 else {
                     break Some(ProtocolError::InvalidPicture {
