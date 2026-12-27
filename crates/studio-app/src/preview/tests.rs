@@ -1936,21 +1936,46 @@ fn playback_follows_by_page_until_the_user_scrolls() {
         visible: 4,
     });
     preview.sync_filmstrip_timeline(7, Some(11), true, Vec::new());
-    let play = only(&preview.input(Input::PlayPause)).request_id;
+    let started = preview.input(Input::PlayPause);
+    let play = only(&started);
+    let Command::Play { generation, .. } = play.command else {
+        unreachable!("{play:?}")
+    };
+    let play = play.request_id;
+    let selected = |preview: &Preview| {
+        let cells = preview.filmstrip().items;
+        cells.iter().position(|cell| cell.committed)
+    };
     for (frame, first) in [(1, 0), (3, 0), (4, 4), (6, 4), (8, 7)] {
         preview.picture(output_picture(play, frame, None));
         let strip = preview.filmstrip();
         assert_eq!(strip.first_visible, first);
-        assert!(
-            strip
-                .items
-                .iter()
-                .any(|cell| cell.committed && cell.ordinal == frame)
+        assert_eq!(
+            strip.playing.map(|cell| strip.items[cell].ordinal),
+            Some(frame)
         );
+        assert_eq!(selected(&preview), None, "the cells stay equal");
     }
     preview.filmstrip_input(FilmstripInput::ScrollBy(-3));
     preview.picture(output_picture(play, 9, None));
     assert_eq!(preview.filmstrip().first_visible, 4);
+    assert_eq!(
+        preview.filmstrip().playing,
+        None,
+        "the picture is out of view"
+    );
+
+    // The end of the playback selects the cell of the last picture.
+    preview.picture(output_picture(play, 7, None));
+    let _ = preview.take_dirty();
+    // A request for a thumbnail would also refresh the strip.
+    preview.filmstrip.enabled = false;
+    preview.playback_ended(generation, Some(7));
+    assert!(preview.take_dirty().thumbs);
+    assert_eq!(
+        (preview.filmstrip().playing, selected(&preview)),
+        (None, Some(3))
+    );
 }
 
 #[test]
@@ -2023,6 +2048,8 @@ fn playback_fills_the_filmstrip_and_a_stop_loads_only_the_rest() {
         filled.map(|cell| cell.ordinal).collect()
     };
     assert_eq!(filled(&preview), [0, 1]);
+    none(preview.played_thumbnails(vec![output_picture(generation, 1, None)]));
+    assert!(!preview.take_dirty().thumbs, "the cell has this thumbnail");
     preview.picture(output_picture(generation, 4, None));
     assert_eq!(filled(&preview), [5]);
 

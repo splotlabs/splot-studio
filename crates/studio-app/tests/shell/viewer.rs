@@ -596,6 +596,7 @@ fn check_output_number(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     playback.set_navigable(true);
     playback.set_frames(570);
     playback.set_output_number("12".into());
+    playback.set_number_room("00".into());
     let sought = Rc::new(RefCell::new(Vec::new()));
     let log = sought.clone();
     let weak = window.as_weak();
@@ -644,8 +645,10 @@ fn check_output_number(platform: &MinimalSoftwareWindow, window: &AppWindow) {
     assert_eq!((sought.borrow().len(), steps.get()), (2, 1));
     // A longer number does not move the controls.
     playback.set_output_number("570".into());
+    playback.set_number_room("000".into());
     assert_eq!(field(), place);
     playback.set_output_number(SharedString::new());
+    playback.set_number_room(SharedString::new());
     playback.set_frames(0);
     playback.set_navigable(false);
 }
