@@ -1133,6 +1133,17 @@ fn check_playback_holds_the_picture_facts(
         !s.analysis().waiting() && !s.preview().waiting() && ordinal(s) == Some(0)
     });
     let first = panel(session);
+    let play = window.global::<Playback>();
+    let texts = |s: &Session| {
+        let dirty = PreviewDirty {
+            picture: true,
+            view: true,
+            thumbs: true,
+        };
+        studio_app::render_preview(window, s.state(), s.preview(), dirty);
+        (play.get_output_number(), play.get_number_room())
+    };
+    assert_eq!(texts(session), ("1".into(), "1".into()));
     assert!(
         first.0.starts_with("Picture 1") && !first.1.is_empty(),
         "{first:?}"
@@ -1142,7 +1153,10 @@ fn check_playback_holds_the_picture_facts(
         s.preview().view().playing && ordinal(s).is_some_and(|at| at > 0)
     });
     assert_eq!(panel(session), first);
+    let (number, room) = texts(session);
+    assert!(number != "1" && room == "1", "the width stays in playback");
     settle_session(session, rx, deadline, |s| !s.preview().view().playing);
+    assert_eq!(texts(session), ("4".into(), "4".into()));
     let last = panel(session);
     assert!(
         last.0.starts_with("Picture 4") && last.1 != first.1,
@@ -1254,15 +1268,11 @@ fn check_pq_fallback(
     assert!(first().is_some_and(|cell| cell.pending && cell.state == FilmstripCellState::Queued));
     show(session);
     assert_eq!(play.get_state(), StageState::Picture);
-    // The controls get their widths from texts that stay equal in playback.
-    for (text, room) in [
-        (play.get_frame_text(), play.get_frame_room()),
-        (play.get_output_number(), play.get_number_room()),
-        (play.get_time_text(), play.get_time_room()),
-    ] {
-        assert_eq!(room, text.replace(|c: char| c.is_ascii_digit(), "0"));
-    }
+    // Without playback, each control has the width of its own text.
     assert!(!play.get_number_room().is_empty());
+    assert_eq!(play.get_number_room(), play.get_output_number());
+    assert_eq!(play.get_frame_room(), play.get_frame_text());
+    assert_eq!(play.get_time_room(), play.get_time_text());
     assert!(play.get_badge().contains("PQ diagnostic"));
     assert!(
         play.get_viewer_policy()

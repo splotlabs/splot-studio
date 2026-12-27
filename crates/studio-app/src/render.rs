@@ -581,10 +581,10 @@ pub(crate) fn render_stage(
         // Exact below 2^24 frames, which is over six days at 30 fps.
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
-        let room = |text: &str| SharedString::from(text.replace(|c: char| c.is_ascii_digit(), "0"));
-        playback.set_frame_room(room(&view.frame_text));
-        playback.set_number_room(room(&view.output_number));
-        playback.set_time_room(room(&view.time_text));
+        let hold = |held, text: &str| room(held, text, view.playing);
+        playback.set_frame_room(hold(playback.get_frame_room(), &view.frame_text));
+        playback.set_number_room(hold(playback.get_number_room(), &view.output_number));
+        playback.set_time_room(hold(playback.get_time_room(), &view.time_text));
         playback.set_frame_text(view.frame_text.into());
         playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
@@ -708,6 +708,11 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
             .and_then(|at| i32::try_from(at).ok())
             .unwrap_or(-1),
     );
+    ui.set_status_room(room(
+        ui.get_status_room(),
+        &strip.status,
+        preview.view().playing,
+    ));
     ui.set_status(strip.status.into());
     let items: Vec<FilmstripItem> = strip
         .items
@@ -732,6 +737,16 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
         .collect();
     if let Some(model) = refill(&ui.get_items(), items) {
         ui.set_items(model);
+    }
+}
+
+/// The text that gives a label its width. During playback it stays while the
+/// length is equal, so that the layout does not change with each picture.
+fn room(held: SharedString, text: &str, playing: bool) -> SharedString {
+    if playing && held.chars().count() == text.chars().count() {
+        held
+    } else {
+        text.into()
     }
 }
 

@@ -33,6 +33,8 @@ export global FilmstripUi {
     // so the cells stay cached while it moves.
     in property <int> playing-cell: -1;
     in property <string> status;
+    // The text that gives the status its width. It stays during playback.
+    in property <string> status-room;
     in property <[FilmstripItem]> items;
 
     callback set-viewport(int, int);
@@ -49,6 +51,16 @@ export global FilmstripUi {
 // not part of the layout around it.
 component FilmstripStatus inherits Rectangle {
     horizontal-stretch: 1;
+
+    HorizontalLayout {
+        Caption {
+            visible: false;
+            text: FilmstripUi.status-room;
+            wrap: no-wrap;
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
 
     Caption {
         x: 0px;

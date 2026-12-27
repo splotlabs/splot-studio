@@ -792,9 +792,9 @@ export global Playback {
     // The output number that the user can change, or "".
     in property <string> output-number;
     in property <string> time-text;
-    // The three texts above with 0 for each digit. The controls get their
-    // widths from these. A text that changes with each picture would make
-    // Slint lay out and draw every pane again.
+    // The controls get their widths from these copies of the three texts.
+    // A copy stays during playback while the length is equal. A text that
+    // changes with each picture would make Slint lay out every pane again.
     in property <string> frame-room;
     in property <string> number-room;
     in property <string> time-room;
