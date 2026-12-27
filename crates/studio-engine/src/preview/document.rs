@@ -123,6 +123,18 @@ impl DocumentPicture {
         )
     }
 
+    /// The bytes of its planes in memory.
+    pub fn bytes(&self) -> usize {
+        [PlaneId::Y, PlaneId::U, PlaneId::V]
+            .into_iter()
+            .filter_map(|id| self.picture.plane(id))
+            .map(|plane| match plane {
+                PictureSamples::Eight(p) => std::mem::size_of_val(p.samples()),
+                PictureSamples::Ten(p) => std::mem::size_of_val(p.samples()),
+            })
+            .sum()
+    }
+
     pub fn info(&self) -> Option<DocumentPictureInfo> {
         picture_info(&self.picture)
     }
@@ -220,6 +232,9 @@ impl Recent {
     }
 }
 
+/// The most bytes of pictures that a decoder session keeps.
+pub(super) const HISTORY_BYTES: usize = 192 << 20;
+
 // Keep a contiguous suffix of this decoder session. Replaying a suffix leaves
 // the decoder at its high-water mark, ready to continue with the next output.
 #[derive(Default)]
@@ -231,19 +246,11 @@ pub(super) struct History {
 
 impl History {
     pub fn keep(&mut self, frame: &Arc<DocumentPicture>) {
-        const MAX_BYTES: usize = 192 << 20;
         const MAX_FRAMES: usize = 256;
-        let bytes = [PlaneId::Y, PlaneId::U, PlaneId::V]
-            .into_iter()
-            .filter_map(|id| frame.picture.plane(id))
-            .map(|plane| match plane {
-                PictureSamples::Eight(p) => std::mem::size_of_val(p.samples()),
-                PictureSamples::Ten(p) => std::mem::size_of_val(p.samples()),
-            })
-            .sum::<usize>();
+        let bytes = frame.bytes();
         self.frames.push_back((Arc::clone(frame), bytes));
         self.bytes += bytes;
-        while self.bytes > MAX_BYTES || self.frames.len() > MAX_FRAMES {
+        while self.bytes > HISTORY_BYTES || self.frames.len() > MAX_FRAMES {
             let Some((_, size)) = self.frames.pop_front() else {
                 break;
             };

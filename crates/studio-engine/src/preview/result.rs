@@ -362,6 +362,22 @@ impl ResultPictures {
         }
     }
 
+    /// The check of a document that another thread decodes.
+    pub(super) fn document_check(&self) -> Outcome<impl Fn() -> Outcome<()> + use<>> {
+        let file = self
+            .file
+            .try_clone()
+            .map_err(|e| unreadable(format!("Cannot read the preview file. {e}")))?;
+        let (path, id) = (self.path.clone(), self.id.clone());
+        let (fingerprint, stamp) = (self.fingerprint, self.document);
+        Ok(move || {
+            stamp.map_or(Ok(()), |stamp| {
+                source::still_verified(&path, &id, fingerprint, &file, stamp)
+                    .map_err(Stopped::from_stop)
+            })
+        })
+    }
+
     pub const fn is_document(&self) -> bool {
         self.document.is_some()
     }

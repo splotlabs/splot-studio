@@ -95,13 +95,21 @@ fn canvas_lifetime_ends_with_the_verified_opening() -> Result<(), Box<dyn std::e
 fn three_frame_document(
     dir: &std::path::Path,
 ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    document(
+        dir,
+        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf"),
+    )
+}
+
+fn document(
+    dir: &std::path::Path,
+    bytes: &[u8],
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
     use sha2::{Digest as _, Sha256};
     use studio_domain::analysis::SourceDigest;
     use studio_domain::job::{SourceFingerprint, WirePath};
     use studio_domain::layers::LayerDecodeSelection;
 
-    let bytes =
-        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
     let path = dir.join("document.ivf");
     std::fs::write(&path, bytes)?;
     Ok(PictureTarget::Document {
@@ -117,39 +125,74 @@ fn three_frame_document(
 }
 
 #[test]
-fn late_document_playback_keeps_feeding_a_ready_writer() -> Result<(), Box<dyn std::error::Error>> {
+fn document_playback_continues_at_its_rate_after_a_late_picture()
+-> Result<(), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let target = three_frame_document(dir.path())?;
     let shared = Shared::default();
+    let mut shown = Vec::new();
+    let result = play_native(&shared, &target, &mut |header| {
+        shown.push((header.frame, Instant::now()));
+        if header.frame == 0 {
+            std::thread::sleep(ASSUMED_INTERVAL * 3);
+        }
+    });
+    assert!(result.is_ok(), "{result:?}");
+    let [(0, _), (1, late), (2, next)] = shown[..] else {
+        panic!("{shown:?}");
+    };
+    // The document has 30 pictures per second.
+    assert!(next - late >= ASSUMED_INTERVAL, "{:?}", next - late);
+    Ok(())
+}
+
+/// The decode thread waits on a full queue when the stop arrives.
+#[test]
+fn a_stop_ends_document_playback_that_decoded_ahead() -> Result<(), Box<dyn std::error::Error>> {
+    let key =
+        include_bytes!("../../tests/preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
+    let unit = 12 + usize::try_from(u32::from_le_bytes(key[32..36].try_into()?))?;
+    let mut bytes = key[..32].to_vec();
+    for n in 0..READ_AHEAD_PICTURES as u64 * 4 {
+        let start = bytes.len();
+        bytes.extend_from_slice(&key[32..32 + unit]);
+        bytes[start + 4..start + 12].copy_from_slice(&n.to_le_bytes());
+    }
+    let dir = tempfile::tempdir()?;
+    let target = document(dir.path(), &bytes)?;
+    let shared = Shared::default();
+    let mut shown = 0;
+    let result = play_native(&shared, &target, &mut |_| {
+        shown += 1;
+        std::thread::sleep(Duration::from_millis(300));
+        shared.submit(2, Request::Stop);
+    });
+    assert!(matches!(result, Err(Stopped::Superseded)), "{result:?}");
+    assert_eq!(shown, 1);
+    Ok(())
+}
+
+fn play_native(
+    shared: &Shared,
+    target: &PictureTarget,
+    shown: &mut dyn FnMut(PictureHeader),
+) -> Outcome<()> {
     let context = Context {
-        shared: &shared,
+        shared,
         serial: 0,
         request_id: 1,
         generation: 1,
         next_progress: Cell::default(),
     };
-    let mut shown = Vec::new();
-    let result = Previews::default().playback(
-        &context,
-        &target,
-        0,
-        Display {
-            planar: false,
-            view: PictureView::Fit,
-            size: PictureBox::clamped(64, 64),
-            options: PictureOptions::default(),
-        },
-        &mut None,
-        &mut |header, _| {
-            if header.frame == 0 {
-                std::thread::sleep(MIN_PLAYBACK_INTERVAL * 2);
-            }
-            shown.push(header.frame);
-        },
-    );
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(shown, [0, 1, 2]);
-    Ok(())
+    let display = Display {
+        planar: false,
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    Previews::default().playback(&context, target, 0, display, &mut None, &mut |header, _| {
+        shown(header);
+    })
 }
 
 #[test]
