@@ -14,6 +14,7 @@
 use crate::present::number;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use studio_domain::preview::{
     PictureBox, PictureFrame, PictureOptions, PictureOrigin, PictureSurface, PictureTarget,
@@ -25,6 +26,9 @@ use crate::engine::Picture;
 use crate::present::preview as text;
 
 const MIN_VISIBLE: u32 = 3;
+/// How long a page stays during playback. A new page changes every cell, and
+/// at 120 pictures per second a page of 8 cells would last 67 ms.
+const PAGE_TIME: Duration = Duration::from_millis(250);
 const MAX_FILMSTRIP_FAILURES: usize = 2048;
 
 /// User interaction with the Analyze thumbnail filmstrip.
@@ -169,6 +173,8 @@ pub(super) struct FilmstripState {
     pub(super) first_visible: u64,
     pub(super) visible_count: u32,
     pub(super) following: bool,
+    /// When playback turned the last page.
+    pub(super) turned: Option<Instant>,
     pub(super) failures: FilmstripFailures,
     /// The thumbnails that the engine has not saved.
     pub(super) unsaved: FilmstripFailures,
@@ -186,6 +192,7 @@ impl Default for FilmstripState {
             first_visible: 0,
             visible_count: 8,
             following: true,
+            turned: None,
             failures: FilmstripFailures::default(),
             unsaved: FilmstripFailures::default(),
             indexed: false,
@@ -353,6 +360,13 @@ impl Preview {
             return;
         };
         let visible = u64::from(self.filmstrip.visible_count.max(1));
+        if self.playing && !self.active_cell_visible() {
+            let turned = &mut self.filmstrip.turned;
+            if turned.is_some_and(|at| at.elapsed() < PAGE_TIME) {
+                return;
+            }
+            *turned = Some(Instant::now());
+        }
         if active < self.filmstrip.first_visible {
             self.filmstrip.first_visible = active;
         } else if active >= self.filmstrip.first_visible.saturating_add(visible) {

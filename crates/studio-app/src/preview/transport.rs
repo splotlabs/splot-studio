@@ -522,6 +522,10 @@ impl Preview {
     /// Sends what is wanted next, if the process is free for it.
     #[allow(clippy::too_many_lines)]
     pub(super) fn pump(&mut self) -> Vec<Effect> {
+        // Playback can stop on a picture whose page did not come yet.
+        if !self.playing && self.filmstrip.turned.take().is_some() {
+            self.follow_filmstrip();
+        }
         let mut out = Vec::new();
         if self.broken.is_some() || !self.sized {
             return out;

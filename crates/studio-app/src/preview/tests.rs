@@ -1947,6 +1947,8 @@ fn playback_follows_by_page_until_the_user_scrolls() {
         cells.iter().position(|cell| cell.committed)
     };
     for (frame, first) in [(1, 0), (3, 0), (4, 4), (6, 4), (8, 7)] {
+        // The page before was there for long enough.
+        preview.filmstrip.turned = None;
         preview.picture(output_picture(play, frame, None));
         let strip = preview.filmstrip();
         assert_eq!(strip.first_visible, first);
@@ -1975,6 +1977,36 @@ fn playback_follows_by_page_until_the_user_scrolls() {
     assert_eq!(
         (preview.filmstrip().playing, selected(&preview)),
         (None, Some(3))
+    );
+}
+
+#[test]
+fn fast_playback_keeps_a_page_and_shows_the_last_picture() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 4,
+    });
+    preview.sync_filmstrip_timeline(7, Some(40), true, Vec::new());
+    let play = only(&preview.input(Input::PlayPause)).request_id;
+    let page = |preview: &Preview| {
+        let strip = preview.filmstrip();
+        (strip.first_visible, strip.playing)
+    };
+    for (frame, expected) in [(4, (4, Some(0))), (8, (4, None)), (13, (4, None))] {
+        preview.picture(output_picture(play, frame, None));
+        assert_eq!(page(&preview), expected, "output {frame}");
+        // A slow test machine must not end the time of the page.
+        preview.filmstrip.turned = Some(Instant::now() + std::time::Duration::from_secs(3600));
+    }
+    preview.input(Input::PlayPause);
+    let strip = preview.filmstrip();
+    assert!(
+        strip
+            .items
+            .iter()
+            .any(|cell| cell.committed && cell.ordinal == 13)
     );
 }
 
@@ -2008,6 +2040,7 @@ fn a_scrolled_filmstrip_follows_again_when_its_picture_is_in_view() {
     assert_eq!(strip(&preview), (1, true));
     preview.filmstrip_input(FilmstripInput::ScrollBy(7));
     for (frame, expected) in [(7, (8, false)), (8, (8, true)), (12, (12, true))] {
+        preview.filmstrip.turned = None;
         preview.picture(output_picture(play, frame, None));
         assert_eq!(strip(&preview), expected, "output {frame}");
     }
