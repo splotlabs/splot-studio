@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, Image, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
+    ComponentHandle, Image, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedPixelBuffer, SharedString, VecModel,
 };
 use studio_app::analysis::{BlockOverlayInput, Input as AnalysisInput};
@@ -258,6 +258,7 @@ fn check_compact_inspect_stage_and_resize_stability(
     );
 
     check_playback_repaint(platform, window);
+    check_playback_keeps_the_layout(platform, window);
     window.window().set_size(PhysicalSize::new(460, 540));
     render_once(platform, window);
     render_once(platform, window);
@@ -271,6 +272,76 @@ fn check_compact_inspect_stage_and_resize_stability(
         0,
         "resizing Analyze Inspect must not silently change the selected frame"
     );
+}
+
+// What changes with each played picture must not reach the layout of the panes.
+// Slint does not compare: it would draw each cached pane again for each picture.
+fn check_playback_keeps_the_layout(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    use slint::private_unstable_api::re_exports::{
+        AccessibleStringProperty, ItemRc, PropertyTracker, WindowInner,
+    };
+
+    fn find(item: &ItemRc, label: &str) -> Option<ItemRc> {
+        if item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|found| found.starts_with(label))
+        {
+            return Some(item.clone());
+        }
+        let mut child = item.first_child();
+        while let Some(at) = child {
+            if let Some(found) = find(&at, label) {
+                return Some(found);
+            }
+            child = at.next_sibling();
+        }
+        None
+    }
+
+    let playback = window.global::<Playback>();
+    let strip = window.global::<FilmstripUi>();
+    playback.set_playing(true);
+    let show = |at: u8| {
+        playback.set_position(f32::from(at));
+        playback.set_frame_text(format!("Output {} / 4", at + 1).into());
+        playback.set_output_number(format!("{}", at + 1).into());
+        playback.set_time_text(format!("0:00.0{}", at * 4).into());
+        playback.set_frame_room("Output 0 / 0".into());
+        playback.set_number_room("0".into());
+        playback.set_time_room("0:00.00".into());
+        strip.set_status(format!("Output {} of 4", at + 1).into());
+        let items = strip.get_items();
+        for (row, mut item) in items.iter().enumerate() {
+            item.committed = row == usize::from(at);
+            items.set_row_data(row, item);
+        }
+    };
+    show(0);
+    render_once(platform, window);
+    render_once(platform, window);
+
+    let root = ItemRc::new_root(WindowInner::from_pub(window.window()).component());
+    let labels = [
+        "Document",
+        "Contextual inspector",
+        "Picture surface",
+        "Timeline order",
+    ];
+    let panes = labels.map(|label| {
+        let item = find(&root, label).unwrap_or_else(|| unreachable!("no {label}"));
+        let layout = Box::pin(PropertyTracker::<false>::default());
+        layout.as_ref().evaluate_as_dependency_root(|| {
+            item.map_to_window(item.geometry().origin);
+        });
+        assert!(!layout.is_dirty());
+        (label, layout)
+    });
+    show(1);
+    for (label, layout) in &panes {
+        assert!(!layout.is_dirty(), "a new picture moves {label}");
+    }
+    playback.set_playing(false);
+    show(0);
 }
 
 // A new picture and new byte offsets must not resize the stage or leave

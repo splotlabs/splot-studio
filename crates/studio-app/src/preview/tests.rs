@@ -2023,6 +2023,8 @@ fn playback_fills_the_filmstrip_and_a_stop_loads_only_the_rest() {
         filled.map(|cell| cell.ordinal).collect()
     };
     assert_eq!(filled(&preview), [0, 1]);
+    none(preview.played_thumbnails(vec![output_picture(generation, 1, None)]));
+    assert!(!preview.take_dirty().thumbs, "the cell has this thumbnail");
     preview.picture(output_picture(generation, 4, None));
     assert_eq!(filled(&preview), [5]);
 

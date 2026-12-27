@@ -40,13 +40,24 @@ export global FilmstripUi {
     callback jump(int);
 }
 
-component FilmstripStatus inherits Caption {
+// The status and the cells change with each played picture. Slint marks each
+// layout that reads a changed text as changed, also when the result is equal,
+// and then draws every cached pane again. An element with its own position is
+// not part of the layout around it.
+component FilmstripStatus inherits Rectangle {
     horizontal-stretch: 1;
-    text: FilmstripUi.status;
-    vertical-alignment: center;
-    wrap: no-wrap;
-    overflow: elide;
-    accessible-live-region: polite;
+
+    Caption {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        text: FilmstripUi.status;
+        vertical-alignment: center;
+        wrap: no-wrap;
+        overflow: elide;
+        accessible-live-region: polite;
+    }
 }
 
 component FilmstripScroll inherits Scrubber {
@@ -186,6 +197,10 @@ export component FilmstripBar inherits VerticalLayout {
         }
 
         HorizontalLayout {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
             padding: 2px;
             spacing: 4px;
             alignment: start;
@@ -213,6 +228,10 @@ export component FilmstripBar inherits VerticalLayout {
                 }
 
                 VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
                     padding: 2px;
                     spacing: 2px;
 

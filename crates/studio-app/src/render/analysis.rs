@@ -41,7 +41,9 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
         .iter()
         .map(|d| file_name(d.path()).into())
         .collect();
-    global.set_documents(model(documents));
+    if let Some(documents) = refill(&global.get_documents(), documents) {
+        global.set_documents(documents);
+    }
     global.set_document_index(int(analysis.shown_index() as u64));
     global.set_document_id(int(analysis.shown().map_or(0, Document::id)));
     let notice = analysis.notice_line().unwrap_or_default();

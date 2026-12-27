@@ -339,7 +339,7 @@ component OutputField inherits FocusScope {
 
     widest := NumericText {
         visible: false;
-        text: "\{max(Playback.frames, Playback.position + 1)}";
+        text: Playback.frames > 0 ? "\{Playback.frames}" : Playback.number-room;
         accessible-role: none;
     }
 
@@ -792,6 +792,12 @@ export global Playback {
     // The output number that the user can change, or "".
     in property <string> output-number;
     in property <string> time-text;
+    // The three texts above with 0 for each digit. The controls get their
+    // widths from these. A text that changes with each picture would make
+    // Slint lay out and draw every pane again.
+    in property <string> frame-room;
+    in property <string> number-room;
+    in property <string> time-room;
     in property <bool> can-retry;
     in property <bool> can-play;
     in property <bool> playing;
@@ -862,11 +868,19 @@ export global Playback {
     callback show-bytes(int);
 }
 
+component PositionText inherits NumericText {
+    in property <string> total;
+    in property <string> time;
+    text: root.total + (root.total != "" && root.time != "" ? " · " : "") + root.time;
+    color: Tokens.text-secondary;
+    accessible-role: none;
+}
+
 export component PlaybackPanel inherits VerticalLayout {
     in property <length> picture-height;
     in property <bool> fill-height: false;
     in property <bool> document;
-    property <bool> numbered: root.document && Playback.output-number != "";
+    property <bool> numbered: root.document && Playback.number-room != "";
     property <string> time: Playback.time-text != "" ? Playback.time-text
         : Playback.assumes-rate ? "30 fps assumed" : "";
     property <string> total: !root.numbered ? Playback.frame-text
@@ -1003,12 +1017,24 @@ export component PlaybackPanel inherits VerticalLayout {
             went => { stage.focus-all(); }
         }
 
-        NumericText {
+        Rectangle {
             horizontal-stretch: 0;
-            min-width: self.preferred-width;
-            text: root.total + (root.total != "" && root.time != "" ? " · " : "") + root.time;
-            color: Tokens.text-secondary;
-            accessible-role: none;
+            min-width: room.preferred-width;
+
+            room := PositionText {
+                visible: false;
+                total: root.numbered ? root.total : Playback.frame-room;
+                time: Playback.time-room != "" ? Playback.time-room : root.time;
+            }
+
+            PositionText {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                total: root.total;
+                time: root.time;
+            }
         }
 
         Rectangle {
