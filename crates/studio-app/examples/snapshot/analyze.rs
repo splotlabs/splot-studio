@@ -1314,6 +1314,7 @@ fn stage_scenario(name: &str) -> bool {
     matches!(
         name,
         "analyze-stages-advanced"
+            | "analyze-stages-region"
             | "analyze-prediction"
             | "analyze-ccso"
             | "analyze-reconstruction"
@@ -1336,7 +1337,8 @@ fn stage_pixel(
         _ => (1, 1, "32", "32", ""),
     };
     let residual = name == "analyze-residual";
-    let advanced = name == "analyze-stages-advanced";
+    let refused = name == "analyze-stages-region";
+    let advanced = refused || name == "analyze-stages-advanced";
     if !residual {
         scenario.session.preview_input(preview::Input::Seek(1));
         scenario.wait_until(|s| {
@@ -1358,12 +1360,18 @@ fn stage_pixel(
     } else {
         StageInput::Calculation(true)
     }));
+    if refused {
+        let region = ["0", "0", "9999", "32"].map(str::to_owned);
+        scenario.input(Input::Stage(StageInput::Region(region)));
+    }
     scenario.settle()?;
     scenario.bind(window);
     studio_app::render_analysis(window, scenario.session.analysis());
     let ui = window.global::<studio_app::StageInspector>();
     let ready = if advanced {
-        ui.get_can_export() && ui.get_picture_a().available
+        ui.get_can_export() != refused
+            && ui.get_region_invalid() == refused
+            && ui.get_picture_a().available
     } else {
         ui.get_formula().contains(expected)
     };
@@ -1377,7 +1385,11 @@ fn stage_pixel(
     }
     show_inspector(window);
     // The other scenarios show what is below the pictures.
-    let below = if advanced { 700. } else { 420. };
+    let below = match name {
+        "analyze-stages-region" => 1000.,
+        "analyze-stages-advanced" => 700.,
+        _ => 420.,
+    };
     match window.window().size().width {
         _ if name == "analyze-reconstruction" => {}
         460 => scroll_inspector(window, 220., 300., below),
