@@ -436,7 +436,6 @@ impl Preview {
             {
                 return self.refused("The engine sent an invalid thumbnail.");
             }
-            self.dirty.thumbs |= in_view.contains(&header.frame);
             let key = Key {
                 target: target.clone(),
                 frame: PictureFrame::Filmstrip {
@@ -446,6 +445,11 @@ impl Preview {
                 options: *options,
                 size,
             };
+            // The same thumbnail again would only draw its cell again.
+            if self.cache.get(&key).is_some() {
+                continue;
+            }
+            self.dirty.thumbs |= in_view.contains(&picture.header.frame);
             self.cache.put(key, picture, &in_view);
         }
         Vec::new()

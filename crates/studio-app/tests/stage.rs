@@ -110,6 +110,7 @@ fn the_picture_area_answers_hold_keys_and_tab() {
     playback.set_can_native(true);
     playback.set_frames(300);
     playback.set_frame_text("43 / 300".into());
+    playback.set_frame_room("00 / 000".into());
 
     // The picture is the first thing in the card (the in-window menu bar,
     // when there is one, sits above it); 150 px down is inside it either way.

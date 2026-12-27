@@ -581,6 +581,10 @@ pub(crate) fn render_stage(
         // Exact below 2^24 frames, which is over six days at 30 fps.
         #[allow(clippy::cast_precision_loss)]
         playback.set_position(view.position as f32);
+        let room = |text: &str| SharedString::from(text.replace(|c: char| c.is_ascii_digit(), "0"));
+        playback.set_frame_room(room(&view.frame_text));
+        playback.set_number_room(room(&view.output_number));
+        playback.set_time_room(room(&view.time_text));
         playback.set_frame_text(view.frame_text.into());
         playback.set_output_number(view.output_number.into());
         playback.set_time_text(view.time_text.into());
