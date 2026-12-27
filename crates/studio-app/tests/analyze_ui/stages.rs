@@ -527,7 +527,8 @@ fn pictures(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>) {
             .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
         window.window().set_size(PhysicalSize::new(width, height));
         viewer.pixel(32, 32);
-        focus_control(platform, window, "Show the difference");
+        // The control below the pictures brings them into view.
+        focus_control(platform, window, "Advanced");
         click_picture(window, "Before", 5.5, 3.5);
         viewer.flush();
         assert!(!viewer.session.analysis().waiting() && !ui.get_dim());
