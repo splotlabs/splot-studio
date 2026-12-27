@@ -127,7 +127,11 @@ pub(crate) struct Evidence {
     pub(super) source: Source,
     /// The freed report that the running check reads again.
     replaces: Option<u64>,
+    /// The request that the engine works on. Each one reads the stream from
+    /// its start and cannot stop, so the next one waits for the answer.
     syntax_request: Option<(u64, u64)>,
+    /// The element whose syntax the view waits for.
+    syntax_wanted: Option<u64>,
     depth: i32,
     matches: RefCell<Matches>,
 }
@@ -190,6 +194,10 @@ impl Evidence {
         match request {
             Request::Syntax(element) if self.syntax_request == Some((id, element)) => {
                 self.syntax_request = None;
+                if self.syntax_wanted != Some(element) {
+                    return;
+                }
+                self.syntax_wanted = None;
                 self.syntax_loading = false;
                 self.syntax_error = Some(message);
             }
@@ -373,7 +381,6 @@ impl Evidence {
 impl Analysis {
     pub(super) fn ensure_syntax(&mut self, at: usize, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
-        let document_id = doc.id;
         let finding_has_bit = match doc.evidence.selected {
             Some(Pick::Finding { index, .. }) => {
                 doc.evidence.findings.get(index).is_some_and(|finding| {
@@ -389,10 +396,7 @@ impl Analysis {
             .filter(|s| matches!(s.row.element, Element::Obu { .. }))
             .map(|s| s.row.index);
         let same = element.is_some()
-            && (doc
-                .evidence
-                .syntax_request
-                .is_some_and(|(_, current)| Some(current) == element)
+            && (doc.evidence.syntax_wanted == element
                 || doc
                     .evidence
                     .syntax
@@ -404,23 +408,31 @@ impl Analysis {
         doc.evidence.syntax = None;
         doc.evidence.events.clear();
         doc.evidence.trace = None;
-        doc.evidence.syntax_request = None;
-        doc.evidence.syntax_loading = false;
+        doc.evidence.syntax_wanted = element.filter(|_| need);
+        doc.evidence.syntax_loading = doc.evidence.syntax_wanted.is_some();
         doc.evidence.syntax_error = None;
         if doc.evidence.tab == 1 {
             doc.evidence.first = 0;
         }
-        if let Some(element) = element.filter(|_| need) {
-            let id = self.send(
-                document_id,
-                Asked::Evidence(Request::Syntax(element)),
-                out,
-                |document| Command::AnalysisSyntax { document, element },
-            );
-            let evidence = &mut self.documents[at].evidence;
-            evidence.syntax_request = Some((id, element));
-            evidence.syntax_loading = true;
+        self.request_syntax(at, out);
+    }
+
+    /// Asks for the wanted syntax when the engine is free.
+    pub(super) fn request_syntax(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &self.documents[at];
+        let Some(element) = doc.evidence.syntax_wanted else {
+            return;
+        };
+        if doc.evidence.syntax_request.is_some() {
+            return;
         }
+        let id = self.send(
+            doc.id,
+            Asked::Evidence(Request::Syntax(element)),
+            out,
+            |document| Command::AnalysisSyntax { document, element },
+        );
+        self.documents[at].evidence.syntax_request = Some((id, element));
     }
 
     pub(super) fn evidence_event(
@@ -519,11 +531,14 @@ impl Analysis {
                 }
             }
             (Request::Cancel, Event::CancelRequested) => {}
-            _ => evidence.fail(
-                id,
-                request,
-                "The engine supplied an invalid evidence reply.".to_owned(),
-            ),
+            _ => {
+                evidence.fail(
+                    id,
+                    request,
+                    "The engine supplied an invalid evidence reply.".to_owned(),
+                );
+                self.request_syntax(at, out);
+            }
         }
     }
 
@@ -538,6 +553,11 @@ impl Analysis {
     ) {
         let evidence = &mut self.documents[at].evidence;
         evidence.syntax_request = None;
+        if evidence.syntax_wanted != Some(element) {
+            self.request_syntax(at, out);
+            return;
+        }
+        evidence.syntax_wanted = None;
         evidence.syntax_loading = false;
         if summary.schema_version != SYNTAX_SCHEMA {
             evidence.syntax_error = Some(format!(

@@ -3226,7 +3226,10 @@ export component RowList inherits PressFocus {
 
     init => { self.reveal(); }
     changed selected => { self.reveal(); }
-    changed document => { self.renew(); }
+    changed document => {
+        self.told-first = -1;
+        self.renew();
+    }
     changed count => { self.renew(); }
     changed height => { self.settle(); }
     changed enabled => { self.renew(); }

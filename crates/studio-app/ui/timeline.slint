@@ -85,6 +85,8 @@ export global TimelineUi {
     // The frames have times, so "Go to frame" takes one.
     in property <bool> has-times;
     in-out property <int> order;
+    // The order of the rows. It follows `order` when the frames are read.
+    in property <int> rows-order;
     // What the user must know about the scan, or nothing.
     in property <string> status;
     in property <string> total;
@@ -609,7 +611,7 @@ component FrameColumns inherits HorizontalLayout {
         }
     }
     TableCell { text: root.cells.bytes; title: root.title; strong: root.strong; }
-    TableCell { text: TimelineUi.order == 0 ? root.cells.output : root.cells.coded; title: root.title; strong: root.strong; }
+    TableCell { text: TimelineUi.rows-order == 0 ? root.cells.output : root.cells.coded; title: root.title; strong: root.strong; }
     TableCell { text: root.cells.time; title: root.title; strong: root.strong; }
     if !root.narrow: TableCell { text: root.cells.quantizer; title: root.title; strong: root.strong; }
     if !root.narrow: TableCell { share: 1.3; text: root.cells.offset; title: root.title; strong: root.strong; }

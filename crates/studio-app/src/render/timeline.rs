@@ -17,7 +17,7 @@ use studio_domain::timeline::{
 };
 
 use crate::analysis::layers::selection_name;
-use crate::analysis::{Analysis, ChartInput, Document, Input, Phase};
+use crate::analysis::{Analysis, ChartInput, Document, Input, Phase, Rows};
 use crate::present::{count, number};
 use studio_ui::{AppWindow, ChartMove, Fact, FrameRow, TimelineUi};
 
@@ -50,12 +50,21 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_can_build(timeline.can_build());
     ui.set_can_cancel(timeline.can_cancel());
     ui.set_can_refresh(timeline.can_refresh());
-    let coverage = status(page, timeline.busy(), timeline.completion());
+    let coverage = if timeline.reordering() {
+        READING.into()
+    } else {
+        status(page, timeline.busy(), timeline.completion())
+    };
     ui.set_status(timeline.notice().unwrap_or(coverage.as_ref()).into());
-    ui.set_order(i32::from(timeline.order() == TimelineView::Output));
+    ui.set_order(order_index(timeline.order()));
     ui.set_has_times(timeline.has_times());
     ui.set_total(page.map_or(0, |page| page.total).to_string().into());
-    ui.set_document(i32::try_from(doc.id()).unwrap_or_default());
+    ui.set_rows_order(order_index(page.map_or(timeline.order(), |page| page.view)));
+    let document = i32::try_from(doc.id()).unwrap_or_default();
+    if ui.get_document() != document {
+        ui.set_document(document);
+        ui.set_export_status(SharedString::new());
+    }
 
     let frames = timeline.frames();
     let selected = timeline.selected();
@@ -72,7 +81,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_chart(chart::draw(
         ui.get_chart(),
         &page_id,
-        frames.as_slice(),
+        frames.as_ref(),
         timeline.chart(),
         analysis.chart_room(),
         selected,
@@ -99,6 +108,13 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     ui.set_has_report(page.is_some() && !frames.is_empty());
 }
 
+const READING: &str = "Reading frames…";
+
+/// The row of `view` in the order field.
+fn order_index(view: TimelineView) -> i32 {
+    (view == TimelineView::Output).into()
+}
+
 /// What the user must know about the scan. A complete and verified scan needs
 /// no words.
 fn status(
@@ -118,7 +134,7 @@ fn status(
     match page {
         Some(page) if page.complete && page.verified => "",
         Some(page) if page.complete => "All frames are here, but the source is not verified.",
-        _ if busy => "Reading frames…",
+        _ if busy => READING,
         Some(_) => "Some frames are missing.",
         None => "Read the stream to see its frames.",
     }
@@ -133,7 +149,7 @@ pub(super) fn fact(label: &str, value: String) -> Fact {
 }
 
 /// The stream in a few numbers.
-fn facts(page: &TimelinePage, frames: &[TimelineEntry]) -> Vec<Fact> {
+fn facts(page: &TimelinePage, frames: &Rows) -> Vec<Fact> {
     let total: u64 = frames.iter().map(|frame| frame.bytes).sum();
     let frame_count = frames.len() as u64;
     let largest = frames
@@ -162,14 +178,14 @@ fn facts(page: &TimelinePage, frames: &[TimelineEntry]) -> Vec<Fact> {
 /// The bits of the pictures over their display time. The last picture has no
 /// known end, so it does not count.
 #[allow(clippy::cast_precision_loss)]
-fn bit_rate(page: &TimelinePage, frames: &[TimelineEntry]) -> Option<String> {
+fn bit_rate(page: &TimelinePage, frames: &Rows) -> Option<String> {
     if page.view != TimelineView::Output || page.clock != TimelineClock::Ivf {
         return None;
     }
-    let (last, before) = frames.split_last()?;
+    let before = || frames.iter().take(frames.len() - 1);
     let at = |time: TimelineTime| time.num as f64 / time.den.max(1) as f64;
-    let time = at(last.time?) - at(before.first()?.time?);
-    let bits = before.iter().map(|frame| frame.bytes).sum::<u64>() as f64 * 8.0;
+    let time = at(frames.last()?.time?) - at(before().next()?.time?);
+    let bits = before().map(|frame| frame.bytes).sum::<u64>() as f64 * 8.0;
     let rate = Some(bits / time).filter(|rate| rate.is_finite())?;
     Some(if rate < 1e6 {
         format!("{:.0} kbps", rate / 1e3)
@@ -286,10 +302,10 @@ fn frame_row(entry: &TimelineEntry) -> FrameRow {
     }
 }
 
-/// The text of all frames, for the clipboard and a file. A long stream makes
-/// a long text, so only a copy makes it.
+/// Makes the text of all frames, for the clipboard and a file. A long stream
+/// makes a long text, so the thread that saves the file makes it.
 #[must_use]
-pub fn report(doc: &Document) -> Option<String> {
+pub fn report(doc: &Document) -> Option<impl FnOnce() -> String + Send + use<>> {
     let timeline = doc.timeline();
     let page = timeline.page()?;
     let frames = timeline.frames();
@@ -332,15 +348,18 @@ pub fn report(doc: &Document) -> Option<String> {
     if let Some(selection) = timeline.selection() {
         let _ = writeln!(report, "Selection\t{}", selection_line(selection));
     }
-    for frame in frames.iter() {
-        let _ = writeln!(
-            report,
-            "{}\t{}",
-            count(number(frame.ordinal)),
-            entry_detail(frame)
-        );
-    }
-    Some(report)
+    let frames = Arc::clone(frames);
+    Some(move || {
+        for frame in frames.iter() {
+            let _ = writeln!(
+                report,
+                "{}\t{}",
+                count(number(frame.ordinal)),
+                entry_detail(frame)
+            );
+        }
+        report
+    })
 }
 
 /// What the user did with a chart. `owner` is the input of its view.

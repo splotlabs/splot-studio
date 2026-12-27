@@ -246,6 +246,17 @@ fn check_compact_results(platform: &MinimalSoftwareWindow, window: &AppWindow) {
         }
     }
 
+    // Another file with the same number of matches needs its own rows.
+    let views = Rc::new(RefCell::new(Vec::new()));
+    ui.on_view({
+        let views = views.clone();
+        move |first, _| views.borrow_mut().push(first)
+    });
+    let timeline = window.global::<TimelineUi>();
+    timeline.set_document(timeline.get_document() + 1);
+    let _ = render_pixels(platform, window);
+    assert_eq!(views.borrow().as_slice(), [0]);
+
     ui.set_frame("".into());
     let _ = render_pixels(platform, window);
     let retry = assert_within_compact(window, "Retry");

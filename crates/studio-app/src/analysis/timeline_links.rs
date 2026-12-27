@@ -9,11 +9,11 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{
-    TimelineClock, TimelineEntry, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
+    TimelineClock, TimelinePage, TimelineSelection, TimelineTarget, TimelineView,
 };
 
 use super::chart::ChartView;
-use super::frames::{Frames, Goal, PART, goal};
+use super::frames::{Frames, Goal, PART, Rows, goal};
 use super::{Analysis, Asked, Effect, Input, Pick, Position, Purpose, Selected, extent};
 use crate::present::count;
 
@@ -146,8 +146,13 @@ impl Timeline {
 
     /// Every frame that is read, in the order of [`Self::page`].
     #[must_use]
-    pub const fn frames(&self) -> &Arc<Vec<TimelineEntry>> {
+    pub const fn frames(&self) -> &Arc<Rows> {
         &self.frames.rows
+    }
+
+    /// Whether the frames on screen wait for the ones in the chosen order.
+    pub(crate) fn reordering(&self) -> bool {
+        self.page().is_some() && !self.frames.settled()
     }
 
     /// The part of the frames that the chart shows.
@@ -210,6 +215,9 @@ impl Timeline {
         let total = self.total();
         let help = format!("Enter a frame number from 1 to {}", count(total));
         match goal(text) {
+            Some(Goal::Frame(_)) if self.reordering() => {
+                Err("Studio still reads the frames in this order. Try again in a moment.".into())
+            }
             Some(Goal::Frame(number)) if (1..=total).contains(&number) => {
                 Ok(self.target(number - 1))
             }
@@ -646,7 +654,8 @@ impl Analysis {
             {
                 timeline.reading = None;
                 let refresh = std::mem::take(&mut timeline.refresh_after_finish);
-                if timeline.frames.order != view || refresh {
+                let restart = timeline.frames.order != view || !timeline.frames.continues(first);
+                if restart || refresh {
                     timeline.frames.restart();
                     self.request_frames(at, 0, out);
                 } else if page.view == view
@@ -713,8 +722,14 @@ impl Analysis {
 
     fn show_frames(&mut self, at: usize, page: Box<TimelinePage>, out: &mut Vec<Effect>) {
         let timeline = &mut self.documents[at].timeline;
+        let before = timeline.page().map(|page| page.view);
         let next = timeline.frames.store(page);
-        timeline.show_selection();
+        if timeline.page().map(|page| page.view) == before {
+            // More frames leave the chart where the user put it.
+            timeline.frames.surround(timeline.selected());
+        } else {
+            timeline.show_selection();
+        }
         timeline.notice = None;
         if let Some(first) = next {
             self.request_frames(at, first, out);

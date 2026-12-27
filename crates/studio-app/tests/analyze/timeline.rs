@@ -112,7 +112,7 @@ fn report(rig: &Rig) -> String {
         .analysis()
         .shown()
         .and_then(studio_app::frame_report)
-        .unwrap_or_default()
+        .map_or_default(|text| text())
 }
 
 /// The chart on screen, in window pixels.
@@ -326,6 +326,10 @@ fn check_click_and_keys(rig: &mut Rig, chart: Chart) {
 fn check_stopped_timeline(rig: &mut Rig, scratch: &Scratch) {
     use studio_app::TimelineUi;
 
+    // The words about one file do not stay for the next one.
+    rig.window
+        .global::<TimelineUi>()
+        .set_export_status("Copied.".into());
     rig.session.analysis_input(Input::Close);
     let source = scratch.0.join("partial IVF record.ivf");
     let mut bytes = include_bytes!(
@@ -341,6 +345,7 @@ fn check_stopped_timeline(rig: &mut Rig, scratch: &Scratch) {
 
     let reason = "The IVF file ends inside a record.";
     assert_eq!(bars(rig), 1);
+    assert_eq!(rig.window.global::<TimelineUi>().get_export_status(), "");
     let status = rig.window.global::<TimelineUi>().get_status();
     assert!(status.contains(reason), "{status}");
     assert!(report(rig).contains(reason));
@@ -400,6 +405,7 @@ fn check_output_order(rig: &mut Rig) {
 
     rig.window.global::<TimelineUi>().invoke_reorder(1);
     rig.idle("the complete output timeline");
+    assert_eq!(rig.window.global::<TimelineUi>().get_rows_order(), 1);
     assert_eq!(bars(rig), 3);
     assert_eq!(rig.window.global::<TimelineUi>().get_selected_row(), 0);
     assert!(report(rig).contains("display OBU once"));

@@ -10,7 +10,7 @@ use slint::SharedString;
 use studio_domain::timeline::TimelineEntry;
 
 use super::{quantizer, seconds, size};
-use crate::analysis::ChartView;
+use crate::analysis::{ChartView, Rows};
 use crate::present::{count, number};
 use studio_ui::{BarTone, ChartBar, ChartData, ChartTick};
 
@@ -35,7 +35,7 @@ pub(in crate::render) trait Plot {
     fn bar(&self, items: Range<usize>, largest: usize) -> ChartBar;
 }
 
-impl Plot for [TimelineEntry] {
+impl Plot for Rows {
     fn total(&self) -> usize {
         self.len()
     }
@@ -297,13 +297,10 @@ mod tests {
     #[test]
     fn a_bar_shows_and_names_the_largest_of_its_frames() {
         let sizes = [9, 100, 90, 2048, 2048, 7, 1, 1];
-        let frames: Vec<_> = sizes
-            .into_iter()
-            .zip(0..)
-            .map(|(b, n)| frame(n, b))
-            .collect();
+        let mut frames = Rows::default();
+        frames.extend(sizes.into_iter().zip(0..).map(|(b, n)| frame(n, b)));
         let (none, view) = (ChartData::default(), ChartView::default());
-        let all = draw(none, "", frames.as_slice(), view, 2, Some(1));
+        let all = draw(none, "", &frames, view, 2, Some(1));
         assert_eq!((all.scale_top.as_str(), all.capacity), ("2 KiB", 0.0));
         let bar = |chart: &ChartData, at| chart.bars.row_data(at).unwrap_or_default();
         let group = bar(&all, 0);
@@ -313,7 +310,7 @@ mod tests {
         assert!((group.height - 1.0).abs() < f32::EPSILON);
         assert_eq!((bar(&all, 1).item, bar(&all, 1).selected), (4, false));
         assert!(bar(&all, 2).height < 0.0, "a bar without frames");
-        let one = frames.as_slice().bar(0..1, 0);
+        let one = frames.bar(0..1, 0);
         assert_eq!((one.title.as_str(), one.tone), ("Frame 1", BarTone::Key));
         assert_eq!(one.detail, "Key frame · 9 B · Quantizer 198 · 0.000 s");
     }
@@ -343,7 +340,7 @@ mod tests {
 
     #[test]
     fn the_scale_and_the_frame_numbers_are_round() {
-        let bytes = <[TimelineEntry]>::units(&[]);
+        let bytes = Rows::default().units();
         for (largest, units, size, top, middle) in [
             (0.0, bytes, 1.0, "1 B", "0.5 B"),
             (37.0, bytes, 40.0, "40 B", "20 B"),

@@ -75,6 +75,7 @@ pub use chart::{ChartInput, ChartView};
 pub(crate) mod coefficients;
 mod document;
 mod frames;
+pub use frames::Rows;
 mod memory;
 pub(crate) mod statistics;
 pub use statistics::{CodingReport, FrameRange, StatisticsInput};
@@ -2121,7 +2122,10 @@ impl Analysis {
             {
                 fail_or_notice(doc, code, &message);
             }
-            Asked::Evidence(request) => doc.evidence.fail(request_id, request, message),
+            Asked::Evidence(request) => {
+                doc.evidence.fail(request_id, request, message);
+                self.request_syntax(at, out);
+            }
             Asked::Buffer => doc.timeline.buffer.fail(message),
             Asked::Statistics => doc.timeline.statistics.fail(request_id, message),
             Asked::Timeline(request) => doc.timeline.fail(request_id, request, message),

@@ -4,6 +4,7 @@
 //! Every frame of one timeline, in the order that the user chose. The chart
 //! and the table then scroll and zoom without a request to the engine.
 
+use std::ops::Index;
 use std::sync::Arc;
 
 use studio_domain::timeline::{
@@ -19,6 +20,74 @@ const UNSETTLED: usize = 256;
 /// The frames around the selection that `page` holds.
 const AROUND: usize = 96;
 
+/// A list of frames in parts of `PART`. A copy shares the parts, so a new part
+/// does not copy the frames that the table shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rows(Vec<Arc<Vec<TimelineEntry>>>);
+
+impl Rows {
+    /// The number of frames.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0
+            .last()
+            .map_or(0, |last| (self.0.len() - 1) * PART as usize + last.len())
+    }
+
+    /// Whether there are no frames.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The frame of one row.
+    #[must_use]
+    pub fn get(&self, row: usize) -> Option<&TimelineEntry> {
+        self.0.get(row / PART as usize)?.get(row % PART as usize)
+    }
+
+    /// The last frame.
+    #[must_use]
+    pub fn last(&self) -> Option<&TimelineEntry> {
+        self.0.last()?.last()
+    }
+
+    /// The frames in their order.
+    pub fn iter(&self) -> impl Iterator<Item = &TimelineEntry> {
+        self.0.iter().flat_map(|part| part.iter())
+    }
+
+    fn truncate(&mut self, len: usize) {
+        if len >= self.len() {
+            return;
+        }
+        self.0.truncate(len.div_ceil(PART as usize));
+        let rest = len % PART as usize;
+        if let Some(last) = self.0.last_mut().filter(|_| rest > 0) {
+            Arc::make_mut(last).truncate(rest);
+        }
+    }
+}
+
+impl Extend<TimelineEntry> for Rows {
+    fn extend<T: IntoIterator<Item = TimelineEntry>>(&mut self, frames: T) {
+        for frame in frames {
+            match self.0.last_mut() {
+                Some(last) if last.len() < PART as usize => Arc::make_mut(last).push(frame),
+                _ => self.0.push(Arc::new(vec![frame])),
+            }
+        }
+    }
+}
+
+impl Index<usize> for Rows {
+    type Output = TimelineEntry;
+
+    fn index(&self, row: usize) -> &TimelineEntry {
+        &self.0[row / PART as usize][row % PART as usize]
+    }
+}
+
 // shortcut: a frame takes about 200 bytes and all stay in memory. Read only
 // the frames in view when streams of some million frames are usual.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +95,10 @@ pub(super) struct Frames {
     /// The order that the user chose.
     pub(super) order: TimelineView,
     /// The frames on screen, in the order of `page`.
-    pub(super) rows: Arc<Vec<TimelineEntry>>,
+    pub(super) rows: Arc<Rows>,
     /// The frames that replace them when all are here. The chart does not
     /// become empty for the time of a read.
-    loading: Option<Vec<TimelineEntry>>,
+    loading: Option<Rows>,
     /// The facts of the last answer, and the frames around the selection.
     pub(super) page: Option<Box<TimelinePage>>,
     /// Changes with the rows and the facts.
@@ -51,7 +120,13 @@ impl Default for Frames {
 impl Frames {
     /// Reads all frames again and keeps the ones on screen until then.
     pub(super) fn restart(&mut self) {
-        self.loading = (!self.rows.is_empty()).then(Vec::new);
+        self.loading = (!self.rows.is_empty()).then(Rows::default);
+    }
+
+    /// Whether the frames from `first` continue the list that a read fills. An
+    /// answer from before a restart can leave a gap.
+    pub(super) fn continues(&self, first: u64) -> bool {
+        first <= self.loading.as_ref().unwrap_or(&self.rows).len() as u64
     }
 
     /// The first frame that a refresh reads.
@@ -106,11 +181,8 @@ impl Frames {
         let selected = selected.and_then(|frame| usize::try_from(frame).ok());
         let first = selected.map_or(0, |frame| frame / AROUND * AROUND);
         page.first = first as u64;
-        page.buckets = self
-            .rows
-            .iter()
-            .skip(first)
-            .take(AROUND)
+        page.buckets = (first..first.saturating_add(AROUND))
+            .map_while(|row| self.rows.get(row))
             .map(|&entry| TimelineBucket {
                 first: entry.ordinal,
                 count: 1,

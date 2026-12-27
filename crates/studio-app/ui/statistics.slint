@@ -5,7 +5,7 @@
 // counts of the frames as facts.
 
 import { ActionButton, Bar, Caption, Fact, FactGroup, Icons, Label, ListRow, MicroText, PanelCard, RowList, ScrollContainer, SelectField } from "controls.slint";
-import { TableCell } from "timeline.slint";
+import { TableCell, TimelineUi } from "timeline.slint";
 import { Tokens } from "tokens.slint";
 
 // One matching block.
@@ -187,6 +187,7 @@ component HitPane inherits VerticalLayout {
 
         hits := RowList {
             count: StatisticsUi.retained;
+            document: TimelineUi.document;
             selected: StatisticsUi.frame == "" ? -1 : StatisticsUi.selected;
             min-rows: root.narrow ? 3 : 5;
             accessible-label: "Matching blocks";
