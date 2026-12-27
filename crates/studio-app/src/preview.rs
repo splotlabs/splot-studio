@@ -288,6 +288,8 @@ pub struct Preview {
     /// What was shown when the press started, to come back to.
     saved: Option<Shown>,
     playing: bool,
+    /// Whether the window has the filmstrip of a playback.
+    drawn_playing: bool,
     /// The scrubber moved while playing: play on from there.
     replay: bool,
     play_note: Option<String>,
@@ -371,6 +373,7 @@ impl Preview {
             compare_frame: None,
             saved: None,
             playing: false,
+            drawn_playing: false,
             replay: false,
             play_note: None,
             shown: None,
@@ -418,7 +421,7 @@ impl Preview {
     /// What changed since the last call.
     pub fn take_dirty(&mut self) -> Dirty {
         // The filmstrip marks the picture in another way during playback.
-        if std::mem::replace(&mut self.filmstrip.drawn_playing, self.playing) != self.playing {
+        if std::mem::replace(&mut self.drawn_playing, self.playing) != self.playing {
             self.dirty.thumbs |= self.document_id().is_some();
         }
         std::mem::take(&mut self.dirty)

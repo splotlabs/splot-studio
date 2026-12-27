@@ -169,8 +169,6 @@ pub(super) struct FilmstripState {
     pub(super) first_visible: u64,
     pub(super) visible_count: u32,
     pub(super) following: bool,
-    /// Whether the window has the strip of a playback.
-    pub(super) drawn_playing: bool,
     pub(super) failures: FilmstripFailures,
     /// The thumbnails that the engine has not saved.
     pub(super) unsaved: FilmstripFailures,
@@ -188,7 +186,6 @@ impl Default for FilmstripState {
             first_visible: 0,
             visible_count: 8,
             following: true,
-            drawn_playing: false,
             failures: FilmstripFailures::default(),
             unsaved: FilmstripFailures::default(),
             indexed: false,
