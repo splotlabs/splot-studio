@@ -13,7 +13,8 @@ use std::process::Command;
 use common::{Clip, TestResult, leftovers, run_announced, spec};
 use splot_encode::ivf::IvfWriter;
 use splot_encode::{
-    BitDepth, Config, Encoder, Preset, RateControlMode, SourceFrame, ThreadCount, TileLayout, Tune,
+    BitDepth, Config, ContentClass, Encoder, Preset, RateControlMode, SourceFrame, ThreadCount,
+    TileLayout, Tune,
 };
 use studio_domain::job::{FailureCode, JobSpec, WirePath};
 use studio_domain::options::OptionValue;
@@ -37,22 +38,34 @@ fn source_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
     Ok(config)
 }
 
-fn reference_ivf(clip: Clip, config: Config) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn reference_ivf(clip: &Clip, config: Config) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let frames = (0..clip.frames).map(|frame| clip.samples(frame)).collect();
+    Ok(reference(frames, config)?.0)
+}
+
+/// The stream of the codec API, and the display index of each key frame.
+fn reference(
+    frames: Vec<Vec<Vec<u16>>>,
+    config: Config,
+) -> Result<(Vec<u8>, Vec<u64>), Box<dyn std::error::Error>> {
     let handle = job::spawn(move || {
         let mut encoder = Encoder::new(config.clone())?;
-        for frame in 0..clip.frames {
-            let planes = clip
-                .samples(frame)
+        for (index, planes) in frames.into_iter().enumerate() {
+            let planes = planes
                 .try_into()
                 .map_err(|_| "expected three fixture planes")?;
-            encoder.send_frame(SourceFrame::new(&config, frame as u64, planes)?)?;
+            encoder.send_frame(SourceFrame::new(&config, index as u64, planes)?)?;
         }
         encoder.flush()?;
         let mut writer = IvfWriter::new(Vec::new(), &config)?;
+        let mut keys = Vec::new();
         while let Some(packet) = encoder.receive_packet()? {
+            if packet.random_access {
+                keys.push(packet.display_index);
+            }
             writer.write_packet(&packet)?;
         }
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(writer.finish()?)
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>((writer.finish()?, keys))
     })?;
     handle
         .join()
@@ -95,7 +108,7 @@ fn legacy_simple_job_matches_its_original_crf_encode_at_both_depths() -> TestRes
         let mut config = source_config(&input)?;
         config.preset = Preset::new(10)?;
         config.rate_control = RateControlMode::Crf { crf: 40 };
-        assert_bytes(&output, &reference_ivf(clip, config)?)?;
+        assert_bytes(&output, &reference_ivf(&clip, config)?)?;
     }
     Ok(())
 }
@@ -155,7 +168,75 @@ fn typed_rate_modes_execute_with_the_requested_codec_settings() -> TestResult {
         let mut config = source_config(&input)?;
         config.preset = Preset::new(10)?;
         config.rate_control = rate;
-        assert_bytes(&output, &reference_ivf(clip.clone(), config)?)?;
+        assert_bytes(&output, &reference_ivf(&clip, config)?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn scene_and_content_options_code_the_expected_key_frames() -> TestResult {
+    const CUT: usize = 20;
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.y4m");
+    let clip = Clip::new(64, 64, "420", 28);
+    // A dark ramp, then a bright checkerboard.
+    let frames: Vec<Vec<Vec<u16>>> = (0..clip.frames)
+        .map(|frame| {
+            let sample = |i: usize, w: usize| {
+                let (x, y) = (i % w, i / w);
+                u16::try_from(if frame < CUT {
+                    16 + (x + y) / 4
+                } else {
+                    120 + 100 * ((x / 8 + y / 8) % 2)
+                })
+                .unwrap_or(0)
+            };
+            clip.planes()
+                .iter()
+                .map(|&(w, h)| (0..w * h).map(|i| sample(i, w)).collect())
+                .collect()
+        })
+        .collect();
+    let mut bytes = clip.header().into_bytes();
+    for frame in &frames {
+        bytes.extend_from_slice(b"FRAME\n");
+        for sample in frame.iter().flatten() {
+            bytes.push(u8::try_from(*sample)?);
+        }
+    }
+    fs::write(&input, bytes)?;
+
+    let choice = |name: &str| OptionValue::Choice(name.into());
+    for (key, value, cuts) in [
+        ("scene_cut", OptionValue::Bool(true), true),
+        ("scene_cut", OptionValue::Bool(false), false),
+        ("min_keyint", OptionValue::Integer(24), false),
+        ("content_class", choice("screen"), true),
+        ("content_class", choice("natural"), true),
+    ] {
+        let mut config = source_config(&input)?;
+        config.preset = Preset::new(10)?;
+        config.rate_control = RateControlMode::Crf { crf: 40 };
+        match (key, &value) {
+            ("min_keyint", _) => config.min_keyint = NonZeroU32::new(24),
+            ("scene_cut", _) => config.scene_cut = cuts,
+            (_, value) if *value == choice("screen") => {
+                config.content_class = ContentClass::Screen;
+            }
+            _ => config.content_class = ContentClass::Natural,
+        }
+        let output = dir.path().join("output.ivf");
+        let mut job = spec(&input, &output, OutputKind::Ivf);
+        job.identity = Some(job::options_identity());
+        job.settings.values.insert(key.into(), value.clone());
+
+        let (_, end, _) = run_announced(job, |_, _| {});
+        assert!(matches!(end, Event::Completed { .. }), "{key}: {end:?}");
+        let (stream, keys) = reference(frames.clone(), config)?;
+        let expected: &[u64] = if cuts { &[0, CUT as u64] } else { &[0] };
+        assert_eq!(keys, expected, "{key} {value:?}");
+        assert_bytes(&output, &stream)?;
+        fs::remove_file(&output)?;
     }
     Ok(())
 }
@@ -263,7 +344,7 @@ fn cli_options_reach_the_encoder_and_change_the_output() -> TestResult {
     let mut config = source_config(&input)?;
     config.preset = Preset::new(6)?;
     config.rate_control = RateControlMode::Crf { crf: 20 };
-    assert_bytes(&simple, &reference_ivf(clip.clone(), config.clone())?)?;
+    assert_bytes(&simple, &reference_ivf(&clip, config.clone())?)?;
 
     run(
         &advanced,
@@ -307,7 +388,7 @@ fn cli_options_reach_the_encoder_and_change_the_output() -> TestResult {
         ("min_block_log2".into(), "3,4,4,4".into()),
         ("rdoq".into(), "false".into()),
     ];
-    assert_bytes(&advanced, &reference_ivf(clip, config)?)?;
+    assert_bytes(&advanced, &reference_ivf(&clip, config)?)?;
     assert_ne!(fs::read(simple)?, fs::read(advanced)?);
     Ok(())
 }
@@ -325,6 +406,13 @@ fn invalid_options_and_stale_identity_fail_before_output_creation() -> TestResul
         "preset.bitrate_mini_gop_size".into(),
         OptionValue::Integer(10),
     );
+    // An older codec had this field. `content_class` replaced it.
+    let mut removed = plain.clone();
+    removed.identity = Some(job::options_identity());
+    removed
+        .settings
+        .values
+        .insert("preset.screen_detect".into(), OptionValue::Integer(0));
 
     let mut stale_schema = plain.clone();
     let mut identity = job::options_identity();
@@ -342,6 +430,7 @@ fn invalid_options_and_stale_identity_fail_before_output_creation() -> TestResul
 
     for (job, field) in [
         (invalid, "preset.bitrate_mini_gop_size"),
+        (removed, "preset.screen_detect"),
         (stale_schema, "identity"),
         (stale_codec, "identity"),
         (pass, "pass_artifact"),
