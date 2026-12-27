@@ -4,9 +4,10 @@
 //! c12-buffer-events. The independent calculations are next to the engine fixtures.
 use super::*;
 use slint::Model;
+use std::path::Path;
 use studio_app::analysis::LayerInput;
 use studio_app::{BarTone, BufferUi, ChartMove, Fact, Layers};
-use studio_domain::analysis::{Problem, ProblemKind, ScanOutcome};
+use studio_domain::analysis::{DocumentSummary, ObuTypeCount, Problem, ProblemKind, ScanOutcome};
 
 const GRAPH: &str = "Bits in the buffer before each event. Left and Right select an event, Plus and Minus zoom. The list has the exact values.";
 
@@ -248,7 +249,7 @@ fn extremes(platform: &MinimalSoftwareWindow, viewer: &mut Viewer<'_>, scratch: 
     open(viewer, scratch, "missing");
     assert_eq!(
         ui.get_status(),
-        "This stream has no decoder timing, so its buffer is unknown."
+        "The stream does not have decoder timing for each frame, so its buffer is unknown."
     );
     assert!(count(viewer) == 0 && ui.get_event().row_count() == 0);
     assert!(!ui.get_busy() && !ui.get_can_run());
@@ -380,6 +381,28 @@ fn stale(viewer: &mut Viewer<'_>) {
     );
 }
 
+/// Opens a stream as if it had decoder timing. No test stream has both timing
+/// and operating points.
+fn open_with_timing(viewer: &mut Viewer<'_>, path: &Path, change: impl Fn(&mut DocumentSummary)) {
+    viewer
+        .session
+        .analysis_input(AnalysisInput::Open(vec![path.to_owned()]));
+    let (route, mut opened) = viewer.hold(|e| matches!(e, Event::AnalysisOpened { .. }));
+    if let Delivery::Event(reply) = &mut opened
+        && let Event::AnalysisOpened { summary, .. } = &mut reply.body
+    {
+        summary.obu_types.push(ObuTypeCount {
+            obu_type: 15,
+            type_name: "OBU_BUFFER_REMOVAL_TIMING".into(),
+            frame_bearing: false,
+            count: 1,
+        });
+        change(summary);
+    }
+    viewer.session.deliver(route, opened, Instant::now());
+    viewer.settle();
+}
+
 fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     let ui = viewer.window.global::<BufferUi>();
     viewer.session.analysis_input(AnalysisInput::Close);
@@ -397,6 +420,19 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
+    // A stream without decoder timing has no Buffer, also not from a key.
+    let views = viewer.window.global::<TimelineUi>();
+    assert!(!views.get_has_buffer());
+    choose_view(viewer, 2);
+    ui.invoke_read();
+    viewer.settle();
+    assert_eq!(view(viewer), 0);
+    viewer.session.analysis_input(AnalysisInput::Close);
+
+    open_with_timing(viewer, &path, |_| {});
+    viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
+    viewer.settle();
+    assert!(views.get_has_buffer());
     ui.invoke_read();
     let (route, late) = viewer.hold(|e| matches!(e, Event::AnalysisBufferReady { .. }));
     viewer
@@ -439,13 +475,7 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
     viewer.settle();
     assert!(ui.get_status().contains("operating point") && count(viewer) == 0);
     viewer.session.analysis_input(AnalysisInput::Close);
-    viewer
-        .session
-        .analysis_input(AnalysisInput::Open(vec![path]));
-    let (route, mut partial) = viewer.hold(|e| matches!(e, Event::AnalysisOpened { .. }));
-    if let Delivery::Event(reply) = &mut partial
-        && let Event::AnalysisOpened { summary, .. } = &mut reply.body
-    {
+    open_with_timing(viewer, &path, |summary| {
         summary.outcome = ScanOutcome::Stopped {
             problem: Problem {
                 kind: ProblemKind::Cancelled,
@@ -458,9 +488,7 @@ fn layer_and_partial(viewer: &mut Viewer<'_>, scratch: &ScratchDir) {
             .as_mut()
             .unwrap_or_else(|| unreachable!("Missing digest"));
         prefix.bytes = 208;
-    }
-    viewer.session.deliver(route, partial, Instant::now());
-    viewer.settle();
+    });
     viewer.session.analysis_input(AnalysisInput::ChooseTask(2));
     viewer.settle();
     choose_view(viewer, 2);

@@ -760,7 +760,7 @@ fn buffer_batch_in_jobs(rig: &mut Rig) {
         "Underflow at event 1",
         "Overflow at event 2",
         "16 events in 2 clock epochs",
-        "no usable buffer removal timing",
+        "does not have decoder timing for each frame",
     ]
     .iter()
     .enumerate()

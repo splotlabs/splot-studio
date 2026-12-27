@@ -141,8 +141,22 @@ impl View {
 }
 
 impl Document {
+    /// Whether the stream says when a decoder takes its frames. Most streams
+    /// do not, and then there is no buffer to show.
+    pub(crate) fn has_decoder_timing(&self) -> bool {
+        self.summary().is_some_and(|summary| {
+            summary
+                .obu_types
+                .iter()
+                .any(|kind| kind.type_name == "OBU_BUFFER_REMOVAL_TIMING")
+        })
+    }
+
     pub(crate) fn buffer_unavailable(&self) -> Option<Unavailable> {
         use studio_domain::layers::LayerDecodeSelection;
+        if !self.has_decoder_timing() {
+            return Some(Unavailable::MissingTiming);
+        }
         if self.layer_decode_selection() != LayerDecodeSelection::Default {
             return Some(Unavailable::Layer);
         }

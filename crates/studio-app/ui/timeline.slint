@@ -101,6 +101,9 @@ export global TimelineUi {
     in-out property <string> export-status;
     in-out property <bool> exporting;
 
+    // The stream has decoder timing, so it has a buffer to show.
+    in property <bool> has-buffer;
+
     callback choose-view(int);
     callback build();
     callback cancel();

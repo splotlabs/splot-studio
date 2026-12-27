@@ -246,7 +246,7 @@ Before you switch to a build without case support, finish or cancel all case job
 
 ### Inspect the coded-data buffer
 
-1. Open **Analyze → Statistics → Buffer**. Studio reads all events. The chart shows the coded data that waits before each event.
+1. Open **Analyze → Statistics → Buffer**. Studio shows **Buffer** only when the stream says when the decoder takes its frames. Most streams do not. Studio reads all events. The chart shows the coded data that waits before each event.
 2. Click a bar or a row to select its event. The chart moves and zooms as the chart in **Frames** does. Double-click a bar to open the picture.
 3. Select the value of **Peak** or **Stopped at underflow** to go to that event. A bar with an overflow or an underflow has its own color.
 4. Read the exact time and bits of the selected event beside the list. **Show in Bitstream** goes to its frame, removal time (`br_time`), sequence header or clock. Select **Back** to return to the event.
@@ -254,7 +254,7 @@ Before you switch to a build without case support, finish or cancel all case job
 
 The horizontal axis follows event order. Events at the same time have separate bars and rows. When the stream starts a new clock, the time starts at zero again. The chart has a line for the capacity when the bars come near it. **Show Picture** needs all frames of a verified source.
 
-The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the events of that clock. A stream without timing, or an unsupported operating point, has no chart. The schedule alone cannot establish conformance.
+The AV2 v1.0.0 Annex E model uses signaled stream timing for one whole extended layer with immediate output and a constant picture interval. Group sizes include Annex B length prefixes and exclude IVF headers. A strict underflow stops the events of that clock. A stream that shows a frame later than it decodes it, or an unsupported operating point, has no chart. The schedule alone cannot establish conformance.
 
 For a batch, select **File → Validate Files… → Check the coded-data buffer**.
 Choose the files. In **Jobs**, check each file for the first underflow or

@@ -45,6 +45,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     } else {
         0
     });
+    ui.set_has_buffer(doc.has_decoder_timing());
     ui.set_built(timeline.shown());
     ui.set_can_build(timeline.can_build());
     ui.set_can_cancel(timeline.can_cancel());

@@ -1024,9 +1024,9 @@ impl Analysis {
                 self.fetch_bytes(at, out);
             }
             Input::StatisticsView(index) => {
-                let timeline = &mut self.documents[at].timeline;
-                timeline.statistics.visible = index == 1;
-                timeline.buffer.visible = index == 2;
+                let doc = &mut self.documents[at];
+                doc.timeline.buffer.visible = index == 2 && doc.has_decoder_timing();
+                doc.timeline.statistics.visible = index == 1;
             }
             Input::Buffer(action) => self.buffer_input(at, action, view, out),
             Input::Statistics(action) => self.statistics_input(at, action, view, out),

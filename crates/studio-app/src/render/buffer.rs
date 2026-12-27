@@ -66,7 +66,7 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
             _ => unavailable,
         };
         ui.set_status(if view.notice.is_empty() {
-            why.map_or("", reason).into()
+            why.map_or("", Unavailable::description).into()
         } else {
             view.notice.as_str().into()
         });
@@ -99,16 +99,6 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let facts = model_facts(&selection_name(selection));
     if let Some(facts) = super::refill(&ui.get_model(), facts) {
         ui.set_model(facts);
-    }
-}
-
-/// Why there is no schedule, in plain words.
-fn reason(why: Unavailable) -> &'static str {
-    match why {
-        Unavailable::MissingTiming => {
-            "This stream has no decoder timing, so its buffer is unknown."
-        }
-        why => why.description(),
     }
 }
 

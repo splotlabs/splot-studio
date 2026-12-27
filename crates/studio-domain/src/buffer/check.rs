@@ -18,22 +18,30 @@ impl Unavailable {
     #[must_use]
     pub fn description(self) -> &'static str {
         match self {
-            Self::Partial => "Studio checked only part of the stream. The schedule is unknown.",
-            Self::External => {
-                "External timing is unavailable. Select Stream timing to use signaled values."
+            Self::Partial => "Studio read only part of the stream, so its buffer is unknown.",
+            Self::External => "Studio cannot read external timing, only the timing in the stream.",
+            Self::MissingTiming => {
+                "The stream does not have decoder timing for each frame, so its buffer is unknown."
             }
-            Self::MissingTiming => "The stream has no usable buffer removal timing.",
-            Self::MissingPresentation => "The presentation origin or interval is missing.",
-            Self::NoRate => "The signaled level has no available rate.",
-            Self::Layer => "This layer or operating point has no supported schedule.",
-            Self::OutputOrder => "This output order is unsupported.",
-            Self::Frame => "The frame header is incomplete.",
-            Self::Malformed => "The stream has damaged syntax or framing.",
-            Self::InvalidDelay => "The decoder delay is invalid.",
-            Self::InvalidOrder => "The removal order is invalid.",
-            Self::Arithmetic => "The calculation exceeds the available precision.",
-            Self::Limit => "The schedule exceeds the analysis limit.",
-            Self::Unsupported => "This decoder model is unsupported.",
+            Self::MissingPresentation => {
+                "The stream does not say when to show its pictures, so its buffer is unknown."
+            }
+            Self::NoRate => {
+                "The level of the stream has no bit rate limit, so its buffer is unknown."
+            }
+            Self::Layer => {
+                "Studio can calculate the buffer only for one layer and the default operating point."
+            }
+            Self::OutputOrder => {
+                "Studio can calculate the buffer only if each frame is shown as soon as it is decoded. This stream has another order."
+            }
+            Self::Frame => "A frame header is incomplete, so the buffer is unknown.",
+            Self::Malformed => "The stream is damaged, so its buffer is unknown.",
+            Self::InvalidDelay => "The decoder delay in the stream is outside the AV2 limits.",
+            Self::InvalidOrder => "The decoder times in the stream do not increase.",
+            Self::Arithmetic => "The numbers in the stream are too large for this calculation.",
+            Self::Limit => "The stream is longer than the limit of this calculation.",
+            Self::Unsupported => "Studio cannot calculate the buffer of this stream.",
         }
     }
 }
