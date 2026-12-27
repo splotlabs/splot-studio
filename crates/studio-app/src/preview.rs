@@ -417,6 +417,10 @@ impl Preview {
 
     /// What changed since the last call.
     pub fn take_dirty(&mut self) -> Dirty {
+        // The filmstrip marks the picture in another way during playback.
+        if std::mem::replace(&mut self.filmstrip.drawn_playing, self.playing) != self.playing {
+            self.dirty.thumbs |= self.document_id().is_some();
+        }
         std::mem::take(&mut self.dirty)
     }
 

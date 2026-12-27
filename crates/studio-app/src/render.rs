@@ -702,6 +702,12 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
     ui.set_total(i32::try_from(strip.total).unwrap_or(i32::MAX));
     ui.set_first_visible(i32::try_from(strip.first_visible).unwrap_or(i32::MAX));
     ui.set_following(strip.following);
+    ui.set_playing_cell(
+        strip
+            .playing
+            .and_then(|at| i32::try_from(at).ok())
+            .unwrap_or(-1),
+    );
     ui.set_status(strip.status.into());
     let items: Vec<FilmstripItem> = strip
         .items

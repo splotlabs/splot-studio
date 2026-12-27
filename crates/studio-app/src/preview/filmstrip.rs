@@ -112,6 +112,9 @@ pub struct FilmstripView<'a> {
     pub first_visible: u64,
     /// Whether the viewport follows active frame changes automatically.
     pub following: bool,
+    /// The cell of the picture on the stage during playback. No cell is
+    /// `committed` then: a change of two cells for each picture is slow to draw.
+    pub playing: Option<usize>,
     /// Concise status line for the filmstrip header.
     pub status: String,
     /// Visible cells in ascending output order.
@@ -166,6 +169,8 @@ pub(super) struct FilmstripState {
     pub(super) first_visible: u64,
     pub(super) visible_count: u32,
     pub(super) following: bool,
+    /// Whether the window has the strip of a playback.
+    pub(super) drawn_playing: bool,
     pub(super) failures: FilmstripFailures,
     /// The thumbnails that the engine has not saved.
     pub(super) unsaved: FilmstripFailures,
@@ -183,6 +188,7 @@ impl Default for FilmstripState {
             first_visible: 0,
             visible_count: 8,
             following: true,
+            drawn_playing: false,
             failures: FilmstripFailures::default(),
             unsaved: FilmstripFailures::default(),
             indexed: false,
@@ -529,6 +535,7 @@ impl Preview {
                 total: 0,
                 first_visible: 0,
                 following: true,
+                playing: None,
                 status: String::new(),
                 items: Vec::new(),
             };
@@ -544,6 +551,10 @@ impl Preview {
             .filter(|pos| Some(*pos) != committed)
             // The old picture stays selected until the new one is late.
             .filter(|_| self.held.is_none() || !self.document_progress.is_empty());
+        let playing = committed
+            .filter(|at| self.playing && (first_visible..end).contains(at))
+            .and_then(|at| usize::try_from(at - first_visible).ok());
+        let selected = committed.filter(|_| !self.playing);
         let decoding_ordinal = match &self.inflight {
             Some(Sent::Picture {
                 key,
@@ -564,7 +575,7 @@ impl Preview {
             {
                 cached_in_view += 1;
             }
-            items.push(self.filmstrip_cell(ordinal, committed, pending, decoding_ordinal));
+            items.push(self.filmstrip_cell(ordinal, selected, pending, decoding_ordinal));
         }
         let status = filmstrip_status(
             total,
@@ -578,6 +589,7 @@ impl Preview {
             total,
             first_visible,
             following: self.filmstrip.following,
+            playing,
             status,
             items,
         }
