@@ -497,6 +497,7 @@ impl Analysis {
         if doc.layer_decode_selection() == LayerDecodeSelection::Default
             && !doc.timeline.shown()
             && !doc.timeline.busy()
+            && std::env::var_os("ZZ_NOSCAN").is_none()
         {
             self.timeline_input(at, &Input::TimelineBuild, &mut out);
         }

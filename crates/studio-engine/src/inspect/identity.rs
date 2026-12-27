@@ -301,6 +301,7 @@ impl IdentityIndex {
             let state = self.state();
             (state.grain, state.fingerprint.len, state.selection)
         };
+        studio_domain::zz("scan0", 0);
         let mut hashed = HashReader::new(Checked::new(file.take(len), cancelled));
         let mut thumbnails = expected
             .filter(|digest| digest.bytes == len)
@@ -312,6 +313,7 @@ impl IdentityIndex {
             thumbnails.as_mut(),
             cancelled,
         );
+        studio_domain::zz("scan1", 0);
         let digest = hashed.finish();
         let mut state = self.state();
         let mut matches_structure = state.matches_structure;

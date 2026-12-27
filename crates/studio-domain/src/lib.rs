@@ -45,3 +45,15 @@ pub mod validation;
 pub const fn number(index: u64) -> u64 {
     index.saturating_add(1)
 }
+
+/// ZZ temporary trace.
+pub fn zz(tag: &str, n: u64) {
+    use std::io::Write as _;
+    static F: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    if let Some(f) = F.get_or_init(|| {
+        std::fs::OpenOptions::new().append(true).create(true).open(std::env::var_os("ZZ")?).ok()
+    }) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
+        let _ = (&*f).write_all(format!("{t} {tag} {n}\n").as_bytes());
+    }
+}

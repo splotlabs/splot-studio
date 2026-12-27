@@ -129,6 +129,18 @@ pub(crate) fn file_task_changed() {
 }
 
 fn deliver(route: Route, delivery: Delivery) {
+    let kind = match (&route, &delivery) {
+        (Route::Inspect(_), _) => 1,
+        (_, Delivery::Pictures(_)) => 2,
+        (_, Delivery::Thumbnails(_)) => 3,
+        _ => 4,
+    };
+    studio_domain::zz("ub", kind);
+    deliver_now(route, delivery);
+    studio_domain::zz("ue", kind);
+}
+
+fn deliver_now(route: Route, delivery: Delivery) {
     if let Some(ctl) = current() {
         if ctl.updates.frozen() {
             if matches!(delivery, Delivery::Ended(_)) {

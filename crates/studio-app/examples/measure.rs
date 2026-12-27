@@ -398,6 +398,7 @@ fn playback(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             picture.invoke_seek(0);
         } else if picture.get_can_play() {
             now.asked = true;
+            studio_domain::zz("run", run as u64);
             drop(now);
             picture.invoke_play_pause();
         }

@@ -739,7 +739,11 @@ impl Shared {
                 write_thumbnail(&mut output, id, header, &pixels)
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
-                write_picture(&mut output, id, header, &pixels)
+                let n = header.frame;
+                studio_domain::zz("w0", n);
+                let r = write_picture(&mut output, id, header, &pixels);
+                studio_domain::zz("w1", n);
+                r
             } else if let Some((id, header, pixels)) = state.take_pair() {
                 self.notify(state);
                 write_compare_pictures(&mut output, id, header, &pixels)
@@ -2077,6 +2081,7 @@ fn play_document(
                     while let Some(next) = result.next(&decoding).transpose() {
                         let next =
                             next.map(|(index, picture)| (index, picture, result.frame_count()));
+                        if let Ok((n, _, _)) = &next { studio_domain::zz("dec", *n); }
                         let failed = next.is_err();
                         let bytes = next.as_ref().map_or(0, |(_, picture, _)| picture.bytes());
                         if !wait_for_room(&mut queued, bytes, &freed) {
@@ -2138,6 +2143,7 @@ fn play_document(
             }
             show(header, pixels);
             *last = Some(index);
+            studio_domain::zz("show", index);
             // The decode thread can have ended.
             let _ = taken.send(decoded.bytes());
             next = pictures.recv().ok();

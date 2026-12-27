@@ -85,7 +85,9 @@ impl VideoGpu {
                     })
                 {
                     let gpu = converter.get_or_insert_with(|| Converter::new(&device));
+                    studio_domain::zz("c0", 0);
                     let texture = gpu.convert(&device, &queue, &frame);
+                    studio_domain::zz("c1", 0);
                     if post_ready((frame, texture)).is_err() {
                         break;
                     }
@@ -116,7 +118,9 @@ impl VideoGpu {
 fn post_ready((frame, texture): Converted) -> Result<(), slint::EventLoopError> {
     slint::invoke_from_event_loop(move || {
         if let Some(ctl) = super::current() {
+            studio_domain::zz("ub", 5);
             ctl.video_ready(frame, texture);
+            studio_domain::zz("ue", 5);
         }
     })
 }
@@ -251,6 +255,7 @@ impl Controller {
         if let Some(window) = self.window.upgrade() {
             window.window().request_redraw();
         }
+        studio_domain::zz("ready", picture.header.frame);
         self.consume_picture(route, picture);
         if let Some(picture) = next {
             self.consume_picture(route, picture);
@@ -292,6 +297,7 @@ impl Controller {
         // each picture at once.
         let notified = window.window().set_rendering_notifier(move |state, api| {
             if matches!(state, RenderingState::AfterRendering) {
+                studio_domain::zz("draw", 0);
                 after_draw(api);
                 if let Some(ctl) = weak.upgrade() {
                     ctl.video_drawn();
@@ -323,6 +329,7 @@ impl Controller {
                     ctl.session.borrow_mut().set_planar_playback(gpu.is_some());
                     ctl.video_gpu.replace(gpu);
                 }
+                RenderingState::BeforeRendering => studio_domain::zz("bef", 0),
                 RenderingState::RenderingTeardown => {
                     ctl.graphics.release(device);
                     ctl.session.borrow_mut().set_planar_playback(false);
