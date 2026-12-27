@@ -454,13 +454,17 @@ fn advanced_edits_and_submits_the_displayed_policy() {
     let original_preset = window.get_preset();
     let next_preset = 10;
     assert_ne!(original_preset, next_preset);
-    window.invoke_advanced_preview_preset(next_preset);
-    rig.until("the preset preview", || {
-        window.get_advanced_can_apply_preset()
-    });
-    assert_eq!(window.get_preset(), original_preset);
-    assert!(!window.get_advanced_preset_preview().is_empty());
-    window.invoke_advanced_apply_preset();
+    // One edit applies the preset. A later rate factor and Undo keep it.
+    window.invoke_preset_edited(next_preset);
+    assert_eq!(window.get_preset(), next_preset);
+    let original_crf = window.get_crf();
+    window.invoke_crf_edited(original_crf + 1);
+    assert_eq!(window.get_preset(), next_preset);
+    window.invoke_advanced_undo();
+    assert_eq!(
+        (window.get_preset(), window.get_crf()),
+        (next_preset, original_crf)
+    );
     rig.until("the new preset", || {
         window.get_preset() == next_preset && window.get_advanced_effective() == "3"
     });

@@ -1395,6 +1395,8 @@ fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
     );
     window.set_advanced_effective("120 frames".into());
     window.set_advanced_origin("explicit override".into());
+    window.set_advanced_status("Resolving settings…".into());
+    window.set_advanced_preset_file_status("Preset imported. 3 settings changed.".into());
     window.set_advanced_fields(slint::ModelRc::new(slint::VecModel::from(vec![
         studio_app::FieldRow {
             id: "value".into(),

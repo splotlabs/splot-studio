@@ -377,14 +377,11 @@ export component AppWindow inherits Window {
     in property <string> advanced-origin;
     in property <string> advanced-error;
     in property <string> advanced-status;
-    in property <string> advanced-preset-preview;
-    in property <bool> advanced-imported-preview;
     in property <bool> advanced-preset-files-ready;
     in property <bool> advanced-preset-file-error;
     in property <string> advanced-preset-file-status;
     in property <bool> advanced-can-undo;
     in property <bool> advanced-can-redo;
-    in property <bool> advanced-can-apply-preset;
     in property <bool> advanced-custom;
     property <string> advanced-query;
     property <bool> advanced-modified-only;
@@ -395,7 +392,6 @@ export component AppWindow inherits Window {
     property <string> advanced-draft-field;
     property <string> advanced-draft-text;
     property <int> advanced-draft-reset;
-    in-out property <int> advanced-preset-candidate: root.preset;
 
     callback advanced-open-changed(bool);
     callback advanced-search(string);
@@ -406,18 +402,14 @@ export component AppWindow inherits Window {
     callback advanced-reset(string);
     callback advanced-undo();
     callback advanced-redo();
-    callback advanced-preview-preset(int);
-    callback advanced-apply-preset();
     callback advanced-save-preset();
     callback advanced-import-preset();
     changed advanced-open => {
         if !root.advanced-open {
             root.flush-advanced-draft();
-            root.advanced-preset-candidate = root.preset;
         }
         root.advanced-open-changed(root.advanced-open);
     }
-    changed preset => { root.advanced-preset-candidate = root.preset; }
 
     public function reset-advanced-draft() {
         root.advanced-draft-field = "";
@@ -1201,14 +1193,11 @@ export component AppWindow inherits Window {
                 advanced-origin: root.advanced-origin;
                 advanced-error: root.advanced-error;
                 advanced-status: root.advanced-status;
-                advanced-preset-preview: root.advanced-preset-preview;
-                advanced-imported-preview: root.advanced-imported-preview;
                 advanced-preset-files-ready: root.advanced-preset-files-ready;
                 advanced-preset-file-error: root.advanced-preset-file-error;
                 advanced-preset-file-status: root.advanced-preset-file-status;
                 advanced-can-undo: root.advanced-can-undo;
                 advanced-can-redo: root.advanced-can-redo;
-                advanced-can-apply-preset: root.advanced-can-apply-preset;
                 advanced-custom: root.advanced-custom;
                 advanced-query <=> root.advanced-query;
                 advanced-modified-only <=> root.advanced-modified-only;
@@ -1216,7 +1205,6 @@ export component AppWindow inherits Window {
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
                 advanced-search-focus-seq: root.advanced-search-focus-seq;
-                advanced-preset-candidate <=> root.advanced-preset-candidate;
                 advanced-draft-reset: root.advanced-draft-reset;
                 compact-advanced: root.compact-advanced;
                 file-drag-active: root.file-drag-active;
@@ -1253,8 +1241,6 @@ export component AppWindow inherits Window {
                 advanced-reset(s) => { root.advanced-reset(s); }
                 advanced-undo => { root.advanced-undo(); }
                 advanced-redo => { root.advanced-redo(); }
-                advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
-                advanced-apply-preset => { root.advanced-apply-preset(); }
                 advanced-save-preset => { root.advanced-save-preset(); }
                 advanced-import-preset => { root.advanced-import-preset(); }
             }

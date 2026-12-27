@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import {
-    ActionButton, Caption, CheckField, InlineNotice, Label, LinkButton, ScrollContainer, SectionTitle, SelectField,
+    ActionButton, Caption, CheckField, InlineNotice, Label, ScrollContainer, SectionTitle, SelectField,
     TextField, Tone
 } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
@@ -236,14 +236,11 @@ export component AdvancedEditor inherits VerticalLayout {
     in property <string> origin;
     in property <string> error;
     in property <string> status;
-    in property <string> preset-preview;
-    in property <bool> imported-preview;
     in property <bool> preset-files-ready;
     in property <bool> preset-file-error;
     in property <string> preset-file-status;
     in property <bool> can-undo;
     in property <bool> can-redo;
-    in property <bool> can-apply-preset;
     in property <bool> editable;
     in property <int> focus-request;
     in property <int> draft-reset;
@@ -261,8 +258,6 @@ export component AdvancedEditor inherits VerticalLayout {
     callback reset(string);
     callback undo();
     callback redo();
-    callback apply-preset();
-    callback cancel-preset();
     callback save-preset();
     callback import-preset();
 
@@ -329,7 +324,7 @@ export component AdvancedEditor inherits VerticalLayout {
         ActionButton {
             compact: true;
             text: "Import preset…";
-            description: "Review a preset file before applying its settings";
+            description: "Use the settings of a preset file. Undo restores the current settings.";
             enabled: root.editable && root.preset-files-ready;
             clicked => { root.import-preset(); }
         }
@@ -357,10 +352,10 @@ export component AdvancedEditor inherits VerticalLayout {
 
     HorizontalLayout {
         spacing: Tokens.space-3;
-        alignment: start;
 
         CheckField {
             compact: true;
+            horizontal-stretch: 0;
             text: "Modified only";
             checked <=> root.modified-only;
             toggled(checked) => {
@@ -371,6 +366,7 @@ export component AdvancedEditor inherits VerticalLayout {
 
         CheckField {
             compact: true;
+            horizontal-stretch: 0;
             text: "Expert";
             checked <=> root.expert;
             description: "Show research and unstable controls";
@@ -379,45 +375,13 @@ export component AdvancedEditor inherits VerticalLayout {
                 root.show-expert(checked);
             }
         }
-    }
 
-    if root.status != "": Caption {
-        text: root.status;
-    }
-
-    if root.preset-preview != "": VerticalLayout {
-        spacing: Tokens.space-1;
-        Label { text: root.imported-preview ? "Review imported preset" : "Preset differences"; }
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            alignment: start;
-            ActionButton {
-                compact: true;
-                primary: true;
-                text: root.imported-preview ? "Apply settings" : "Apply preset";
-                enabled: root.editable && root.can-apply-preset;
-                clicked => { root.apply-preset(); }
-            }
-            LinkButton {
-                text: "Cancel";
-                clicked => { root.cancel-preset(); }
-            }
-        }
-
-        preview-scroll := ScrollContainer {
-            height: min(116px, max(50px, differences.preferred-height + 4px));
-            horizontal-scrollbar-policy: always-off;
-            pad-top: 0px;
-            pad-left: 0px;
-            pad-right: 0px;
-            pad-bottom: 0px;
-            content-spacing: 0px;
-
-            differences := Caption {
-                width: preview-scroll.visible-width - Tokens.space-4;
-                text: root.preset-preview;
-                wrap: char-wrap;
-            }
+        // Always present: the list below must not move while a change resolves.
+        Caption {
+            text: root.status;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+            vertical-alignment: center;
         }
     }
 

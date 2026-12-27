@@ -444,9 +444,6 @@ impl Controller {
         if matches!(intent, Intent::ConvertRequested) && self.block_invalid_advanced() {
             return;
         }
-        if self.preview_simple_preset(&intent) {
-            return;
-        }
         let outcome = self.session.borrow_mut().dispatch(intent, Instant::now());
         self.handle(outcome);
     }
@@ -1118,9 +1115,6 @@ impl Controller {
         self.show_work(&window, &session);
         drop(session);
         self.end_export_check(&window);
-        if outcome.advanced || outcome.changed == Changed::Phase {
-            self.check_preset_preview();
-        }
     }
 
     /// Ticks once a second while a job runs.

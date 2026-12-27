@@ -91,7 +91,8 @@ pub struct PresetChange {
     pub after: Option<Value>,
 }
 
-/// An import candidate. The caller applies it after confirmation and engine validation.
+/// The settings of an imported preset. The caller applies them as one edit that Undo reverts.
+/// The engine validates them as it does each other edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetPreview {
     /// The request to apply.

@@ -4,7 +4,7 @@
 //! Fast headless UI regression checks for DS08 Encode, `AdvancedEditor`, and
 //! `ExperimentPanel` controls without spawning an external engine process.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -267,6 +267,32 @@ fn check_advanced_roving_filter_and_compact_stacking(
     window.set_advanced_open(false);
 }
 
+/// One step of Speed preset is the edit. No second control must apply it,
+/// and a later rate factor keeps it.
+fn check_speed_preset_applies_at_once(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    window.window().set_size(PhysicalSize::new(1320, 840));
+    window.set_advanced_open(true);
+    window.set_preset(8);
+    let edited = Rc::new(Cell::new(None));
+    window.on_preset_edited({
+        let edited = edited.clone();
+        move |preset| edited.set(Some(preset))
+    });
+    for _ in 0..40 {
+        press(window, Key::Tab);
+        press(window, Key::UpArrow);
+        let _ = pixels(platform, window);
+        if edited.get().is_some() {
+            break;
+        }
+    }
+    assert_eq!(edited.get(), Some(9), "no Tab stop stepped Speed preset");
+    window.set_crf(window.get_crf() + 1);
+    let _ = pixels(platform, window);
+    assert_eq!(window.get_preset(), 9);
+    window.set_advanced_open(false);
+}
+
 fn check_experiment_per_field_invalid_state(window: &AppWindow) {
     let mut session = Session::new(
         AppState::default(),
@@ -318,5 +344,6 @@ fn ds08_encode_advanced_and_experiment_ui_invariants() {
 
     check_empty_hero_primary_button_full_width(&platform, &window);
     check_advanced_roving_filter_and_compact_stacking(&platform, &window);
+    check_speed_preset_applies_at_once(&platform, &window);
     check_experiment_per_field_invalid_state(&window);
 }

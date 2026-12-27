@@ -14,7 +14,7 @@ use crate::advanced::{self, Reset};
 use crate::queue::{Item, ItemId};
 use crate::render::model;
 use crate::session::Session;
-use crate::state::{AppState, Intent};
+use crate::state::Intent;
 use crate::workspace::Workspace;
 use studio_ui::{AdvancedOptionRow, AppWindow, FieldRow};
 
@@ -41,9 +41,6 @@ pub(super) struct Editor {
     invalid: BTreeMap<(String, String), InvalidEdit>,
     pending_focus: Option<(String, String)>,
     engine_error: Option<FieldError>,
-    candidate: Option<OptionRequest>,
-    imported_changes: Option<String>,
-    preview_started: bool,
     rows: Vec<AdvancedOptionRow>,
     fields: Vec<FieldRow>,
     fields_key: String,
@@ -108,14 +105,6 @@ impl Controller {
             let ctl = Rc::downgrade(self);
             move || with(&ctl, |ctl| ctl.dispatch(Intent::RedoOptions))
         });
-        window.on_advanced_preview_preset({
-            let ctl = Rc::downgrade(self);
-            move |preset| with(&ctl, |ctl| ctl.preview_preset(preset))
-        });
-        window.on_advanced_apply_preset({
-            let ctl = Rc::downgrade(self);
-            move || with(&ctl, Controller::apply_preset)
-        });
     }
 
     fn open_advanced(self: &Rc<Self>, open: bool) {
@@ -123,11 +112,6 @@ impl Controller {
         self.advanced_settle.stop();
         let mut editor = self.advanced.borrow_mut();
         editor.inputs = None;
-        if !open {
-            editor.candidate = None;
-            editor.imported_changes = None;
-            editor.preview_started = false;
-        }
         editor.engine_error = None;
         drop(editor);
         let outcome = self.session.borrow_mut().advanced_refresh(open);
@@ -166,11 +150,6 @@ impl Controller {
         if editor.inputs.as_ref() != Some(&inputs) {
             self.preset_files.invalidate();
             let refresh = editor.inputs.is_some() && !locked;
-            if editor.inputs.is_some() {
-                editor.candidate = None;
-                editor.imported_changes = None;
-                editor.preview_started = false;
-            }
             editor.inputs = Some(inputs);
             if refresh {
                 let weak = Rc::downgrade(self);
@@ -231,7 +210,6 @@ impl Controller {
         );
         window.set_advanced_can_undo(!locked && state.can_undo_options());
         window.set_advanced_can_redo(!locked && state.can_redo_options());
-        editor.render_preset(window, session, policy);
         let focus = editor.focus_field();
         drop(editor);
         if let Some(field) = focus {
@@ -347,78 +325,13 @@ impl Controller {
         true
     }
 
-    pub(super) fn preview_simple_preset(self: &Rc<Self>, intent: &Intent) -> bool {
-        let Some(candidate) = simple_preset_candidate(self.session.borrow().state(), intent) else {
-            return false;
-        };
-        let Some(window) = self.window.upgrade() else {
-            return true;
-        };
-        window.set_advanced_open(true);
-        window.set_advanced_preset_candidate(i32::from(candidate.base.preset.get()));
-        self.queue_preset(Some(candidate));
-        true
-    }
-
-    fn preview_preset(self: &Rc<Self>, preset: i32) {
-        let proposed = self
-            .session
-            .borrow()
-            .state()
-            .proposed_options(&Intent::PresetEdited(preset));
-        self.queue_preset(proposed);
-    }
-
-    fn queue_preset(self: &Rc<Self>, candidate: Option<OptionRequest>) {
-        self.queue_preset_preview(candidate, None);
-    }
-
-    pub(super) fn queue_preset_preview(
-        self: &Rc<Self>,
-        candidate: Option<OptionRequest>,
-        imported_changes: Option<String>,
-    ) {
-        let mut editor = self.advanced.borrow_mut();
-        editor.candidate = candidate;
-        editor.imported_changes = imported_changes;
-        editor.preview_started = false;
-        drop(editor);
-        let outcome = self.session.borrow_mut().advanced_cancel_preview();
-        self.handle(outcome);
+    /// Replaces the settings with those of a preset file. Undo reverts it.
+    pub(super) fn import_preset(self: &Rc<Self>, request: OptionRequest) {
+        self.advanced.borrow_mut().invalid.clear();
+        self.dispatch(Intent::ReplaceOptions(request));
         self.view_advanced(|_| {});
-        self.check_preset_preview();
-    }
-
-    pub(super) fn check_preset_preview(self: &Rc<Self>) {
-        let mut session = self.session.borrow_mut();
-        if !has_source(session.state())
-            || session.advanced_pending()
-            || (session.advanced_policy().is_empty() && session.advanced_error().is_none())
-        {
-            return;
-        }
-        let mut editor = self.advanced.borrow_mut();
-        if editor.preview_started {
-            return;
-        }
-        let Some(candidate) = editor.candidate.clone() else {
-            return;
-        };
-        editor.preview_started = true;
-        drop(editor);
-        let outcome = session.advanced_preview(&candidate);
-        drop(session);
-        self.handle(outcome);
-    }
-
-    fn apply_preset(self: &Rc<Self>) {
-        if self.block_invalid_advanced() {
-            return;
-        }
-        let ready = can_apply_preset(&self.session.borrow());
-        let candidate = self.advanced.borrow_mut().candidate.take_if(|_| ready);
-        if let Some(candidate) = candidate {
-            self.dispatch(Intent::ReplaceOptions(candidate));
+        if let Some(window) = self.window.upgrade() {
+            window.invoke_reset_advanced_draft();
         }
     }
 }
@@ -589,40 +502,6 @@ impl Editor {
         }
     }
 
-    fn render_preset(&self, window: &AppWindow, session: &Session, baseline: &[EffectiveOption]) {
-        let candidate = session.advanced_preview_policy();
-        window.set_advanced_can_apply_preset(
-            self.candidate.is_some() && self.invalid.is_empty() && can_apply_preset(session),
-        );
-        let text = self.candidate.as_ref().map_or_else(String::new, |request| {
-            if !has_source(session.state()) {
-                "Open a source to compare encoder policy. You can apply this preset now.".into()
-            } else if let Some(error) = session.advanced_preview_error() {
-                error.message.clone()
-            } else if session.advanced_pending() || session.advanced_preview_pending() {
-                format!("Resolving preset {}…", request.base.preset.get())
-            } else if candidate.is_empty() {
-                "Check the current settings to compare presets.".into()
-            } else if baseline.is_empty() {
-                "The proposed preset resolves. Correct the current settings to compare policy."
-                    .into()
-            } else {
-                advanced::differences(baseline, candidate)
-            }
-        });
-        let imported = self
-            .candidate
-            .as_ref()
-            .and(self.imported_changes.as_deref());
-        window.set_advanced_imported_preview(imported.is_some());
-        let text = if let Some(changes) = imported {
-            format!("{text}\n\n{changes}")
-        } else {
-            text
-        };
-        window.set_advanced_preset_preview(text.into());
-    }
-
     fn select_error(
         &mut self,
         catalog: &[OptionDescriptor],
@@ -717,27 +596,6 @@ fn reindex_draft(field: String, action: &str) -> Option<String> {
     }
 }
 
-fn simple_preset_candidate(state: &AppState, intent: &Intent) -> Option<OptionRequest> {
-    if matches!(
-        intent,
-        Intent::PrioritySelected(_) | Intent::PresetEdited(_)
-    ) && !state.option_request().values.is_empty()
-    {
-        state.proposed_options(intent)
-    } else {
-        None
-    }
-}
-
-fn has_source(state: &AppState) -> bool {
-    state.selected().and_then(Item::facts).is_some()
-}
-
-fn can_apply_preset(session: &Session) -> bool {
-    !session.state().settings_view().read_only
-        && (!has_source(session.state()) || !session.advanced_preview_policy().is_empty())
-}
-
 fn selected<'a>(catalog: &'a [OptionDescriptor], key: &str) -> Option<&'a OptionDescriptor> {
     catalog.iter().find(|d| d.key == key)
 }
@@ -754,53 +612,4 @@ fn same_fields(new: &[FieldRow], previous: &[FieldRow]) -> bool {
                 && a.help == b.help
                 && a.choices.iter().eq(b.choices.iter())
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use studio_domain::options::OptionValue;
-
-    use crate::session::Session;
-    use crate::simple::Priority;
-    use crate::state::Startup;
-
-    use super::*;
-
-    #[test]
-    fn simple_preview_keeps_any_override_and_can_apply_without_a_source() {
-        let now = Instant::now();
-        let mut state = AppState::new(Startup::default());
-        let intent = Intent::PrioritySelected(0);
-        assert!(simple_preset_candidate(&state, &intent).is_none());
-        let override_value = OptionValue::Integer(96);
-        state.apply(
-            Intent::OptionEdited {
-                key: "keyint".into(),
-                value: Some(override_value.clone()),
-            },
-            now,
-        );
-        let proposal = simple_preset_candidate(&state, &intent);
-        assert!(proposal.is_some());
-        assert_eq!(
-            proposal.as_ref().map(|request| request.base.preset),
-            Some(Priority::Fast.preset())
-        );
-        assert_eq!(
-            proposal
-                .as_ref()
-                .and_then(|request| request.values.get("keyint")),
-            Some(&override_value)
-        );
-        assert_ne!(state.option_request().base.preset, Priority::Fast.preset());
-        let session = Session::new(
-            state,
-            Err(String::new()),
-            std::sync::Arc::new(|_, _| {}),
-            None,
-        );
-        assert!(can_apply_preset(&session));
-    }
 }

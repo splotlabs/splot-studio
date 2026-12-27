@@ -7,11 +7,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use slint::ComponentHandle;
-use studio_domain::options::{OptionDescriptor, OptionRequest, OptionValue};
+use studio_domain::options::{OptionDescriptor, OptionRequest};
 use studio_domain::protocol::OptionsIdentity;
 
 use crate::journal::Staging;
-use crate::portable_preset::{self, PresetChange};
+use crate::portable_preset;
 use studio_ui::AppWindow;
 
 use super::{Controller, current, with};
@@ -83,7 +83,7 @@ enum FileResult {
     Unchanged,
     Import {
         request: OptionRequest,
-        changes: String,
+        changed: usize,
     },
 }
 
@@ -108,7 +108,7 @@ impl FileInput {
         } else {
             Ok(FileResult::Import {
                 request: preview.request,
-                changes: change_summary(&preview.changes),
+                changed: preview.changes.len(),
             })
         }
     }
@@ -250,8 +250,11 @@ impl Controller {
                 Ok(FileResult::Unchanged) => {
                     preset_status(&window, "The preset matches the current settings.", false);
                 }
-                Ok(FileResult::Import { request, changes }) => {
-                    self.queue_preset_preview(Some(request), Some(changes));
+                Ok(FileResult::Import { request, changed }) => {
+                    self.import_preset(request);
+                    let settings = if changed == 1 { "setting" } else { "settings" };
+                    let status = format!("Preset imported. {changed} {settings} changed.");
+                    preset_status(&window, &status, false);
                 }
                 Err(error) => preset_status(&window, &error, true),
             }
@@ -262,42 +265,6 @@ impl Controller {
 fn preset_status(window: &AppWindow, message: &str, error: bool) {
     window.set_advanced_preset_file_status(message.into());
     window.set_advanced_preset_file_error(error);
-}
-
-fn change_summary(changes: &[PresetChange]) -> String {
-    changes
-        .iter()
-        .map(|change| {
-            format!(
-                "{}\n{} → {}",
-                change.key,
-                change
-                    .before
-                    .as_ref()
-                    .map_or_else(|| "Inherit".into(), value_text),
-                change
-                    .after
-                    .as_ref()
-                    .map_or_else(|| "Inherit".into(), value_text)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-fn value_text(value: &OptionValue) -> String {
-    match value {
-        OptionValue::Bool(value) => if *value { "On" } else { "Off" }.into(),
-        OptionValue::Integer(value) => value.to_string(),
-        OptionValue::Choice(value) => value.clone(),
-        OptionValue::None => "None".into(),
-        OptionValue::List(values) => values.iter().map(value_text).collect::<Vec<_>>().join(", "),
-        OptionValue::Record(values) => values
-            .iter()
-            .map(|(key, value)| format!("{key} = {}", value_text(value)))
-            .collect::<Vec<_>>()
-            .join(", "),
-    }
 }
 
 #[cfg(test)]

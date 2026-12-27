@@ -816,14 +816,11 @@ component InspectorPane inherits VerticalLayout {
     in property <string> advanced-origin;
     in property <string> advanced-error;
     in property <string> advanced-status;
-    in property <string> advanced-preset-preview;
-    in property <bool> advanced-imported-preview;
     in property <bool> advanced-preset-files-ready;
     in property <bool> advanced-preset-file-error;
     in property <string> advanced-preset-file-status;
     in property <bool> advanced-can-undo;
     in property <bool> advanced-can-redo;
-    in property <bool> advanced-can-apply-preset;
     in property <bool> advanced-custom;
     in-out property <string> advanced-query;
     in-out property <bool> advanced-modified-only;
@@ -831,7 +828,6 @@ component InspectorPane inherits VerticalLayout {
     in property <int> advanced-focus-request;
     in property <string> advanced-focus-field;
     in property <int> advanced-search-focus-seq: 0;
-    in-out property <int> advanced-preset-candidate;
     in property <int> advanced-draft-reset;
 
     callback clear-finished();
@@ -858,8 +854,6 @@ component InspectorPane inherits VerticalLayout {
     callback advanced-reset(string);
     callback advanced-undo();
     callback advanced-redo();
-    callback advanced-preview-preset(int);
-    callback advanced-apply-preset();
     callback advanced-save-preset();
     callback advanced-import-preset();
 
@@ -1316,11 +1310,11 @@ component InspectorPane inherits VerticalLayout {
                     horizontal-stretch: 1;
                     minimum: root.preset-min;
                     maximum: root.preset-max;
-                    value <=> root.advanced-preset-candidate;
+                    value <=> root.preset;
                     enabled: !root.locked && root.advanced-open;
-                    label: "Preview a speed preset";
+                    label: "Speed preset";
                     description: root.preset-min + " to " + root.preset-max + ". Higher is faster.";
-                    edited(value) => { root.advanced-preview-preset(value); }
+                    edited(value) => { root.preset-edited(value); }
                 }
                 Caption {
                     text: root.preset-min + "–" + root.preset-max + ", higher is faster";
@@ -1341,14 +1335,11 @@ component InspectorPane inherits VerticalLayout {
             origin: root.advanced-origin;
             error: root.advanced-error;
             status: root.advanced-status;
-            preset-preview: root.advanced-preset-preview;
-            imported-preview: root.advanced-imported-preview;
             preset-files-ready: root.advanced-preset-files-ready;
             preset-file-error: root.advanced-preset-file-error;
             preset-file-status: root.advanced-preset-file-status;
             can-undo: root.advanced-can-undo;
             can-redo: root.advanced-can-redo;
-            can-apply-preset: root.advanced-can-apply-preset;
             editable: !root.locked && root.advanced-open;
             focus-request: root.advanced-focus-request;
             focus-field: root.advanced-focus-field;
@@ -1366,13 +1357,8 @@ component InspectorPane inherits VerticalLayout {
             reset(scope) => { root.advanced-reset(scope); }
             undo => { root.advanced-undo(); }
             redo => { root.advanced-redo(); }
-            apply-preset => { root.advanced-apply-preset(); }
             save-preset => { root.advanced-save-preset(); }
             import-preset => { root.advanced-import-preset(); }
-            cancel-preset => {
-                root.advanced-preset-candidate = root.preset;
-                root.advanced-preview-preset(root.preset);
-            }
         }
 
         if root.advanced-expert-enabled || DecisionTraces.enabled: TraceSetup { }
@@ -1622,14 +1608,11 @@ export component EncodeView inherits Rectangle {
     in property <string> advanced-origin;
     in property <string> advanced-error;
     in property <string> advanced-status;
-    in property <string> advanced-preset-preview;
-    in property <bool> advanced-imported-preview;
     in property <bool> advanced-preset-files-ready;
     in property <bool> advanced-preset-file-error;
     in property <string> advanced-preset-file-status;
     in property <bool> advanced-can-undo;
     in property <bool> advanced-can-redo;
-    in property <bool> advanced-can-apply-preset;
     in property <bool> advanced-custom;
     in-out property <string> advanced-query;
     in-out property <bool> advanced-modified-only;
@@ -1637,7 +1620,6 @@ export component EncodeView inherits Rectangle {
     in property <int> advanced-focus-request;
     in property <string> advanced-focus-field;
     in property <int> advanced-search-focus-seq: 0;
-    in-out property <int> advanced-preset-candidate;
     in property <int> advanced-draft-reset;
     in property <bool> compact-advanced;
     in property <bool> file-drag-active: false;
@@ -1671,8 +1653,6 @@ export component EncodeView inherits Rectangle {
     callback advanced-reset(string);
     callback advanced-undo();
     callback advanced-redo();
-    callback advanced-preview-preset(int);
-    callback advanced-apply-preset();
     callback advanced-save-preset();
     callback advanced-import-preset();
 
@@ -1965,14 +1945,11 @@ export component EncodeView inherits Rectangle {
                     advanced-origin: root.advanced-origin;
                     advanced-error: root.advanced-error;
                     advanced-status: root.advanced-status;
-                    advanced-preset-preview: root.advanced-preset-preview;
-                    advanced-imported-preview: root.advanced-imported-preview;
                     advanced-preset-files-ready: root.advanced-preset-files-ready;
                     advanced-preset-file-error: root.advanced-preset-file-error;
                     advanced-preset-file-status: root.advanced-preset-file-status;
                     advanced-can-undo: root.advanced-can-undo;
                     advanced-can-redo: root.advanced-can-redo;
-                    advanced-can-apply-preset: root.advanced-can-apply-preset;
                     advanced-custom: root.advanced-custom;
                     advanced-query <=> root.advanced-query;
                     advanced-modified-only <=> root.advanced-modified-only;
@@ -1980,7 +1957,6 @@ export component EncodeView inherits Rectangle {
                     advanced-focus-request: root.advanced-focus-request;
                     advanced-focus-field: root.advanced-focus-field;
                     advanced-search-focus-seq: root.advanced-search-focus-seq;
-                    advanced-preset-candidate <=> root.advanced-preset-candidate;
                     advanced-draft-reset: root.advanced-draft-reset;
                     clear-finished => { root.clear-finished(); }
                     quality-selected(i) => { root.quality-selected(i); }
@@ -2006,8 +1982,6 @@ export component EncodeView inherits Rectangle {
                     advanced-reset(s) => { root.advanced-reset(s); }
                     advanced-undo => { root.advanced-undo(); }
                     advanced-redo => { root.advanced-redo(); }
-                    advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
-                    advanced-apply-preset => { root.advanced-apply-preset(); }
                     advanced-save-preset => { root.advanced-save-preset(); }
                     advanced-import-preset => { root.advanced-import-preset(); }
                 }
@@ -2144,14 +2118,11 @@ export component EncodeView inherits Rectangle {
                 advanced-origin: root.advanced-origin;
                 advanced-error: root.advanced-error;
                 advanced-status: root.advanced-status;
-                advanced-preset-preview: root.advanced-preset-preview;
-                advanced-imported-preview: root.advanced-imported-preview;
                 advanced-preset-files-ready: root.advanced-preset-files-ready;
                 advanced-preset-file-error: root.advanced-preset-file-error;
                 advanced-preset-file-status: root.advanced-preset-file-status;
                 advanced-can-undo: root.advanced-can-undo;
                 advanced-can-redo: root.advanced-can-redo;
-                advanced-can-apply-preset: root.advanced-can-apply-preset;
                 advanced-custom: root.advanced-custom;
                 advanced-query <=> root.advanced-query;
                 advanced-modified-only <=> root.advanced-modified-only;
@@ -2159,7 +2130,6 @@ export component EncodeView inherits Rectangle {
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
                 advanced-search-focus-seq: root.advanced-search-focus-seq;
-                advanced-preset-candidate <=> root.advanced-preset-candidate;
                 advanced-draft-reset: root.advanced-draft-reset;
                 clear-finished => { root.clear-finished(); }
                 quality-selected(i) => { root.quality-selected(i); }
@@ -2185,8 +2155,6 @@ export component EncodeView inherits Rectangle {
                 advanced-reset(s) => { root.advanced-reset(s); }
                 advanced-undo => { root.advanced-undo(); }
                 advanced-redo => { root.advanced-redo(); }
-                advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
-                advanced-apply-preset => { root.advanced-apply-preset(); }
                 advanced-save-preset => { root.advanced-save-preset(); }
                 advanced-import-preset => { root.advanced-import-preset(); }
             }
