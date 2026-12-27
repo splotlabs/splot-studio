@@ -1143,6 +1143,7 @@ fn check_playback_holds_the_picture_facts(
         studio_app::render_preview(window, s.state(), s.preview(), dirty);
         (play.get_output_number(), play.get_number_room())
     };
+    let strip = window.global::<FilmstripUi>();
     assert_eq!(texts(session), ("1".into(), "1".into()));
     assert!(
         first.0.starts_with("Picture 1") && !first.1.is_empty(),
@@ -1155,8 +1156,10 @@ fn check_playback_holds_the_picture_facts(
     assert_eq!(panel(session), first);
     let (number, room) = texts(session);
     assert!(number != "1" && room == "1", "the width stays in playback");
+    assert_eq!(number, (strip.get_playing_cell() + 1).to_string());
     settle_session(session, rx, deadline, |s| !s.preview().view().playing);
     assert_eq!(texts(session), ("4".into(), "4".into()));
+    assert_eq!(strip.get_playing_cell(), -1);
     let last = panel(session);
     assert!(
         last.0.starts_with("Picture 4") && last.1 != first.1,

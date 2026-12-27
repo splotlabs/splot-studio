@@ -1968,6 +1968,8 @@ fn playback_follows_by_page_until_the_user_scrolls() {
     // The end of the playback selects the cell of the last picture.
     preview.picture(output_picture(play, 7, None));
     let _ = preview.take_dirty();
+    // A request for a thumbnail would also refresh the strip.
+    preview.filmstrip.enabled = false;
     preview.playback_ended(generation, Some(7));
     assert!(preview.take_dirty().thumbs);
     assert_eq!(
