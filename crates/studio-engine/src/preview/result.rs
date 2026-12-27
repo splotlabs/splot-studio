@@ -473,11 +473,11 @@ impl ResultPictures {
                 session.decoder
             } else {
                 let decoder = if document {
-                    // Keep the decoder fed while the previous output is converted to RGB.
+                    // Playback also sends, converts and draws each picture. A
+                    // decoder on all processors delays that work.
                     // Limit read-ahead separately so larger pools do not pin more pictures.
-                    let threads = std::thread::available_parallelism()
-                        .map_or(1, usize::from)
-                        .min(16);
+                    let processors = std::thread::available_parallelism().map_or(1, usize::from);
+                    let threads = (processors * 2 / 3).clamp(1, 16);
                     let delay = FrameDelay::from_count_or_auto(threads.min(8));
                     stream::selected_settings(threads, DecodeLimits::DEFAULT, grain, self.selection)
                         .and_then(|settings| Decoder::new(settings.with_frame_delay(delay)))

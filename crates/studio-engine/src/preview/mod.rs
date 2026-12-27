@@ -21,7 +21,8 @@
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
-//! `ffmpeg` child, or a Splot decoder with up to sixteen workers for a document
+//! `ffmpeg` child, or a Splot decoder with two thirds of the processors, at
+//! most sixteen, for a document
 //! and [`crate::stream::PREVIEW_DECODE_THREADS`] for an encoder result,
 //! holding at most [`crate::stream::DECODE_STORE_BYTES`]), and a
 //! [`cache::Cache`] of presentation pictures bounded by
