@@ -330,6 +330,8 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
         .map_or_else(|| unreachable!(), |attempt| attempt.job.clone());
     assert_eq!(plain_job.trace, None);
 
+    // A finished file shows its own request. The next file takes a new one.
+    rig.dispatch(Intent::FilesOpened(vec![traced.clone()]));
     // The Expert controls. A refused edit keeps the value and says why.
     window.set_advanced_open(true);
     window.set_advanced_expert_enabled(true);
@@ -374,9 +376,10 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     request.kinds.partition_trials = false;
     assert_eq!(rig.session.state().visible_trace(), Some(request));
 
-    // Keyboard only, from the last control back: the three event kinds,
-    // the five values and the capture switch.
+    // Keyboard only, from the last control back: Choose of the output file,
+    // the three event kinds, the five values and the capture switch.
     let kind = |id: &str, on| Input::Kind { id: id.into(), on };
+    assert_eq!(rig.back(" "), []);
     assert_eq!(rig.back(" "), [kind("committed_blocks", false)]);
     assert_eq!(rig.back(" "), [kind("mode_trials", false)]);
     assert_eq!(rig.back(" "), [kind("partition_trials", true)]);
@@ -533,7 +536,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     assert!(text.contains(r#""trace":{"first_frame":0,"frame_count":2,"#));
     assert!(text.contains(r#""trace":{"outcome":"written","#));
     let mut rig = Rig::open(&platform, &window, &scratch);
-    assert_eq!(rig.session.state().visible_trace(), None);
+    assert_eq!(rig.session.state().visible_trace(), Some(request));
     assert_eq!(rig.session.state().items().len(), row + 1);
     rig.settle("the restored file", ANSWER_TIMEOUT, |_| true);
     assert!(rig.global().get_shown());
@@ -549,6 +552,9 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
         Verdict::Refused(TraceRefusal::WrongSource)
     );
     assert!(rig.global().get_verdict().contains("the source changed"));
+    // The capture is off for the next file: the draft is not remembered.
+    rig.dispatch(Intent::ResetRequested);
+    assert_eq!(rig.session.state().visible_trace(), None);
 
     rig.session
         .shutdown()

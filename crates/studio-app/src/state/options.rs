@@ -92,14 +92,12 @@ impl AppState {
 
     fn settings_attempt(&self) -> Option<&Attempt> {
         let item = match self.mode() {
-            Mode::Single => self.items.first().filter(|item| item.state.is_active()),
-            Mode::List => self
-                .selected
-                .and_then(|id| self.item(id))
-                .filter(|item| item.state.is_active() || item.state == ItemState::Completed),
+            Mode::Single => self.items.first(),
+            Mode::List => self.selected.and_then(|id| self.item(id)),
             Mode::Empty => None,
         };
-        item.and_then(|item| item.attempt.as_ref())
+        item.filter(|item| item.state.is_active() || item.state == ItemState::Completed)
+            .and_then(|item| item.attempt.as_ref())
     }
 
     /// The capture request that the window shows: the draft, or the request

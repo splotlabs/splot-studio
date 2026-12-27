@@ -16,7 +16,8 @@
 //!
 //! Scenarios: `empty` (default), `engine-missing`, `probing`, `probed`, `unreadable`, `too-large`,
 //! `running` (known frame count), `running-unknown`, `cancelling`,
-//! `completed`, `cancelled`, `failed`, `lost`; for ordinary files read with
+//! `completed`, `change-settings` (Change Settings chosen after it), `cancelled`,
+//! `failed`, `lost`; for ordinary files read with
 //! `FFmpeg`: `ordinary` (audio, subtitles, chapters, two video tracks and cover
 //! art), `confirm` (the video-only confirmation), `checking` (started, no
 //! frame yet), `unsupported` (refused when opened), `unsupported-job`
@@ -24,7 +25,8 @@
 //! `tool-missing` (no `FFmpeg` in this build) and `tool-missing-file` (an MP4
 //! opened without one). Several files: `list` (done, failed, converting,
 //! waiting, refused; `list-advanced` selects the failed row), `running-list`
-//! (the second of five converting), `summary` (a finished run),
+//! (the second of five converting), `summary` (a finished run; `summary-row`
+//! selects its first file),
 //! `batch-confirm` (the confirmation for seven files), `save-failed` (the
 //! journal cannot be written), `many` (eight rows, the list scrolls) and
 //! `restored` (the list after the app stopped mid-job). `already-open` is the
@@ -90,7 +92,9 @@ use studio_domain::preview::{
     ColorBasis, ColorMatrix, MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader,
     PictureOrigin, PictureTarget, PictureView,
 };
-use studio_domain::protocol::{Capabilities, Command, Event, MediaTool, MediaToolOrigin};
+use studio_domain::protocol::{
+    Capabilities, Command, Event, MediaTool, MediaToolOrigin, OptionsIdentity,
+};
 use studio_domain::settings::OutputKind;
 
 const SOURCE: &str = "/home/user/Videos/park walk.y4m";
@@ -259,6 +263,17 @@ impl Driver {
         self.answer(effects, answer, size)
     }
 
+    /// The engine also describes its options, as Change Settings needs.
+    fn describe_options(&mut self, tool: bool) {
+        self.apply(Intent::EngineAnswered(Ok(Capabilities {
+            options: Some(OptionsIdentity {
+                schema: 1,
+                codec_revision: "snapshot".into(),
+            }),
+            ..capabilities(tool)
+        })));
+    }
+
     fn job(&mut self, id: u64, input: Input) -> Vec<Effect> {
         self.apply(Intent::Job { id, input })
     }
@@ -417,7 +432,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
             d.now = now;
             d.progress(b, 117);
         }
-        "summary" => {
+        "summary" | "summary-row" => {
             d.add(&LIST, &list_answer, 412_733_901);
             d.apply(Intent::ConvertRequested);
             let mut id = Driver::started(&d.apply(Intent::OmissionsConfirmed));
@@ -440,6 +455,10 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
                 };
                 id = Driver::started(&effects);
                 n += 1;
+            }
+            if name == "summary-row" {
+                d.describe_options(true);
+                d.apply(Intent::RowSelected(0));
             }
         }
         "batch-confirm" => {
@@ -555,6 +574,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             | "list-advanced"
             | "running-list"
             | "summary"
+            | "summary-row"
             | "batch-confirm"
             | "save-failed"
             | "many"
@@ -707,9 +727,15 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             d.apply(Intent::CancelRequested);
             d.job(id, Input::Event(Event::CancelRequested));
         }
-        "completed" => {
+        "completed" | "change-settings" => {
             let destination = source.replace(".y4m", ".ivf");
             d.complete(id, &destination);
+            d.describe_options(tool);
+            if name == "change-settings" {
+                let item = d.state.items()[0].id();
+                let effects = d.apply(Intent::ChangeSettings(item));
+                d.answer(effects, &ok_y4m(Some(300)), 1_866_247_800);
+            }
         }
         "cancelled" => {
             d.apply(Intent::CancelRequested);
@@ -944,7 +970,7 @@ fn populate_experiment(window: &studio_app::AppWindow) {
     exp.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
     exp.set_selected(1);
     exp.set_can_open(true);
-    exp.set_can_clone(true);
+    exp.set_can_change_settings(true);
     exp.set_can_trace(true);
     exp.set_can_pair(true);
     exp.set_detail("park walk.crf34.p6.ivf · encode 11.8 s · verify 0.4 s".into());
@@ -1940,8 +1966,7 @@ fn populate_trace_jobs(window: &studio_app::AppWindow) {
         can_remove: true,
         can_trace: true,
         can_open_result: true,
-        can_clone_settings: true,
-        can_reencode: true,
+        can_change_settings: true,
         ..Default::default()
     });
     window.set_jobs(slint::ModelRc::new(slint::VecModel::from(Vec::from(rows))));

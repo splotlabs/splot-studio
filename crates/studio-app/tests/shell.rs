@@ -48,10 +48,10 @@ use studio_app::state::{AppState, Effect, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, Opening, TooltipState, WorkspaceView};
 use studio_domain::job::{
-    ChromaLayout, FailureCode, Omissions, Progress, Rational, SourceColor, SourceFacts,
-    SourceFingerprint, SourceReader, Stage,
+    ChromaLayout, FailureCode, JobReport, Omissions, Progress, Rational, SourceColor, SourceFacts,
+    SourceFingerprint, SourceReader, Stage, WirePath,
 };
-use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
+use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin, OptionsIdentity};
 use studio_domain::settings::OutputKind;
 
 #[derive(Clone)]

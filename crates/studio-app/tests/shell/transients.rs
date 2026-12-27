@@ -419,7 +419,7 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
     curve_table_keys(platform, window);
     assert_eq!(spot(platform, window, RING), exp_box);
 
-    // Non-dismissal close (e.g. Clone Settings closes Experiment without firing
+    // Non-dismissal close (e.g. Change Settings closes Experiment without firing
     // ExperimentPanel.close, then opens Jobs) must keep keyboard focus inside
     // the destination popup rather than stealing focus back to Experiment.
     let closed_all = animate(platform, window);
@@ -430,7 +430,7 @@ fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
     let jobs_open = animate(platform, window);
     assert!(
         jobs_open != closed_all,
-        "Jobs popup should remain open when Experiment closes for Clone Settings"
+        "Jobs popup should remain open when Experiment closes for Change Settings"
     );
     assert_ne!(
         try_spot_in(&jobs_open, SIZE.0 as usize, RING),

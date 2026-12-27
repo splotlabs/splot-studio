@@ -117,10 +117,8 @@ pub enum Input {
     Close,
     /// Open in Analyze: the stream of this side at the selected row.
     Analyze(Side),
-    /// Clone Settings: the requested settings of the encode job of this side.
-    CloneSettings(Side),
-    /// Re-encode: a new job with the settings of the encode job of this side.
-    Reencode(Side),
+    /// Change Settings: load the settings of the encode job of this side.
+    ChangeSettings(Side),
 }
 
 /// The actions that Compare offers for one side, or why each is unavailable.
@@ -128,7 +126,7 @@ pub enum Input {
 pub struct SideActions {
     /// Open in Analyze: the output ordinal of the selected row that it selects.
     pub analyze: Result<u64, String>,
-    /// Clone Settings and Re-encode: the list item of the encode job.
+    /// Change Settings: the list item of the encode job.
     pub job: Result<crate::queue::ItemId, String>,
 }
 

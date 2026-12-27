@@ -462,7 +462,7 @@ export component AppWindow inherits Window {
     callback validation-pick-context();
     callback validation-clear-context();
     callback job-action(int, JobAction);
-    callback result-action(JobAction);
+    callback change-settings-requested();
     callback job-generate-pass();
     callback job-related-approve();
     callback job-related-decline();
@@ -1239,7 +1239,7 @@ export component AppWindow inherits Window {
                 reset-requested => { root.reset-requested(); }
                 analyze-result-requested => { root.analyze-result-requested(); }
                 compare-result-requested => { root.compare-result-requested(); }
-                result-action(kind) => { root.result-action(kind); }
+                change-settings-requested => { root.change-settings-requested(); }
                 advanced-search(q) => { root.advanced-search(q); }
                 advanced-modified(m) => { root.advanced-modified(m); }
                 advanced-expert(e) => { root.advanced-expert(e); }

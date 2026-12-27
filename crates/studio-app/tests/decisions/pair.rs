@@ -453,6 +453,10 @@ pub(super) fn attempts(rig: &mut Rig, scratch: &Scratch, depth: u8, rate: bool) 
                     .insert("preset.psy_rd".into(), OptionValue::Integer(37));
             }
         }
+        // A finished file shows its own settings. The next file takes new ones.
+        rig.dispatch(Intent::FilesOpened(vec![path.clone()]));
+        let last = rig.session.state().items().len() - 1;
+        rig.dispatch(Intent::RowSelected(i32::try_from(last).unwrap_or(0)));
         rig.dispatch(Intent::ReplaceOptions(settings));
         rig.convert(&path, whole_frames(frames as u64));
         let state = rig.session.state();

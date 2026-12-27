@@ -41,7 +41,7 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 | Reduce output dimensions | Search for **Output resize** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
 | Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
-| Fast A/B iteration | **Clone settings** or **Re-encode** from any completed job while leaving previous files untouched |
+| Fast A/B iteration | **Change Settings…** on any completed job — adjust them and convert the same source again; previous files stay untouched |
 
 Non-video tracks (audio, subtitles, chapters) are inventoried upfront for explicit confirmation rather than dropped silently.
 
@@ -367,7 +367,7 @@ Pair a converted file with its verified source (**Compare with Source**), or ope
 - **Blocks and transforms** — choose a sample in the picture and select **Blocks** or **Transforms**. Inspect up to 64 × 64 luma samples from that point. Select **Sample only** if the record limit stops the capture. The picture outlines the selected overlap. **Locate** selects its first sample. **Cells** reads a compatible pair of transforms on demand. A reference slot belongs to its own frame.
 - **Follow evidence** — select **Syntax A** or **Syntax B** to open the field byte or OBU header. Use **Picture A** or **Picture B** to open the actual output. **Back to Compare** keeps the selected row. Save an investigation to repeat the inspection after Studio verifies both streams. A report from Compare includes the selected observation and links to the byte on A, or B for an output on B only. Export from Analyze to include a selected finding or sample and its optional crop.
 - **First difference** — select **Find First Difference** to scan the matched outputs. Studio shows the first differing native sample and the coverage. Select **Open B in Analyze** to inspect the owning block when block evidence is available. Use **Back to Compare** to return to the same view. Save the verified result with an investigation or export it in the investigation report.
-- **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
+- **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze** or **Change Settings…**.
 
 For raw planes exported by Studio, copy the `compare_layout` object from the end of the JSON report into **Raw layout (JSON)**. Select the film grain variant recorded in the report's `grain` field. Studio includes the object when one layout can describe all exported outputs. If the object has no clock, use **Assumed index offset** when you know how the outputs correspond.
 

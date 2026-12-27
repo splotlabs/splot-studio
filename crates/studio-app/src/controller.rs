@@ -792,12 +792,7 @@ impl Controller {
                     let outcome = match action {
                         JobAction::Analyze => session.job_result(index, Workspace::Analyze, now),
                         JobAction::Compare => session.job_result(index, Workspace::Compare, now),
-                        JobAction::CloneSettings => {
-                            session.prepare_job_action(index, RelatedAction::CloneSettings, now)
-                        }
-                        JobAction::Reencode => {
-                            session.prepare_job_action(index, RelatedAction::Reencode, now)
-                        }
+                        JobAction::ChangeSettings => session.change_job_settings(index, now),
                         JobAction::FinalPass => {
                             session.prepare_job_action(index, RelatedAction::FinalPass, now)
                         }
@@ -807,20 +802,14 @@ impl Controller {
                 });
             }
         });
-        window.on_result_action({
+        window.on_change_settings_requested({
             let ctl = Rc::downgrade(self);
-            move |action| {
-                let action = match action {
-                    JobAction::CloneSettings => RelatedAction::CloneSettings,
-                    JobAction::Reencode => RelatedAction::Reencode,
-                    // The result panel has its own Analyze and Compare buttons.
-                    JobAction::FinalPass | JobAction::Analyze | JobAction::Compare => return,
-                };
+            move || {
                 with(&ctl, |ctl| {
                     let outcome = ctl
                         .session
                         .borrow_mut()
-                        .prepare_result_action(action, Instant::now());
+                        .change_result_settings(Instant::now());
                     ctl.handle(outcome);
                 });
             }

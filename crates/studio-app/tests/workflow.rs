@@ -287,21 +287,6 @@ impl Rig {
             .unwrap_or_else(|| unreachable!("No Jobs row for conversion {n}."))
     }
 
-    /// Approves the checked proposal that Clone Settings or Re-encode made.
-    fn approve(&self, title: &str) {
-        let window = self.window();
-        self.until(title, ANSWER_TIMEOUT, |_| {
-            window.get_job_related_ready() || window.get_job_related_failed()
-        });
-        assert!(
-            window.get_job_related_ready(),
-            "{}",
-            window.get_job_related_detail()
-        );
-        assert_eq!(window.get_job_related_title(), title);
-        window.invoke_job_related_approve();
-    }
-
     fn panel(&self) -> studio_app::Experiment<'_> {
         self.window().global::<studio_app::Experiment>()
     }
@@ -443,7 +428,7 @@ fn engine_children(role: &str) -> Vec<u32> {
 }
 
 /// Encode, verification, Compare with Source, pictures, metrics, Analyze
-/// and back, Clone Settings with a changed CRF and the second encode.
+/// and back, Change Settings with a changed CRF and the second encode.
 #[allow(clippy::too_many_lines)]
 fn happy_path(rig: &Rig, depth: u8) {
     let window = rig.window();
@@ -595,11 +580,10 @@ fn happy_path(rig: &Rig, depth: u8) {
     window.invoke_workspace_chosen(2);
     assert_eq!(rig.pictures().get_row(), 6);
 
-    // Clone Settings from Compare, a changed CRF and a second encode.
-    rig.compare().invoke_clone_settings(1);
+    // Change Settings from Compare, a changed CRF and a second encode.
+    rig.compare().invoke_change_settings(1);
     assert_eq!(window.get_workspace(), WorkspaceView::Encode);
-    rig.approve("Clone settings");
-    rig.until("the cloned request", ANSWER_TIMEOUT, |_| {
+    rig.until("the loaded settings", ANSWER_TIMEOUT, |_| {
         window.get_rows().row_count() == 2 && window.get_can_encode()
     });
     let crf = window.get_crf();
@@ -872,16 +856,15 @@ fn file_name(path: &studio_domain::job::WirePath) -> String {
         .unwrap_or_default()
 }
 
-/// Clone Settings from side B of Compare, with the slowest preset, and
+/// Change Settings from side B of Compare, with the slowest preset, and
 /// Convert. Returns the index of the new job before any answer of its
 /// worker is handled.
 fn slow_convert(rig: &Rig) -> usize {
     let window = rig.window();
     let index = rig.journal().map_or(0, |j| j.items.len());
     window.invoke_workspace_chosen(2);
-    rig.compare().invoke_clone_settings(1);
-    rig.approve("Clone settings");
-    rig.until("the cloned request", ANSWER_TIMEOUT, |_| {
+    rig.compare().invoke_change_settings(1);
+    rig.until("the loaded settings", ANSWER_TIMEOUT, |_| {
         window.get_can_encode()
     });
     window.invoke_preset_edited(window.get_preset_min());
@@ -1068,8 +1051,9 @@ fn restart(rig: Rig) -> Rig {
     rig
 }
 
-/// A replaced source: Compare with Source and Re-encode refuse the job and
-/// say why. The converted file still opens in Analyze.
+/// A replaced source: Compare with Source refuses the job and says why.
+/// Change Settings reads the new source. The converted file still opens in
+/// Analyze.
 fn source_replacement(rig: &Rig, source: &Path, depth: u8) {
     let window = rig.window();
     rig.compare().invoke_close();
@@ -1085,33 +1069,23 @@ fn source_replacement(rig: &Rig, source: &Path, depth: u8) {
     );
     let b = rig.compare().get_b_actions();
     assert!(!b.can_analyze && !b.reason.is_empty());
-    rig.compare().invoke_reencode(1);
-    rig.until("the refused re-encode", ANSWER_TIMEOUT, |_| {
-        window.get_job_related_failed() || window.get_job_related_ready()
+    // Change Settings reads the source as it is now. The job stays.
+    let waiting = rig.journal().and_then(|j| {
+        j.items
+            .iter()
+            .position(|item| matches!(item.state, JournalState::Waiting))
     });
-    assert!(window.get_job_related_failed());
-    assert!(
-        window.get_job_related_detail().contains("source"),
-        "{}",
-        window.get_job_related_detail()
-    );
-    window.invoke_job_related_decline();
-    // Clone settings checks the source too, and adds nothing.
-    let items = rig.journal().map_or(0, |j| j.items.len());
-    window.invoke_job_action(rig.job_row(0), JobAction::CloneSettings);
-    rig.until("the refused clone", ANSWER_TIMEOUT, |_| {
-        window.get_job_related_failed() || window.get_job_related_ready()
+    let waiting = waiting.unwrap_or_else(|| unreachable!("the old source waits"));
+    window.invoke_remove_requested(i32::try_from(waiting).unwrap_or(-1));
+    let items = rig.journal().map_or(0, |j| j.items.len()) - 1;
+    rig.until("the old source to leave the list", ANSWER_TIMEOUT, |rig| {
+        rig.journal().is_some_and(|j| j.items.len() == items)
     });
-    assert!(window.get_job_related_failed());
-    assert!(
-        window
-            .get_job_related_detail()
-            .contains("source or its selected track changed"),
-        "{}",
-        window.get_job_related_detail()
-    );
-    window.invoke_job_related_decline();
-    assert_eq!(rig.journal().map_or(0, |j| j.items.len()), items);
+    window.invoke_job_action(rig.job_row(0), JobAction::ChangeSettings);
+    rig.until("the replaced source to wait", ANSWER_TIMEOUT, |rig| {
+        window.get_can_encode() && rig.journal().is_some_and(|j| j.items.len() == items + 1)
+    });
+    let items = items + 1;
     window.invoke_job_action(rig.job_row(0), JobAction::Analyze);
     assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
     rig.until("the converted file in Analyze", ANSWER_TIMEOUT, |_| {
@@ -1229,10 +1203,9 @@ fn focus_table(rig: &Rig) {
 fn experiment_failures(rig: &Rig, source: &Path) {
     let window = rig.window();
     let source_bytes = fs::read(source).unwrap_or_default();
-    // A checked source waits: Clone Settings queues it again.
+    // A checked source waits: Change Settings queues it again.
     window.invoke_workspace_chosen(2);
-    rig.compare().invoke_clone_settings(1);
-    rig.approve("Clone settings");
+    rig.compare().invoke_change_settings(1);
     rig.until("the waiting source", ANSWER_TIMEOUT, |_| {
         window.get_can_encode()
     });
@@ -1515,19 +1488,22 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
             .contains(&format!(" Output {} ", lowest + 1))
     });
 
-    // Clone Settings: Encode takes the settings of the trial. The
+    // Change Settings: Encode takes the settings of the trial. The
     // experiment does not change.
     let kept = rig.experiment();
     window.invoke_experiment_requested();
     rig.until("the panel", ANSWER_TIMEOUT, |rig| rig.panel().get_shown());
     focus_table(rig);
-    assert!(panel.get_can_clone(), "{}", panel.get_clone_reason());
+    assert!(
+        panel.get_can_change_settings(),
+        "{}",
+        panel.get_change_settings_reason()
+    );
     for _ in 0..3 {
         rig.press(Key::Tab);
     }
     rig.press(" ");
-    rig.approve("Clone settings");
-    rig.until("the cloned settings", ANSWER_TIMEOUT, |_| {
+    rig.until("the loaded settings", ANSWER_TIMEOUT, |_| {
         window.get_crf() == i32::from(trial.crf)
     });
     assert_eq!(rig.experiment(), kept);

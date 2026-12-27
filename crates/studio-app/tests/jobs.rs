@@ -145,8 +145,8 @@ enum Asked {
     AnalyzeResult,
     /// Compare with Source of the converted file that Encode shows.
     CompareResult,
-    /// Clone settings or Re-encode of the converted file that Encode shows.
-    Result(JobAction),
+    /// Change Settings of the converted file that Encode shows.
+    ChangeSettings,
 }
 
 /// The window, the session behind it, and the channels that bring its
@@ -190,9 +190,9 @@ impl Rig {
             let asked = asked.clone();
             move || asked.borrow_mut().push(Asked::CompareResult)
         });
-        window.on_result_action({
+        window.on_change_settings_requested({
             let asked = asked.clone();
-            move |action| asked.borrow_mut().push(Asked::Result(action))
+            move || asked.borrow_mut().push(Asked::ChangeSettings)
         });
         let (_, rx) = mpsc::channel();
         let (saved_tx, saved_rx) = mpsc::channel();
@@ -999,22 +999,21 @@ fn result_links_keyboard(rig: &mut Rig) {
     for (key, action) in [
         (&enter, JobAction::Analyze),
         (&space, JobAction::Compare),
-        (&enter, JobAction::CloneSettings),
-        (&space, JobAction::Reencode),
+        (&enter, JobAction::ChangeSettings),
     ] {
         rig.press(key.clone());
         assert_eq!(take(rig), [Asked::Action(0, action)]);
         rig.press(Key::Tab);
     }
-    rig.press(Key::Escape);
+    // The settings open in Encode, so the list closes.
     assert!(!rig.jobs_open());
     take(rig);
 
     // The selected converted row in Encode. Walk the Tab stops and press
-    // Space on each: the four links are four stops in a row.
+    // Space on each.
     let mut seen = Vec::new();
-    while !seen.contains(&vec![Asked::Result(JobAction::Reencode)]) {
-        assert!(seen.len() < 80, "no Tab stop reached Re-encode: {seen:?}");
+    while !seen.contains(&vec![Asked::CompareResult]) {
+        assert!(seen.len() < 80, "no Tab stop reached the links: {seen:?}");
         rig.press(Key::Tab);
         rig.press(" ");
         seen.push(take(rig));
@@ -1022,14 +1021,14 @@ fn result_links_keyboard(rig: &mut Rig) {
             rig.press(Key::Escape);
         }
     }
-    let links: Vec<Vec<Asked>> = seen.iter().rev().take(4).rev().cloned().collect();
+    // Change Settings follows the settings that it opens, before Advanced.
+    let links: Vec<Asked> = seen.into_iter().flatten().collect();
     assert_eq!(
         links,
         [
-            vec![Asked::AnalyzeResult],
-            vec![Asked::CompareResult],
-            vec![Asked::Result(JobAction::CloneSettings)],
-            vec![Asked::Result(JobAction::Reencode)],
+            Asked::ChangeSettings,
+            Asked::AnalyzeResult,
+            Asked::CompareResult,
         ]
     );
 }

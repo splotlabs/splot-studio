@@ -206,6 +206,9 @@ pub enum Intent {
     OmissionsConfirmed,
     /// The user dismissed the confirmation.
     OmissionsDeclined,
+    /// Load the settings of this ended job into the draft and queue its
+    /// source again, so that the user can change them and convert.
+    ChangeSettings(ItemId),
     /// Prepare a job action with fresh source and policy checks.
     PrepareRelated {
         /// The source or completed job.
@@ -751,6 +754,7 @@ impl AppState {
             Intent::EngineAnswered(answer) => self.engine = Some(answer),
             Intent::ConvertRequested if self.related.is_none() => self.request_convert(),
             Intent::ConvertRequested | Intent::WorkerIdle => {}
+            Intent::ChangeSettings(item) => self.change_settings(item),
             Intent::PrepareRelated { item, action } => {
                 update.effects.extend(self.prepare_related(item, action));
             }

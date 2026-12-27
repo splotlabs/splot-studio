@@ -516,6 +516,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     rig.dispatch(Intent::PresetEdited(10));
     rig.dispatch(Intent::CrfEdited(40));
     let first_row = rig.convert(&first);
+    // A finished file shows its own settings. The next file takes new ones.
+    rig.dispatch(Intent::FilesOpened(vec![second.clone()]));
     rig.dispatch(Intent::CrfEdited(50));
     rig.convert(&second);
     let jobs = rig.session.state().items().to_vec();
@@ -842,8 +844,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
     // Further back: the actions of side B and its Choose File. Side A is the
     // source. Its actions are disabled, so the focus passes them.
-    assert_eq!(rig.back(Key::Return), [Input::Reencode(Side::B)]);
-    assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
+    assert_eq!(rig.back(" "), [Input::ChangeSettings(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::PickReference]);

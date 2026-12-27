@@ -62,12 +62,12 @@ export global Experiment {
     in property <bool> can-stop;
     in property <bool> can-continue;
     in property <bool> can-open;
-    in property <bool> can-clone;
+    in property <bool> can-change-settings;
     in property <bool> can-trace;
     in property <bool> trace-a;
     in property <bool> can-pair;
     in property <string> open-reason;
-    in property <string> clone-reason;
+    in property <string> change-settings-reason;
     // The output name and the full timing of the selected trial.
     in property <string> detail;
     in property <string> plot-commands;
@@ -91,7 +91,7 @@ export global Experiment {
     callback step(int);
     callback open-compare();
     callback open-analyze();
-    callback clone-settings();
+    callback change-settings();
     callback pick-trace-a();
     callback pair-trace-b();
 }
@@ -563,11 +563,11 @@ export component ExperimentPanel inherits Rectangle {
 
                         ActionButton {
                             compact: true;
-                            text: "Clone Settings";
-                            description: "Copy the settings of the selected trial into Encode. The experiment does not change.";
-                            enabled: Experiment.can-clone;
+                            text: "Change Settings…";
+                            description: "Open the settings of the selected trial in Encode. Change them, then convert its source again. The experiment does not change.";
+                            enabled: Experiment.can-change-settings;
                             clicked => {
-                                Experiment.clone-settings();
+                                Experiment.change-settings();
                             }
                         }
 
@@ -588,8 +588,8 @@ export component ExperimentPanel inherits Rectangle {
                         accessible-live-region: polite;
                     }
 
-                    if Experiment.rows.length > 0 && Experiment.can-open && Experiment.clone-reason != "": Caption {
-                        text: Experiment.clone-reason;
+                    if Experiment.rows.length > 0 && Experiment.can-open && Experiment.change-settings-reason != "": Caption {
+                        text: Experiment.change-settings-reason;
                         accessible-live-region: polite;
                     }
 

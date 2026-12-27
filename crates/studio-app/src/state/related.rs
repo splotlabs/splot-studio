@@ -12,11 +12,6 @@ use crate::workspace::Workspace;
 /// An operation based on an existing source or job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelatedAction {
-    /// Copy a job's requested options into the editable draft, and queue
-    /// its source as a new file that waits for Convert.
-    CloneSettings,
-    /// Encode with the captured requested settings in a new job.
-    Reencode,
     /// Generate the pass artifact for the selected VBR settings.
     FirstPass,
     /// Encode with the artifact a completed first-pass job published.
@@ -26,8 +21,6 @@ pub enum RelatedAction {
 impl RelatedAction {
     const fn title(self) -> &'static str {
         match self {
-            Self::CloneSettings => "Clone settings",
-            Self::Reencode => "Re-encode",
             Self::FirstPass => "Generate first pass",
             Self::FinalPass => "Encode with first pass",
         }
@@ -86,8 +79,8 @@ impl AppState {
         self.related_refusal().is_none()
     }
 
-    /// Why Clone Settings and Re-encode cannot start now, or `None` when
-    /// they can.
+    /// Why Change Settings and a first or final pass cannot start now, or
+    /// `None` when they can.
     #[must_use]
     pub fn related_refusal(&self) -> Option<&'static str> {
         if self
@@ -98,12 +91,54 @@ impl AppState {
         } else if self.run.is_some() || self.active().is_some() {
             Some("Wait for the current encode to end.")
         } else if self.related.is_some() {
-            Some("Finish or cancel the review in Encode first.")
+            Some("Finish or cancel the review in Jobs first.")
         } else if self.dialog.is_some() || self.confirmation.is_some() {
             Some("Answer the open question in Encode first.")
         } else {
             None
         }
+    }
+
+    /// Change Settings: the requested settings of an ended job become the
+    /// editable draft, and its source waits for Convert as a new, selected
+    /// file. The job and its result stay. A waiting file of that source and
+    /// track is used again.
+    pub(super) fn change_settings(&mut self, id: ItemId) {
+        if !self.related_idle() {
+            return;
+        }
+        let Some(item) = self.item(id) else {
+            return;
+        };
+        let Some(job) = item
+            .attempt()
+            .filter(|attempt| attempt.ending.is_some())
+            .map(|attempt| attempt.job.clone())
+        else {
+            return;
+        };
+        let source = item.source.clone();
+        // The draft is not editable while a finished file is selected.
+        self.selected = None;
+        self.edit_options(Intent::ReplaceOptions(job.settings));
+        let waiting = self.items.iter().find(|item| {
+            item.source == source
+                && item.video_stream() == Some(job.video_stream)
+                && matches!(item.state, ItemState::Probing | ItemState::Waiting)
+        });
+        if let Some(item) = waiting {
+            self.selected = Some(item.id);
+        } else {
+            let id = self.next_id;
+            self.next_id += 1;
+            let wanted = default_destination(&source, self.draft_settings().base.output);
+            let destination = self.name(id, wanted);
+            let mut item = Item::new(id, source, destination);
+            item.stream = Some(job.video_stream);
+            self.items.push(item);
+            self.selected = Some(id);
+        }
+        self.workspace = Workspace::Encode;
     }
 
     pub(super) fn prepare_related(
@@ -124,16 +159,10 @@ impl AppState {
                 policy: attempt.policy.clone(),
             });
         let mut job = match action {
-            RelatedAction::CloneSettings | RelatedAction::Reencode | RelatedAction::FinalPass => {
+            RelatedAction::FinalPass => {
                 let old = previous.as_ref()?;
-                match action {
-                    RelatedAction::Reencode if old.job.purpose != JobPurpose::Encode => {
-                        return None;
-                    }
-                    RelatedAction::FinalPass if old.job.purpose != JobPurpose::FirstPass => {
-                        return None;
-                    }
-                    _ => {}
+                if old.job.purpose != JobPurpose::FirstPass {
+                    return None;
                 }
                 old.job.clone()
             }
@@ -170,9 +199,8 @@ impl AppState {
             job.destination =
                 WirePath::from_path(&default_destination(&source, job.settings.base.output));
         }
-        let artifact_uses_old_encoder = job.pass_artifact.is_some()
-            && job.identity.as_ref() != Some(&current)
-            && action != RelatedAction::CloneSettings;
+        let artifact_uses_old_encoder =
+            job.pass_artifact.is_some() && job.identity.as_ref() != Some(&current);
         job.identity = Some(current);
         let request = self.take_request();
         self.related = Some(Related {
@@ -263,13 +291,6 @@ impl AppState {
             });
             return;
         }
-        if related.action == RelatedAction::CloneSettings {
-            // The draft is not editable while a finished file is selected.
-            self.selected = None;
-            self.edit_options(Intent::ReplaceOptions(related.job.settings.clone()));
-            self.selected = self.queue_source(&related.job, *facts);
-            return;
-        }
         let mut job = related.job;
         let (Ok(source), Ok(wanted)) = (job.source.to_path_buf(), job.destination.to_path_buf())
         else {
@@ -287,33 +308,6 @@ impl AppState {
         item.submitted = Some(Submission { job, policy });
         let _ = item.transition(Transition::Probed);
         self.run_related(item);
-    }
-
-    /// Clone Settings makes a new request for the source of the job: the
-    /// source waits for Convert with the facts that the check read. A file
-    /// of that source and track that already waits is used. The settings
-    /// are checked again for the source when Convert starts.
-    fn queue_source(&mut self, job: &JobSpec, facts: SourceFacts) -> Option<ItemId> {
-        let source = job.source.to_path_buf().ok()?;
-        let waiting = self.items.iter().find(|item| {
-            item.source == source
-                && item.stream == Some(job.video_stream)
-                && matches!(item.state, ItemState::Probing | ItemState::Waiting)
-        });
-        if let Some(item) = waiting {
-            return Some(item.id);
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        let wanted = default_destination(&source, self.draft_settings().base.output);
-        let destination = self.name(id, wanted);
-        let mut item = Item::new(id, source, destination);
-        item.stream = Some(job.video_stream);
-        item.size = Some(facts.fingerprint.len);
-        item.facts = Some(facts);
-        let _ = item.transition(Transition::Probed);
-        self.items.push(item);
-        Some(id)
     }
 
     fn run_related(&mut self, item: Item) {
@@ -354,10 +348,7 @@ impl Related {
                 "The engine checks the first-pass artifact before it opens the output.".into(),
             );
         }
-        if facts.omissions.any()
-            && !self.job.omissions_acknowledged
-            && self.action != RelatedAction::CloneSettings
-        {
+        if facts.omissions.any() && !self.job.omissions_acknowledged {
             parts.push("This job uses only the selected video track. Approve to leave the other tracks and chapters out.".into());
         }
         if parts.is_empty() {

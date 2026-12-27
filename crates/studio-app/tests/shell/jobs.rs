@@ -3,25 +3,20 @@
 
 use super::*;
 
-fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
-    let mut state = AppState::default();
-    state.apply(
-        Intent::EngineAnswered(Ok(Capabilities {
-            encode_outputs: OutputKind::ALL.to_vec(),
-            media_tool: None,
-            analysis_framings: Vec::new(),
-            analysis_evidence: None,
-            options: None,
-            vmaf: None,
-        })),
-        now,
-    );
-    let mut effects = state
-        .apply(
-            Intent::FilesOpened(vec![PathBuf::from("/media/clip-a.y4m")]),
-            now,
-        )
-        .effects;
+fn engine_answered(options: Option<OptionsIdentity>) -> Intent {
+    Intent::EngineAnswered(Ok(Capabilities {
+        encode_outputs: OutputKind::ALL.to_vec(),
+        media_tool: None,
+        analysis_framings: Vec::new(),
+        analysis_evidence: None,
+        options,
+        vmaf: None,
+    }))
+}
+
+/// Applies `intent` and answers its source reads and destination checks.
+fn apply_answered(state: &mut AppState, intent: Intent, now: Instant) {
+    let mut effects = state.apply(intent, now).effects;
     while let Some(effect) = effects.pop() {
         let answer = match effect {
             Effect::Probe { request } => Intent::ProbeAnswered {
@@ -36,6 +31,13 @@ fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
         };
         effects.extend(state.apply(answer, now).effects);
     }
+}
+
+fn start_single_conversion_job(now: Instant) -> (AppState, u64) {
+    let mut state = AppState::default();
+    state.apply(engine_answered(None), now);
+    let opened = Intent::FilesOpened(vec![PathBuf::from("/media/clip-a.y4m")]);
+    apply_answered(&mut state, opened, now);
     let mut start_effects = state.apply(Intent::ConvertRequested, now).effects;
     let mut job_id = None;
     while let Some(effect) = start_effects.pop() {
@@ -67,6 +69,101 @@ pub(super) fn jobs_panel_keys(platform: &MinimalSoftwareWindow, window: &AppWind
     benchmark_results_keys(platform, window);
     a_long_list_has_pages(platform, window);
     jobs_panel_background_updates_do_not_steal_focus(platform, window);
+    change_settings_makes_a_finished_encode_editable(platform, window);
+}
+
+/// From a finished encode, one key opens its settings and Convert is ready.
+/// In Jobs, the same action also closes the panel over Encode.
+fn change_settings_makes_a_finished_encode_editable(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    let (mut state, job_id) = start_single_conversion_job(now);
+    let destination = state.items()[0].destination().path.clone();
+    for event in [
+        Event::Stage {
+            stage: Stage::Publishing,
+        },
+        Event::Completed {
+            report: JobReport {
+                trace: None,
+                pass_digest: None,
+                destination: WirePath::from_path(&destination),
+                bytes: 640,
+                frames: 3,
+                checks: Vec::new(),
+                published: None,
+                disclosures: Vec::new(),
+                timing: None,
+            },
+        },
+    ] {
+        let input = JobInput::Event(event);
+        state.apply(Intent::Job { id: job_id, input }, now);
+    }
+    let identity = OptionsIdentity {
+        schema: 1,
+        codec_revision: "shell".into(),
+    };
+    state.apply(engine_answered(Some(identity)), now);
+    let asked = Rc::new(Cell::new(0_usize));
+    window.on_change_settings_requested({
+        let asked = asked.clone();
+        move || asked.set(asked.get() + 1)
+    });
+    studio_app::render(window, &state, now);
+    animate(platform, window);
+    assert_eq!(window.get_job_view(), studio_app::JobView::Completed);
+    assert!(window.get_locked() && !window.get_can_encode());
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        press(window, " ");
+        press(window, Key::Escape);
+        if asked.get() > 0 {
+            break;
+        }
+    }
+    assert_eq!(asked.get(), 1, "no Tab stop reached Change Settings");
+
+    let item = state.items()[0].id();
+    apply_answered(&mut state, Intent::ChangeSettings(item), now);
+    studio_app::render(window, &state, now);
+    animate(platform, window);
+    assert_eq!(window.get_rows().row_count(), 2, "the result stays");
+    assert_eq!(window.get_selected_row(), 1);
+    assert!(!window.get_locked() && window.get_can_encode());
+
+    let action = Rc::new(Cell::new(None));
+    window.on_job_action({
+        let action = action.clone();
+        move |at, kind| action.set(Some((at, kind)))
+    });
+    window.set_jobs(slint::ModelRc::new(slint::VecModel::from(vec![
+        studio_app::JobRow {
+            key: "convert:9".into(),
+            kind: "Convert".into(),
+            name: "clip.y4m".into(),
+            can_change_settings: true,
+            ..Default::default()
+        },
+    ])));
+    let closed = animate(platform, window);
+    window.invoke_show_jobs();
+    assert!(animate(platform, window) != closed, "Jobs did not open");
+    press(window, Key::Tab);
+    press(window, Key::Return);
+    assert_eq!(
+        action.get(),
+        Some((0, studio_app::JobAction::ChangeSettings))
+    );
+    assert!(
+        animate(platform, window) == closed,
+        "Change Settings left the Jobs panel over Encode"
+    );
+    window.set_jobs(slint::ModelRc::default());
+    studio_app::render(window, &AppState::default(), now);
+    animate(platform, window);
 }
 
 fn a_long_list_has_pages(platform: &MinimalSoftwareWindow, window: &AppWindow) {

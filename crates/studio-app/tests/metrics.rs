@@ -411,6 +411,8 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.dispatch(Intent::PresetEdited(10));
     rig.dispatch(Intent::CrfEdited(40));
     let first_row = rig.convert(&first);
+    // A finished file shows its own settings. The next file takes new ones.
+    rig.dispatch(Intent::FilesOpened(vec![second.clone()]));
     rig.dispatch(Intent::CrfEdited(50));
     rig.convert(&second);
     let (first_ivf, second_ivf) = (scratch.media("first.ivf"), scratch.media("second.ivf"));

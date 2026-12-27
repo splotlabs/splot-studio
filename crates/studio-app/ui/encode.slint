@@ -17,7 +17,6 @@ import {
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
 import { DecisionTraces, TraceResult, TraceSetup } from "trace.slint";
-import { JobAction } from "jobs-panel.slint";
 
 // What the engine said about the chosen source.
 export enum SourceView { none, probing, ready, unreadable }
@@ -58,37 +57,9 @@ export struct CheckRow {
     tone: Tone,
 }
 
-component ResultReuse inherits VerticalLayout {
-    in property <bool> enabled;
-    in property <string> reason;
-    callback action(JobAction);
-
-    spacing: Tokens.space-1;
-
-    HorizontalLayout {
-        alignment: start;
-        spacing: Tokens.space-2;
-
-        ActionButton {
-            compact: true;
-            text: "Clone settings";
-            enabled: root.enabled;
-            description: "Check the settings of this encode. Then add its source to the list as a new file with these settings. The job stays as it is.";
-            clicked => { root.action(JobAction.clone-settings); }
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Re-encode";
-            enabled: root.enabled;
-            description: "Check a new encode with the settings of this encode. The old job and its file stay as they are.";
-            clicked => { root.action(JobAction.reencode); }
-        }
-    }
-
-    if !root.enabled && root.reason != "": Caption {
-        text: root.reason;
-    }
+component ChangeSettingsButton inherits ActionButton {
+    text: "Change Settings…";
+    description: "Open the settings of this encode. Change them, then convert the same source again. This result stays.";
 }
 
 component StateIcon inherits Rectangle {
@@ -877,7 +848,7 @@ component InspectorPane inherits VerticalLayout {
     callback reset-requested();
     callback analyze-result-requested();
     callback compare-result-requested();
-    callback result-action(JobAction);
+    callback change-settings-requested();
     callback advanced-search(string);
     callback advanced-modified(bool);
     callback advanced-expert(bool);
@@ -959,6 +930,19 @@ component InspectorPane inherits VerticalLayout {
                 MicroText {
                     text: root.priority-index < 0 ? "Custom · speed preset " + root.preset + ". " + root.priority-caption : root.priority-caption;
                 }
+            }
+
+            if root.can-analyze-result: HorizontalLayout {
+                alignment: start;
+
+                ChangeSettingsButton {
+                    enabled: root.job-actions-enabled;
+                    clicked => { root.change-settings-requested(); }
+                }
+            }
+
+            if root.can-analyze-result && root.job-actions-reason != "": Caption {
+                text: root.job-actions-reason;
             }
         }
 
@@ -1201,18 +1185,22 @@ component InspectorPane inherits VerticalLayout {
                         clicked => { root.reveal-requested(); }
                     }
 
-                    ActionButton {
-                        text: "Convert Another";
-                        description: "Clear this result and choose another video";
-                        clicked => { root.reset-requested(); }
+                    if root.can-analyze-result: ChangeSettingsButton {
+                        enabled: root.job-actions-enabled;
+                        clicked => { root.change-settings-requested(); }
                     }
                 }
 
-                if root.can-analyze-result: HorizontalLayout {
-                    alignment: start;
-                    spacing: Tokens.space-2;
+                if root.can-analyze-result && root.job-actions-reason != "": Caption {
+                    text: root.job-actions-reason;
+                }
 
-                    ActionButton {
+                FlexboxLayout {
+                    alignment: start;
+                    spacing-horizontal: Tokens.space-2;
+                    spacing-vertical: Tokens.space-2;
+
+                    if root.can-analyze-result: ActionButton {
                         compact: true;
                         text: "Open in Analyze";
                         description: "Inspect the converted file's OBUs and bytes, without reading it in again as a source";
@@ -1225,12 +1213,13 @@ component InspectorPane inherits VerticalLayout {
                         description: "Pair the converted file with the source that its job read. Studio checks the size and time of the source and the size and picture count of the result.";
                         clicked => { root.compare-result-requested(); }
                     }
-                }
 
-                if root.can-analyze-result: ResultReuse {
-                    enabled: root.job-actions-enabled;
-                    reason: root.job-actions-reason;
-                    action(kind) => { root.result-action(kind); }
+                    ActionButton {
+                        compact: true;
+                        text: "Convert Another";
+                        description: "Clear this result and choose another video";
+                        clicked => { root.reset-requested(); }
+                    }
                 }
 
                 if root.reveal-error != "": Text {
@@ -1487,11 +1476,6 @@ component InspectorPane inherits VerticalLayout {
                     clicked => { root.compare-result-requested(); }
                 }
             }
-            if root.can-analyze-result && root.view-mode == ViewMode.list: ResultReuse {
-                enabled: root.job-actions-enabled;
-                reason: root.job-actions-reason;
-                action(kind) => { root.result-action(kind); }
-            }
         }
 
         if root.has-track-picker: VerticalLayout {
@@ -1677,7 +1661,7 @@ export component EncodeView inherits Rectangle {
     callback reset-requested();
     callback analyze-result-requested();
     callback compare-result-requested();
-    callback result-action(JobAction);
+    callback change-settings-requested();
     callback advanced-search(string);
     callback advanced-modified(bool);
     callback advanced-expert(bool);
@@ -2012,7 +1996,7 @@ export component EncodeView inherits Rectangle {
                     reset-requested => { root.reset-requested(); }
                     analyze-result-requested => { root.analyze-result-requested(); }
                     compare-result-requested => { root.compare-result-requested(); }
-                    result-action(kind) => { root.result-action(kind); }
+                    change-settings-requested => { root.change-settings-requested(); }
                     advanced-search(q) => { root.advanced-search(q); }
                     advanced-modified(m) => { root.advanced-modified(m); }
                     advanced-expert(e) => { root.advanced-expert(e); }
@@ -2191,7 +2175,7 @@ export component EncodeView inherits Rectangle {
                 reset-requested => { root.reset-requested(); }
                 analyze-result-requested => { root.analyze-result-requested(); }
                 compare-result-requested => { root.compare-result-requested(); }
-                result-action(kind) => { root.result-action(kind); }
+                change-settings-requested => { root.change-settings-requested(); }
                 advanced-search(q) => { root.advanced-search(q); }
                 advanced-modified(m) => { root.advanced-modified(m); }
                 advanced-expert(e) => { root.advanced-expert(e); }

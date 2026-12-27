@@ -37,12 +37,20 @@ impl Session {
         )
     }
 
-    /// Clone Settings or Re-encode for the converted file that Encode shows.
-    pub fn prepare_result_action(&mut self, action: RelatedAction, now: Instant) -> Outcome {
+    /// Change Settings for the conversion in the Jobs list.
+    pub fn change_job_settings(&mut self, index: usize, now: Instant) -> Outcome {
+        let Some(Work::Convert(item)) = self.jobs().get(index).map(|job| job.work) else {
+            return Outcome::nothing();
+        };
+        self.dispatch(Intent::ChangeSettings(item.id()), now)
+    }
+
+    /// Change Settings for the converted file that Encode shows.
+    pub fn change_result_settings(&mut self, now: Instant) -> Outcome {
         let Some(item) = self.state.analyzable().map(|result| result.item) else {
             return Outcome::nothing();
         };
-        self.dispatch(Intent::PrepareRelated { item, action }, now)
+        self.dispatch(Intent::ChangeSettings(item), now)
     }
 
     /// Check the selected source and VBR draft before generating a first pass.

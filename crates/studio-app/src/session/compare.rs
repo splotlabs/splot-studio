@@ -18,7 +18,6 @@ use super::{Delivery, Intent, Outcome, Role, Route, Session, UiEffect, Workspace
 use crate::analysis::{Origin, OutputTarget};
 use crate::compare::{Compare, Effect, Input, SideActions, Status, StopCause};
 use crate::present::compare::basis_at;
-use crate::state::RelatedAction;
 
 pub(super) enum CompareDialog {
     Stream(Side),
@@ -70,11 +69,11 @@ impl Session {
             }
             Input::Semantic(action) => return self.semantic_input(action, now),
             Input::Analyze(side) => return self.analyze_compared(side, now),
-            Input::CloneSettings(side) => {
-                return self.reuse_compared(side, RelatedAction::CloneSettings, now);
-            }
-            Input::Reencode(side) => {
-                return self.reuse_compared(side, RelatedAction::Reencode, now);
+            Input::ChangeSettings(side) => {
+                return match self.compare_actions(side).job {
+                    Ok(item) => self.dispatch(Intent::ChangeSettings(item), now),
+                    Err(_) => outcome,
+                };
             }
             Input::Pick(side) => {
                 // One dialog at a time: its answer belongs to the side it was asked for.
@@ -281,15 +280,6 @@ impl Session {
             ..Outcome::nothing()
         });
         outcome
-    }
-
-    /// Clone Settings or Re-encode from Compare: the encode job of `side`
-    /// is checked as from Jobs. The job and the comparison stay as they are.
-    fn reuse_compared(&mut self, side: Side, action: RelatedAction, now: Instant) -> Outcome {
-        match self.compare_actions(side).job {
-            Ok(item) => self.dispatch(Intent::PrepareRelated { item, action }, now),
-            Err(_) => Outcome::nothing(),
-        }
     }
 
     /// The number of the process that reads for Compare now.

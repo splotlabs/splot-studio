@@ -517,12 +517,8 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move |at| send(Input::Analyze(side(at)))
     });
-    global.on_clone_settings({
-        let send = send.clone();
-        move |at| send(Input::CloneSettings(side(at)))
-    });
     bind_semantic(window, send.clone());
-    global.on_reencode(move |at| send(Input::Reencode(side(at))));
+    global.on_change_settings(move |at| send(Input::ChangeSettings(side(at))));
 }
 
 fn bind_semantic(window: &AppWindow, send: impl Fn(compare::Input) + 'static) {
@@ -578,7 +574,7 @@ pub fn bind_experiment(
     global.on_continue_run(plain(Input::Continue));
     global.on_open_compare(plain(Input::Compare));
     global.on_open_analyze(plain(Input::Analyze));
-    global.on_clone_settings(plain(Input::CloneSettings));
+    global.on_change_settings(plain(Input::ChangeSettings));
     global.on_pick_trace_a(plain(Input::PickTraceA));
     global.on_pair_trace_b(plain(Input::PairTraceB));
     let curves = window.global::<Curves>();
