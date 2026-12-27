@@ -44,20 +44,10 @@ impl SettingsView {
         }
     }
 
-    /// The Simple priority step, when it describes the current request.
+    /// The Simple priority step, when one has the current speed preset.
     #[must_use]
     pub fn priority(self) -> Option<Priority> {
-        if self.priority_override {
-            None
-        } else {
-            Priority::of(self.settings.preset)
-        }
-    }
-
-    /// Whether a typed override changes the preset policy shown by Simple.
-    #[must_use]
-    pub const fn priority_is_overridden(self) -> bool {
-        self.priority_override
+        Priority::of(self.settings.preset)
     }
 
     /// Whether a typed rate-control override takes precedence over Simple quality.
@@ -84,9 +74,6 @@ impl AppState {
             settings: request.base,
             read_only: attempt.is_some(),
             quality_override: request.values.contains_key("rate_control"),
-            priority_override: request.values.keys().any(|key| {
-                matches!(key.as_str(), "tune" | "fast_decode") || key.starts_with("preset.")
-            }),
         }
     }
 
@@ -155,6 +142,9 @@ impl AppState {
             }
             Intent::QualitySelected(index) => {
                 request.base.crf = step(&Quality::ALL, *index)?.crf();
+                // A quality step always sets the quality: it ends a bitrate mode.
+                request.values.remove("rate_control");
+                request.values.remove("cbr_padding");
             }
             Intent::PrioritySelected(index) => {
                 request.base.preset = step(&Priority::ALL, *index)?.preset();

@@ -499,7 +499,6 @@ pub struct SettingsView {
     /// current settings, and cannot be changed.
     pub read_only: bool,
     quality_override: bool,
-    priority_override: bool,
 }
 
 /// The queue, the current settings and what the engine reported.

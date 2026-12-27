@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
@@ -16,15 +16,25 @@ use slint::{
 };
 use studio_app::session::{ExperimentInput, Session};
 use studio_app::state::AppState;
-use studio_app::{AdvancedOptionRow, AppWindow, Experiment, Palette};
+use studio_app::{
+    Advanced, AdvancedOptionRow, AppWindow, CommonRow, Experiment, FieldRow, Palette,
+};
 
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+
+thread_local! {
+    static CLOCK: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
 
 struct Headless(Rc<MinimalSoftwareWindow>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
     }
 }
 
@@ -38,15 +48,23 @@ fn press(window: &AppWindow, key: impl Into<SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
+/// The window after its animations end: Slint scrolls smoothly to the focus.
 fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
     let size = window.window().size();
     let width = size.width as usize;
     let mut buf = vec![Rgb8Pixel::default(); width * size.height as usize];
-    window.window().request_redraw();
-    assert!(platform.draw_if_needed(|renderer| {
-        renderer.render(&mut buf, width);
-    }));
-    buf
+    for _ in 0..20 {
+        CLOCK.set(CLOCK.get() + Duration::from_millis(200));
+        slint::platform::update_timers_and_animations();
+        window.window().request_redraw();
+        assert!(platform.draw_if_needed(|renderer| {
+            renderer.render(&mut buf, width);
+        }));
+        if !window.window().has_active_animations() {
+            return buf;
+        }
+    }
+    unreachable!("The animations did not end.")
 }
 
 fn ring_box(
@@ -121,10 +139,12 @@ fn check_empty_hero_primary_button_full_width(
     );
     // In narrow single-column layout (600x540), crossing the 910px wide-layout
     // threshold mounts the narrow SourcePane; Tab again to focus its Open… CTA.
+    // Return on the way opens Advanced, which hides that pane until the loop
+    // comes back to the same button.
     window.window().set_size(PhysicalSize::new(600, 540));
     *open_hits.borrow_mut() = 0;
     let mut narrow_hero_ring = None;
-    for _ in 0..24 {
+    for _ in 0..64 {
         press(window, Key::Tab);
         let ring = ring_box(platform, window);
         press(window, Key::Return);
@@ -144,6 +164,7 @@ fn check_empty_hero_primary_button_full_width(
 fn wire_advanced_editor(window: &AppWindow) -> Rc<RefCell<String>> {
     let all_rows = sample_rows();
     window.set_advanced_open(true);
+    window.set_advanced_expert_enabled(true);
     window.set_advanced_options(Rc::new(VecModel::from(all_rows.clone())).into());
     window.set_advanced_selected("keyint".into());
     window.set_advanced_selected_visible(true);
@@ -264,6 +285,7 @@ fn check_advanced_roving_filter_and_compact_stacking(
         "t",
         "restoring a previously arrow-navigated option row must not steal focus from Search"
     );
+    window.set_advanced_expert_enabled(false);
     window.set_advanced_open(false);
 }
 
@@ -291,6 +313,94 @@ fn check_speed_preset_applies_at_once(platform: &MinimalSoftwareWindow, window: 
     let _ = pixels(platform, window);
     assert_eq!(window.get_preset(), 9);
     window.set_advanced_open(false);
+}
+
+/// The common settings work from the keyboard in the narrow window, with
+/// Convert in the same view and the option editor closed.
+fn check_common_settings_from_the_keyboard(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let choices = ["Off", "On"].map(SharedString::from).to_vec();
+    let row = |option: &str, kind: &str, choices: Vec<SharedString>| CommonRow {
+        section: "VIDEO".into(),
+        option: option.into(),
+        field: FieldRow {
+            id: "value".into(),
+            label: option.into(),
+            kind: kind.into(),
+            text: "120".into(),
+            choices: Rc::new(VecModel::from(choices)).into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let settings = window.global::<Advanced>();
+    settings.set_settings(
+        Rc::new(VecModel::from(vec![
+            row("keyint", "text", Vec::new()),
+            row("film_grain", "choice", choices),
+        ]))
+        .into(),
+    );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    settings.on_change({
+        let events = events.clone();
+        move |option, field, text| events.borrow_mut().push(format!("{option} {field} {text}"))
+    });
+    let log = |name: &'static str| {
+        let events = events.clone();
+        move || events.borrow_mut().push(name.into())
+    };
+    window.on_encode_requested(log("convert"));
+    window.on_advanced_save_preset(log("save"));
+    window.set_can_encode(true);
+    window.set_show_primary(true);
+    window.set_advanced_preset_files_ready(true);
+    window.window().set_size(PhysicalSize::new(600, 540));
+    window.set_advanced_open(true);
+    assert!(window.get_compact_advanced());
+
+    let tab_until = |key: &dyn Fn(), wanted: &str| {
+        for _ in 0..40 {
+            press(window, Key::Tab);
+            let _ = pixels(platform, window);
+            key();
+            let _ = pixels(platform, window);
+            if events.borrow().iter().any(|event| event == wanted) {
+                events.borrow_mut().clear();
+                return;
+            }
+        }
+        unreachable!("no Tab stop gave {wanted}: {:?}", events.borrow());
+    };
+    tab_until(&|| press(window, Key::Return), "convert");
+    // A choice has one Tab stop, and the arrow key applies it at once.
+    tab_until(&|| press(window, Key::RightArrow), "film_grain value On");
+    // Text that no key committed reaches the setting when Advanced closes.
+    for _ in 0..40 {
+        press(window, Key::Backtab);
+        press(window, "9");
+        window.global::<Advanced>().invoke_flush();
+        if !events.borrow().is_empty() {
+            break;
+        }
+    }
+    assert!(
+        events.borrow()[0].starts_with("keyint value "),
+        "{events:?}"
+    );
+    // The menu before the first setting holds the preset files.
+    events.borrow_mut().clear();
+    for key in [Key::Backtab, Key::Return, Key::DownArrow, Key::Return] {
+        press(window, key);
+        let _ = pixels(platform, window);
+    }
+    assert_eq!(events.borrow().last().map(String::as_str), Some("save"));
+    events.borrow_mut().clear();
+    press(window, Key::Tab);
+    press(window, "8");
+    window.set_advanced_open(false);
+    let _ = pixels(platform, window);
+    assert_eq!(events.borrow().len(), 1, "{events:?}");
+    assert!(events.borrow()[0].contains('8'));
 }
 
 fn check_experiment_per_field_invalid_state(window: &AppWindow) {
@@ -345,5 +455,6 @@ fn ds08_encode_advanced_and_experiment_ui_invariants() {
     check_empty_hero_primary_button_full_width(&platform, &window);
     check_advanced_roving_filter_and_compact_stacking(&platform, &window);
     check_speed_preset_applies_at_once(&platform, &window);
+    check_common_settings_from_the_keyboard(&platform, &window);
     check_experiment_per_field_invalid_state(&window);
 }

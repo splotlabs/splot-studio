@@ -590,7 +590,8 @@ fn simple_and_advanced_edits_share_one_history() {
     app.apply(Intent::ReplaceOptions(explicit.clone()));
     let view = app.state.settings_view();
     assert_eq!(view.quality(), None);
-    assert_eq!(view.priority(), None);
+    // An override does not hide the speed preset that it refines.
+    assert_eq!(view.priority(), Priority::of(initial.base.preset));
 
     let intent = Intent::PrioritySelected(0);
     let expected = app.state.proposed_options(&intent);
@@ -620,7 +621,15 @@ fn simple_and_advanced_edits_share_one_history() {
         !app.state.can_redo_options(),
         "A different edit replaces the redo branch."
     );
-    assert_eq!(app.state.settings_view().quality(), None);
+    // A quality step ends the rate control override, and only that one.
+    assert_eq!(app.state.settings_view().quality(), Some(Quality::ALL[0]));
+    assert!(
+        !app.state
+            .option_request()
+            .values
+            .contains_key("rate_control")
+    );
+    assert!(app.state.option_request().values.contains_key("preset.tcq"));
     assert_eq!(app.state.options_generation(), 8);
 }
 

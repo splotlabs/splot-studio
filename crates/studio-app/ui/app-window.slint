@@ -29,7 +29,7 @@ import { Investigation, InvestigationPanel } from "investigation.slint";
 import { Experiment, ExperimentPanel } from "experiment.slint";
 import { ValidationSetup } from "validation-setup.slint";
 import { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow, ExportSetup } from "export-setup.slint";
-import { AdvancedOptionRow, FieldRow } from "advanced.slint";
+import { Advanced, AdvancedOptionRow, CommonRow, FieldRow } from "advanced.slint";
 import { DecisionsPanel, EncoderDecisions } from "decisions.slint";
 
 export { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow }
@@ -37,7 +37,7 @@ export { BookmarkRow, Investigation } from "investigation.slint";
 export { Experiment, TrialRow } from "experiment.slint";
 export { Curves, CurvePlot, CurveRow } from "curves.slint";
 export { DecisionRow, DecisionRows, EncoderDecisions } from "decisions.slint";
-export { AdvancedOptionRow, FieldRow }
+export { Advanced, AdvancedOptionRow, CommonRow, FieldRow }
 export { Appearance, Motion, Palette, Playback, StageState }
 export { PixelReading, ViewerKeys } from "stage.slint";
 export { Share, TooltipState } from "controls.slint";
@@ -279,7 +279,6 @@ export component AppWindow inherits Window {
     in property <string> source-line;
     in property <[Fact]> source-facts;
     in property <[string]> source-disclosures;
-    in property <bool> has-source-facts;
     in property <string> source-problem;
     in property <Tone> source-problem-tone;
     in property <string> omission-summary;
@@ -382,16 +381,11 @@ export component AppWindow inherits Window {
     in property <string> advanced-preset-file-status;
     in property <bool> advanced-can-undo;
     in property <bool> advanced-can-redo;
-    in property <bool> advanced-custom;
     property <string> advanced-query;
     property <bool> advanced-modified-only;
     in-out property <bool> advanced-expert-enabled;
     property <int> advanced-focus-request;
     out property <string> advanced-focus-field;
-    property <string> advanced-draft-option;
-    property <string> advanced-draft-field;
-    property <string> advanced-draft-text;
-    property <int> advanced-draft-reset;
 
     callback advanced-open-changed(bool);
     callback advanced-search(string);
@@ -406,21 +400,12 @@ export component AppWindow inherits Window {
     callback advanced-import-preset();
     changed advanced-open => {
         if !root.advanced-open {
-            root.flush-advanced-draft();
+            Advanced.flush();
         }
         root.advanced-open-changed(root.advanced-open);
     }
-
-    public function reset-advanced-draft() {
-        root.advanced-draft-field = "";
-        root.advanced-draft-reset += 1;
-    }
-
-    public function flush-advanced-draft() {
-        if root.advanced-draft-field != "" && root.advanced-draft-option == root.advanced-selected {
-            root.advanced-edit(root.advanced-draft-field, root.advanced-draft-text);
-            root.advanced-draft-field = "";
-        }
+    changed advanced-expert-enabled => {
+        root.advanced-expert(root.advanced-expert-enabled);
     }
 
     public function focus-advanced-error(field: string) {
@@ -1106,7 +1091,6 @@ export component AppWindow inherits Window {
                 source-line: root.source-line;
                 source-facts: root.source-facts;
                 source-disclosures: root.source-disclosures;
-                has-source-facts: root.has-source-facts;
                 source-problem: root.source-problem;
                 source-problem-tone: root.source-problem-tone;
                 omission-summary: root.omission-summary;
@@ -1198,14 +1182,12 @@ export component AppWindow inherits Window {
                 advanced-preset-file-status: root.advanced-preset-file-status;
                 advanced-can-undo: root.advanced-can-undo;
                 advanced-can-redo: root.advanced-can-redo;
-                advanced-custom: root.advanced-custom;
                 advanced-query <=> root.advanced-query;
                 advanced-modified-only <=> root.advanced-modified-only;
                 advanced-expert-enabled <=> root.advanced-expert-enabled;
                 advanced-focus-request: root.advanced-focus-request;
                 advanced-focus-field: root.advanced-focus-field;
                 advanced-search-focus-seq: root.advanced-search-focus-seq;
-                advanced-draft-reset: root.advanced-draft-reset;
                 compact-advanced: root.compact-advanced;
                 file-drag-active: root.file-drag-active;
                 open-requested => { root.open-requested(); }
@@ -1230,14 +1212,8 @@ export component AppWindow inherits Window {
                 change-settings-requested => { root.change-settings-requested(); }
                 advanced-search(q) => { root.advanced-search(q); }
                 advanced-modified(m) => { root.advanced-modified(m); }
-                advanced-expert(e) => { root.advanced-expert(e); }
                 advanced-select(k) => { root.advanced-select(k); }
                 advanced-edit(f, v) => { root.advanced-edit(f, v); }
-                advanced-draft-edited(f, v) => {
-                    root.advanced-draft-option = root.advanced-selected;
-                    root.advanced-draft-field = f;
-                    root.advanced-draft-text = v;
-                }
                 advanced-reset(s) => { root.advanced-reset(s); }
                 advanced-undo => { root.advanced-undo(); }
                 advanced-redo => { root.advanced-redo(); }

@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use slint::{SharedString, TimerMode};
+use slint::{ComponentHandle, Model, SharedString, TimerMode, VecModel};
 use studio_domain::job::SourceFacts;
 use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
 use studio_domain::protocol::OptionsIdentity;
 
-use crate::advanced::{self, Reset};
+use crate::advanced::{self, Reset, common};
 use crate::queue::{Item, ItemId};
 use crate::render::model;
 use crate::session::Session;
 use crate::state::Intent;
 use crate::workspace::Workspace;
-use studio_ui::{AdvancedOptionRow, AppWindow, FieldRow};
+use studio_ui::{Advanced, AdvancedOptionRow, AppWindow, CommonRow, FieldRow};
 
 use super::{Controller, with};
 
@@ -41,6 +41,10 @@ pub(super) struct Editor {
     invalid: BTreeMap<(String, String), InvalidEdit>,
     pending_focus: Option<(String, String)>,
     engine_error: Option<FieldError>,
+    /// The option and the field that the engine refused.
+    refused: Option<(String, String)>,
+    settings: Vec<SettingView>,
+    settings_model: Rc<VecModel<CommonRow>>,
     rows: Vec<AdvancedOptionRow>,
     fields: Vec<FieldRow>,
     fields_key: String,
@@ -49,6 +53,12 @@ pub(super) struct Editor {
 struct InvalidEdit {
     text: String,
     message: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SettingView {
+    setting: common::Setting,
+    error: String,
 }
 
 impl Controller {
@@ -91,11 +101,30 @@ impl Controller {
         });
         window.on_advanced_edit({
             let ctl = Rc::downgrade(self);
-            move |id, text| with(&ctl, |ctl| ctl.edit_advanced(id.as_str(), text.as_str()))
+            move |id, text| {
+                with(&ctl, |ctl| {
+                    let key = ctl.advanced.borrow().selected.clone();
+                    ctl.edit_advanced(&key, id.as_str(), text.as_str(), false);
+                });
+            }
+        });
+        let common = window.global::<Advanced>();
+        common.set_settings(self.advanced.borrow().settings_model.clone().into());
+        common.on_change({
+            let ctl = Rc::downgrade(self);
+            move |key, id, text| {
+                with(&ctl, |ctl| {
+                    ctl.edit_advanced(key.as_str(), id.as_str(), text.as_str(), true);
+                });
+            }
+        });
+        common.on_reset({
+            let ctl = Rc::downgrade(self);
+            move |key| with(&ctl, |ctl| ctl.reset_advanced(Reset::Field(key.as_str())))
         });
         window.on_advanced_reset({
             let ctl = Rc::downgrade(self);
-            move |scope| with(&ctl, |ctl| ctl.reset_advanced(scope.as_str()))
+            move |scope| with(&ctl, |ctl| ctl.reset_selected(scope.as_str()))
         });
         window.on_advanced_undo({
             let ctl = Rc::downgrade(self);
@@ -181,13 +210,21 @@ impl Controller {
         };
         let error = (!locked).then(|| session.advanced_error()).flatten();
         editor.select_error(catalog, request, error);
-        let Editor {
-            selected,
-            pending_focus,
-            ..
-        } = &mut *editor;
-        if let Some((key, _)) = pending_focus {
-            selected.clone_from(key);
+        editor.render_settings(catalog, request, policy);
+        let common = window.global::<Advanced>();
+        common.set_total(i32::try_from(catalog.len()).unwrap_or(i32::MAX));
+        if let Some((key, field)) = editor.pending_focus.clone() {
+            // The option editor opens only for a field that the list lacks.
+            let listed = editor.settings.iter().any(|view| {
+                view.setting.option == key
+                    && (view.setting.field.id == field || field == "value" && !view.setting.nested)
+            });
+            common.set_focus_option(if listed { key.as_str() } else { "" }.into());
+            if !listed {
+                editor.expert = true;
+                window.set_advanced_expert_enabled(true);
+            }
+            editor.selected = key;
         }
         editor.render_rows(window, catalog, request, error.is_some());
         editor.render_detail(window, catalog, request, policy);
@@ -217,13 +254,14 @@ impl Controller {
         }
     }
 
-    fn edit_advanced(self: &Rc<Self>, id: &str, text: &str) {
+    /// Applies an edit from the common settings (`common`) or the option editor.
+    fn edit_advanced(self: &Rc<Self>, key: &str, id: &str, text: &str, common: bool) {
         let control = id.rsplit('/').next().unwrap_or(id);
         if (matches!(control, "@mode" | "@state" | "@frames" | "@add")
             || control.starts_with("@remove"))
             && let Some(window) = self.window.upgrade()
         {
-            window.invoke_flush_advanced_draft();
+            window.global::<Advanced>().invoke_flush();
         }
         let proposed = {
             let session = self.session.borrow();
@@ -231,34 +269,34 @@ impl Controller {
             if state.settings_view().read_only {
                 return;
             }
-            let Ok(editor) = self.advanced.try_borrow() else {
+            let catalog = session.advanced_catalog();
+            let Some(descriptor) = selected(catalog, key) else {
                 return;
             };
-            let Some(descriptor) = selected(session.advanced_catalog(), &editor.selected) else {
-                return;
-            };
+            let request = state.option_request();
             let policy = session.advanced_policy();
-            let edit = advanced::edit(descriptor, state.option_request(), policy, id, text).map(
-                |request| {
-                    let detail = advanced::inspect(descriptor, &request, policy);
-                    (request, detail.fields)
-                },
-            );
-            (descriptor.key.clone(), edit)
+            if common {
+                common::edit(catalog, request, policy, key, id, text)
+            } else {
+                advanced::edit(descriptor, request, policy, id, text)
+            }
+            .map(|request| {
+                let detail = advanced::inspect(descriptor, &request, policy);
+                (request, detail.fields)
+            })
         };
-        let (key, proposed) = proposed;
         match proposed {
             Ok((request, fields)) => {
                 let mut editor = self.advanced.borrow_mut();
-                editor.invalid.remove(&(key.clone(), id.into()));
-                editor.reconcile_invalid(&key, id, &fields);
+                editor.invalid.remove(&(key.into(), id.into()));
+                editor.reconcile_invalid(key, id, &fields);
                 drop(editor);
                 self.dispatch(Intent::ReplaceOptions(request));
                 self.view_advanced(|_| {});
             }
             Err(message) => self.view_advanced(|editor| {
                 editor.invalid.insert(
-                    (key, id.into()),
+                    (key.into(), id.into()),
                     InvalidEdit {
                         text: text.into(),
                         message,
@@ -268,30 +306,36 @@ impl Controller {
         }
     }
 
-    fn reset_advanced(self: &Rc<Self>, scope: &str) {
+    fn reset_selected(self: &Rc<Self>, scope: &str) {
+        let key = self.advanced.borrow().selected.clone();
+        match scope {
+            "all" => self.reset_advanced(Reset::All),
+            "selected" => self.reset_advanced(Reset::Field(&key)),
+            "group" => {
+                let group = {
+                    let session = self.session.borrow();
+                    if let Some(descriptor) = selected(session.advanced_catalog(), &key) {
+                        advanced::catalog::group(descriptor)
+                    } else if session.state().option_request().values.contains_key(&key) {
+                        "Unavailable"
+                    } else {
+                        return;
+                    }
+                };
+                self.reset_advanced(Reset::Group(group));
+            }
+            _ => {}
+        }
+    }
+
+    fn reset_advanced(self: &Rc<Self>, scope: Reset<'_>) {
         let proposed = {
             let session = self.session.borrow();
             let state = session.state();
             if state.settings_view().read_only {
                 return;
             }
-            let selected_key = self.advanced.borrow().selected.clone();
             let catalog = session.advanced_catalog();
-            let scope = match scope {
-                "all" => Reset::All,
-                "selected" => Reset::Field(&selected_key),
-                "group" => {
-                    if let Some(descriptor) = selected(catalog, &selected_key) {
-                        Reset::Group(advanced::catalog::group(descriptor))
-                    } else if state.option_request().values.contains_key(&selected_key) {
-                        Reset::Group("Unavailable")
-                    } else {
-                        return;
-                    }
-                }
-                _ => return,
-            };
-            let proposed = advanced::reset(state.option_request(), catalog, scope);
             self.advanced
                 .borrow_mut()
                 .invalid
@@ -301,12 +345,12 @@ impl Controller {
                     Reset::Group(group) => selected(catalog, key)
                         .is_some_and(|descriptor| advanced::catalog::group(descriptor) == group),
                 });
-            proposed
+            advanced::reset(state.option_request(), catalog, scope)
         };
         self.dispatch(Intent::ReplaceOptions(proposed));
         self.view_advanced(|_| {});
         if let Some(window) = self.window.upgrade() {
-            window.invoke_reset_advanced_draft();
+            window.global::<Advanced>().invoke_drop_draft();
         }
     }
 
@@ -314,7 +358,7 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return false;
         };
-        window.invoke_flush_advanced_draft();
+        window.global::<Advanced>().invoke_flush();
         let target = self.advanced.borrow().invalid.keys().next().cloned();
         let Some(target) = target else {
             return false;
@@ -331,7 +375,7 @@ impl Controller {
         self.dispatch(Intent::ReplaceOptions(request));
         self.view_advanced(|_| {});
         if let Some(window) = self.window.upgrade() {
-            window.invoke_reset_advanced_draft();
+            window.global::<Advanced>().invoke_drop_draft();
         }
     }
 }
@@ -356,6 +400,68 @@ impl Editor {
                     .then_some(((option, field), draft))
             })
             .collect();
+    }
+
+    /// Updates the changed rows in place. The other rows keep their inputs, so
+    /// the focus stays when a choice shows or hides the values below it.
+    fn render_settings(
+        &mut self,
+        catalog: &[OptionDescriptor],
+        request: &OptionRequest,
+        policy: &[EffectiveOption],
+    ) {
+        let settings = common::settings(catalog, request, policy);
+        let refused = |setting: &common::Setting| {
+            let (key, field) = self.refused.as_ref()?;
+            let error = self.engine_error.as_ref()?;
+            let exact = settings
+                .iter()
+                .any(|s| s.option == key && s.field.id == *field);
+            (setting.option == key
+                && if exact {
+                    setting.field.id == *field
+                } else {
+                    !setting.nested
+                })
+            .then(|| error.message.clone())
+        };
+        let views: Vec<SettingView> = settings
+            .iter()
+            .map(|setting| {
+                let mut setting = setting.clone();
+                let key = (setting.option.to_owned(), setting.field.id.clone());
+                let error = match self.invalid.get(&key) {
+                    Some(invalid) => {
+                        setting.field.text.clone_from(&invalid.text);
+                        invalid.message.clone()
+                    }
+                    None => refused(&setting).unwrap_or_default(),
+                };
+                SettingView { setting, error }
+            })
+            .collect();
+        let same = |a: &SettingView, b: &SettingView| {
+            a.setting.option == b.setting.option && a.setting.field.id == b.setting.field.id
+        };
+        let model = &self.settings_model;
+        let mut shown = std::mem::take(&mut self.settings);
+        for at in (0..shown.len()).rev() {
+            if !views.iter().any(|view| same(view, &shown[at])) {
+                shown.remove(at);
+                model.remove(at);
+            }
+        }
+        for (at, view) in views.iter().enumerate() {
+            match shown.get(at) {
+                Some(old) if old == view => {}
+                Some(old) if same(old, view) => model.set_row_data(at, view.row()),
+                _ => {
+                    shown.insert(at, view.clone());
+                    model.insert(at, view.row());
+                }
+            }
+        }
+        self.settings = views;
     }
 
     fn render_rows(
@@ -455,28 +561,12 @@ impl Editor {
                 let fields = detail
                     .fields
                     .into_iter()
-                    .map(|row| {
-                        let text = self
-                            .invalid
-                            .get(&(self.selected.clone(), row.id.clone()))
-                            .map_or(row.text.as_str(), |invalid| invalid.text.as_str());
-                        let choice_index = row
-                            .choices
-                            .iter()
-                            .position(|choice| choice == text)
-                            .and_then(|i| i32::try_from(i).ok())
-                            .unwrap_or(-1);
-                        FieldRow {
-                            label: row.label.into(),
-                            kind: row.kind.into(),
-                            text: text.into(),
-                            id: row.id.into(),
-                            choices: model(
-                                row.choices.into_iter().map(SharedString::from).collect(),
-                            ),
-                            choice_index,
-                            help: row.help.into(),
+                    .map(|mut row| {
+                        let key = (self.selected.clone(), row.id.clone());
+                        if let Some(invalid) = self.invalid.get(&key) {
+                            row.text.clone_from(&invalid.text);
                         }
+                        field_row(&row)
                     })
                     .collect::<Vec<_>>();
                 (
@@ -512,6 +602,7 @@ impl Editor {
             return;
         }
         self.engine_error = error.cloned();
+        self.refused = None;
         let Some(error) = error else {
             return;
         };
@@ -535,12 +626,12 @@ impl Editor {
                 .field
                 .strip_prefix(&descriptor.key)
                 .unwrap_or_default();
-            self.pending_focus.get_or_insert_with(|| {
-                (
-                    descriptor.key.clone(),
-                    format!("value{}", suffix.replace('.', "/")),
-                )
-            });
+            let target = (
+                descriptor.key.clone(),
+                format!("value{}", suffix.replace('.', "/")),
+            );
+            self.refused = Some(target.clone());
+            self.pending_focus.get_or_insert(target);
         }
     }
 
@@ -563,6 +654,37 @@ impl Editor {
             .map(|row| row.id.to_string());
         self.pending_focus = None;
         field
+    }
+}
+
+impl SettingView {
+    fn row(&self) -> CommonRow {
+        let setting = &self.setting;
+        CommonRow {
+            section: setting.section.into(),
+            option: setting.option.into(),
+            field: field_row(&setting.field),
+            unit: setting.unit.into(),
+            hint: setting.hint.into(),
+            nested: setting.nested,
+            modified: setting.modified,
+            error: self.error.as_str().into(),
+        }
+    }
+}
+
+fn field_row(row: &advanced::fields::FieldRow) -> FieldRow {
+    let choice_index = row.choices.iter().position(|choice| *choice == row.text);
+    FieldRow {
+        id: row.id.as_str().into(),
+        label: row.label.as_str().into(),
+        kind: row.kind.as_str().into(),
+        text: row.text.as_str().into(),
+        choices: model(row.choices.iter().map(SharedString::from).collect()),
+        choice_index: choice_index
+            .and_then(|index| i32::try_from(index).ok())
+            .unwrap_or(-1),
+        help: row.help.as_str().into(),
     }
 }
 
@@ -601,7 +723,6 @@ fn selected<'a>(catalog: &'a [OptionDescriptor], key: &str) -> Option<&'a Option
 }
 
 fn same_fields(new: &[FieldRow], previous: &[FieldRow]) -> bool {
-    use slint::Model;
     new.len() == previous.len()
         && new.iter().zip(previous).all(|(a, b)| {
             a.id == b.id

@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import {
-    ActionButton, Caption, CheckField, InlineNotice, Label, ScrollContainer, SectionTitle, SelectField,
-    TextField, Tone
+    ActionButton, Caption, CheckField, IconButton, Icons, InlineNotice, Label, MicroText, ScrollContainer,
+    SectionTitle, Segmented, SelectField, TextField, Tone
 } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
@@ -23,6 +23,58 @@ export struct FieldRow {
     choices: [string],
     choice-index: int,
     help: string,
+}
+
+// One control of the common settings.
+export struct CommonRow {
+    section: string,
+    option: string,
+    field: FieldRow,
+    unit: string,
+    hint: string,
+    nested: bool,
+    modified: bool,
+    error: string,
+}
+
+// The common settings, and the one text edit that no input has committed yet.
+export global Advanced {
+    in property <[CommonRow]> settings;
+    // The number of changed options, and of all options.
+    in property <int> changed;
+    in property <int> total;
+    // The common setting that takes the next error focus. Empty: the option editor.
+    in property <string> focus-option;
+    in-out property <bool> details-open;
+    out property <int> draft-reset;
+    property <string> draft-option;
+    property <string> draft-field;
+    property <string> draft-text;
+
+    callback change(string, string, string);
+    callback reset(string);
+
+    public function draft(option: string, field: string, text: string) {
+        root.draft-option = option;
+        root.draft-field = field;
+        root.draft-text = text;
+    }
+
+    public function settle() {
+        root.draft-field = "";
+    }
+
+    public function drop-draft() {
+        root.draft-field = "";
+        root.draft-reset += 1;
+    }
+
+    public function flush() {
+        if root.draft-field != "" {
+            root.change(root.draft-option, root.draft-field, root.draft-text);
+            root.draft-field = "";
+        }
+    }
 }
 
 component SettingRow inherits PressFocus {
@@ -121,48 +173,47 @@ component SettingRow inherits PressFocus {
     }
 }
 
-component SettingField inherits VerticalLayout {
+// The input for one field, with its uncommitted text.
+component FieldControl inherits VerticalLayout {
     in property <FieldRow> item;
     in property <string> option-key;
     in property <bool> editable;
     in property <int> focus-request;
-    in property <int> draft-reset;
+    // Shows up to three choices side by side.
+    in property <bool> inline-choices;
     callback committed(string);
-    callback draft-edited(string);
 
     property <string> editor-text: root.item.text;
-    property <string> choice-text: root.item.text;
+    property <int> choice-index: root.item.choice-index;
     property <string> draft-option;
     property <string> draft-field;
     property <bool> dirty;
     property <bool> same-field: root.draft-option == root.option-key && root.draft-field == root.item.id;
+    property <int> draft-reset: Advanced.draft-reset;
     function sync-model() {
         if !root.dirty || !root.same-field {
             root.dirty = false;
             root.editor-text = root.item.text;
         }
-        root.choice-text = root.item.text;
+        root.choice-index = root.item.choice-index;
     }
 
     function commit-draft() {
         if root.dirty && root.same-field {
             root.dirty = false;
+            Advanced.settle();
             if root.editor-text != root.item.text {
                 root.committed(root.editor-text);
             }
         }
     }
 
-    spacing: Tokens.space-1;
     changed item => { root.sync-model(); }
     changed draft-reset => {
         root.dirty = false;
         root.sync-model();
     }
     changed option-key => { root.sync-model(); }
-    if root.item.kind != "action": Caption {
-        text: root.item.label;
-    }
 
     if root.item.kind == "text": TextField {
         enabled: root.editable;
@@ -177,7 +228,7 @@ component SettingField inherits VerticalLayout {
             root.draft-option = root.option-key;
             root.draft-field = root.item.id;
             root.dirty = true;
-            root.draft-edited(root.editor-text);
+            Advanced.draft(root.option-key, root.item.id, root.editor-text);
         }
         accepted => { root.commit-draft(); }
         changed has-focus => {
@@ -188,7 +239,22 @@ component SettingField inherits VerticalLayout {
         }
     }
 
-    if root.item.kind == "choice": SelectField {
+    if root.item.kind == "choice" && root.inline-choices && root.item.choices.length <= 3: Segmented {
+        compact: true;
+        options: root.item.choices;
+        selected: root.choice-index;
+        enabled: root.editable;
+        label: root.item.label;
+        accessible-description: root.item.help;
+        chosen(index) => {
+            if index != root.choice-index {
+                root.choice-index = index;
+                root.committed(root.item.choices[index]);
+            }
+        }
+    }
+
+    if root.item.kind == "choice" && !(root.inline-choices && root.item.choices.length <= 3): SelectField {
         enabled: root.editable;
         min-height: Tokens.control-height;
         horizontal-stretch: 1;
@@ -197,7 +263,7 @@ component SettingField inherits VerticalLayout {
             if self.focus-trigger > 0 && self.enabled { self.focus(); }
         }
         model: root.item.choices;
-        current-index: root.item.choice-index;
+        current-index <=> root.choice-index;
         label: root.item.label;
         description: root.item.help;
         selected(value) => { root.committed(value); }
@@ -217,12 +283,302 @@ component SettingField inherits VerticalLayout {
     if root.item.kind == "readonly": Caption {
         text: root.item.text;
     }
+}
+
+component SettingField inherits VerticalLayout {
+    in property <FieldRow> item;
+    in property <string> option-key;
+    in property <bool> editable;
+    in property <int> focus-request;
+    callback committed(string);
+
+    spacing: Tokens.space-1;
+
+    if root.item.kind != "action": Caption {
+        text: root.item.label;
+    }
+
+    FieldControl {
+        item: root.item;
+        option-key: root.option-key;
+        editable: root.editable;
+        focus-request: root.focus-request;
+        committed(value) => { root.committed(value); }
+    }
 
     if root.item.help != "": Caption {
         text: root.item.help;
     }
 }
 
+// One row of a settings group: the name on the left, its control on the right.
+// The rows of a group share one outline, with a line between two rows.
+export component SettingLine inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> error;
+    in property <string> warning;
+    // The hint is a path: it has no spaces to break at.
+    in property <bool> path;
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> nested;
+    in property <bool> changed;
+    in property <bool> can-reset;
+    in property <length> control-width: 208px;
+    callback reset();
+
+    property <bool> tight: root.width < 480px;
+
+    Rectangle {
+        y: 0px;
+        // The next row draws its top line over this bottom line.
+        height: parent.height + (root.last ? 0px : 1px);
+        background: Tokens.surface;
+        border-width: 1px;
+        border-color: Tokens.border;
+        border-top-left-radius: root.first ? Tokens.radius-medium : 0px;
+        border-top-right-radius: root.first ? Tokens.radius-medium : 0px;
+        border-bottom-left-radius: root.last ? Tokens.radius-medium : 0px;
+        border-bottom-right-radius: root.last ? Tokens.radius-medium : 0px;
+    }
+
+    VerticalLayout {
+        padding: Tokens.space-2;
+        padding-left: root.nested ? Tokens.space-3 * 2 : Tokens.space-3;
+        spacing: Tokens.space-1;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                Text {
+                    min-width: 0px;
+                    text: root.label + (root.changed ? " •" : "");
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+
+                if root.hint != "" && !root.tight: MicroText {
+                    text: root.hint;
+                    wrap: root.path ? char-wrap : word-wrap;
+                }
+            }
+
+            if root.changed && root.can-reset: VerticalLayout {
+                alignment: center;
+
+                IconButton {
+                    compact: true;
+                    stroked: true;
+                    icon: Icons.layout-reset;
+                    label: "Reset " + root.label;
+                    show-tooltip: true;
+                    clicked => { root.reset(); }
+                }
+            }
+
+            VerticalLayout {
+                width: root.control-width;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+
+                    @children
+                }
+            }
+        }
+
+        if root.hint != "" && root.tight: MicroText {
+            text: root.hint;
+            wrap: root.path ? char-wrap : word-wrap;
+        }
+
+        if root.warning != "": MicroText {
+            text: root.warning;
+            color: Tokens.warning;
+        }
+
+        if root.error != "": MicroText {
+            text: root.error;
+            color: Tokens.error;
+            font-weight: Tokens.weight-semibold;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+component PresetsMenu inherits Rectangle {
+    in property <bool> can-save;
+    in property <bool> can-import;
+    callback save();
+    callback import();
+
+    horizontal-stretch: 0;
+
+    menu := ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Save Preset…";
+                enabled: root.can-save;
+                activated => { root.save(); }
+            }
+
+            MenuItem {
+                title: "Import Preset…";
+                enabled: root.can-import;
+                activated => { root.import(); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        ActionButton {
+            compact: true;
+            text: "Presets";
+            icon: Icons.chevron-down;
+            icon-stroked: true;
+            description: "Save these settings to a preset file, or use the settings of one. Undo restores the current settings.";
+            enabled: root.can-save || root.can-import;
+            clicked => { menu.show({ x: 0px, y: root.height + Tokens.space-1 }); }
+        }
+    }
+}
+
+// The settings that most encodes need: every value in place, no codec names.
+export component CommonSettings inherits VerticalLayout {
+    in property <bool> editable;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> preset-files-ready;
+    in property <bool> preset-file-error;
+    in property <string> preset-file-status;
+    in property <int> focus-request;
+    in property <string> focus-field;
+    callback undo();
+    callback redo();
+    callback reset();
+    callback save-preset();
+    callback import-preset();
+
+    spacing: Tokens.space-3;
+    accessible-role: groupbox;
+    accessible-label: "Common settings";
+
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: Advanced.changed == 0 ? "Default settings" : Advanced.changed + " changed";
+            color: Tokens.text;
+            font-size: Tokens.type-body * 1rem;
+            font-weight: Tokens.weight-semibold;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-live-region: polite;
+        }
+
+        IconButton {
+            compact: true;
+            stroked: true;
+            icon: Icons.undo;
+            label: "Undo";
+            description: "Undo the last change of a setting";
+            show-tooltip: true;
+            enabled: root.editable && root.can-undo;
+            clicked => { root.undo(); }
+        }
+
+        IconButton {
+            compact: true;
+            stroked: true;
+            icon: Icons.redo;
+            label: "Redo";
+            description: "Redo the last change of a setting";
+            show-tooltip: true;
+            enabled: root.editable && root.can-redo;
+            clicked => { root.redo(); }
+        }
+
+        ActionButton {
+            compact: true;
+            text: "Reset";
+            description: "Return every changed setting to its default";
+            enabled: root.editable && Advanced.changed > 0;
+            clicked => { root.reset(); }
+        }
+
+        PresetsMenu {
+            can-save: root.preset-files-ready;
+            can-import: root.editable && root.preset-files-ready;
+            save => { root.save-preset(); }
+            import => { root.import-preset(); }
+        }
+    }
+
+    if root.preset-file-status != "" && root.preset-file-error: InlineNotice {
+        text: root.preset-file-status;
+        tone: Tone.error;
+    }
+
+    if root.preset-file-status != "" && !root.preset-file-error: Caption {
+        text: root.preset-file-status;
+        color: Tokens.text-secondary;
+    }
+
+    VerticalLayout {
+        for row[i] in Advanced.settings: VerticalLayout {
+            property <bool> first: i == 0 || row.section != Advanced.settings[i - 1].section;
+
+            if self.first: VerticalLayout {
+                padding-top: i == 0 ? 0px : Tokens.space-3;
+                padding-bottom: Tokens.space-1;
+
+                SectionTitle {
+                    text: row.section;
+                }
+            }
+
+            SettingLine {
+                label: row.field.label;
+                hint: row.hint;
+                error: row.error;
+                first: parent.first;
+                last: i == Advanced.settings.length - 1 || row.section != Advanced.settings[i + 1].section;
+                nested: row.nested;
+                changed: row.modified;
+                can-reset: root.editable;
+                reset => { Advanced.reset(row.option); }
+
+                FieldControl {
+                    horizontal-stretch: 1;
+                    item: row.field;
+                    option-key: row.option;
+                    editable: root.editable;
+                    inline-choices: true;
+                    focus-request: row.option == Advanced.focus-option && (row.field.id == root.focus-field || (root.focus-field == "value" && !row.nested)) ? root.focus-request : 0;
+                    committed(value) => { Advanced.change(row.option, row.field.id, value); }
+                }
+
+                if row.unit != "": Caption {
+                    width: 44px;
+                    text: row.unit;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Every encoder option by its codec name: search, inspect and edit.
 export component AdvancedEditor inherits VerticalLayout {
     in property <[AdvancedOptionRow]> options;
     in property <[FieldRow]> fields;
@@ -236,30 +592,19 @@ export component AdvancedEditor inherits VerticalLayout {
     in property <string> origin;
     in property <string> error;
     in property <string> status;
-    in property <bool> preset-files-ready;
-    in property <bool> preset-file-error;
-    in property <string> preset-file-status;
-    in property <bool> can-undo;
-    in property <bool> can-redo;
     in property <bool> editable;
     in property <int> focus-request;
-    in property <int> draft-reset;
     in property <string> focus-field;
     in property <int> search-focus-seq: 0;
+    // Set when the search shortcut opens this editor.
+    in-out property <bool> search-on-open;
     in-out property <string> query;
     in-out property <bool> modified-only;
-    in-out property <bool> expert;
     callback search(string);
     callback modified(bool);
-    callback show-expert(bool);
     callback select(string);
     callback edit(string, string);
-    callback draft-edited(string, string);
     callback reset(string);
-    callback undo();
-    callback redo();
-    callback save-preset();
-    callback import-preset();
 
     property <bool> stacked: root.compact && root.width < 480px;
     property <string> key-focus-target;
@@ -271,74 +616,16 @@ export component AdvancedEditor inherits VerticalLayout {
     changed search-focus-seq => {
         search-input.focus-input();
     }
+    init => {
+        if root.search-on-open {
+            root.search-on-open = false;
+            search-input.focus-input();
+        }
+    }
 
     spacing: Tokens.space-2;
     accessible-role: groupbox;
     accessible-label: "Encoder options";
-
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        Label {
-            text: "Encoder options";
-            horizontal-stretch: 1;
-            vertical-alignment: center;
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Undo";
-            description: "Undo the last configuration change";
-            enabled: root.editable && root.can-undo;
-            clicked => { root.undo(); }
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Redo";
-            description: "Redo the last configuration change";
-            enabled: root.editable && root.can-redo;
-            clicked => { root.redo(); }
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Reset all";
-            description: "Remove all explicit overrides";
-            enabled: root.editable;
-            clicked => { root.reset("all"); }
-        }
-    }
-
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        alignment: start;
-
-        ActionButton {
-            compact: true;
-            text: "Save preset…";
-            description: "Save reusable encoder settings to a new file";
-            enabled: root.preset-files-ready;
-            clicked => { root.save-preset(); }
-        }
-
-        ActionButton {
-            compact: true;
-            text: "Import preset…";
-            description: "Use the settings of a preset file. Undo restores the current settings.";
-            enabled: root.editable && root.preset-files-ready;
-            clicked => { root.import-preset(); }
-        }
-    }
-
-    if root.preset-file-status != "" && root.preset-file-error: InlineNotice {
-        text: root.preset-file-status;
-        tone: Tone.error;
-    }
-
-    if root.preset-file-status != "" && !root.preset-file-error: Caption {
-        text: root.preset-file-status;
-        color: Tokens.text-secondary;
-    }
 
     search-input := TextField {
         text <=> root.query;
@@ -361,18 +648,6 @@ export component AdvancedEditor inherits VerticalLayout {
             toggled(checked) => {
                 root.key-focus-target = "";
                 root.modified(checked);
-            }
-        }
-
-        CheckField {
-            compact: true;
-            horizontal-stretch: 0;
-            text: "Expert";
-            checked <=> root.expert;
-            description: "Show research and unstable controls";
-            toggled(checked) => {
-                root.key-focus-target = "";
-                root.show-expert(checked);
             }
         }
 
@@ -438,7 +713,10 @@ export component AdvancedEditor inherits VerticalLayout {
                             index: i;
                             count: root.options.length;
                             focus-seq: row.key == root.key-focus-target ? root.key-focus-seq : 0;
-                            chosen => { root.select(row.key); }
+                            chosen => {
+                                Advanced.flush();
+                                root.select(row.key);
+                            }
                             focus-consumed => { root.key-focus-target = ""; }
                             step(target) => {
                                 if target >= 0 && target < root.options.length {
@@ -533,10 +811,8 @@ export component AdvancedEditor inherits VerticalLayout {
                         item: field;
                         option-key: root.selected;
                         editable: root.editable;
-                        draft-reset: root.draft-reset;
-                        focus-request: (root.focus-field == "" ? i == 0 : field.id == root.focus-field) ? root.focus-request : 0;
+                        focus-request: Advanced.focus-option == "" && (root.focus-field == "" ? i == 0 : field.id == root.focus-field) ? root.focus-request : 0;
                         committed(value) => { root.edit(field.id, value); }
-                        draft-edited(value) => { root.draft-edited(field.id, value); }
                     }
                 }
             }

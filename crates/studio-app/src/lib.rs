@@ -97,15 +97,15 @@ pub use render::{
     render_picture, render_preview, render_trace,
 };
 pub use studio_ui::{
-    Activity, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance, BenchmarkResults,
-    BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow, CoefficientView,
-    CompareArrangement, ComparePictures, CompareState, Comparison, DecisionTraces, DecodeExport,
-    EntropyTableRow, EntropyView, EvidenceRow, ExportForm, ExportPurpose, ExportSourceRow, Fact,
-    FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi, HitRow, HotRow, JobAction, JobRow,
-    JobView, Motion, NavStep, Notice, NoticeWindow, Palette, PictureFacts, PixelReading, Playback,
-    Property, QueueRow, ReferenceLinkRow, References, RowState, Scopes, SourceView, StageInspector,
-    StageState, StatisticsUi, TimelineBar, TimelineRow, TimelineUi, Tone, TooltipState, ViewMode,
-    ViewerKeys, WorkspaceView,
+    Activity, Advanced, AdvancedOptionRow, Analysis, AnalysisState, AppWindow, Appearance,
+    BenchmarkResults, BlockMotionView, BlockOverlay, Blocks, BufferUi, ByteRegion, CheckRow,
+    CoefficientView, CommonRow, CompareArrangement, ComparePictures, CompareState, Comparison,
+    DecisionTraces, DecodeExport, EntropyTableRow, EntropyView, EvidenceRow, ExportForm,
+    ExportPurpose, ExportSourceRow, Fact, FieldRow, FilmstripCellState, FilmstripItem, FilmstripUi,
+    HitRow, HotRow, JobAction, JobRow, JobView, Motion, NavStep, Notice, NoticeWindow, Palette,
+    PictureFacts, PixelReading, Playback, Property, QueueRow, ReferenceLinkRow, References,
+    RowState, Scopes, SourceView, StageInspector, StageState, StatisticsUi, TimelineBar,
+    TimelineRow, TimelineUi, Tone, TooltipState, ViewMode, ViewerKeys, WorkspaceView,
 };
 pub use studio_ui::{
     BookmarkRow, CurvePlot, CurveRow, Curves, DecisionFact, DecisionRow, DecisionRows,

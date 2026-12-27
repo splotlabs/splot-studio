@@ -4,6 +4,7 @@
 //! Presentation of the option catalog and typed edits to the current draft.
 
 pub(crate) mod catalog;
+pub(crate) mod common;
 pub(crate) mod fields;
 
 use studio_domain::options::{EffectiveOption, OptionDescriptor, OptionRequest, OptionValue};

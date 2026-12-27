@@ -36,18 +36,18 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 
 | You want | Use |
 | --- | --- |
-| Control over every encoder knob | **Advanced** — search options by name or key, inspect effective values and origins, edit per-frame contexts, and return to Simple with overrides intact |
+| Control over every encoder knob | **Advanced** — change the common settings in place; open **All encoder options** to search every option by name or key, inspect effective values and origins, and edit per-frame contexts |
 | Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; import one in a single step and undo it |
-| Reduce output dimensions | Search for **Output resize** in Advanced |
+| Reduce output dimensions | Set **Output size** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
-| Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
+| Visibility into encoder search | **Capture encoder decisions** in **All encoder options** — writes a [schema 2 `.splot-trace` sidecar](docs/TRACE_PAIR.md) of partition/mode trials and RDO costs without changing a single output byte |
 | Fast A/B iteration | **Change Settings…** on any completed job — adjust them and convert the same source again; previous files stay untouched |
 
 Non-video tracks (audio, subtitles, chapters) are inventoried upfront for explicit confirmation rather than dropped silently.
 
 ### Check a sample format
 
-In **Encode**, open **Advanced** and read **Source**. The format result
+In **Encode**, open **Advanced** and then **Source details**. The format result
 applies to the selected video track. Studio checks timing, dimensions and
 encoder settings separately. In **Analyze**, open **Summary → Technical
 details** for the displayed output. In **Compare**, read the sample

@@ -50,9 +50,9 @@ use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::workspace::Workspace;
 use studio_ui::{
-    AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
-    JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share, SourceView,
-    StageState, Tone, ViewMode, WorkspaceView,
+    Advanced, AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem,
+    FilmstripUi, JobRow, JobView, Notice, PixelReading, Playback, QueueRow, RowState, Share,
+    SourceView, StageState, Tone, ViewMode, WorkspaceView,
 };
 
 pub use analysis::render_analysis;
@@ -171,13 +171,13 @@ fn render_settings(window: &AppWindow, state: &AppState) {
     window.set_quality_index(simple::index(&Quality::ALL, view.quality()));
     let priority = view.priority();
     window.set_priority_index(simple::index(&Priority::ALL, priority));
-    let priority_caption = if view.priority_is_overridden() {
-        "Custom settings from Advanced."
-    } else {
-        priority.map_or("A speed preset set in Advanced.", Priority::description)
-    };
+    let priority_caption =
+        priority.map_or("A speed preset set in Advanced.", Priority::description);
     window.set_priority_caption(priority_caption.into());
-    window.set_advanced_custom(!state.visible_option_request().values.is_empty());
+    let changed = state.visible_option_request().values.len();
+    window
+        .global::<Advanced>()
+        .set_changed(i32::try_from(changed).unwrap_or(i32::MAX));
     window.set_locked(view.read_only);
     let note = match (state.mode(), view.read_only, state.selected()) {
         (Mode::List, true, Some(item)) => text::settings_note(item),
@@ -273,7 +273,6 @@ fn render_source(window: &AppWindow, state: &AppState, selected: Option<&Item>) 
     });
     window.set_source_problem(problem.into());
     window.set_source_problem_tone(problem_tone);
-    window.set_has_source_facts(facts.is_some());
     let rows: Vec<Fact> = facts
         .map_or_else(Vec::new, present::facts)
         .into_iter()

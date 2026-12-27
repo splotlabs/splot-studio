@@ -1356,6 +1356,9 @@ fn render_headless_case(
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if window.get_advanced_open() {
+        populate_common_settings(&window, long);
+    }
     if name == "list-advanced" {
         populate_advanced_snapshot(&window, long);
     }
@@ -1364,7 +1367,75 @@ fn render_headless_case(
     Ok(runtime.capture_rgb(&adapter, width, height)?)
 }
 
+/// The common settings after two changes: a bitrate mode and an output size.
+fn populate_common_settings(window: &studio_app::AppWindow, long: bool) {
+    const ON_OFF: &[&str] = &["Off", "On"];
+    let row = |section: &str, label: &str, choices: &[&str], text: &str| {
+        let choice = choices.iter().position(|choice| *choice == text);
+        studio_app::CommonRow {
+            section: section.into(),
+            field: studio_app::FieldRow {
+                id: "value".into(),
+                label: label.into(),
+                kind: if choices.is_empty() { "text" } else { "choice" }.into(),
+                text: text.into(),
+                choices: slint::ModelRc::new(slint::VecModel::from(
+                    choices
+                        .iter()
+                        .map(|choice| slint::SharedString::from(*choice))
+                        .collect::<Vec<_>>(),
+                )),
+                choice_index: choice.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1),
+                help: slint::SharedString::new(),
+            },
+            ..Default::default()
+        }
+    };
+    let (rate, video, performance) = ("RATE AND QUALITY", "VIDEO", "PERFORMANCE");
+    let modes = &[
+        "Constant quality",
+        "Quality with a limit",
+        "Average bitrate",
+        "Constant bitrate",
+    ];
+    let mut mode = row(rate, "Rate control", modes, "Average bitrate");
+    mode.modified = true;
+    let mut bitrate = row(rate, "Bitrate", &[], if long { "abc" } else { "5000" });
+    bitrate.nested = true;
+    bitrate.unit = "kb/s".into();
+    if long {
+        bitrate.error = "Enter a whole number from 1 through 1000000.".into();
+    }
+    let mut keyint = row(video, "Keyframe interval", &[], "120");
+    keyint.unit = "frames".into();
+    keyint.hint = "Shorter makes seeking easier. Longer makes a smaller file.".into();
+    let sizes = &["Same as the source", "80%", "67%", "50%"];
+    let mut size = row(video, "Output size", sizes, "67%");
+    size.modified = true;
+    let mut grain = row(video, "Film grain", ON_OFF, "Off");
+    grain.hint = "The player adds grain that matches the source.".into();
+    let mut decode = row(performance, "Easy to decode", ON_OFF, "Off");
+    decode.hint = "Uses fewer coding tools, so slower devices can play the file.".into();
+    let common = window.global::<studio_app::Advanced>();
+    common.set_changed(2);
+    common.set_total(229);
+    common.set_settings(slint::ModelRc::new(slint::VecModel::from(vec![
+        mode,
+        bitrate,
+        row(rate, "Optimize for", &["PSNR", "SSIM", "Visual"], "PSNR"),
+        keyint,
+        size,
+        grain,
+        row(performance, "Threads", &["Automatic", "Fixed"], "Automatic"),
+        row(performance, "Tiles", &["Automatic", "Grid"], "Automatic"),
+        decode,
+    ])));
+    window.set_advanced_preset_files_ready(true);
+    window.set_advanced_can_undo(true);
+}
+
 fn populate_advanced_snapshot(window: &studio_app::AppWindow, long: bool) {
+    window.set_advanced_expert_enabled(true);
     let rows = vec![
         studio_app::AdvancedOptionRow {
             key: "keyint".into(),
@@ -1654,6 +1725,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         thumbs: true,
     };
     studio_app::render_preview(&window, &state, &preview, all);
+    if window.get_advanced_open() {
+        populate_common_settings(&window, long);
+    }
     if name == "list-advanced" {
         populate_advanced_snapshot(&window, long);
     }

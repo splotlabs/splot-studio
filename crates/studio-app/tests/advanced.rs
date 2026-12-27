@@ -28,7 +28,7 @@ use slint::{
 };
 use studio_app::engine::ENGINE_NAME;
 use studio_app::journal::{self, Journal, JournalState, Loaded};
-use studio_app::{AppWindow, Palette, Prepared, Studio};
+use studio_app::{Advanced, AppWindow, CommonRow, Palette, Prepared, Studio};
 use studio_domain::options::OptionValue;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -251,6 +251,145 @@ fn check_native_width(rig: &Rig) {
     }
 }
 
+fn common(window: &AppWindow, option: &str, id: &str) -> CommonRow {
+    window
+        .global::<Advanced>()
+        .get_settings()
+        .iter()
+        .find(|row| row.option == option && row.field.id == id)
+        .unwrap_or_else(|| unreachable!("No common setting {option} {id}."))
+}
+
+/// The errors at the common settings after the engine answers.
+fn settled_errors(rig: &Rig, what: &str) -> String {
+    let window = rig.window();
+    rig.until(what, || window.get_advanced_status().is_empty());
+    let settings = window.global::<Advanced>().get_settings();
+    settings.iter().map(|row| row.error.to_string()).collect()
+}
+
+/// Makes every common choice with the real engine, while the option editor is closed.
+fn check_common_settings(rig: &Rig) {
+    let window = rig.window();
+    let settings = window.global::<Advanced>();
+    let settled = |what: &str| settled_errors(rig, what);
+    rig.until("the resolved keyframe interval", || {
+        common(window, "keyint", "value").field.text == "120"
+    });
+    assert_eq!(settled("the first policy"), "");
+    // The first choice removes the override, so it must be the codec default.
+    // The engine must accept every choice with the values that Studio starts with.
+    for row in settings.get_settings().iter() {
+        assert!(!row.modified && !row.nested, "{}", row.field.label);
+        let (option, id) = (row.option, row.field.id);
+        for (index, choice) in row.field.choices.iter().enumerate() {
+            let current = common(window, &option, &id);
+            assert_eq!(current.modified, index > 1, "{option} {choice}");
+            if index == 0 {
+                assert_eq!(current.field.text, choice, "{option}");
+                continue;
+            }
+            settings.invoke_change(option.clone(), id.clone(), choice.clone());
+            assert_eq!(settled("a common choice"), "", "{option} {choice}");
+            assert_eq!(common(window, &option, &id).field.text, choice);
+            assert_eq!(settings.get_changed(), 1);
+        }
+        settings.invoke_reset(option.clone());
+    }
+    assert_eq!(
+        (settled("the reset"), settings.get_changed()),
+        (String::new(), 0)
+    );
+
+    check_common_settings_flow(rig);
+}
+
+/// The common settings with the keys, a quality step, Undo, a refusal and Convert.
+fn check_common_settings_flow(rig: &Rig) {
+    let window = rig.window();
+    let settings = window.global::<Advanced>();
+    let settled = |what: &str| settled_errors(rig, what);
+
+    // The focus stays on the row while the rows of its mode come and go.
+    let mode = "value/@mode";
+    for _ in 0..40 {
+        press_key(window, Key::Tab);
+        press_key(window, Key::DownArrow);
+        animate(rig);
+        if common(window, "rate_control", mode).modified {
+            break;
+        }
+    }
+    for wanted in ["Average bitrate", "Constant bitrate", "Fixed quantizer"] {
+        press_key(window, Key::DownArrow);
+        animate(rig);
+        assert_eq!(common(window, "rate_control", mode).field.text, wanted);
+    }
+    window.invoke_advanced_reset("all".into());
+    window.invoke_quality_selected(2);
+    settled("the reset after the keys");
+
+    // A quality step ends a bitrate mode. Undo brings the mode back.
+    settings.invoke_change("rate_control".into(), mode.into(), "Average bitrate".into());
+    settings.invoke_change(
+        "rate_control".into(),
+        "value/bitrate_kbps".into(),
+        "3000".into(),
+    );
+    assert!(window.get_rate_overridden());
+    window.invoke_quality_selected(1);
+    assert_eq!((window.get_quality_index(), settings.get_changed()), (1, 0));
+    window.invoke_advanced_undo();
+    assert_eq!(
+        common(window, "rate_control", "value/bitrate_kbps")
+            .field
+            .text,
+        "3000"
+    );
+
+    // A refusal of the engine shows at its own row, without the option editor.
+    settings.invoke_change(
+        "rate_control".into(),
+        mode.into(),
+        "Constant bitrate".into(),
+    );
+    settings.invoke_change(
+        "rate_control".into(),
+        "value/buffer_ms".into(),
+        "100".into(),
+    );
+    settled("the refused buffer");
+    assert!(
+        !common(window, "rate_control", "value/initial_ms")
+            .error
+            .is_empty()
+    );
+    assert!(!window.get_advanced_expert_enabled());
+    window.invoke_advanced_reset("all".into());
+    assert_eq!(
+        (settled("the reset"), settings.get_changed()),
+        (String::new(), 0)
+    );
+
+    // Convert returns to an invalid value, and the next key goes to that field.
+    settings.invoke_change("keyint".into(), "value".into(), "abc".into());
+    window.set_advanced_open(false);
+    platform::update_timers_and_animations();
+    window.invoke_encode_requested();
+    animate(rig);
+    assert!(window.get_advanced_open() && !window.get_advanced_expert_enabled());
+    assert_eq!(settings.get_focus_option(), "keyint");
+    press_key(window, "7");
+    settings.invoke_flush();
+    let row = common(window, "keyint", "value");
+    assert!(
+        row.field.text.contains('7') && !row.error.is_empty(),
+        "{row:?}"
+    );
+    settings.invoke_reset("keyint".into());
+    assert_eq!(settled("the last reset"), "");
+}
+
 fn change_key_interval(rig: &Rig) {
     let window = rig.window();
     for query in ["keyint", "Keyframe interval"] {
@@ -439,6 +578,9 @@ fn advanced_edits_and_submits_the_displayed_policy() {
     window.set_advanced_open(true);
     rig.until("the option catalog", || !keys(window).is_empty());
     assert!(simple != rig.pixels(), "The window did not show Advanced.");
+    check_common_settings(&rig);
+    window.set_advanced_expert_enabled(true);
+    rig.until("every option", || keys(window).len() > 100);
     check_cut_setting_row_keeps_scroll(&rig);
     check_native_width(&rig);
     coverage::check_catalog(&rig).unwrap_or_else(|error| unreachable!("{error}"));
@@ -475,7 +617,7 @@ fn advanced_edits_and_submits_the_displayed_policy() {
 
     window.set_advanced_open(false);
     platform::update_timers_and_animations();
-    assert!(window.get_advanced_custom());
+    assert_eq!(window.global::<Advanced>().get_changed(), 1);
     window.set_advanced_open(true);
     rig.until("the restored validated interval", || {
         window.get_advanced_effective() == "3"
@@ -557,7 +699,7 @@ fn focus_ring(rig: &Rig) -> Option<(usize, usize, usize, usize)> {
 fn focus_roving_option_list(rig: &Rig, options: &[String]) {
     let window = rig.window();
     let mut found = false;
-    for _ in 0..48 {
+    for _ in 0..64 {
         press_key(window, Key::Tab);
         animate(rig);
         let Some(r) = focus_ring(rig) else {
@@ -724,10 +866,11 @@ fn check_compact_stacked_preserves_focus(rig: &Rig, options: &[String]) {
     // Tab onto the side-by-side option index at 600x540 (compact-advanced is true,
     // AdvancedEditor width > 420px so index is 184px wide).
     let mut focused = false;
-    for _ in 0..32 {
+    for _ in 0..64 {
         press_key(window, Key::Tab);
         animate(rig);
         if let Some(r) = focus_ring(rig)
+            && r.0 < 60
             && (140..=184).contains(&r.2.saturating_sub(r.0))
             && (24..=80).contains(&r.3.saturating_sub(r.1))
         {
