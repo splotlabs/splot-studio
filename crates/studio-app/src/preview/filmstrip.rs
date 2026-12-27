@@ -295,6 +295,8 @@ impl Preview {
             }
             FilmstripInput::CenterCurrent => {
                 self.filmstrip.following = true;
+                // The user does not wait for the time of the page.
+                self.filmstrip.turned = None;
                 self.follow_filmstrip();
                 self.dirty.thumbs = true;
             }

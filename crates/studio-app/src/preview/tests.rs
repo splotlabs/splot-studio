@@ -2000,13 +2000,19 @@ fn fast_playback_keeps_a_page_and_shows_the_last_picture() {
         // A slow test machine must not end the time of the page.
         preview.filmstrip.turned = Some(Instant::now() + std::time::Duration::from_secs(3600));
     }
+    preview.filmstrip_input(FilmstripInput::CenterCurrent);
+    assert_eq!(page(&preview), (13, Some(0)), "the user asks for the page");
+
+    preview.filmstrip.turned = Some(Instant::now() + std::time::Duration::from_secs(3600));
+    preview.picture(output_picture(play, 20, None));
+    assert_eq!(page(&preview), (13, None));
     preview.input(Input::PlayPause);
     let strip = preview.filmstrip();
     assert!(
         strip
             .items
             .iter()
-            .any(|cell| cell.committed && cell.ordinal == 13)
+            .any(|cell| cell.committed && cell.ordinal == 20)
     );
 }
 
