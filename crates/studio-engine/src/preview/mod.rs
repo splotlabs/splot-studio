@@ -17,7 +17,7 @@
 //! `PlaybackEnded` never overtakes the pictures it ends. While a document
 //! plays, a fourth thread decodes ahead, because a decoder gives pictures in
 //! bursts. Its queue has at most [`READ_AHEAD_PICTURES`] pictures and
-//! [`READ_AHEAD_BYTES`] bytes.
+//! [`READ_AHEAD_BYTES`] bytes, and the thread holds one more picture.
 //!
 //! The work thread keeps up to [`OPEN_TARGETS`] files open, the
 //! [`ACTIVE_SESSIONS`] most recently used with their decoding session (an
@@ -112,9 +112,9 @@ const MAX_PLAYBACK_DELAY: Duration = Duration::from_millis(33);
 /// pictures between the slow ones of a stream.
 const READ_AHEAD_PICTURES: usize = 16;
 
-/// The most bytes of those pictures and the one that playback shows. The
-/// decoder session keeps twice as many, so that a stop finds the shown
-/// picture without a new decode.
+/// The most bytes of the pictures that wait for their time. The decode thread
+/// holds one more. The decoder session keeps twice as many bytes, so that
+/// a stop finds the shown picture without a new decode.
 const READ_AHEAD_BYTES: usize = document::HISTORY_BYTES / 2;
 
 /// Serves the preview protocol on `input` and `output` until the input

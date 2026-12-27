@@ -378,6 +378,12 @@ impl ResultPictures {
         })
     }
 
+    /// The outputs that the decoder session gave.
+    #[cfg(test)]
+    pub fn decoded(&self) -> Option<u64> {
+        self.session.as_ref().map(|session| session.next_out)
+    }
+
     pub const fn is_document(&self) -> bool {
         self.document.is_some()
     }
